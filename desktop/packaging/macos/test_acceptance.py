@@ -42,6 +42,7 @@ class Acceptance(unittest.TestCase):
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
         self.smoke = app.SMOKE + b"\n" + app.RESTART
         self.launch_output = self.smoke + b"\n"
+        self.access_output = b"Build 12 | Accessibility allowed | Helper passed\n"
         self.launch_status = 0
         self.launch_timeout = False
         self.replace_output = False
@@ -82,9 +83,11 @@ class Acceptance(unittest.TestCase):
         if command[0] == "/usr/bin/open":
             bundle = work / "extracted" / app.NAME
             stdout, stderr = Path(command[4]), Path(command[6])
+            access = command[-1] == "--check-access"
             self.assertEqual(command, ["/usr/bin/open", "-n", "-W", "--stdout", str(stdout),
-                                       "--stderr", str(stderr), bundle, "--args", "--smoke-test"])
-            self.assertEqual(options, {"timeout": 45})
+                                       "--stderr", str(stderr), bundle, "--args",
+                                       "--check-access" if access else "--smoke-test"])
+            self.assertEqual(options, {"timeout": 12 if access else 45})
             self.assertFalse(stdout.samefile(stderr))
             for stream in (stdout, stderr):
                 self.assertTrue(stream.is_absolute() and stream.parent == work)
@@ -93,7 +96,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(stream.read_bytes(), b"")
             if self.replace_output:
                 stdout.unlink()
-            stdout.write_bytes(self.launch_output)
+            stdout.write_bytes(self.access_output if access else self.launch_output)
             stderr.write_bytes(b"raw diagnostic\n" + self.smoke)
             if self.launch_timeout:
                 raise app.subprocess.TimeoutExpired(command, options["timeout"])
@@ -201,10 +204,30 @@ class Acceptance(unittest.TestCase):
             ["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + app.DEVELOPER, item]
             for item in (bundle, bundle / "Contents/Helpers/realtime-desktop")
         ])
-        self.assertEqual([cmd[-1] for cmd in self.cmds[-3:]],
-                         ["--smoke-test", "--check-host", "--check-calculator"])
+        self.assertEqual([cmd[-1] for cmd in self.cmds[-4:]],
+                         ["--smoke-test", "--check-access", "--check-host", "--check-calculator"])
         self.fail = "--check-calculator"
         self.probe("--live-calculator", failure="calculator")
+
+    def test_shell_access_cannot_certify_finder_launch(self):
+        self.package()
+        for app_state, helper in [("needed", "unavailable"), ("needed", "passed"), ("allowed", "unavailable")]:
+            self.access_output = f"Build 12 | Accessibility {app_state} | Helper {helper}\n".encode()
+            result = self.probe()
+            self.assertEqual(result["checks"]["host"], "passed")
+            self.assertEqual(result["checks"]["app_access"], "unavailable")
+            self.assertEqual(result["launch_services_access"], {"application": app_state, "helper": helper})
+            for flag in ("--require-host", "--live-calculator"):
+                self.probe(flag, failure="app_access")
+                self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
+
+    def test_access_output_must_be_exact_and_from_this_build(self):
+        self.package()
+        valid = self.access_output
+        for data in (b"", b"raw diagnostic", valid.replace(b"12", b"11"),
+                     valid + valid, b"raw diagnostic\n" + valid, self.smoke):
+            self.access_output = data
+            self.probe(failure="app_access")
 
     def test_calculator_requires_full_flag_before_any_process_can_run(self):
         self.package()

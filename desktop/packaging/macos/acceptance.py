@@ -23,8 +23,11 @@ SMOKE = b"Native preview, silent AudioWorklet, authenticated stop and graceful s
 RESTART = b"Workspace suspension and explicit preview restart passed"
 DEVELOPER = ("anchor apple generic and certificate leaf"
              "[field.1.2.840.113635.100.6.1.13] exists")
-ACCESS_HINT = ("Use a logged-in test desktop. Verify Accessibility for the test launcher "
-               "and app in System Settings, restart them and rerun with --require-host.")
+ACCESS_HINT = ("The test launcher cannot use the desktop. Check its access separately "
+               "from the permission shown by the app in Check setup.")
+APP_HINT = ("Check this build in System Settings → Privacy & Security → Device Control and Data Access "
+            "(Accessibility on older systems). Open this copy from Finder and verify Check setup. "
+            "A different copy or signature can have a different permission.")
 HINTS = {
     "arguments": "Run acceptance.py --help for the supported options.",
     "platform": "Run on a logged-in macOS 13 or newer test host.",
@@ -42,6 +45,7 @@ HINTS = {
     "restart": "Rebuild the launcher and helper together. Verify that preview can restart after suspension.",
     "launch_services": "Check that macOS can open the extracted app in an unlocked test session and finish both preview checks.",
     "host": ACCESS_HINT,
+    "app_access": APP_HINT,
     "calculator": "Use the basic Calculator layout on the test desktop. Check Accessibility and retry.",
     "cleanup": "Remove the temporary test copy after closing any remaining test processes.",
 }
@@ -205,21 +209,32 @@ def stop_extracted(app, work):
             pass
 
 
-def launch_services_smoke(app, work):
+def launch_services_output(app, work, flag):
     # open requires existing files. Keep each fresh descriptor open so a
     # replaced file or the earlier direct launch cannot supply a marker.
     with tempfile.NamedTemporaryFile(dir=work) as out, tempfile.NamedTemporaryFile(dir=work) as err:
         try:
             check(["/usr/bin/open", "-n", "-W", "--stdout", out.name, "--stderr", err.name,
-                   app, "--args", "--smoke-test"], work, timeout=45)
+                   app, "--args", flag], work, timeout=45 if flag == "--smoke-test" else 12)
             for stream in (out, err):
                 require(os.path.samefile(stream.fileno(), stream.name))
             out.seek(0)
             output = out.read(65537)
-            require(len(output) <= 65536 and output.splitlines() == [SMOKE, RESTART])
+            require(len(output) <= 65536)
+            return output
         except BaseException:
             stop_extracted(app, work)
             raise
+
+
+def app_access(app, work, build):
+    # /usr/bin/open can return zero when the app itself reported denial.
+    # Check the exact bundle's output, including its build number. Never
+    # infer the app's privileges from the shell's --check-host process.
+    output = launch_services_output(app, work, "--check-access")
+    observed = re.fullmatch(rb"Build ([0-9]+) \| Accessibility (allowed|needed) \| Helper (passed|unavailable)\n", output)
+    require(observed and observed[1] == build.encode("ascii"))
+    return {"application": observed[2].decode(), "helper": observed[3].decode()}
 
 
 def audit(app, work, options, report, stage):
@@ -287,14 +302,21 @@ def audit(app, work, options, report, stage):
     require(RESTART in output.splitlines())
 
     stage("launch_services")
-    launch_services_smoke(app, work)
+    require(launch_services_output(app, work, "--smoke-test").splitlines() == [SMOKE, RESTART])
 
+    stage("app_access")
+    access = report["launch_services_access"] = app_access(app, work, report["build"])
+    needs_control = options.require_host or options.live_calculator
+    if access != {"application": "allowed", "helper": "passed"}:
+        require(not needs_control)
+        report["checks"]["app_access"] = "unavailable"
+        report["hint"] = APP_HINT
     stage("host")
     result, reason = run([helper, "--check-host"], work, capture="host")
     denied = result == 1 and b"Accessibility denied." in reason
     if denied and not (options.require_host or options.live_calculator):
         report["checks"]["host"] = "unavailable"
-        report["hint"] = ACCESS_HINT
+        report.setdefault("hint", ACCESS_HINT)
     else:
         require(result == 0)
     if options.live_calculator:
