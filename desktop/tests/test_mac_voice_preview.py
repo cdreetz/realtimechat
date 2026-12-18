@@ -1,7 +1,9 @@
 """Offline checks with synthetic streams. Never start a process or a tunnel."""
 import asyncio
+from contextlib import nullcontext
 import json
 from pathlib import Path
+import plistlib
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -33,7 +35,10 @@ def reader(raw):
 class Checks(unittest.TestCase):
     def test_no_other_mode_or_ambient_route(self):
         self.assertEqual(v.arguments(ARGS).preview, "b" * 24)
-        for extra in ("--live", "--probe", "--move-calculator", "--launch-only", "--pre", "--url"):
+        self.assertFalse(v.arguments(ARGS).via_bridge)
+        self.assertTrue(v.arguments(ARGS + ["--via-bridge"]).via_bridge)
+        for extra in ("--live", "--probe", "--move-calculator", "--launch-only", "--pre", "--url",
+                      "--via", "--via-bridge=0"):
             with self.assertRaises(v.Check):
                 v.arguments(ARGS + [extra])
         for key in ("--preview", "--sha256"):
@@ -89,6 +94,90 @@ class Checks(unittest.TestCase):
                 v.check_relay(relay)
 
 
+class BridgePackage(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.app = self.root / v.acceptance.NAME
+        self.launcher = self.app / "Contents/MacOS/RealtimeDesktop"
+        self.helper = self.app / "Contents/Helpers/realtime-desktop"
+        self.bridge = self.app / "Contents/Helpers/LaunchBridge"
+        for path in (self.launcher, self.helper, self.bridge):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+            path.chmod(0o700)
+        self.info = self.app / "Contents/Info.plist"
+        self.meta = dict(CFBundleExecutable=self.launcher.name, CFBundlePackageType="APPL",
+                         CFBundleVersion="33", CFBundleIdentifier=v.acceptance.signing.APP_ID,
+                         RTLaunchBridge=True, RTBridgePanelReady=True)
+        self.info.write_bytes(plistlib.dumps(self.meta))
+        self.args = v.arguments(ARGS + ["--via-bridge"])
+        self.enterContext(patch.object(v.mac_placement, "prepare", return_value=self.helper))
+        self.verify = self.enterContext(patch.object(v.acceptance.signing, "verify", return_value=True))
+
+    def prepare(self, build="33"):
+        return v.prepare(self.args, self.root, {}, dict(build=build))
+
+    def test_exact_package_flags_and_signature_no_downgrade(self):
+        self.assertEqual(self.prepare(), (self.launcher, self.helper))
+        self.verify.assert_called_once_with(self.app)
+        self.verify.return_value = False
+        with self.assertRaises(v.Check):
+            self.prepare()
+        self.verify.return_value = True
+        for key in ("RTBridgePanelReady", "RTLaunchBridge"):
+            for invalid in (None, 1, False, "true"):
+                metadata = self.meta.copy()
+                if invalid is None:
+                    del metadata[key]
+                else:
+                    metadata[key] = invalid
+                self.info.write_bytes(plistlib.dumps(metadata))
+                with self.assertRaises(v.Check):
+                    self.prepare()
+        self.info.write_bytes(plistlib.dumps(dict(self.meta, CFBundleVersion="32")))
+        with self.assertRaises(v.Check):
+            self.prepare("32")
+        self.info.write_bytes(plistlib.dumps(dict(self.meta, CFBundleVersion="32", RTBridgePanelReady=False)))
+        self.assertEqual(v.prepare(v.arguments(ARGS), self.root, {}, dict(build="32")),
+                         (self.launcher, self.helper))
+
+    def test_reject_relocated_binaries_or_bundles(self):
+        for path in (self.bridge, self.helper, self.launcher, self.info, self.app):
+            other = path.rename(self.root / "other")
+            path.symlink_to(other)
+            with self.assertRaises(v.Check):
+                self.prepare()
+            path.unlink()
+            other.rename(path)
+        self.bridge.chmod(0o600)
+        with self.assertRaises(v.Check):
+            self.prepare()
+        self.bridge.unlink()
+        with self.assertRaises(v.Check):
+            self.prepare()
+
+    def test_bridge_scoped_shutdown_and_cleanup(self):
+        ssh = Mock()
+        ssh.tunnel.return_value = (Mock(), 9999)
+        ssh.health.return_value = v.PROFILE
+        row = dict(build="33")
+        with (patch.object(v, "recording", return_value=b"fixture"),
+              patch.object(v, "TemporaryDirectory", return_value=nullcontext(self.root)),
+              patch.object(v, "connect", ssh), patch.object(v, "preview", AsyncMock()) as launch,
+              patch.object(v.acceptance, "run", return_value=(0, b"101\n")) as owners,
+              patch.object(v.acceptance, "stop_extracted") as cleanup):
+            with self.assertRaisesRegex(v.Check, "running"):
+                v.run(self.args, row)
+            self.assertIs(row["via_bridge"], True)
+            self.assertIs(launch.await_args.kwargs["via_bridge"], True)
+            owners.assert_called_once_with(
+                ["/usr/sbin/lsof", "-nP", "-t", "--", self.launcher, self.helper, self.bridge],
+                self.root, timeout=4, capture="owners")
+            cleanup.assert_called_once_with(self.app, self.root)
+
+
 class Launcher(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.relay = MagicMock(metrics=METRICS, reason=None, failed=asyncio.Event(),
@@ -130,6 +219,30 @@ class Launcher(unittest.IsolatedAsyncioTestCase):
                 await v.preview("test-app", Path(work), {}, b"fixture", (9999, "test", Mock()), {})
             kill.assert_called_once_with(self.proc.pid, v.signal.SIGKILL)
             self.proc.wait.assert_awaited_once()
+
+    async def test_bridge_uses_same_fixture_and_isolated_environment_and_one_receipt(self):
+        row = {}
+        with (TemporaryDirectory() as work, patch.object(v, "Relay", return_value=self.relay)):
+            root = Path(work).resolve()
+            app = root / v.acceptance.NAME
+            launcher = app / "Contents/MacOS/RealtimeDesktop"
+            env = dict(HOME=str(root), PATH="/usr/bin:/bin", RT_STATE_DIR=str(root / "tasks"), RT_FORECASTS="0")
+
+            async def launch(*argv, **kw):
+                self.assertEqual(argv, (app / "Contents/Helpers/LaunchBridge", "--voice-preview", str(app)))
+                self.assertEqual(kw["stdin"].read(), b"fixture")
+                self.assertEqual(kw["env"], dict(env, **self.relay.env, RT_REMOTE_PROFILE=v.PROFILE))
+                self.assertNotIn("server-secret", repr(kw))
+                return self.proc
+
+            route = (9999, "server-secret", Mock())
+            with patch.object(asyncio, "create_subprocess_exec", AsyncMock(side_effect=launch)) as start:
+                await v.preview(launcher, root, env, b"fixture", route, row, via_bridge=True)
+                self.assertEqual(row, dict(RESULT, relay=METRICS))
+                self.proc.stdout = reader(b"READY\n" + success())
+                with self.assertRaisesRegex(v.Check, "extra"):
+                    await v.preview(launcher, root, env, b"fixture", route, {}, via_bridge=True)
+                self.assertEqual(start.await_count, 2)
 
     async def test_only_fixed_diagnostic_markers(self):
         self.proc.stderr = reader(b"VOICE_PREVIEW_FAILURE sensitive\nVOICE_PREVIEW_FAILURE panel\n")

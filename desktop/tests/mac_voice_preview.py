@@ -3,6 +3,8 @@
 Python 3.11+, websockets 15, a logged-in Mac and Prime CLI access required.
 python3 -I -B tests/mac_voice_preview.py APP.zip --sha256 DIGEST \
     --preview SANDBOX_ID --clip place.pcm
+python3 -I -B tests/mac_voice_preview.py APP.zip --sha256 DIGEST \
+    --preview SANDBOX_ID --clip place.pcm --via-bridge
 
 Use the recording from placement_voice.py. No live mode, device audio or
 desktop observation. Only the local relay receives the gateway credential.
@@ -45,6 +47,8 @@ def arguments(argv):
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--preview", metavar="SANDBOX_ID", required=True)
     parser.add_argument("--clip", type=Path, required=True)
+    parser.add_argument("--via-bridge", action="store_true",
+                        help="Require the signed Build 33+ Launch Services preview bridge.")
     args = parser.parse_args(argv)
     require(re.fullmatch("[0-9a-f]{64}", args.sha256)
             and re.fullmatch("[a-z0-9]{16,48}", args.preview), "Invalid archive digest or sandbox ID.")
@@ -58,7 +62,21 @@ def prepare(args, root, env, row):
     helper = mac_placement.prepare(args, root, env, row)
     app = root / acceptance.NAME
     launcher = app / "Contents/MacOS/RealtimeDesktop"
-    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    plist = app / "Contents/Info.plist"
+    if args.via_bridge:
+        bridge = app / "Contents/Helpers/LaunchBridge"
+        require(app.is_dir() and app.resolve() == app
+                and helper == app / "Contents/Helpers/realtime-desktop"
+                and plist.is_file() and plist.resolve() == plist
+                and all(path.is_file() and path.resolve() == path and os.access(path, os.X_OK)
+                        for path in (launcher, helper, bridge)),
+                "Invalid preview bridge bundle.")
+    info = plistlib.loads(plist.read_bytes())
+    if args.via_bridge:
+        require(int(row["build"]) >= 33 and info.get("CFBundleVersion") == row["build"]
+                and info.get("CFBundleIdentifier") == acceptance.signing.APP_ID
+                and info.get("RTLaunchBridge") is True and info.get("RTBridgePanelReady") is True,
+                "Expected a panel-ready preview bridge.")
     require(int(row["build"]) >= 32 and launcher.is_file() and launcher.resolve() == launcher
             and info["CFBundleExecutable"] == launcher.name and info["CFBundlePackageType"] == "APPL"
             and acceptance.signing.verify(app), "Expected a signed voice preview build.")
@@ -126,8 +144,12 @@ async def exchange(proc, row):
         await asyncio.gather(drain, return_exceptions=True)
 
 
-async def preview(launcher, root, env, pcm, route, row):
+async def preview(launcher, root, env, pcm, route, row, *, via_bridge=False):
     port, token, verify = route
+    command = [launcher, "--voice-preview"]
+    if via_bridge:
+        app = root / acceptance.NAME
+        command = [app / "Contents/Helpers/LaunchBridge", "--voice-preview", str(app)]
     relay = Relay(port, token, verify_tunnel=verify, preview=True)
     try:
         async with relay:
@@ -138,7 +160,7 @@ async def preview(launcher, root, env, pcm, route, row):
                 fixture.write(pcm)
                 fixture.seek(0)
                 proc = await asyncio.create_subprocess_exec(
-                    launcher, "--voice-preview", cwd=root, start_new_session=True, limit=8192,
+                    *command, cwd=root, start_new_session=True, limit=8192,
                     env=dict(env, **relay.env, RT_REMOTE_PROFILE=PROFILE), stdin=fixture,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             session = asyncio.create_task(exchange(proc, row))
@@ -146,7 +168,8 @@ async def preview(launcher, root, env, pcm, route, row):
             try:
                 # Allow the native watchdog to return a sanitized failure and
                 # drain the child before the outer process deadline.
-                await asyncio.wait((session, refusal), timeout=TIMEOUT + 5, return_when=asyncio.FIRST_COMPLETED)
+                budget = TIMEOUT + 5 + (12 if via_bridge else 0)  # Launch Services startup.
+                await asyncio.wait((session, refusal), timeout=budget, return_when=asyncio.FIRST_COMPLETED)
                 require(not relay.failed.is_set(), "Relay rejected preview.")
                 require(session.done(), "Native preview timed out.")
                 row.update(await session)
@@ -167,6 +190,7 @@ async def preview(launcher, root, env, pcm, route, row):
 
 
 def run(args, row):
+    row["via_bridge"] = args.via_bridge
     pcm = recording(args.clip)
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory())).resolve()
@@ -188,11 +212,17 @@ def run(args, row):
         row["stage"] = "native_preview"
         try:
             route = port, token, lambda: connect.require_tunnel(process, monitor)
-            asyncio.run(preview(launcher, root, env, pcm, route, row))
+            asyncio.run(preview(launcher, root, env, pcm, route, row, via_bridge=args.via_bridge))
             row["stage"] = "shutdown"
             # Foundation may start the bundled helper in a separate group.
             # Check ownership of this unique extraction, never other installs.
-            status, owners = acceptance.run(["/usr/sbin/lsof", "-nP", "-t", "--", launcher, helper],
+            binaries = [launcher, helper]
+            bridge = root / acceptance.NAME / "Contents/Helpers/LaunchBridge"
+            if bridge.is_file():
+                binaries.append(bridge)
+            elif args.via_bridge:
+                raise Check("Missing preview bridge after launch.")
+            status, owners = acceptance.run(["/usr/sbin/lsof", "-nP", "-t", "--", *binaries],
                                              root, timeout=4, capture="owners")
             require(status == 1 and not owners, "Extracted preview still running.")
             row["closed"] = True
