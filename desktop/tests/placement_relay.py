@@ -73,6 +73,19 @@ def allowed(text, final):
     return COMMAND.lower() == text.lower() if final else COMMAND.lower().startswith(text.lower())
 
 
+def validate_transcript(item, sent_samples):
+    """Accept only the two private protocol versions for this one segment."""
+    fields = {"type", "text", "final", "segment"}
+    if "decoded_samples" in item:
+        fields.add("decoded_samples")
+        samples = item["decoded_samples"]
+        require(item.get("final") is False and type(samples) is int
+                and 0 < samples <= min(sent_samples, 25 * 24000))
+    require(set(item) == fields and item["type"] == "transcript"
+            and type(item["segment"]) is int and item["segment"] == 1
+            and type(item["final"]) is bool and isinstance(item["text"], str))
+
+
 def validate_chat(raw):
     body = message(raw)
     require(set(body) == {"model", "stream", "max_completion_tokens", "messages"}
@@ -325,8 +338,7 @@ class Relay:
                         and type(item["segment"]) is int)
                 m["asr_commits"] += 1
             return
-        require(set(item) == {"type", "text", "final", "segment"} and item["type"] == "transcript"
-                and type(item["segment"]) is int and item["segment"] == 1 and type(item["final"]) is bool)
+        validate_transcript(item, m["asr_bytes"] // 2)
         final, text = item["final"], item["text"]
         arrival = monotonic()
         require(m["asr_bytes"] and not m["asr_finals"] and (not final or m["asr_commits"]), "asr_order")

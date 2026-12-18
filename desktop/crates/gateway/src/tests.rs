@@ -285,11 +285,12 @@ async fn cumulative_partials_one_final_then_fresh_segment() {
         Ok(segment.snapshot(done).unwrap().len().to_string())
     })))
     .await;
-    for (n, total) in [(14400, "14400"), (4800, "19200")] {
+    for (n, total) in [(14400, 14400), (4800, 19200)] {
         pcm(&mut ws, n).await;
         assert_eq!(
             read(&mut ws).await,
-            json!({"type":"transcript","segment":1,"text":total,"final":false})
+            json!({"type":"transcript","segment":1,"text":total.to_string(),
+                   "final":false,"decoded_samples":total})
         );
     }
     for (segment, n, total) in [(1, 480, "19680"), (2, 7200, "7200")] {
@@ -306,6 +307,61 @@ async fn cumulative_partials_one_final_then_fresh_segment() {
             json!({"type":"transcript","segment":segment,"text":total,"final":true})
         );
     }
+}
+
+#[tokio::test]
+async fn decoded_samples_excludes_inflight_pcm_and_restarts_per_segment() {
+    let (started, wait) = tokio::sync::oneshot::channel();
+    let mut started = Some(started);
+    let (release, hold) = std::sync::mpsc::channel();
+    let mut ws = connect(Asr::new(Box::new(move |segment, done, _| {
+        let samples = segment.snapshot(done).unwrap();
+        if let Some(signal) = started.take() {
+            signal.send(samples.len()).unwrap();
+            hold.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        // Repeated text still carries fresh progress.
+        Ok("test".into())
+    })))
+    .await;
+    pcm(&mut ws, 14400).await;
+    assert_eq!(
+        timeout(Duration::from_secs(2), wait)
+            .await
+            .unwrap()
+            .unwrap(),
+        14400
+    );
+    pcm(&mut ws, 4800).await;
+    // The automatic Pong proves the server consumed the second PCM block
+    // before the first invocation returned, without relying on a sleep.
+    let tag = vec![1, 2, 3];
+    ws.send(Frame::Ping(tag.clone().into())).await.unwrap();
+    let pong = timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Frame::Pong(tag.into()));
+    release.send(()).unwrap();
+    for count in [14400, 19200] {
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"transcript","segment":1,"text":"test",
+                   "final":false,"decoded_samples":count})
+        );
+    }
+    ws.send(Frame::Text(COMMIT.into())).await.unwrap();
+    assert_eq!(
+        read(&mut ws).await,
+        json!({"type":"transcript","segment":1,"text":"test","final":true})
+    );
+    pcm(&mut ws, 14400).await;
+    assert_eq!(
+        read(&mut ws).await,
+        json!({"type":"transcript","segment":2,"text":"test",
+               "final":false,"decoded_samples":14400})
+    );
 }
 
 #[cfg(all(feature = "asr-timing", unix))]

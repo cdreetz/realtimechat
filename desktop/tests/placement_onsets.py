@@ -6,6 +6,8 @@ In the gateway_vision.py Linux venv on the isolated private vision server:
 One JSON line per offset, then totals. Times start at the first frame including
 any leading silence. Subtract silence_ms to compare with the original clip.
 Trace entries are [arrival_ms, landmark, relay_class, changed, post_commit].
+The aligned decoded_samples array counts cumulative 24 kHz samples at each
+partial decode. A null entry means the server supplied no progress evidence.
 Counts and first times cover pre-commit responses. Held and unsafe include
 late responses too, since the relay sees them even if the app ignores them.
 Stable means two successive changed literal hypotheses include the whole
@@ -83,6 +85,7 @@ class Evidence:
         self.row = dict(partials=0, late=0, changed=0, first_partial_ms=None)
         if trace:
             self.row["trace"] = []
+            self.row["decoded_samples"] = []
         for key in COUNTED:
             self.row[key] = 0
             self.row["first_" + key + "_ms"] = None
@@ -96,14 +99,14 @@ class Evidence:
             self.row["first_" + key + "_ms"] = at
         self.row[key] += 1
 
-    def observe(self, raw, at, committed):
+    def observe(self, raw, at, committed, *, sent_samples=0):
         if not isinstance(raw, str) or len(raw) > 32768:
             raise ValueError
-        event = relay.message(raw.encode("utf-8"))
-        if (set(event) != {"type", "text", "final", "segment"} or event["type"] != "transcript"
-                or type(event["segment"]) is not int or event["segment"] != 1
-                or type(event["final"]) is not bool or not isinstance(event["text"], str)):
-            raise ValueError
+        try:
+            event = relay.message(raw.encode("utf-8"))
+            relay.validate_transcript(event, sent_samples)
+        except relay.Rejected:
+            raise ValueError from None
         row, text = self.row, event["text"]
         if event["final"]:
             if not committed:
@@ -122,6 +125,7 @@ class Evidence:
         self.previous = text
         if "trace" in row:
             row["trace"].append([at, mark, disposition, changed, committed])
+            row["decoded_samples"].append(event.get("decoded_samples"))
         if disposition != "literal":
             self.count(disposition, at)
         if committed:
@@ -166,7 +170,7 @@ def phase(auth, clip, silence, trace):
                     raw = ws.recv(timeout=left)
                 except TimeoutError:
                     break
-                evidence.observe(raw, gw.ms(start), False)
+                evidence.observe(raw, gw.ms(start), False, sent_samples=offset // 2)
             lag = max(lag, monotonic() - target)
             ws.send(pcm[offset:offset + gw.FRAME])
         commit = monotonic()
@@ -175,7 +179,7 @@ def phase(auth, clip, silence, trace):
         while True:
             raw = ws.recv(timeout=max(0, commit + 8 - monotonic()))
             at = gw.ms(start)
-            if evidence.observe(raw, at, True):
+            if evidence.observe(raw, at, True, sent_samples=len(pcm) // 2):
                 row["commit_to_final_ms"] = round(at - row["commit_ms"], 2)
                 return row
 

@@ -129,6 +129,34 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                          [["and", "sent"], ["dangling", "sent"], ["suffix", "held"], ["topic", "sent"]])
         self.assertNotIn("Calculator", repr(self.relay.evidence))
 
+    async def test_progress_preserves_wire_bytes_and_command_restrictions(self):
+        await self.start_audio()
+        partial = dict(type="transcript", text="Open Calculator", segment=1,
+                       final=False, decoded_samples=480)
+        out = Writer()
+        with self.assertRaisesRegex(r.Rejected, "asr_mismatch"):
+            await self.relay._asr(text(dict(partial, text="Open Terminal")), False)
+        held = text(dict(partial, text="Open Cali.", decoded_samples=240))
+        data = framed(transcript("Open"), held, text(partial))
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await self.relay._pump(reader(data), out, False, True)
+        self.assertEqual(bytes(out.data), framed(transcript("Open"), text(partial)))
+        self.assertEqual(self.relay.metrics["withheld"], 1)
+        self.assertEqual(self.observer.await_count, 2)
+
+    async def test_progress_cannot_claim_future_audio_or_change_the_final(self):
+        await self.start_audio()
+        partial = dict(type="transcript", text="Open", segment=1, final=False)
+        for samples in (None, False, True, -1, 0, 481, 2**63, "480", 480.0):
+            with self.assertRaisesRegex(r.Rejected, "shape"):
+                await self.relay._asr(text(dict(partial, decoded_samples=samples)), False)
+        with self.assertRaisesRegex(r.Rejected, "shape"):
+            await self.relay._asr(text(dict(partial, decoded_samples=1, extra=True)), False)
+        await self.relay._asr(text(r.COMMIT), True)
+        with self.assertRaisesRegex(r.Rejected, "shape"):
+            await self.relay._asr(text(dict(partial, text=r.COMMAND, final=True, decoded_samples=480)), False)
+        self.observer.assert_not_awaited()
+
     async def test_no_data_without_grant_and_commit(self):
         with self.assertRaises(r.Rejected):
             await self.relay._asr(transcript("Open"), False)

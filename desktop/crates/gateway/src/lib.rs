@@ -150,10 +150,13 @@ impl Asr {
             let acquired = Instant::now();
             input.append_to(&mut segment)?;
             let done = input.committed();
+            // This is the exact 24 kHz prefix the worker owns. While it
+            // decodes, drain() may receive more PCM for a later snapshot.
+            let decoded_samples = input.received;
             let cancel = Cancel::default();
             let flag = cancel.0.clone();
             #[cfg(feature = "asr-timing")]
-            let snapshot = input.timing.snapshot(input.received);
+            let snapshot = input.timing.snapshot(decoded_samples);
             #[cfg(feature = "asr-timing")]
             let queued = Instant::now();
             let task = tokio::task::spawn_blocking(move || {
@@ -201,7 +204,13 @@ impl Asr {
             // when decoding has fallen more than half a second behind.
             let fresh = done || input.pending.len() <= RATE / 2;
             if fresh {
-                send(socket, json!({"type":"transcript","segment":input.completed + 1,"text":text,"final":done})).await?;
+                let mut event = json!({
+                    "type":"transcript","segment":input.completed + 1,"text":text,"final":done
+                });
+                if !done {
+                    event["decoded_samples"] = json!(decoded_samples);
+                }
+                send(socket, event).await?;
             }
             #[cfg(feature = "asr-timing")]
             self.trace.report(timing, &mut input, fresh);

@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import placement_onsets as p
 
 
-def transcript(text, final=False, segment=1):
-    return json.dumps(dict(type="transcript", text=text, final=final, segment=segment))
+def transcript(text, final=False, segment=1, **fields):
+    return json.dumps(dict(type="transcript", text=text, final=final, segment=segment, **fields))
 
 
 class Scoring(unittest.TestCase):
@@ -82,12 +82,31 @@ class Scoring(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.observe(transcript(p.LEFT), 100, False)
 
+    def test_sample_progress_optional_only_on_valid_partials(self):
+        e = p.Evidence(True)
+        for fields in ({"decoded_samples": 0}, {"decoded_samples": True}, {"decoded_samples": "1"},
+                       {"decoded_samples": 1.0}, {"decoded_samples": None}, {"decoded_samples": -1},
+                       {"decoded_samples": 600001}, {"decoded_samples": 1, "extra": 2}):
+            with self.assertRaises(ValueError):
+                e.observe(transcript(p.LEFT, **fields), 10, False, sent_samples=700000)
+        with self.assertRaises(ValueError):
+            e.observe(transcript(p.LEFT, decoded_samples=481), 10, False, sent_samples=480)
+        with self.assertRaises(ValueError):
+            e.observe(transcript(p.LEFT, True, decoded_samples=1), 20, True, sent_samples=480)
+        e.observe(transcript(p.LEFT), 30, False)
+        e.observe(transcript(p.LEFT, decoded_samples=14400), 40, False, sent_samples=14880)
+        e.observe(transcript(p.LEFT, decoded_samples=19200), 50, True, sent_samples=24000)
+        e.observe(transcript(p.relay.COMMAND, True), 60, True)
+        self.assertEqual(e.row["decoded_samples"], [None, 14400, 19200])
+        self.assertEqual(e.row["changed"], 1)
+
 
 class ClockSocket:
     def __init__(self):
         self.now = 0
         self.sent = []
-        self.incoming = [(0.611, transcript(p.LEFT)), (0.809, transcript(p.AND))]
+        self.incoming = [(0.611, transcript(p.LEFT, decoded_samples=14400)),
+                         (0.809, transcript(p.AND, decoded_samples=19200))]
 
     def send(self, data):
         self.sent.append((self.now, data))
@@ -132,6 +151,7 @@ class Pacing(unittest.TestCase):
                 self.assertEqual(len(data), 960)
             self.assertEqual(row["first_left_ms"], 611)
             self.assertEqual(row["first_stable_left_ms"], 809)
+            self.assertEqual(row["decoded_samples"], [14400, 19200])
             self.assertEqual(row["commit_ms"], 4340 + offset)
             self.assertEqual(row["commit_to_final_ms"], 175)
             self.assertTrue(row["verbatim_final"])
