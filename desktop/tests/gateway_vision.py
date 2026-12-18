@@ -93,6 +93,12 @@ def images(auth, metrics, private=False):
     messages = card()
     for stream, role in ((False, "worker"), (True, "chat")):
         body = dict(model="qwen", stream=stream, messages=messages, max_completion_tokens=768)
+        if private:
+            if stream:
+                with request(auth, body) as refused:
+                    metrics["unbound_image_status"] = refused.status
+                    assert refused.status == 400 and not refused.read(1)
+            body["rt_private_vision"] = True
         start = monotonic()
         with request(auth, body) as response:
             metrics[f"{role}_image_status"] = response.status

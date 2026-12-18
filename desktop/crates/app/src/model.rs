@@ -386,6 +386,12 @@ impl Planner {
             "model": self.model, "stream": true, "messages": messages,
             "max_completion_tokens":768
         });
+        if matches!(delivery, Delivery::Visual(_)) && matches!(self.images, ImageRoute::PrivateGpu)
+        {
+            // A replaced gateway must reject this request if it no longer
+            // runs the private image role advertised during review.
+            body["rt_private_vision"] = json!(true);
+        }
         let offered = tools(access);
         if !offered.is_empty() {
             body["tools"] = Value::Array(offered);

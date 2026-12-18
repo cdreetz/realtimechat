@@ -338,20 +338,27 @@ enum Route {
 fn validate(body: &Value, planner: &Provider, private_vision: bool) -> Option<Route> {
     let stream = body["stream"].as_bool()?;
     let messages = body["messages"].as_array()?;
+    // Bind the reviewed destination to this request. Older gateways reject
+    // the extra field, even with the same token, URL and public model name.
+    let bound = match body.get("rt_private_vision") {
+        None => false,
+        Some(Value::Bool(true)) if private_vision => true,
+        _ => return None,
+    };
     if body["model"] != planner.model
         || !(1..=128).contains(&messages.len())
         || !(1..=1024).contains(&body["max_completion_tokens"].as_u64()?)
         || body.as_object()?.keys().any(|k| {
             !matches!(
                 k.as_str(),
-                "model" | "messages" | "stream" | "max_completion_tokens"
+                "model" | "messages" | "stream" | "max_completion_tokens" | "rt_private_vision"
             ) && !(stream && k == "tools" && body[k].is_array())
         })
     {
         return None;
     }
     if messages.iter().all(vision::text_message) {
-        return Some(if stream { Route::Chat } else { Route::Worker });
+        return (!bound).then_some(if stream { Route::Chat } else { Route::Worker });
     }
     if !stream || body.get("tools").is_some() || !vision::visual_question(messages) {
         return None;
@@ -359,7 +366,7 @@ fn validate(body: &Value, planner: &Provider, private_vision: bool) -> Option<Ro
     // Only an explicit, validated local role can receive private frames.
     // An unavailable or busy vision backend must never fall back to chat.
     if private_vision {
-        return Some(Route::Vision);
+        return bound.then_some(Route::Vision);
     }
     // A legacy hosted image request shares the HTTPS planner's capacity.
     let key = planner.key.as_deref()?;
@@ -419,6 +426,9 @@ async fn forward(
     } else {
         capacity.admit(stream).await?
     };
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("rt_private_vision");
+    }
     body["model"] = json!(backend.model);
     let timeout = Duration::from_secs(if stream { 25 } else { 90 });
     let request = backend

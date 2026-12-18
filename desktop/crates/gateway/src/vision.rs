@@ -275,10 +275,30 @@ mod tests {
         assert!(private_provider(settings, &hosted, &worker, gateway).is_err());
     }
 
+    fn reviewed() -> Value {
+        let mut body = request();
+        body["rt_private_vision"] = json!(true);
+        body
+    }
+
+    #[test]
+    fn reviewed_destination_cannot_switch_to_a_hosted_provider() {
+        let local = planner("http://127.0.0.1:8087/v1", KEY);
+        let hosted = planner(HOSTED, KEY);
+        assert_eq!(validate(&reviewed(), &hosted, false), None);
+        assert_eq!(validate(&request(), &local, true), None);
+        let mut body = reviewed();
+        body["rt_private_vision"] = json!(false);
+        assert_eq!(validate(&body, &local, true), None);
+        let mut body = reviewed();
+        body["messages"] = json!([{"role":"user","content":"hello"}]);
+        assert_eq!(validate(&body, &local, true), None);
+    }
+
     #[test]
     fn private_vision_requires_exactly_one_reviewed_frame() {
         let local = planner("http://127.0.0.1:8087/v1", KEY);
-        assert_eq!(validate(&request(), &local, true), Some(Route::Vision));
+        assert_eq!(validate(&reviewed(), &local, true), Some(Route::Vision));
         for (key, value) in [
             ("stream", json!(false)),
             ("tools", json!([])),
@@ -286,11 +306,11 @@ mod tests {
             ("messages", json!([])),
             ("api_key", json!("override")),
         ] {
-            let mut body = request();
+            let mut body = reviewed();
             body[key] = value;
             assert_eq!(validate(&body, &local, true), None);
         }
-        let mut body = request();
+        let mut body = reviewed();
         body["messages"][1]["content"][0]["text"] = json!("x".repeat(1025));
         assert_eq!(validate(&body, &local, true), None);
         for offset in [5, 7] {
@@ -345,16 +365,17 @@ mod tests {
         let visual = provider("qwen-vision");
         let pool = Capacity::new(Duration::from_secs(1));
         let send = |body| dispatch_chat(&chat, Some(&worker), Some(&visual), &pool, body);
-        let held = send(request()).await.unwrap();
+        let held = send(reviewed()).await.unwrap();
         let (role, key, body) = rx.recv().await.unwrap();
         assert_eq!(role, "qwen-vision");
         assert_eq!(key, "Bearer qwen-vision-key");
         assert_eq!(body["model"], "qwen-vision");
+        assert!(body.get("rt_private_vision").is_none());
         assert_eq!(body["messages"], request()["messages"]);
         assert_eq!(pool.foreground.available_permits(), 4);
         assert_eq!(pool.visual.available_permits(), 0);
         assert_eq!(
-            send(request()).await.unwrap_err(),
+            send(reviewed()).await.unwrap_err(),
             StatusCode::TOO_MANY_REQUESTS
         );
         for (stream, role) in [(true, "chat"), (false, "worker")] {
@@ -370,7 +391,7 @@ mod tests {
         }
         drop(held);
         assert_eq!(pool.visual.available_permits(), 1);
-        let reply = send(request()).await.unwrap();
+        let reply = send(reviewed()).await.unwrap();
         assert_eq!(to_bytes(reply.into_body(), 10).await.unwrap(), "ok");
         assert_eq!(rx.recv().await.unwrap().0, "qwen-vision");
         assert!(rx.try_recv().is_err());
