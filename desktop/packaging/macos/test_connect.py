@@ -103,7 +103,7 @@ class Transport(unittest.TestCase):
 
 class Launcher(unittest.TestCase):
     def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
-                platform="darwin", monitor_error=False, provisioned_profile=None):
+                platform="darwin", monitor_error=False, provisioned_profile=None, forecasts=None):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -155,6 +155,8 @@ class Launcher(unittest.TestCase):
             stack.enter_context(patch.dict(os.environ, {"HTTP_PROXY": "bad", "OPENAI_API_KEY": "bad",
                                 "RT_REMOTE_API_KEY": "bad", "RT_CHAT_BASE_URL": "bad",
                                 "RT_REMOTE_PROFILE": "prime-base-en-v1"}, clear=True))
+            if forecasts is not None:
+                os.environ["RT_FORECASTS"] = forecasts
             stack.enter_context(contextlib.redirect_stdout(output))
             stack.enter_context(contextlib.redirect_stderr(output))
             code = connect.main(list(args), provisioned_profile=provisioned_profile)
@@ -203,6 +205,17 @@ class Launcher(unittest.TestCase):
                          "RT_REMOTE_MODEL": "custom", "RT_REMOTE_API_KEY": KEY})
         for stream in ("stdin", "stdout", "stderr"):
             self.assertEqual(opts[stream], subprocess.DEVNULL)
+
+    def test_forecast_preference_is_local_and_fails_closed(self):
+        # Remote metadata must never turn on the separate city lookup.
+        body = b'{"status":"ready","model":"qwen","forecasts":true,"server_tasks":true}'
+        for value, expected in ((None, None), ("1", "1"), ("0", "0"), ("", "0"),
+                                ("true", "0"), ("1 ", "0"), ("1\n", "0"), ("invalid", "0")):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_cli("box", "--server-tasks", body=body, forecasts=value), 0)
+                env = self.spawn.call_args.kwargs["env"]
+                self.assertEqual(env.get("RT_FORECASTS"), expected)
+                self.assertEqual(env["RT_REMOTE_TASKS"], "server")
 
     def test_server_tasks_only_by_explicit_request(self):
         body = b'{"status":"ready","model":"qwen","server_tasks":true}'

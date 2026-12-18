@@ -4,6 +4,33 @@ import FoundationNetworking
 #endif
 
 @main struct SessionTests {
+    static func checkMailDestination() {
+        let prefix = "https://mail.google.com/mail/u/0/#search/from%3A%22"
+        for (name, encoded) in [
+            ("Jeff", "Jeff"),
+            ("Jane Doe", "Jane%20Doe"),
+            ("jane@example.com", "jane%40example.com"),
+            ("jane.doe_2@my-domain.example", "jane.doe_2%40my-domain.example")
+        ] {
+            let url = MailDestination.url(for: name)
+            precondition(url?.absoluteString == prefix + encoded + "%22")
+            precondition(url?.host == "mail.google.com" && url?.query == nil)
+        }
+        for input in [
+            "", " Jane", "Jane ", "Jane  Doe", "Jane Doe Smith", "Jane OR", "me",
+            "to:Jeff", "from:Jeff", "-Jeff", "\"Jeff\"", "Jane\u{202e}Doe", "Jeff\n",
+            "Jeff\r\nJane", "Jane\tDoe", "Jane\0Doe", "Jeff%22", "Jeff%20Doe",
+            "https://example.invalid", "example.com", "a@b", "jane@@example.com",
+            "jane..doe@example.com", "jane@-example.com", "jane@example..com",
+            "jane@example.com/#other", "jane@example.com?x=1", "jane@example.com#inbox",
+            String(repeating: "a", count: 65) + "@example.com",
+            "jane@" + String(repeating: "a", count: 64) + ".example",
+            String(repeating: "x", count: MailDestination.maxBytes + 1)
+        ] {
+            precondition(MailDestination.url(for: input) == nil)
+        }
+    }
+
     static func checkWorkspaceLifecycle() {
         var state = SessionLifecycle()
         let pendingLaunch = state.generation
@@ -530,6 +557,7 @@ import FoundationNetworking
     }
 
     static func main() throws {
+        checkMailDestination()
         checkWorkspaceLifecycle()
         checkHelperConfiguration()
         try checkRemote()

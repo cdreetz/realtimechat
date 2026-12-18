@@ -8,6 +8,46 @@ import Darwin
 import Glibc
 #endif
 
+/// Validate the reviewed sender again at the application boundary. Keep
+/// the destination, account slot and only Gmail operator fixed in code.
+enum MailDestination {
+    static let maxBytes = 194
+
+    static func url(for sender: String) -> URL? {
+        guard (1...maxBytes).contains(sender.utf8.count),
+              sender.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        let address = sender.split(separator: "@", omittingEmptySubsequences: false)
+        switch address.count {
+        case 1:
+            let words = sender.lowercased().split(separator: " ", omittingEmptySubsequences: false)
+            let reserved: Set<Substring> = [
+                "and", "or", "not", "me", "from", "to", "cc", "bcc", "in", "is", "has",
+                "subject", "label", "filename", "replyto", "deliveredto", "before", "after",
+                "older", "newer", "category", "send", "reply", "forward", "delete", "archive"
+            ]
+            guard (1...2).contains(words.count), words.allSatisfy({ word in
+                (2...32).contains(word.count) && word.allSatisfy(\.isLetter) && !reserved.contains(word)
+            }) else { return nil }
+        case 2:
+            func validPart(_ part: Substring) -> Bool {
+                !part.isEmpty && part.first != "-" && part.last != "-" &&
+                    part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+            }
+            let local = address[0].split(omittingEmptySubsequences: false) { $0 == "." || $0 == "_" }
+            let domain = address[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...64).contains(address[0].count), local.allSatisfy(validPart),
+                  (1...128).contains(address[1].count), domain.count >= 2,
+                  domain.allSatisfy({ $0.count <= 63 && validPart($0) }),
+                  let suffix = domain.last, suffix.count >= 2, suffix.allSatisfy(\.isLetter) else { return nil }
+        default:
+            return nil
+        }
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
+        guard let escaped = sender.addingPercentEncoding(withAllowedCharacters: safe) else { return nil }
+        return URL(string: "https://mail.google.com/mail/u/0/#search/from%3A%22\(escaped)%22")
+    }
+}
+
 /// System power, displays and fast user switching have independent, often
 /// overlapping notifications. A return only enables the Restart preview
 /// button. Never resume the previous helper or accept its pending callbacks.
@@ -420,6 +460,7 @@ struct HelperConfiguration {
             let providers = Self.managed + Self.endpoint + Self.speech
             allowed.formUnion(providers)
             allowed.insert("RT_STATE_DIR")
+            allowed.insert("RT_FORECASTS")
             let base = environment["RT_REMOTE_BASE_URL"]
             let token = environment["RT_REMOTE_API_KEY"]
             let model = environment["RT_REMOTE_MODEL"]
@@ -500,7 +541,7 @@ struct HelperConfiguration {
             if live { arguments.append(launchOnly ? "--launch-only" : "--live") }
             if let remote {
                 guard apiKey == nil, whisper == nil else { return nil }
-                environment = inherited.filter { Self.basic.contains($0.key) || $0.key == "RT_STATE_DIR" }
+                environment = inherited.filter { Self.basic.contains($0.key) || $0.key == "RT_STATE_DIR" || $0.key == "RT_FORECASTS" }
                 environment.merge(remote.environment) { _, value in value }
                 return Launch(arguments: arguments, environment: environment)
             }

@@ -61,12 +61,15 @@ target="$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET"
 swift=(xcrun --sdk macosx swiftc -target "$target" -swift-version 5 -O)
 "${swift[@]}" "$src/Session.swift" "$src/SessionTests.swift" -o "$temp/session-tests"
 "$temp/session-tests"
+"${swift[@]}" -parse-as-library -D RT_MAIL_TESTS "$src/Session.swift" "$src/Mail.swift" \
+    "$src/MailTests.swift" -framework Security -framework AppKit -o "$temp/mail-tests"
+"$temp/mail-tests"
 "${swift[@]}" "$src/Icon.swift" -o "$temp/icon"
 "$temp/icon" "$temp/Realtime.iconset"
 iconutil -c icns "$temp/Realtime.iconset" -o "$contents/Resources/Realtime.icns"
 xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
-    "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$temp/HotKey.o" \
+    "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/Mail.swift" "$temp/HotKey.o" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"

@@ -526,7 +526,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let save = NSButton(checkboxWithTitle: "Store the new key in this Mac’s Keychain", target: nil, action: nil)
         let host = NSButton(checkboxWithTitle: "Enable live desktop control for this session", target: nil, action: nil)
         host.state = live && !launchOnly ? .on : .off
-        let limited = NSButton(checkboxWithTitle: "Launch only · Open apps, list windows and review screen questions", target: nil, action: nil)
+        let limited = NSButton(checkboxWithTitle: "Launch only · Open apps and list windows\nScreen questions and Gmail sender searches need approval", target: nil, action: nil)
+        limited.cell?.wraps = true
+        limited.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
         limited.state = live && launchOnly ? .on : .off
         let model = NSTextField(string: localModel ?? "")
         model.placeholderString = "Optional absolute path to a local Whisper GGML model"
@@ -1200,6 +1202,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 @main
 struct DesktopApplication {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().contains("--reviewed-mail") {
+            guard Array(CommandLine.arguments.dropFirst()) == ["--reviewed-mail"] else { exit(1) }
+            ReviewedMail.run()
+        }
         if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-frame"] { VisionFrame.run() }
         let application = NSApplication.shared
         let desktop = Desktop()

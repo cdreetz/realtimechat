@@ -183,6 +183,11 @@ def launch(port, key, model, server_tasks=False, profile=None):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", RT_REMOTE_BASE_URL=f"http://{HOST}:{port}/v1",
                RT_REMOTE_API_KEY=key, RT_REMOTE_MODEL=model)
+    # An omitted setting keeps the helper's default. Dropping an invalid
+    # explicit value would silently enable online forecasts in remote mode.
+    forecasts = os.environ.get("RT_FORECASTS")
+    if forecasts is not None:
+        env["RT_FORECASTS"] = "1" if forecasts == "1" else "0"
     if server_tasks:
         env["RT_REMOTE_TASKS"] = "server"
     if isinstance(profile, str) and profile in PROFILES:
