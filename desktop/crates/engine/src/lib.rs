@@ -1,7 +1,7 @@
 //! Clock-injected, nonblocking turn scheduler. Drive one engine per conversation.
 //! The driver owns transport, host authorization, execution and audio playback.
 
-pub use intent::blocks_command;
+pub use intent::{blocks_command, stop_phrase};
 use rt_protocol::{Action, App};
 pub use veto::retracts_or_reports;
 
@@ -277,7 +277,7 @@ impl Engine {
             return;
         }
         let text = text.trim();
-        if intent::is_stop(text) || (is_final && text.is_empty()) {
+        if stop_phrase(text).is_some() || (is_final && text.is_empty()) {
             self.interrupt(out);
             return;
         }

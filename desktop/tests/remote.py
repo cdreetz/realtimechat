@@ -232,8 +232,12 @@ class Panel:
         await self.send(type="stop")
         await self.stopped(*peers)
 
-    async def stopped(self, *peers):
-        await self.expect("mic", enabled=False)
+    async def stopped(self, *peers, spoken_stop=None):
+        event = await self.expect("mic", enabled=False)
+        if spoken_stop is None:
+            assert "reason" not in event and "phrase" not in event
+        else:
+            assert event["reason"] == "spoken_stop" and event["phrase"] == spoken_stop
         await self.expect("clear_audio")
         await self.expect("state", state="idle")
         for peer in peers:
@@ -306,7 +310,7 @@ async def spoken_stop(ui):
     await ui.commit(peer, 3)
     await peer.transcript("Stop!", True, 3)
     await ui.expect("transcript", text="Stop!", final=True)
-    await ui.stopped(peer)
+    await ui.stopped(peer, spoken_stop="stop")
 
     # An earlier recognition of exactly the same phrase must still stop
     # before the VAD has committed, without waiting for any more audio.
@@ -314,7 +318,7 @@ async def spoken_stop(ui):
     await ui.onset(peer)
     await peer.transcript("Stop!")
     await ui.expect("transcript", text="Stop!", final=False)
-    await ui.stopped(peer)
+    await ui.stopped(peer, spoken_stop="stop")
 
 
 async def replacements(ui, gateway):

@@ -916,11 +916,20 @@ impl Session {
     }
 
     fn stop_mic(&mut self) {
+        self.disable_mic(None);
+    }
+
+    fn disable_mic(&mut self, spoken: Option<&'static str>) {
         self.asr_generation += 1;
         self.mic = None;
         self.recovery = Recovery::default();
         self.vad.reset();
-        self.emit(json!({"type":"mic","enabled":false}));
+        self.emit(match spoken {
+            Some(phrase) => {
+                json!({"type":"mic","enabled":false,"reason":"spoken_stop","phrase":phrase})
+            }
+            None => json!({"type":"mic","enabled":false}),
+        });
     }
 
     fn fail_mic(&mut self, reason: &str) {
@@ -1111,7 +1120,7 @@ impl Session {
                 }
                 Effect::Interrupted => {
                     if self.turn.voice && self.mic.is_some() {
-                        self.stop_mic();
+                        self.disable_mic(rt_engine::stop_phrase(&self.turn.input));
                     }
                     self.reset();
                     self.rest();

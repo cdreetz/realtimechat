@@ -17,6 +17,8 @@ The browser requests echo cancellation. Use headphones if replies trigger speech
 
 Use **Stop** or Escape in this tab to cut playback, stop microphone capture and request cancellation. This shortcut is local to the page. An OS action already dispatched may complete. Sending keyboard input pauses microphone capture to keep two input sources from competing for one turn. Streaming keyboard input on a live desktop can move focus to another application while you are typing. Leave streaming off for ordinary text entry.
 
+A spoken cancellation can stop the mic on a partial transcript. The panel shows the recognized command and keeps the mic off. If it misheard you, check any completed actions, choose **Start mic** and repeat your request. The stopped recording is never resumed.
+
 If the panel loses its connection to the desktop helper, the mic shuts down and the panel does not replay past input. **Reconnect** preserves an explicit voice mute on this page. A full page reload starts a fresh session with voice replies enabled if available. Check **AI voice** before asking a private question.
 
 When a browser freezes the page or puts it in its history cache, the panel drops the connection and pending approvals. It reconnects on restoration with microphone, keyboard streaming and voice replies off. Switching apps or tabs alone does not trigger this behavior. The native Mac app separately retires the helper on workspace suspension and requires **Restart preview** after return.

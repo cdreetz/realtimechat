@@ -12,8 +12,9 @@ pub(crate) struct Intent {
     pub complete: bool,
 }
 
-pub(crate) fn is_stop(text: &str) -> bool {
-    let text = text.trim_end_matches(['.', '!', '?', ',']).trim();
+/// Return only a canonical command, never arbitrary transcript text.
+pub fn stop_phrase(text: &str) -> Option<&'static str> {
+    let text = text.trim().trim_end_matches(['.', '!', '?', ',']).trim();
     [
         "stop",
         "cancel",
@@ -22,8 +23,8 @@ pub(crate) fn is_stop(text: &str) -> bool {
         "never mind",
         "nevermind",
     ]
-    .iter()
-    .any(|phrase| text.eq_ignore_ascii_case(phrase))
+    .into_iter()
+    .find(|phrase| text.eq_ignore_ascii_case(phrase))
 }
 
 pub(super) fn app(word: &str) -> Option<App> {

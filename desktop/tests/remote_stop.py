@@ -66,11 +66,13 @@ async def trial(ws, phrase, frames):
             elif kind == "mic" and not item["enabled"]:
                 require(transcript in {"stop", "cancel", "stop now", "stop everything",
                                        "nevermind", "never mind"}, "microphone lost")
+                require(item.get("reason") == "spoken_stop" and item.get("phrase") == transcript,
+                        "missing or stale spoken Stop reason")
                 muted = monotonic()
             elif kind == "clear_audio" and muted:
                 cleared = monotonic()
             elif kind == "state" and item["state"] == "idle" and cleared:
-                report(phrase=phrase, matched=transcript, final=final,
+                report(phrase=phrase, matched=transcript, final=final, reason_confirmed=True,
                        mic_off_ms=round(1000*(muted-began), 2), clear_ms=round(1000*(cleared-began), 2))
                 return True
             elif kind in ("action", "error", "reply") or (kind == "state" and

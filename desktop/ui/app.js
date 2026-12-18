@@ -142,15 +142,21 @@ const speechHints = new Map([
   ["waiting", "Pause speaking. Wait for speech recognition to be ready before repeating your request."],
   ["ready", "Speech ready. Earlier audio won’t replay. Check actions before repeating your request."]
 ]);
+const stopPhrases = new Set(["stop", "stop now", "stop everything", "cancel", "never mind", "nevermind"]);
 let speechLink;
 
-function setSpeechLink(state) {
+function setSpeechLink(state, phrase) {
   if (speechLink === state) return;
   speechLink = state;
   const hint = $("speech-link");
   if (state) hint.dataset.state = state;
   else delete hint.dataset.state;
-  hint.textContent = speechHints.get(state) || "";
+  if (state === "stopped") {
+    // Keep raw recognition, provider diagnostics and unknown phrases out
+    // of this persistent live region, even with a mismatched helper.
+    const heard = stopPhrases.has(phrase) ? `Heard “${phrase}”.` : "Heard a stop command.";
+    hint.textContent = heard + " The mic is off. Select Start mic to resume.";
+  } else hint.textContent = speechHints.get(state) || "";
 }
 
 function recoverSpeech(state) {
@@ -200,11 +206,12 @@ function status() {
     !on ? "Session ended" :
     approvals.size ? "Review action" :
     mic === "pending" ? "Starting mic…" :
-    speechLink && speechLink !== "ready" ? "Speech paused" :
+    speechLink === "reconnecting" || speechLink === "waiting" ? "Speech paused" :
     phase === "hearing" ? (mic === "off" ? "Reading…" : "Hearing you") :
     playing ? "Speaking" :
     phase === "thinking" ? "Working…" :
     mic === "active" ? "Listening" :
+    speechLink === "stopped" ? "Microphone off" :
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
     (capabilities.live ? "Actions can change your desktop." : "Your desktop won’t change.") +
@@ -235,12 +242,12 @@ function cutSpeech() {
   audio.clear();
 }
 
-function stopMic(notify = true) {
+function stopMic(notify = true, event) {
   ++micRequest;
   if (notify && mic === "active" && send({ type: "mic", enabled: false })) micTransitions.push(false);
   audio.stopMic();
   mic = "off";
-  setSpeechLink();
+  setSpeechLink(event?.reason === "spoken_stop" ? "stopped" : undefined, event?.phrase);
   scope(0, true);
   status();
 }
@@ -261,6 +268,7 @@ $("mic").onclick = async () => {
   if (typedPartial) stopAll();
   notice("");
   const request = ++micRequest;
+  setSpeechLink();
   mic = "pending";
   status();
   try {
@@ -726,7 +734,7 @@ function receive(event) {
     case "inference": inference(m); break;
     case "speech_link": recoverSpeech(m.state); break;
     case "state":
-      if (m.state === "hearing" && speechLink) {
+      if (m.state === "hearing" && speechLink && speechLink !== "stopped") {
         // A fresh onset after readiness is the only way to re-arm speech.
         if (speechLink !== "ready") return;
         setSpeechLink();
@@ -772,7 +780,7 @@ function receive(event) {
       if (m.enabled === micTransitions[0]) micTransitions.shift();
       // Ignore older acknowledgements, but still release the current device
       // on an unsolicited server shutdown or recognizer failure.
-      if (!micTransitions.length && !m.enabled && mic === "active") stopMic(false);
+      if (!micTransitions.length && !m.enabled && mic === "active") stopMic(false, m);
       break;
     case "error": notice(m.message); break;
   }

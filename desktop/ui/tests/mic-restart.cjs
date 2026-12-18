@@ -135,7 +135,7 @@ async function test() {
     // command and the old Stop, then a fresh start, all in server order.
     ack(true);
     speak("Obsolete voice");
-    ack(false);
+    send({ type: "mic", enabled: false, reason: "spoken_stop", phrase: "stop" });
     send({ type: "clear_audio" });
     send({ type: "state", state: "idle" });
     ack(true);
@@ -145,6 +145,7 @@ async function test() {
       { type: "mic", enabled: true }, { type: "stop" }, { type: "mic", enabled: true }
     ]);
     assert.deepEqual(await tracks(), ["ended", "live"]);
+    assert.equal(await page.locator("#speech-link").textContent(), "");
     assert.equal(await page.evaluate(() => window.sourceStarts), 0);
     assert.equal(await page.getByText("Obsolete voice", { exact: true }).count(), 0);
     speak("Fresh voice");
@@ -610,6 +611,68 @@ async function test() {
     await page.locator("#stop").click();
     assert.equal(await hint.textContent(), "");
     stopped();
+
+    // Spoken Stop is a device shutdown, not a recoverable link failure.
+    // It must explain even a mistaken partial until an explicit restart.
+    async function checkStopPanel() {
+      await page.getByRole("button", { name: "Start mic", exact: true }).waitFor();
+      assert.equal(await hint.getAttribute("aria-live"), "polite");
+      assert.equal(await hint.getAttribute("aria-atomic"), "true");
+      // Text content alone can pass with a hidden hint, a clipped second
+      // line or another panel covering the restart control.
+      assert.deepEqual(await page.evaluate(() => {
+        const clipped = [];
+        if (document.documentElement.scrollWidth > innerWidth) clipped.push("page");
+        for (const id of ["status", "speech-link", "mic", "stop"]) {
+          const el = document.getElementById(id);
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = el.matches("button") ? [el.getBoundingClientRect()] : [...range.getClientRects()];
+          if (!rects.length || rects.some(r => !r.width || !r.height ||
+              r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
+              !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)))) {
+            clipped.push(id);
+          }
+        }
+        return clipped;
+      }), []);
+    }
+    for (const [phrase, final, expected] of [
+      ["never mind", false, "Heard “never mind”."],
+      ["stop", true, "Heard “stop”."],
+      ["stop everything", false, "Heard “stop everything”."],
+      [undefined, false, "Heard a stop command."],
+      ["private provider text", false, "Heard a stop command."]
+    ]) {
+      const beforeStart = commands.length;
+      await start();
+      assert.equal(await hint.textContent(), "");
+      ack(true);
+      send({ type: "clear_audio" });
+      send({ type: "state", state: "hearing" });
+      const text = final ? "Stop!" : phrase === "stop everything" ? "Stop everything." : "Never mind.";
+      send({ type: "transcript", text, final });
+      if (final) send({ type: "state", state: "thinking" });
+      send({ type: "mic", enabled: false, reason: "spoken_stop", phrase });
+      send({ type: "clear_audio" });
+      send({ type: "state", state: "idle" });
+      link("ready");
+      const label = "Stopped capture " + beforeStart;
+      send({ type: "metric", label, ms: 1 });
+      await page.getByText(label, { exact: true }).waitFor();
+      assert.equal(await hint.textContent(), expected + " The mic is off. Select Start mic to resume.");
+      assert.equal(await mic.getAttribute("aria-describedby"), "speech-link");
+      assert.equal(await mic.getAttribute("aria-pressed"), "false");
+      assert.equal(await mic.locator("span").textContent(), "Start mic");
+      assert.equal(await page.locator("#status").textContent(), "Microphone off");
+      if (phrase === "never mind") {
+        await checkStopPanel();
+        await page.setViewportSize({ width: 375, height: 812 });
+      }
+      await checkStopPanel();
+      assert.ok((await tracks()).every(state => state === "ended"));
+      assert.deepEqual(commands.slice(beforeStart), [{ type: "mic", enabled: true }]);
+    }
     await start();
     ack(true);
     link("reconnecting");
@@ -619,7 +682,7 @@ async function test() {
     assert.equal(await hint.textContent(), "");
     assert.equal((await tracks()).at(-1), "ended");
     assert.deepEqual(errors, []);
-    console.log("Mic restart, native Stop, permission, freeze, history cache, delayed close, heartbeat and private speech recovery passed.");
+    console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat and private speech recovery passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();
