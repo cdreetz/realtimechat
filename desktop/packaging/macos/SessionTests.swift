@@ -194,9 +194,11 @@ import FoundationNetworking
         let denied = ControlAccess(application: false, helper: true)
         let guide = denied.recovery(pane: current)
         for instruction in [current, "Finder", "another build", "remove only the stale Realtime Desktop entry",
-                            "quit and reopen this copy", "Session settings"] {
+                            "quit and reopen this copy", "Session settings → Launch only → Apply and restart",
+                            "Session settings → Live control → Apply and restart"] {
             precondition(guide.contains(instruction))
         }
+        precondition(!guide.contains("turn off Launch only"))
 
         var lifecycle = SessionLifecycle()
         var review = ControlReview()

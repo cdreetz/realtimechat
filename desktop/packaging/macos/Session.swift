@@ -650,11 +650,13 @@ struct ControlAccess {
         \(summary)
         macOS denied window control for this copy. An enabled entry can belong to another build.
 
-        Use the app selected in Finder. In System Settings → Privacy & Security → \(pane), add that app and turn it on.
+        To open apps without this permission, choose Session settings → Launch only → Apply and restart.
+
+        To move windows, add the app selected in Finder to System Settings → Privacy & Security → \(pane) and turn it on.
 
         If this exact copy is already on but still denied, remove only the stale Realtime Desktop entry for this path and add it again.
 
-        Return here to recheck. If macOS asks, quit and reopen this copy. To enable Live control, turn off Launch only and apply in Session settings.
+        Return here to recheck. If macOS asks, quit and reopen this copy. Once verified, choose Session settings → Live control → Apply and restart.
         """
     }
 }
