@@ -17,6 +17,7 @@ CHECK = './"Set Up Realtime Desktop.command" --check-only'
 DEVELOPMENT = './"Set Up Realtime Desktop.command" --use-development'
 INSTALLED = "~/Applications/Realtime Desktop.app"
 SCREEN_PANE = "Screen & System Audio Recording"
+TESTED_BUILD = "43"
 
 
 def control_pane(major):
@@ -55,7 +56,7 @@ def location(bundle, build):
 
 
 def choose_copy(installed):
-    """Only these explicit commands change the voice selection. Neither launches an app."""
+    """Switch between the installed and development copies without launching an app."""
     if sys.platform != "darwin":
         raise FAIL("Run this shortcut on the Mac.")
     if installed:
@@ -272,17 +273,20 @@ def reveal(bundle):
         raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")
 
 
-def guide(check_only, *, reveal_only=False):
+def guide(check_only, *, reveal_only=False, window_build=None):
     if sys.platform != "darwin":
         raise FAIL("Run this shortcut on the Mac.")
     if check_only and reveal_only:
         raise FAIL("Choose either --check-only or --reveal.")
     major = int(platform.mac_ver()[0].split(".")[0])
-    if major < 14:
+    if major < 14 and window_build is None:
         raise FAIL("Visual buttons require macOS 14 or later.")
     pane = control_pane(major)
     bundle, identity = identify()
     build = identity[0]
+    if window_build is not None and (
+            build != window_build or bundle != voice.DIST / f"Mac Build {window_build}/Realtime Desktop.app"):
+        raise FAIL(CHANGED)
     print(f"Selected for Try Realtime Voice · Build {build}\n{bundle}", flush=True)
     try:
         running = voice.running_copies(build)
@@ -300,12 +304,21 @@ def guide(check_only, *, reveal_only=False):
         return 0
     print(f"Checking Finder access for Build {build} only. A grant for another build or copy may not apply.",
           flush=True)
-    app, helper, screen = status(bundle, build)
+    if window_build is None:
+        app, helper, screen = status(bundle, build)
+    else:
+        # This shortcut sets up movement. Leave screen sharing optional.
+        app, helper = window_status(bundle, build)
+        screen = None
     if identify() != (bundle, identity):
         raise FAIL(CHANGED)
     print(f"{pane} · {'Allowed' if app else 'Needed'}")
     print(f"Desktop helper · {'Passed' if helper else 'Unavailable'}")
-    print(f"Screen Recording · {'Allowed' if screen else 'Needed'}")
+    if window_build is not None and app and helper:
+        print("Window control passed. Quit other copies before opening Try Realtime Voice.command.")
+        return 0
+    if screen is not None:
+        print(f"Screen Recording · {'Allowed' if screen else 'Needed'}")
     if app and helper and screen:
         print(f"Finder access passed for Build {build}. Open Try Realtime Voice.command when ready.")
         if int(build) < 32:
@@ -339,13 +352,30 @@ def guide(check_only, *, reveal_only=False):
 
 
 def main(args):
+    if args == ["--setup-tested"]:
+        if sys.platform != "darwin" or int(platform.mac_ver()[0].split(".")[0]) < 13:
+            raise FAIL("Run this shortcut on macOS 13 or later.")
+        import verified_build
+        print(verified_build.select(TESTED_BUILD), flush=True)
+        return guide(False, window_build=TESTED_BUILD)
+    if len(args) == 2 and args[0] == "--use-verified":
+        if sys.platform != "darwin":
+            raise FAIL("Run this shortcut on the Mac.")
+        if not re.fullmatch("[1-9][0-9]{0,11}", args[1]):
+            raise FAIL("Specify a numbered Mac build.")
+        import verified_build
+        print(verified_build.select(args[1]))
+        print("The selection applies to future voice sessions. Running apps and permissions are unchanged.")
+        print(f"To check this copy, run {CHECK}")
+        return 0
     if args in (["--use-installed"], ["--use-development"]):
         return choose_copy(args == ["--use-installed"])
     if args == ["--compare-running"]:
         return compare_running()
     if args not in ([], ["--check-only"], ["--reveal"]):
         raise FAIL("Use Set Up Realtime Desktop.command with --check-only, --reveal, "
-                   "--compare-running, --use-installed, --use-development or no flags.")
+                   "--compare-running, --setup-tested, --use-verified NUMBER, --use-installed, "
+                   "--use-development or no flags.")
     return guide("--check-only" in args, reveal_only="--reveal" in args)
 
 

@@ -36,6 +36,23 @@ class SetupTests(TestCase):
     def messages(self):
         return "\n".join(str(call.args[0]) for call in setup.print.call_args_list)
 
+    def test_verified_build_command_only_selects_an_explicit_number_without_launching(self):
+        with patch("verified_build.select", return_value="Selected Build 42") as select:
+            for extra in ([], ["0"], ["028"], ["42", "28"], ["--check-only"], ["42/../"], ["42\n"]):
+                with self.assertRaises(setup.FAIL):
+                    setup.main(["--use-verified", *extra])
+            with patch.object(setup.sys, "platform", "linux"), self.assertRaises(setup.FAIL):
+                setup.main(["--use-verified", "42"])
+            select.assert_not_called()
+            self.assertEqual(setup.main(["--use-verified", "42"]), 0)
+            select.assert_called_once_with("42")
+        self.assertIn("Selected Build 42", self.messages())
+        self.assertIn("permissions are unchanged", self.messages())
+        self.assertIn("--check-only", self.messages())
+        setup.identify.assert_not_called()
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
     def test_installed_pin_requires_exclusive_command_and_never_launches(self):
         for flag in ("--use-installed", "--use-development"):
             for extra in ("--check-only", "--reveal", "--compare-running", flag, "/other.app"):
@@ -55,6 +72,41 @@ class SetupTests(TestCase):
         setup.identify.assert_not_called()
         setup.probe.assert_not_called()
         setup.voice.local_tool.assert_not_called()
+
+    def test_tested_shortcut_only_probes_the_selected_build_and_opens_window_access(self):
+        build = setup.TESTED_BUILD
+        from verified_build import ARCHIVES
+        self.assertIn(build, ARCHIVES)
+        bundle = setup.voice.DIST / f"Mac Build {build}/Realtime Desktop.app"
+        setup.identify.return_value = bundle, (build, (1,))
+        with patch("verified_build.select", return_value="Selected") as choose:
+            self.answers(build=build)
+            self.assertEqual(setup.main(["--setup-tested"]), 0)
+            choose.assert_called_once_with(build)
+            self.assertEqual(setup.probe.call_count, 1)
+            self.assertEqual([c.args[0] for c in setup.voice.local_tool.call_args_list], [
+                ["/usr/bin/open", "-R", str(bundle)],
+                ["/usr/bin/open", setup.BASE + "Accessibility"],
+            ])
+            self.assertNotIn("Screen Recording", self.messages())
+            setup.voice.local_tool.reset_mock()
+            self.answers(app=True, helper=True, build=build)
+            self.assertEqual(setup.main(["--setup-tested"]), 0)
+            self.assertIn("Window control passed", self.messages())
+            setup.voice.local_tool.assert_not_called()
+
+    def test_tested_shortcut_refuses_a_changed_selection_or_failed_extraction(self):
+        with patch("verified_build.select", side_effect=setup.FAIL("bad archive")):
+            with self.assertRaisesRegex(setup.FAIL, "bad archive"):
+                setup.main(["--setup-tested"])
+        setup.identify.assert_not_called()
+        with patch("verified_build.select", return_value="Selected"):
+            with self.assertRaisesRegex(setup.FAIL, "changed"):
+                setup.main(["--setup-tested"])
+            with self.assertRaises(setup.FAIL):
+                setup.main(["--setup-tested", "--reveal"])
+        setup.voice.local_tool.assert_not_called()
+        setup.probe.assert_not_called()
 
     def test_missing_or_unverified_install_never_falls_back_or_displays_untrusted_paths(self):
         for error in (FileNotFoundError("/private/untrusted"), setup.FAIL("/private/untrusted")):

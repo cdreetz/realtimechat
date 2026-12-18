@@ -53,6 +53,23 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ## Try voice on this development Mac
 
+### Choose a verified development build
+
+For the tested Chrome workflow, double-click **[Use Tested Build.command](../../Use%20Tested%20Build.command)**. It selects Build 43, checks window access and, if needed, reveals that exact app in Finder and opens the window permission pane. Drag the highlighted **Realtime Desktop.app** into **Device Control and Data Access** and switch it on. Earlier macOS versions call the pane **Accessibility**. Moving windows does not require Screen Recording.
+
+The two shortcuts share a selection. A new ZIP alone does not change it. From the `desktop` folder, use these commands to select the tested Build 43 and see its exact location and permissions.
+
+```sh
+./"Set Up Realtime Desktop.command" --use-verified 43
+./"Set Up Realtime Desktop.command" --compare-running
+```
+
+The first command requires the original `dist/RealtimeDesktop-43-macOS.zip` and a numbered selection of 28, 42 or 43. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection.
+
+To restore Build 28, run `./"Set Up Realtime Desktop.command" --use-verified 28` with the original signed Build 28 app still in place. Build 42 can also be selected from its original ZIP. If your current selection is an installed app, first use the instructions below to switch back to its previous development selection.
+
+For optional screen review, run **Set Up Realtime Desktop.command** to open the next permission pane. Check access for the copy you selected. A grant for Build 22 or 28 may only work for that copy. Save your work and quit other Realtime Desktop sessions before starting **Try Realtime Voice.command** so they release Global Stop.
+
 ### Keep setup and voice on one installed app
 
 For Build 33 or later, install a trusted copy at `~/Applications/Realtime Desktop.app`. From the checkout’s `desktop` directory, run the first command once. The second command checks the selection without changing permissions.
