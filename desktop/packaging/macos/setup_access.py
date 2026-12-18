@@ -13,6 +13,31 @@ BASE = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
 UNKNOWN = "Cannot verify this copy. Use Check setup in the selected app."
 CHANGED = "The selected build changed. Run setup again."
 REVEAL = './"Set Up Realtime Desktop.command" --reveal'
+SCREEN_PANE = "Screen & System Audio Recording"
+
+
+def control_pane(major):
+    return "Device Control and Data Access" if major >= 27 else "Accessibility"
+
+
+def next_permission(major, app, helper, screen):
+    """One actionable grant at a time. A failed helper needs no new grant."""
+    if not app:
+        return "Accessibility", control_pane(major), "move windows"
+    if helper and screen is False:
+        return "ScreenCapture", SCREEN_PANE, "review screenshots"
+    return None
+
+
+def instruction(build, step):
+    _, pane, purpose = step
+    return (f"To {purpose}, open System Settings → Privacy & Security → {pane}.\n"
+            f"Add Realtime Desktop.app from Build {build} and turn on its switch.")
+
+
+def helper_step(build):
+    return (f"Selected Build {build} already has app access. The desktop helper failed its check. "
+            "Keep the switch on. Use Check setup in this build. If needed, quit and reopen it.")
 
 
 def identify():
@@ -106,7 +131,9 @@ def compare_running():
     selected()
     lines = ["Selected for Try Realtime Voice · " + describe(bundle, build, (app, helper, screen))]
     checked = {bundle}
-    other_ready = failed = False
+    step = next_permission(major, app, helper, screen)
+    other_grant = None
+    failed = False
     for pid, copy in copies:
         try:
             if copy is None or voice.running_build(pid) != copy:
@@ -131,19 +158,24 @@ def compare_running():
             checked.add(path)
             lines.append(f"Running copy · PID {pid} · " +
                          describe(path, copy.build, (allowed, passed, capture)))
-            other_ready |= allowed and passed
+            if step and other_grant is None:
+                granted = allowed if step[0] == "Accessibility" else capture is True
+                if granted:
+                    other_grant = f"Build {copy.build} at dist/{path.relative_to(voice.DIST)}"
         except (FAIL, OSError, ValueError, subprocess.SubprocessError):
             failed = True
             lines.append(f"PID {pid} · Unable to verify this running copy or its access.")
     selected()
     if not copies:
         lines.append("No running Realtime Desktop copies found.")
-    if other_ready and not app:
-        lines.append(f"Another copy already has window control. Keep its grant. "
-                     f"To authorize selected Build {build}, reveal that exact app with {REVEAL}")
+    if step:
+        if other_grant:
+            lines.append(f"{other_grant} already has access under {step[1]}. Keep its grant.")
+        lines.append(instruction(build, step))
+        lines.append(f"Select it in Finder with {REVEAL}")
+        lines.append(f"Drag this exact copy from Finder · dist/{bundle.relative_to(voice.DIST)}")
     elif app and not helper:
-        lines.append(f"Selected Build {build} already has app access. Reopen it and "
-                     "verify the desktop helper in Check setup.")
+        lines.append(helper_step(build))
     if int(build) < 32:
         lines.append("This voice build launches from Terminal. Confirm access in Check setup.")
     lines.append("Voice selection and permissions are unchanged.")
@@ -165,21 +197,19 @@ def voice_summary(bundle, build, via_bridge):
         states.append("Visual controls require macOS 14 or newer")
     else:
         states.append("Screen Recording " + ("allowed" if screen else "needed"))
+        if not app and not screen:
+            states[-1] += f" ({SCREEN_PANE})"
     lines = [f"Selected Build {build} · Finder · " + " · ".join(states)]
-    missing = []
-    if not app:
-        missing.append("Device Control and Data Access" if major >= 27 else "Accessibility")
-    elif not helper:
-        lines.append("The desktop helper failed its check. Reopen the app and use Check setup.")
-    if screen is False:
-        missing.append("Screen & System Audio Recording")
-    if missing:
-        lines.append("Preview works without these grants. For full control, add this app in "
-                     "Privacy & Security under " + " and ".join(f"“{item}”" for item in missing) + ".")
+    step = next_permission(major, app, helper, screen)
+    if step:
+        lines.append("Preview works without these grants.")
+        lines.append(instruction(build, step))
+        lines.append("Click +, press Shift-Command-G and paste this exact app path.")
         lines.append(str(bundle))
         if major >= 14 and bundle.parent.name == f"Mac Build {build}":
-            lines.append("Another build may already be allowed. Set Up Realtime Desktop.command "
-                         "reveals this copy in Finder.")
+            lines.append(f"Keep grants for other copies. Select this one in Finder with {REVEAL}")
+    elif app and not helper:
+        lines.append(helper_step(build))
     if not via_bridge:
         lines.append("This older build starts directly from Terminal. Verify access again in Check setup.")
     return lines
@@ -198,7 +228,7 @@ def guide(check_only, *, reveal_only=False):
     major = int(platform.mac_ver()[0].split(".")[0])
     if major < 14:
         raise FAIL("Visual buttons require macOS 14 or later.")
-    pane = "Device Control and Data Access" if major >= 27 else "Accessibility"
+    pane = control_pane(major)
     bundle, identity = identify()
     build = identity[0]
     print(f"Selected for Try Realtime Voice · Build {build}\n{bundle}", flush=True)
@@ -231,17 +261,18 @@ def guide(check_only, *, reveal_only=False):
         print("In that session, click Check setup to confirm the app, helper and screen access.")
         return 0
     print("Preview works without these grants. Setup stays on this Mac.")
+    step = next_permission(major, app, helper, screen)
+    if step is None:
+        print(helper_step(build))
+        return 1
     if check_only:
+        print(instruction(build, step))
+        print("Click +, press Shift-Command-G and paste the full app path above. "
+              "Keep grants for other copies.")
         print("Run Set Up Realtime Desktop.command without flags for help with access.")
         print(f"To reveal only the selected copy in Finder, run {REVEAL}")
         return 1
-    if not app:
-        target = "Accessibility"
-    elif not helper:
-        print("Quit and reopen this build. Check setup must show that the helper passed.")
-        return 1
-    elif not screen:
-        target, pane = "ScreenCapture", "Screen & System Audio Recording"
+    target, pane, _ = step
     print(f"\nDrag Realtime Desktop.app from the selected Mac Build {build} folder")
     print(f"into Privacy & Security → {pane}, then turn on its switch.")
     print("If you use +, press Shift-Command-G and paste the full app path printed above.")

@@ -97,6 +97,38 @@ class SetupTests(TestCase):
                 setup.status(self.bundle, build)
         setup.probe.assert_not_called()
 
+    def test_check_only_names_one_next_pane_and_the_exact_selected_app(self):
+        for version, control, pane in [
+            ("27.2", False, "Device Control and Data Access"),
+            ("15.5", False, "Accessibility"),
+            ("27.2", True, "Screen & System Audio Recording"),
+        ]:
+            with self.subTest(version=version, pane=pane):
+                setup.print.reset_mock()
+                setup.platform.mac_ver.return_value = (version,)
+                self.answers(control, control, False)
+                self.assertEqual(setup.main(["--check-only"]), 1)
+                output = self.messages()
+                self.assertEqual(output.count("System Settings → Privacy & Security →"), 1)
+                for text in (f"System Settings → Privacy & Security → {pane}.",
+                             "Realtime Desktop.app from Build 28", "Shift-Command-G",
+                             str(self.bundle), "Keep grants for other copies.", "--reveal"):
+                    self.assertIn(text, output)
+                self.assertIn("review screenshots" if control else "move windows", output)
+                setup.voice.local_tool.assert_not_called()
+
+    def test_helper_only_failure_does_not_send_user_to_an_unrelated_permission(self):
+        self.answers(True, False, False)
+        self.assertEqual(setup.main(["--check-only"]), 1)
+        self.answers(True, False, False)
+        preflight = "\n".join(setup.voice_summary(self.bundle, "28", True))
+        for text in (self.messages(), preflight):
+            self.assertIn("already has app access", text)
+            self.assertIn("Check setup", text)
+            self.assertNotIn("System Settings →", text)
+            self.assertNotIn("turn on its switch", text)
+        setup.voice.local_tool.assert_not_called()
+
     def test_check_only_ready_or_unavailable_helper_never_opens_settings(self):
         for flags, check, expected in [
             ((True, True, True), False, 0), ((True, True, True), True, 0),
@@ -125,6 +157,10 @@ class SetupTests(TestCase):
         for word in ("Device Control and Data Access", "Screen & System Audio Recording",
                      "Terminal", str(self.bundle), "Preview works"):
             self.assertIn(word, diagnostic)
+        self.assertEqual(diagnostic.count("System Settings → Privacy & Security →"), 1)
+        self.assertIn("Privacy & Security → Device Control and Data Access.", diagnostic)
+        self.assertIn("Shift-Command-G", diagnostic)
+        self.assertIn("--reveal", diagnostic)
         self.answers(True, True, True)
         ready = "\n".join(setup.voice_summary(self.bundle, "28", True))
         self.assertIn("Window control ready", ready)
@@ -205,7 +241,44 @@ class SetupTests(TestCase):
                      "Device Control and Data Access"):
             self.assertIn(text, output)
         self.assertNotIn("/private/", output)
+        self.assertIn("Build 22 at dist/Realtime Desktop.app already has access under "
+                      "Device Control and Data Access. Keep its grant.", output)
+        self.assertIn("Add Realtime Desktop.app from Build 28", output)
+        self.assertIn("Finder · dist/Mac Build 28/Realtime Desktop.app", output)
+        self.assertNotIn("To review screenshots", output)
         self.assertEqual(setup.voice.connect.APP, original)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_same_number_different_copy_has_screen_grant_only(self):
+        self.running((144, "", "28"))
+        self.answers(True, True, False)
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 28 | Accessibility needed | Helper unavailable\n",
+            b"Build 28 | Screen Recording allowed\n",
+        ]
+        self.assertEqual(setup.main(["--compare-running"]), 0)
+        output = self.messages()
+        for text in ("Build 28 at dist/Realtime Desktop.app already has access under "
+                     "Screen & System Audio Recording. Keep its grant.",
+                     "System Settings → Privacy & Security → Screen & System Audio Recording.",
+                     "Finder · dist/Mac Build 28/Realtime Desktop.app", "--reveal"):
+            self.assertIn(text, output)
+        self.assertNotIn("To move windows", output)
+        self.assertNotIn("/private/", output)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_older_grant_is_not_evidence_of_screen_access(self):
+        self.running((112, "", "22"))
+        self.answers(True, True, False)
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 22 | Accessibility allowed | Helper passed\n",
+        ]
+        self.assertEqual(setup.main(["--compare-running"]), 0)
+        self.assertNotIn("Keep its grant", self.messages())
+        self.assertIn("To review screenshots", self.messages())
+        self.assertEqual(setup.probe.call_count, 3)
         setup.voice.local_tool.assert_not_called()
 
     def test_comparison_unknown_or_replaced_copy_never_gets_a_positive_report(self):
