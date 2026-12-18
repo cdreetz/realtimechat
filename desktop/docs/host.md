@@ -33,7 +33,7 @@ The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting
 
 ## Inspecting and activating controls
 
-With one window open, try “In Calculator, find and press the seven button.” A planner that supports the tools can request two separate approvals.
+With one Calculator window open, try “Press the seven button in Calculator.” A planner that supports the tools can request two separate approvals.
 
 1. **Inspect** lets the planner see accessible button labels in the named app. The host returns up to 24 entries, each with a role, label of at most 96 UTF-8 bytes, and a random handle. Labels may include private or adversarial content. Decline if the app is sensitive. The host does not send screenshots or editable field values.
 2. **Activate** shows the app, role and exact label from the host's cached inspection. Check the proposed control and the actual app before approving. A button may commit a change, submit a form or initiate an external action. Deny ambiguous or unexpected requests.
@@ -59,6 +59,8 @@ Launcher pipe closure and Ctrl+C permanently revoke the helper's desktop authori
 3. Ask for insertion, review the target app and text in the UI, then approve the exact proposal.
 
 Before showing the approval, the live host verifies one writable destination. It reads the existing field and window metadata locally to compute a private fingerprint with a fresh random key. Documents larger than 65,536 native text units are refused. Linux uses Unicode code points and macOS uses UTF-16 units. The reservation stores the native object identity, caret and fingerprint. The existing document contents, caption and fingerprint stay out of the planner, UI and logs. The proposed new text is shown for review.
+
+On macOS the primary text range and the selection list must agree on the same insertion point. If the list is empty or unavailable, the host reads the primary range again. Even a single entry can represent a selection that appeared after the first read. A moved caret, nonempty selection or unreadable range cancels the insertion.
 
 Approval lasts at most 45 seconds. The host consumes the reservation on the first attempt. It rechecks the executable, window, field, content, empty selection and caret before writing. A mismatch requires another request. The host allows keyboard focus to move to the approval panel. It targets the original editor field directly, so an intervening focus change cannot redirect keyboard events. There is a small race between the final check and the operating system write. Avoid editing or switching documents during that interval. The proposed insertion must be 1–4096 UTF-8 bytes. Line breaks are allowed and other control characters are rejected.
 

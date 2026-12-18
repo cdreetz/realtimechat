@@ -1,5 +1,34 @@
 # Desktop validation
 
+## Paced early planning on a Prime H200
+
+**December 18 UTC.** The Linux Rust helper used the same binary in both settings. The [comparison](planner-gate-comparison.jsonl) checks the audio, helper, gateway, Whisper small.en and Piper hashes. Each setting used an independent session with the same 12 paced eSpeak turns, including six dialogue questions. A real Prime Inference model received synthetic text. Desktop actions stayed in preview. The candidate reserves the second speculative attempt until a 100 ms pause or the endpoint. Both settings retain the two-attempt limit and require an exact final transcript match.
+
+| Planner and order | Plans reused | Dialogue requests started | First text after final | First PCM after final | Strict turns passed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-OSS 20B [default](planner-gate-oss-base.jsonl) then [candidate](planner-gate-oss-quiet.jsonl) | 1 → 4 of 6 | 17 → 14 | 402 → 295 ms | 717 → 603 ms | 10 → 10 of 12 |
+| Qwen3 30B [candidate](planner-gate-qwen-quiet.jsonl) then [default](planner-gate-qwen-base.jsonl) | 1 → 4 of 6 | 17 → 14 | 303 → 269 ms | 696 → 617 ms | 9 → 10 of 12 |
+
+All columns show default → candidate, regardless of run order. Times are medians from final transcript receipt to the first helper text marker or first audio packet. Each row is one pair of sessions. The amount of work performed by the provider after cancellation is unknown. The recorded starts are client events.
+
+All four sessions finished. Every session failed the strict quality bar. The recognizer heard “Nat 1” instead of “that one” on turn 2 and “But the browser” instead of “Put the browser” on turn 7. The requested browser change never occurred. All four runs opened Notes and placed it on the left in the requested order. No wrong preview actions were issued. The default Qwen session also answered Thursday instead of Saturday on turn 10.
+
+Final transcripts matched across each pair, though a few partial sequences differed. The median per-question change in first PCM was 191 ms faster for GPT-OSS and 46 ms faster for Qwen. One Qwen response took 261 ms longer. The longest GPT-OSS baseline wait for audio was 2,839 ms, with 2,540 ms before the first token. This small experiment does not establish a reliable improvement on new speakers or prompts. The default remains unchanged.
+
+Recompute from `desktop/` with the command below. Exit 1 reports a complete comparison with quality misses. Exit 2 means invalid or incomplete data.
+
+```sh
+python3 -B tests/compare_quiet.py \
+    docs/planner-gate-oss-base.jsonl docs/planner-gate-oss-quiet.jsonl \
+    docs/planner-gate-qwen-quiet.jsonl docs/planner-gate-qwen-base.jsonl
+```
+
+### Mac and regression checks
+
+The Apple Silicon ZIP with the changes through `2d58d66` has SHA-256 `1bb0a55da3c38b98ffe8ad6e58b06461f0d9baaf6dca95fdc9ceb5a2ecb6a5b8`. The two-job, low-priority incremental build took 30.79 s and reported 779,501,568 bytes maximum resident memory. The preview audit passed in 2.19 s, including the ad hoc signature, 138 dependencies and 249 notice files. The AppKit fixture passed a Clang syntax check. Six offline Accessibility policy tests passed on Prime, including the case where a new selection appears during a caret check. The Apple Silicon code passed Clippy. This build still reported Accessibility unavailable. Live selection changes, installed controls, physical audio, actual sleep and wake, Developer ID signing and notarization remain open. The previous build's remote Mac trials are recorded separately below.
+
+On 12 Prime vCPUs, `tests/verify.sh` passed in 148.18 s. The count includes 183 standard release Rust tests, excluding seven repeated timing tests, plus two isolated X11 tests, 23 Node checks and Chromium. A separate Whisper tiny.en streaming test saw 16 partials with the first text at 616 ms and final text 66 ms after commit. Across 500 loopback interruptions no stale actions occurred. For 250 native Stop requests the median time to clear-audio was 0.143 ms with p95 of 0.230 ms. For 250 panel requests it was 0.064 ms with p95 of 0.081 ms. These are local protocol times and exclude speech recognition and physical output.
+
 ## Private and hosted planning on the same H200
 
 **Development build with application sources from `63cb9b8`, December 18 UTC.** The [recorded timings and hashes](planner-hosted-validation.json) cover the Apple Silicon ZIP and CUDA archive. These are synthetic clips. Linux X11 used real windows in a new virtual display for each trial. The Mac helper stayed in preview. The Mac audit reported Accessibility unavailable. Physical audio, sleep and wake, installed app approval, Developer ID and notarization remain unverified. Direct OpenAI model discovery returned HTTP 401 again.

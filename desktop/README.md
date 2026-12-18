@@ -105,4 +105,6 @@ The previous [speech server](../server/main.py) started recognition at a pause a
 
 Two different partial hypotheses must agree on a supported action and the newer one must contain a clause boundary. A correction can replace a pending layout or request a compensating snap. Free-form model tool calls wait for a final transcript. Dictation always needs review. A new utterance drops old planning and playback work. The host serializes mutations while the mic, model and speech tasks continue. See [engine details](docs/engine.md) and [measured results](docs/validation.md).
 
+For experiments, start the Rust helper with `--voice-quiet-gate` to reserve the second prediction for a pause of at least 100 ms or the end of speech. The first prediction can still start immediately when eligible. Reuse requires an exact final transcript match. The Mac launcher leaves this option off.
+
 The host supports selected apps, layouts, guarded text insertion and supported accessibility controls. It has no general shell, arbitrary file browser, pixel-driven screen reader or unrestricted mouse and keyboard interface. A short supported action can run before you finish speaking. A later correction can still arrive after an app has opened. The Rust runtime coordinates streams and computes local intent scores. Whisper, Piper and the reasoning model retain their own inference backends.
