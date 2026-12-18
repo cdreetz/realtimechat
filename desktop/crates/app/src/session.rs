@@ -382,6 +382,7 @@ struct Turn {
     first_action: bool,
     chrome_lead: Option<crate::parallel::ChromeLead>,
     private_chrome_lead: Option<chrome::Observation>,
+    creation: chrome::CreationHistory,
     // A malformed search can already contain a sender. Keeping it local
     // is independent of recognizing a valid Chrome activation prefix.
     mail_private: bool,
@@ -1544,6 +1545,7 @@ impl Session {
             && !self.engine.is_dictation(text)
             && rt_engine::stop_phrase(text).is_none();
         if self.cfg.remote && !done && mail_lead.is_none() {
+            self.turn.creation.observe(text);
             // A guessed search noun breaks the observation pair below.
             // Other revisions block early activation for the whole turn.
             self.turn.mail_revised |= chrome::vetoed(text)
@@ -1578,11 +1580,13 @@ impl Session {
             self.turn.private_chrome_lead = None;
             return;
         }
-        let candidate = new_window.or_else(|| {
-            mail_lead
-                .filter(|_| eligible && !self.turn.mail_revised)
-                .map(|candidate| (ChromeMode::Open, candidate))
-        });
+        let candidate = new_window
+            .filter(|_| !self.turn.creation.vetoed())
+            .or_else(|| {
+                mail_lead
+                    .filter(|_| eligible && !self.turn.mail_revised)
+                    .map(|candidate| (ChromeMode::Open, candidate))
+            });
         let mode = self.confirm_private_chrome(candidate).or_else(|| {
             let (now, before) = (lead.as_ref()?, previous?);
             now.extends(&before).then_some(ChromeMode::Open)
@@ -1608,7 +1612,11 @@ impl Session {
         let Some(early) = &mut self.turn.early_chrome else {
             return;
         };
-        let detail = "Request changed. Chrome may already have opened.";
+        let detail = if early.mode == rt_protocol::ChromeMode::Pair {
+            "Request changed. Chrome may have opened up to two windows. Check them before retrying."
+        } else {
+            "Request changed. Chrome may already have opened."
+        };
         if let Some(op) = self.parallel.take_if(|op| op.id == early.id) {
             early.result = Some((Err(detail.into()), self.clock.elapsed().as_millis() as u64));
             let update = op.update("cancelled", detail);

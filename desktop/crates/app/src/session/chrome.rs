@@ -16,9 +16,60 @@ pub(super) struct Observation {
     samples: usize,
 }
 
+// An earlier hypothesis can contain a veto or an explicit request for
+// a different layout. Remember just this constraint until the turn ends.
+// It can only defer creation to the final, never grant early authority.
+#[derive(Default)]
+pub(super) struct CreationHistory {
+    pair: Option<bool>,
+    layout: Option<ChromeMode>,
+    blocked: bool,
+}
+
+impl CreationHistory {
+    pub(super) fn vetoed(&self) -> bool {
+        self.blocked
+    }
+
+    pub(super) fn observe(&mut self, text: &str) {
+        if self.blocked {
+            return;
+        }
+        if veto(text, true) {
+            self.blocked = true;
+            return;
+        }
+        let first = crate::parallel::clauses(text)
+            .next()
+            .map_or(text, |p| p.first);
+        let command = first
+            .trim()
+            .trim_end_matches(['.', ',', '!', '?'])
+            .to_ascii_lowercase();
+        let mut words = command.split_ascii_whitespace();
+        let count = match (words.next(), words.next(), words.next()) {
+            (Some("open"), Some("a" | "one" | "1"), Some("new")) => false,
+            (Some("open"), Some("two" | "2"), Some("new")) => true,
+            _ => return,
+        };
+        if self.pair.replace(count).is_some_and(|prior| prior != count) {
+            self.blocked = true;
+        }
+        if let Some(mode @ (ChromeMode::Pair | ChromeMode::NewWindowAt(_))) =
+            rt_engine::chrome_request(&command)
+        {
+            self.blocked |= self.layout.replace(mode).is_some_and(|prior| prior != mode);
+        }
+    }
+}
+
 // A later ASR revision may drop the negation or report entirely. An
 // unambiguous final can still be handled by the ordinary, reviewed route.
 pub(super) fn vetoed(text: &str) -> bool {
+    veto(text, false)
+}
+
+fn veto(text: &str, creation: bool) -> bool {
     if text.len() > 768
         || text.contains(char::is_control)
         || text.contains(['"', '“', '”', '‘', '`'])
@@ -30,10 +81,29 @@ pub(super) fn vetoed(text: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’'))
         .filter(|word| !word.is_empty())
         .collect();
+    let mut second = false;
     rt_engine::retracts_or_reports(&words)
-        || words
-            .iter()
-            .any(|w| w.ends_with(['\'', '’']) || rt_engine::blocks_command(w))
+        || words.iter().any(|&w| {
+            second |= matches!(w, "and" | "also" | "meanwhile");
+            w.ends_with(['\'', '’'])
+                || (creation
+                    && matches!(
+                        w,
+                        "desktop"
+                            | "spaces"
+                            | "minimize"
+                            | "minimise"
+                            | "switch"
+                            | "assuming"
+                            | "provided"
+                            | "depending"
+                            | "otherwise"
+                            | "whether"
+                            | "once"
+                    ))
+                || (rt_engine::blocks_command(w)
+                    && !(creation && second && matches!(w, "how" | "explain" | "would")))
+        })
 }
 
 impl Session {
@@ -95,6 +165,9 @@ mod tests {
     const MORE: &str = "Open a new Chrome window on the left and explain gravity on Earth";
     const CHROME: &str = "Open a new Chrome window on the left.";
     const OTHER: &str = "Open a new Chrome window on the right and explain gravity on Earth";
+    const PAIR: &str = "Open two new Chrome windows side by side.";
+    const TWO: &str = "Open two new Chrome windows side by side and explain gravity";
+    const BOTH: &str = "Open two new Chrome windows side by side and explain gravity on Earth";
 
     fn feed(s: &mut Session, frames: usize) {
         let frame: Vec<u8> = (0..FRAME_SAMPLES)
@@ -650,6 +723,150 @@ mod tests {
                         "{timing} {final_text}"
                     );
                 }
+                s.client(Client::Stop);
+            }
+        }
+    }
+
+    fn begin_pair(s: &mut Session) -> u64 {
+        hypothesis(s, TWO);
+        assert!(s.parallel.is_none() && !s.turn.first_action);
+        feed(s, 10);
+        hypothesis(s, BOTH);
+        let op = s.parallel.as_ref().expect("two growing private decodes");
+        assert!(op.early && !s.turn.finalized && s.plan.is_none());
+        assert_eq!(
+            op.action,
+            Action::Chrome {
+                mode: ChromeMode::Pair
+            }
+        );
+        op.id
+    }
+
+    #[tokio::test]
+    async fn pair_is_one_operation_in_either_receipt_order_and_never_a_pronoun_target() {
+        for text in [PAIR, BOTH] {
+            for timing in ["before", "after", "failure"] {
+                let (mut s, mut out, _frames) = fixture(false).await;
+                let id = begin_pair(&mut s);
+                let result = Event::Host {
+                    id,
+                    result: if timing == "failure" {
+                        Err("Could not tile".into())
+                    } else {
+                        Ok("Tiled once".into())
+                    },
+                };
+                let mut receipt = Some(result);
+                if timing == "before" {
+                    s.handle(receipt.take().unwrap());
+                }
+                s.transcript(text.into(), true);
+                if text == BOTH {
+                    assert!(s.turn.question_only);
+                    assert_eq!(s.turn.input, "explain gravity on Earth");
+                    let id = s.plan.as_ref().unwrap().0;
+                    s.handle(Event::Model(Input::ModelText {
+                        id,
+                        text: "Earth pulls objects toward it.".into(),
+                    }));
+                    s.handle(Event::Model(Input::ModelDone { id, calls: vec![] }));
+                    if timing != "before" {
+                        assert!(s.parallel.is_some());
+                    }
+                }
+                if let Some(event) = receipt {
+                    s.handle(event);
+                }
+                assert!(s.parallel.is_none() && s.active.is_none());
+                s.client(Client::Text {
+                    text: "Move it right.".into(),
+                    done: true,
+                });
+                assert!(
+                    s.active.is_none() && s.parallel.is_none(),
+                    "{timing} {text}"
+                );
+                let mut running = 0;
+                while let Ok(Message::Text(message)) = out.try_recv() {
+                    let item: Value = serde_json::from_str(&message).unwrap();
+                    if item["type"] == "action" && item["status"] == "running" {
+                        assert_eq!(item["early"], true);
+                        running += 1;
+                    }
+                }
+                assert_eq!(running, 1);
+                s.client(Client::Stop);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_pair_never_reopens_even_if_recognition_oscillates() {
+        for correction in [
+            None,
+            Some(OTHER),
+            Some("Actually, don't."),
+            Some("Open Chrome."),
+        ] {
+            let (mut s, mut out, _frames) = fixture(false).await;
+            let id = begin_pair(&mut s);
+            let flag = s.parallel.as_ref().unwrap().cancelled.clone();
+            if let Some(partial) = correction {
+                feed(&mut s, 10);
+                hypothesis(&mut s, partial);
+                s.transcript(BOTH.into(), true);
+            } else {
+                s.client(Client::Stop);
+            }
+            assert!(flag.load(Ordering::Acquire));
+            s.handle(Event::Host {
+                id,
+                result: Ok("Late pair".into()),
+            });
+            assert!(s.parallel.is_none() && s.active.is_none());
+            let mut running = 0;
+            while let Ok(Message::Text(message)) = out.try_recv() {
+                let item: Value = serde_json::from_str(&message).unwrap();
+                assert!(!message.contains("Late pair"));
+                if item["type"] == "action" && item["status"] == "running" {
+                    running += 1;
+                }
+            }
+            assert_eq!(running, 1);
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
+    async fn creation_veto_survives_two_later_growing_hypotheses_for_the_turn() {
+        for (first, second) in [(TWO, BOTH), (START, MORE)] {
+            for previous in [
+                "Do not open Chrome",
+                "I said open Chrome",
+                "Open Chrome if possible",
+                "Go to Mac desktop two",
+                "Minimize my windows",
+                "“Open Chrome”",
+                "Actually, wait",
+                if first == TWO { START } else { TWO },
+                if first == TWO {
+                    "Open a new Chrome"
+                } else {
+                    OTHER
+                },
+            ] {
+                let (mut s, _out, _frames) = fixture(false).await;
+                hypothesis(&mut s, previous);
+                feed(&mut s, 10);
+                hypothesis(&mut s, first);
+                feed(&mut s, 10);
+                hypothesis(&mut s, second);
+                assert!(
+                    s.parallel.is_none() && !s.turn.first_action,
+                    "{previous} to {second}"
+                );
                 s.client(Client::Stop);
             }
         }

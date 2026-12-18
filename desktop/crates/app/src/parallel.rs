@@ -1,5 +1,5 @@
 //! Split a complete local desktop plan and an independent question. A plain
-//! Chrome activation and a literal new left/right Chrome window have separate
+//! Chrome activation and literal Chrome window creation have separate
 //! evidence checks before the final voice transcript.
 //! Only the independently validated question is a conversation prompt. The caller must enforce
 //! Access::Conversation even if the provider returns a tool call.
@@ -536,15 +536,20 @@ pub(super) fn new_chrome_lead(
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
-    let layout = match command.as_str() {
+    let mode = match command.as_str() {
         "open a new chrome window on the left" | "open a new google chrome window on the left" => {
-            Layout::Left
+            ChromeMode::NewWindowAt(Layout::Left)
         }
         "open a new chrome window on the right"
-        | "open a new google chrome window on the right" => Layout::Right,
+        | "open a new google chrome window on the right" => ChromeMode::NewWindowAt(Layout::Right),
+        // During speech require an explicit count, "new", Chrome and a
+        // complete layout. Never expand an abbreviated or singular request.
+        "open two new chrome windows side by side"
+        | "open 2 new chrome windows side by side"
+        | "open two new google chrome windows side by side"
+        | "open 2 new google chrome windows side by side" => ChromeMode::Pair,
         _ => return None,
     };
-    let mode = ChromeMode::NewWindowAt(layout);
     if crate::mail_intent::sensitive(input)
         || crate::weather_intent::sensitive(input)
         || crate::weather_intent::clipped_voice(input)
@@ -696,14 +701,21 @@ mod tests {
 
     #[test]
     fn new_chrome_lead_requires_word_growth_and_agrees_with_the_final_plan() {
-        for (command, layout) in [
-            ("Open a new Chrome window on the left", Layout::Left),
+        for (command, mode) in [
+            (
+                "Open a new Chrome window on the left",
+                ChromeMode::NewWindowAt(Layout::Left),
+            ),
             (
                 "Open a new Google Chrome window on the right",
-                Layout::Right,
+                ChromeMode::NewWindowAt(Layout::Right),
+            ),
+            ("Open two new Chrome windows side by side", ChromeMode::Pair),
+            (
+                "Open 2 new Google Chrome windows side by side",
+                ChromeMode::Pair,
             ),
         ] {
-            let mode = ChromeMode::NewWindowAt(layout);
             let initial = format!("{command} and what is");
             let (first_mode, first) = new_chrome_lead(&initial, true).unwrap();
             assert_eq!(first_mode, mode);
@@ -753,6 +765,14 @@ mod tests {
             "Open a new Chrome window on the left...",
             "Open a new Chrome window on the left, then maximize it",
             "Open two Chrome windows side by side",
+            "Open two new Chrome windows",
+            "Open 2 new Chrome windows on the left",
+            "Open two new Chrome windows side by side if possible",
+            "On Desktop 2 open two new Chrome windows side by side",
+            "Minimize everything and open two new Chrome windows side by side",
+            "Open two new Chrome windows side by side and minimize them",
+            "Don't open two new Chrome windows side by side",
+            "He said open two new Chrome windows side by side",
             "Open a new Chrome window and place it on the left",
             "Open a new Safari window on the left",
             "Open a new Chrome window on the right if possible",
