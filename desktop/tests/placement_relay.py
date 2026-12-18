@@ -131,6 +131,7 @@ class Relay:
         self.reason = None
         self._start = None
         self.evidence = []
+        self.progress = []
         self.failed = asyncio.Event()
         self.metrics = dict(asr_connections=0, asr_bytes=0, asr_partials=0, asr_commits=0, withheld=0,
                             asr_finals=0, tts_connections=0, tts_speaks=0, tts_bytes=0,
@@ -297,7 +298,7 @@ class Relay:
             frame.write(writer.write, mask=sending)
             await writer.drain()
 
-    def _note(self, text, disposition, arrival):
+    def _note(self, text, disposition, arrival, decoded, received):
         # Fixed fixture landmarks only, never the hypothesis, its length
         # or a hash of it. A guess can match a landmark and still be held.
         if len(self.evidence) >= 64 or self._start is None:
@@ -317,6 +318,9 @@ class Relay:
                     pos = "dangling"
         self.evidence.append([round(1000 * (arrival - self._start)), pos, disposition,
                               round(1000 * (monotonic() - arrival)), self.metrics["asr_commits"]])
+        # Count samples only. The independent window check can span another
+        # outgoing frame. These offsets exclude local audio not yet relayed.
+        self.progress.append([decoded, received, self.metrics["asr_bytes"] // 2])
 
     async def _asr(self, frame, sending):
         m = self.metrics
@@ -340,17 +344,18 @@ class Relay:
             return
         validate_transcript(item, m["asr_bytes"] // 2)
         final, text = item["final"], item["text"]
+        decoded, received = item.get("decoded_samples"), m["asr_bytes"] // 2
         arrival = monotonic()
         require(m["asr_bytes"] and not m["asr_finals"] and (not final or m["asr_commits"]), "asr_order")
         if self._preview and not final:
             require(type(text) is str and len(text.encode()) <= 512, "asr_mismatch")
             m["asr_partials"] += 1
-            self._note(text, "sent", arrival)
+            self._note(text, "sent", arrival, decoded, received)
             return
         if (not final and type(text) is str and not allowed(text, False)
                 and UNSTABLE.fullmatch(text) and m["withheld"] < 16):
             m["withheld"] += 1
-            self._note(text, "held", arrival)
+            self._note(text, "held", arrival, decoded, received)
             return False
         require(allowed(text, final), "asr_mismatch")
         if text and self._before is not None:
@@ -360,7 +365,7 @@ class Relay:
             except Exception:
                 raise Rejected("observer") from None
         m["asr_finals" if final else "asr_partials"] += 1
-        self._note(text, "final" if final else "sent", arrival)
+        self._note(text, "final" if final else "sent", arrival, decoded, received)
 
     def _tts(self, frame, sending):
         m = self.metrics

@@ -137,6 +137,7 @@ async def live_session(args, helper, env, root, pcm, row, route, observer):
     finally:
         row["relay"] = dict(relay.metrics)
         row["evidence"] = relay.evidence
+        row["progress"] = relay.progress
         if relay.reason:
             row["relay_refusal"] = relay.reason
 

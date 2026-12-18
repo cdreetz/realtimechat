@@ -141,6 +141,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.IncompleteReadError):
             await self.relay._pump(reader(data), out, False, True)
         self.assertEqual(bytes(out.data), framed(transcript("Open"), text(partial)))
+        self.assertEqual(self.relay.progress, [[None, 480, 480], [240, 480, 480], [480, 480, 480]])
         self.assertEqual(self.relay.metrics["withheld"], 1)
         self.assertEqual(self.observer.await_count, 2)
 

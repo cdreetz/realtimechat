@@ -188,6 +188,7 @@ async def preview(launcher, root, env, pcm, route, row, *, via_bridge=False):
     finally:
         row["relay"] = dict(relay.metrics)
         row["evidence"] = relay.evidence
+        row["progress"] = relay.progress
         if relay.reason:
             row["relay_refusal"] = relay.reason
 

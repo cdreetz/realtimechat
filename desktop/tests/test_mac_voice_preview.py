@@ -180,7 +180,7 @@ class BridgePackage(unittest.TestCase):
 
 class Launcher(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.relay = MagicMock(metrics=METRICS, reason=None, failed=asyncio.Event(), evidence=[],
+        self.relay = MagicMock(metrics=METRICS, reason=None, failed=asyncio.Event(), evidence=[], progress=[],
                                env=dict(RT_REMOTE_BASE_URL="http://127.0.0.1:1234/v1",
                                         RT_REMOTE_MODEL="qwen", RT_REMOTE_API_KEY="c" * 64))
         self.proc = Mock(pid=999, stdout=reader(success()), stderr=reader(b"untrusted\n"),
@@ -205,7 +205,7 @@ class Launcher(unittest.IsolatedAsyncioTestCase):
                   patch.object(asyncio, "create_subprocess_exec", launch)):
                 await v.preview("test-app", root, env, b"fixture", (9999, token, verify), row)
                 relay.assert_called_once_with(9999, token, verify_tunnel=verify, preview=True)
-        self.assertEqual(row, dict(RESULT, relay=METRICS, evidence=[]))
+        self.assertEqual(row, dict(RESULT, relay=METRICS, evidence=[], progress=[]))
         self.assertGreaterEqual(verify.call_count, 2)
 
     async def test_refusal_terminates_only_new_process_group(self):
@@ -238,7 +238,7 @@ class Launcher(unittest.IsolatedAsyncioTestCase):
             route = (9999, "server-secret", Mock())
             with patch.object(asyncio, "create_subprocess_exec", AsyncMock(side_effect=launch)) as start:
                 await v.preview(launcher, root, env, b"fixture", route, row, via_bridge=True)
-                self.assertEqual(row, dict(RESULT, relay=METRICS, evidence=[]))
+                self.assertEqual(row, dict(RESULT, relay=METRICS, evidence=[], progress=[]))
                 self.proc.stdout = reader(b"READY\n" + success())
                 with self.assertRaisesRegex(v.Check, "extra"):
                     await v.preview(launcher, root, env, b"fixture", route, {}, via_bridge=True)
