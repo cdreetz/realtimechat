@@ -8,6 +8,25 @@ The 33-tap low-pass filter needs samples on both sides of each output. At the pr
 
 An interim hypothesis first becomes eligible at 600 ms including pre-roll. The interval remains 200 ms through four seconds and about 340 ms through eight seconds on a 20 ms capture clock. For longer inputs it grows with the segment duration divided by 24, capped at 640 ms. The final always bypasses this timer. The decoder still processes the entire accumulated 16 kHz input each time. Reducing full neural passes on long requests can delay a late interim update by up to another 300 ms when the worker is idle. It does not reduce the cost of the final neural pass.
 
+## Experimental CUDA flash attention
+
+The [long-request trace](../../docs/build50-mac.json) includes a paced 9.32-second recording whose committed decode took 576 ms on the GPU host. The `cuda-flash` experiment requests [Whisper's fused attention](https://docs.rs/whisper-rs/0.15.1/whisper_rs/struct.WhisperContextParameters.html#structfield.flash_attn) on the existing CUDA context. It uses one warm model for partials, finals and retries. A final still decodes the entire committed recording with the same context, timestamp policy and token budget. Floating-point results can differ, and faster partials can change which later snapshots are eligible.
+
+The gateway's `cuda` feature supplies the NVIDIA backend. `cuda-flash` alone also works for the parameter tests on a CPU build host. CPU recognition stays unchanged. Compare binaries from the same checkout with the same CUDA build including `GGML_CUDA_FA=ON`. Keep the two optional timing and cadence policies at their standard settings.
+
+```sh
+cargo test --locked --release -p rt-local-asr --lib --features whisper
+cargo test --locked --release -p rt-local-asr --lib --features cuda-flash
+out=$(mktemp -d)
+cargo build --locked --release -p rt-gateway --features cuda,asr-timing
+cp "${CARGO_TARGET_DIR:-target}/release/rt-gateway" "$out/standard"
+cargo build --locked --release -p rt-gateway --features cuda,asr-timing,rt-local-asr/cuda-flash
+cp "${CARGO_TARGET_DIR:-target}/release/rt-gateway" "$out/flash"
+sha256sum "$out/standard" "$out/flash"
+```
+
+Use the [paired ASR replay](../../tests/asr_cancel_compare.py) on the provisioned GPU test host. Pass the two binaries as `--baseline` and `--candidate` and the pinned synthetic recording as `--clip`. Compare paired `final_decode_ms` and `commit_to_final_ms` in the paced condition. The separate jitter control scores discarded work. It cannot demonstrate a faster normal final. Before enabling the experiment for real sessions, also compare exact final recognition, early command evidence, correction and spoken Stop behavior on other recordings.
+
 ## Experimental CUDA onset cadence
 
 The [Build 50 replays](../../docs/validation.md#how-repeatable-was-early-dispatch) showed different partials when identical speech arrived after different amounts of quiet. A recognizer that samples every 200 ms from the start of the buffer can cut the same word at different points. Even on identical cuts, preceding noise, transport delays and model variability can still affect the result.

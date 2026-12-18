@@ -65,6 +65,30 @@ fn margin(samples: usize, done: bool, cuda: bool) -> usize {
     }
 }
 
+fn context_parameters(cuda: bool) -> WhisperContextParameters<'static> {
+    // Flash attention is a context option. Keep a single warm model for
+    // every pass, including retries. We don't use DTW token alignment.
+    let mut params = WhisperContextParameters::default();
+    params.use_gpu(cuda).gpu_device(0);
+    if cuda && cfg!(feature = "cuda-flash") {
+        params.flash_attn(true);
+    }
+    params
+}
+
+#[test]
+fn fused_attention_requires_both_cuda_and_the_opt_in_build() {
+    // Check the actual binding defaults as well as our override. A future
+    // library default change would invalidate the comparison.
+    assert!(!WhisperContextParameters::default().flash_attn);
+    let cpu = context_parameters(false);
+    assert!(!cpu.use_gpu && !cpu.flash_attn);
+    let gpu = context_parameters(true);
+    assert!(gpu.use_gpu);
+    assert_eq!(gpu.gpu_device, 0);
+    assert_eq!(gpu.flash_attn, cfg!(feature = "cuda-flash"));
+}
+
 #[test]
 fn only_short_cuda_finals_take_the_full_window() {
     for cuda in [false, true] {
@@ -133,12 +157,10 @@ impl Recognizer {
         // before creating any model. Neither logging backend is enabled.
         static SILENCE: std::sync::Once = std::sync::Once::new();
         SILENCE.call_once(whisper_rs::install_logging_hooks);
-        let mut params = WhisperContextParameters::default();
         if cuda {
             check_cuda()?;
         }
-        params.use_gpu(cuda).gpu_device(0);
-        let context = WhisperContext::new_with_params(path, params)
+        let context = WhisperContext::new_with_params(path, context_parameters(cuda))
             .map_err(|e| format!("Loading speech model failed: {e}"))?;
         let state = context
             .create_state()
