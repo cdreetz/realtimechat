@@ -38,6 +38,53 @@ cargo test --release --locked -p rt-gateway --features cuda --lib real_stream_re
 
 For CPU development tests, omit the NVIDIA setup and replace `--features cuda` with `--features asr`. No CUDA toolchain is required for that path.
 
+## Diagnose slow partials with synthetic audio
+
+Use a fresh, isolated gateway for each series. The ordinary build has no tracing code. The test-only `asr-timing` feature records numeric measurements for each completed pass. It never serializes audio, recognized words, prompts, tokens, credentials, hosts or wall-clock timestamps. Timing patterns can reveal activity, so use only the pinned synthetic clip.
+
+From `desktop/` on the build host, run the following checks and prepare a separate diagnostic binary.
+
+```sh
+cargo test --locked --release -p rt-gateway --features asr-timing --lib
+cargo clippy --locked --release -p rt-gateway --features asr-timing --all-targets -- -D warnings
+python3 -B crates/gateway/tests/test_asr_timing.py
+cargo build --locked --release -p rt-gateway --features cuda,asr-timing
+```
+
+Use the [private server instructions](README.md#verification) with your diagnostic binary. With no file setting the diagnostic build prints numeric rows on stderr, which the supervisor discards along with ordinary child logs. Keep that filtering in place. Set `RT_GATEWAY_BIN` to a temporary executable wrapper like the following on the private GPU host. Substitute absolute paths under a directory owned by the test account.
+
+```sh
+#!/bin/sh
+export RT_ASR_TIMING_FILE=/absolute/private/test-001.jsonl
+exec /absolute/private/rt-gateway-diagnostic
+```
+
+On Unix the file must be new. It is created with owner-only permissions. A writer thread accepts up to 128 pending rows without blocking speech. A full queue drops rows. The writer stops on sender shutdown, file failure, 32,768 rows or one hour, whichever comes first. Wait for the last final row before shutting down the disposable service. An abrupt shutdown can lose the tail.
+
+Run [remote_action.py](../../tests/remote_action.py) once per trial with the private loopback environment and append its JSON output to an initially empty client file. Run serially with one isolated server, one fresh helper per trial and no deliberate link failures or other clients. After the series, pair the two files on the test host.
+
+```sh
+python3 -B tests/remote_action.py "$HELPER" "$PCM" >>client.jsonl
+python3 -B crates/gateway/tests/asr_timing.py test-001.jsonl client.jsonl
+```
+
+The comparator requires contiguous socket and pass numbers, one completed segment per trial and matching counts of delivered nonempty partials. The helper can suppress a late partial after the local endpoint. The comparator rejects this mismatch instead of guessing the alignment. Each marker uses the one-based index of a nonempty partial. A missing conjunction yields a null interval. A target and conjunction on the same partial give a zero interval.
+
+### Interpreting one interval
+
+The four contributions below sum to the elapsed client time from the target to the conjunction, up to rounding. They use differences within each clock. They cannot establish absolute one-way network latency.
+
+| Field | Meaning |
+| --- | --- |
+| `audio_ms` | Extra cumulative PCM included in the later decode, at 24 samples per millisecond. |
+| `ingress_drift_ms` | Difference between gateway arrival times of the two newest included frames, minus the extra audio duration. Includes client pacing, transport, buffering and server read scheduling. |
+| `gateway_delta_ms` | Change in time from the newest included frame to completed gateway send. Includes queueing, decoding, joining the worker and sending. |
+| `return_drift_ms` | Client interarrival interval minus the server send interval. Includes return transport and helper scheduling. |
+
+Inspect the per-pass rows for the underlying cause. `pass` counts every completed decode, including blank, stale and superseded work. `partial` is zero for any row outside the nonempty partial sequence. `samples` is cumulative PCM frozen at model admission. `new_samples` is the increase since the previous pass. Short speech becomes eligible at 600 ms and normally advances in steps of at least 200 ms through four seconds. Larger steps can occur when a pass is still executing or when input arrives in batches. A commit can reuse the exact last sample count.
+
+`lock_samples` measures additional PCM accepted between eligibility and model admission. `pending_samples` measures audio received after that snapshot while waiting for the blocking worker to return. `max_gap_ms` is the largest gap between consecutive accepted PCM packets since the previous snapshot, including the gap across snapshots. These are gateway observations, excluding data still in the kernel. `queue_ms` measures eligibility to worker start, including `lock_ms`, input copying and `spawn_ms`. `age_ms` measures newest included PCM to worker start and can overlap that wait. `decode_ms` includes resampling and any internal recognition retry. Interval maxima include passes after the target through the conjunction. They are diagnostic values and should not be added to the four contributions.
+
 ## Contract and limits
 
 Only upgrade authenticated transcription connections. Limit both WebSocket frames and assembled messages to 32 KiB before upgrading. Send one `session.update` with transcription mode, `audio/pcm` at 24000 Hz and `turn_detection: null`. Then send binary PCM, ending the segment with `{"type":"input_audio_buffer.commit","segment":1}`. Wait for the final before sending any following segment. Each `transcript` event replaces that segment's text. Only the desktop combines segments or decides when a turn is complete.

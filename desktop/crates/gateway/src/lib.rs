@@ -18,6 +18,9 @@ use tokio::{
     time::{sleep_until, timeout, timeout_at, Instant},
 };
 
+#[cfg(feature = "asr-timing")]
+mod timing;
+
 const RATE: usize = 24_000;
 const MAX_SEGMENT: usize = 25 * RATE;
 const MAX_PENDING: usize = 2 * RATE;
@@ -32,6 +35,8 @@ type Decode = dyn FnMut(&mut Segment, bool, &AtomicBool) -> Result<String, Strin
 pub struct Asr {
     model: Arc<Mutex<Box<Decode>>>,
     sessions: Arc<Semaphore>,
+    #[cfg(feature = "asr-timing")]
+    trace: timing::Output,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,15 +52,23 @@ impl Asr {
     /// initializable NVIDIA device. CPU mode exists for development and tests.
     pub fn load(path: &str) -> Result<Self, String> {
         let mut model = Recognizer::load_with_gpu(path, cfg!(feature = "cuda"))?;
-        Ok(Self::new(Box::new(move |segment, done, cancel| {
+        let service = Self::new(Box::new(move |segment, done, cancel| {
             model.decode_with_cancel(segment, done, Some(cancel))
-        })))
+        }));
+        #[cfg(feature = "asr-timing")]
+        let service = Self {
+            trace: timing::Output::load()?,
+            ..service
+        };
+        Ok(service)
     }
 
     fn new(model: Box<Decode>) -> Self {
         Self {
             model: Arc::new(Mutex::new(model)),
             sessions: Arc::new(Semaphore::new(SOCKET_LIMIT)),
+            #[cfg(feature = "asr-timing")]
+            trace: timing::Output::default(),
         }
     }
 
@@ -101,7 +114,7 @@ impl Asr {
             // Preserve FIFO position during incoming frames. Acquire before
             // spawning so cancelled waiters cannot fill the blocking pool.
             #[cfg(feature = "asr-timing")]
-            let eligible = Instant::now();
+            let (eligible, eligible_samples) = (Instant::now(), input.received);
             let deadline = input
                 .commit_deadline
                 .unwrap_or_else(|| Instant::now() + MODEL_BUDGET);
@@ -114,6 +127,8 @@ impl Asr {
             let done = input.committed();
             let cancel = Cancel::default();
             let flag = cancel.0.clone();
+            #[cfg(feature = "asr-timing")]
+            let snapshot = input.timing.snapshot(input.received);
             #[cfg(feature = "asr-timing")]
             let queued = Instant::now();
             let task = tokio::task::spawn_blocking(move || {
@@ -136,6 +151,8 @@ impl Asr {
                 socket_id,
                 opened,
                 eligible,
+                eligible_samples,
+                snapshot,
                 acquired,
                 queued,
                 started,
@@ -148,7 +165,7 @@ impl Asr {
             // with final semantics, including acoustic corrections.
             if !done && input.committed() {
                 #[cfg(feature = "asr-timing")]
-                timing.report(&input, false);
+                self.trace.report(timing, &mut input, false);
                 continue;
             }
             let text = result.map_err(|_| Fault::Inference)?;
@@ -162,7 +179,7 @@ impl Asr {
                 send(socket, json!({"type":"transcript","segment":input.completed + 1,"text":text,"final":done})).await?;
             }
             #[cfg(feature = "asr-timing")]
-            timing.report(&input, fresh);
+            self.trace.report(timing, &mut input, fresh);
             if done {
                 // Only a final resets state. The client waits for that final
                 // before sending audio from the next acoustic segment.
@@ -186,6 +203,8 @@ struct Timing {
     socket_id: u64,
     opened: Instant,
     eligible: Instant,
+    eligible_samples: usize,
+    snapshot: timing::Snapshot,
     acquired: Instant,
     queued: Instant,
     started: Instant,
@@ -193,39 +212,6 @@ struct Timing {
     joined: Instant,
     done: bool,
     blank: bool,
-}
-
-#[cfg(feature = "asr-timing")]
-impl Timing {
-    fn record(&self, input: &Input, sent: bool, end: Instant) -> Value {
-        let ms = |start: Instant, stop: Instant| (stop - start).as_micros() as f64 / 1000.;
-        let first = input.first_pcm.unwrap_or(self.opened);
-        json!({
-            "socket": self.socket_id,
-            "segment": input.completed + 1,
-            "first_pcm_ms": ms(self.opened, first),
-            "eligible_ms": ms(self.opened, self.eligible),
-            "lock_ms": ms(self.eligible, self.acquired),
-            "spawn_ms": ms(self.queued, self.started),
-            "decode_ms": ms(self.started, self.finished),
-            "join_ms": ms(self.finished, self.joined),
-            "send_ms": if sent { ms(self.joined, end) } else { 0. },
-            "end_ms": ms(self.opened, end),
-            "samples": input.received - input.pending.len(),
-            "pending_ms": input.pending.len() * 1000 / RATE,
-            "stale": u8::from(!self.done && input.pending.len() > RATE / 2),
-            "superseded": u8::from(!self.done && input.committed()),
-            "blank": u8::from(self.blank),
-            "done": u8::from(self.done),
-            "sent": u8::from(sent),
-        })
-    }
-
-    fn report(&self, input: &Input, sent: bool) {
-        use std::io::Write;
-        let row = self.record(input, sent, Instant::now());
-        let _ = writeln!(std::io::stderr().lock(), "{row}");
-    }
 }
 
 async fn send(socket: &mut WebSocket, event: Value) -> Result<(), Fault> {
@@ -257,7 +243,7 @@ struct Input {
     fragment_deadline: Option<Instant>,
     commit_deadline: Option<Instant>,
     #[cfg(feature = "asr-timing")]
-    first_pcm: Option<Instant>,
+    timing: timing::Ingress,
 }
 
 impl Input {
@@ -330,7 +316,7 @@ impl Input {
                     return Err(Fault::Busy);
                 }
                 #[cfg(feature = "asr-timing")]
-                self.first_pcm.get_or_insert(now);
+                self.timing.arrive(now);
                 self.fragment_deadline = Some(now + FRAGMENT_IDLE);
                 self.received += count;
                 self.pending.extend(

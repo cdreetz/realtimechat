@@ -97,10 +97,21 @@ fn keepalive_cannot_extend_a_partial_or_shorten_the_final_budget() {
 fn numeric_timing_separates_queue_decode_lag_and_send() {
     let opened = Instant::now();
     let at = |ms| opened + Duration::from_millis(ms);
+    let mut input = Input {
+        configured: true,
+        ..Input::default()
+    };
+    let pcm = |n: usize| Message::Binary(vec![1; n * 2].into());
+    input.receive_at(pcm(14400), at(20)).unwrap();
+    let eligible_samples = input.received;
+    input.receive_at(pcm(480), at(610)).unwrap();
+    input.append_to(&mut Segment::default()).unwrap();
     let timing = Timing {
         socket_id: 3,
         opened,
         eligible: at(600),
+        eligible_samples,
+        snapshot: input.timing.snapshot(input.received),
         acquired: at(620),
         queued: at(621),
         started: at(625),
@@ -109,37 +120,47 @@ fn numeric_timing_separates_queue_decode_lag_and_send() {
         done: false,
         blank: true,
     };
-    let mut input = Input {
-        configured: true,
-        ..Input::default()
-    };
-    let pcm = |n: usize| Message::Binary(vec![1; n * 2].into());
-    input.receive_at(pcm(14400), at(20)).unwrap();
-    input.append_to(&mut Segment::default()).unwrap();
     input.receive_at(pcm(12480), at(1190)).unwrap();
-    let row = timing.record(&input, false, at(1203));
+    let row = serde_json::to_value(timing.record(&mut input, false, at(1203))).unwrap();
     assert_eq!(
         row,
         json!({
-            "socket":3,"segment":1,"first_pcm_ms":20.0,"eligible_ms":600.0,
+            "socket":3,"segment":1,"pass":1,"partial":0,"first_pcm_ms":20.0,
+            "last_pcm_ms":610.0,"max_gap_ms":590.0,"eligible_ms":600.0,
             "lock_ms":20.0,"spawn_ms":4.0,"decode_ms":575.0,"join_ms":2.0,
-            "send_ms":0.0,"end_ms":1203.0,"samples":14400,"pending_ms":520,
+            "queue_ms":25.0,"age_ms":15.0,"send_ms":0.0,"end_ms":1203.0,
+            "samples":14880,"new_samples":14880,"eligible_samples":14400,
+            "lock_samples":480,"pending_samples":12480,"pending_ms":520,
             "stale":1,"superseded":0,"blank":1,"done":0,"sent":0
         })
     );
     input
         .receive_at(Message::Text(COMMIT.into()), at(1201))
         .unwrap();
-    assert_eq!(timing.record(&input, false, at(1203))["superseded"], 1);
+    let row = serde_json::to_value(timing.record(&mut input, false, at(1203))).unwrap();
+    assert_eq!(row["superseded"], 1);
     input.append_to(&mut Segment::default()).unwrap();
     let final_timing = Timing {
+        eligible_samples: input.received,
+        snapshot: input.timing.snapshot(input.received),
+        eligible: at(1203),
+        acquired: at(1203),
+        queued: at(1203),
+        started: at(1204),
+        finished: at(1234),
+        joined: at(1235),
         done: true,
         blank: false,
         ..timing
     };
-    let row = final_timing.record(&input, true, at(1209));
+    let row = serde_json::to_value(final_timing.record(&mut input, true, at(1242))).unwrap();
+    assert_eq!(row["pass"], 2);
+    assert_eq!(row["partial"], 0);
+    assert_eq!(row["age_ms"], 14.0);
+    assert_eq!(row["max_gap_ms"], 580.0);
     assert_eq!(row["send_ms"], 7.0);
-    assert_eq!(row["samples"], 26880);
+    assert_eq!(row["samples"], 27360);
+    assert_eq!(row["new_samples"], 12480);
     assert_eq!(row["sent"], 1);
     assert_eq!(row["superseded"], 0);
     assert_eq!(row["done"], 1);
@@ -227,6 +248,65 @@ async fn cumulative_partials_one_final_then_fresh_segment() {
             json!({"type":"transcript","segment":segment,"text":total,"final":true})
         );
     }
+}
+
+#[cfg(all(feature = "asr-timing", unix))]
+#[tokio::test]
+async fn private_trace_counts_only_nonempty_sent_partials_per_segment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::temp_dir().join(format!("rt-asr-{:032x}.jsonl", rand::random::<u128>()));
+    let mut asr = Asr::new(Box::new(|segment, done, _| {
+        let count = segment.snapshot(done).unwrap().len();
+        Ok(if count == 14400 {
+            " ".into()
+        } else {
+            "synthetic private transcript".into()
+        })
+    }));
+    asr.trace = timing::Output::file(&path).unwrap();
+    assert!(timing::Output::file(&path).is_err());
+    let permissions = path.metadata().unwrap().permissions();
+    assert_eq!(permissions.mode() & 0o077, 0);
+    let mut ws = connect(asr).await;
+    for n in [14400, 4800, 4800] {
+        pcm(&mut ws, n).await;
+        assert_eq!(read(&mut ws).await["final"], false);
+    }
+    ws.send(Frame::Text(COMMIT.into())).await.unwrap();
+    assert_eq!(read(&mut ws).await["final"], true);
+    pcm(&mut ws, 14880).await;
+    assert_eq!(read(&mut ws).await["segment"], 2);
+    drop(ws);
+    let trace = timeout(Duration::from_secs(2), async {
+        loop {
+            let text = std::fs::read_to_string(&path).unwrap();
+            if text.bytes().filter(|b| *b == b'\n').count() == 5 {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    std::fs::remove_file(path).unwrap();
+    let trace = trace.unwrap();
+    assert!(!trace.contains("private"));
+    let rows: Vec<Value> = trace
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    for (row, (segment, pass, partial)) in
+        rows.iter()
+            .zip([(1, 1, 0), (1, 2, 1), (1, 3, 2), (1, 4, 0), (2, 1, 1)])
+    {
+        assert!(row.as_object().unwrap().values().all(Value::is_number));
+        assert_eq!(row["segment"], segment);
+        assert_eq!(row["pass"], pass);
+        assert_eq!(row["partial"], partial);
+    }
+    assert_eq!(rows[0]["blank"], 1);
+    assert_eq!(rows[3]["new_samples"], 0);
+    assert_eq!(rows[3]["done"], 1);
 }
 
 #[tokio::test]

@@ -205,4 +205,6 @@ For a real decoder test, start a dedicated gateway with `RT_GATEWAY_PORT=9042`. 
 
 For synthetic CPU measurements, add `--features asr-timing` when building `rt-gateway`. This test feature enables recognition and writes a numeric JSON row per completed decode to stderr. For a CUDA diagnostic build use `--features cuda,asr-timing`. The ordinary CUDA bundle omits these diagnostics. Socket-relative times include the first PCM, eligibility and completion. Other durations split model lock, scheduling, decode, join and send. `pending_ms` tracks queued audio. A provisional decode more than 500 ms behind is marked stale and withheld. The rows exclude audio, tokens, transcript text and credentials.
 
+For synthetic tests under the supervisor, use the [private trace and paired action probe](ASR.md#diagnose-slow-partials-with-synthetic-audio). It records numeric pass timings in a new owner-only file and pairs each nonempty partial with its client observation while keeping ordinary child logs suppressed.
+
 For repeated turns use the [continuous test](../../docs/continuous.md) from a separate Linux preview client. Its loopback measurements exclude Mac network time, device capture and audible playback.
