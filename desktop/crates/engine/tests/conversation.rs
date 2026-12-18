@@ -2922,6 +2922,73 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
 }
 
 #[test]
+fn fresh_chrome_pairs_bind_the_whole_final_placement_only() {
+    let mode = ChromeMode::Pair;
+    for text in [
+        "Open two new Chrome windows and put one on each side of the view.",
+        "Open two new Chrome windows, put one on each side of the view.",
+        "Open two new Chrome windows. Put one on each side of the view.",
+        "Open two new Chrome windows. And then place them side by side.",
+        "Can you open two fresh windows in Google Chrome and move one to each side of my screen?",
+        "Open a pair of brand new Chrome windows, move one to either side of the display.",
+        "Please open up 2 brand-new Google Chrome windows put one on the left and one on the right.",
+        "Open two fresh side-by-side windows in Chrome.",
+    ] {
+        assert_eq!(rt_engine::chrome_request(text), Some(mode), "{text}");
+        assert!(rt_engine::plain_chrome_open(text).is_none());
+        let mut e = listening(true);
+        hold_every_prefix(&mut e, text);
+        let events = e.push(commit(text), 40_000);
+        assert_eq!(events.len(), 1, "{text}");
+        let id = dispatch(&events, Action::Chrome { mode }, false);
+        assert!(e.private_input());
+        assert!(e.push(result(id), 40_001).contains(&Effect::Done));
+        assert_eq!((e.stats().actions, e.stats().rounds), (1, 0));
+    }
+}
+
+#[test]
+fn fresh_pair_revisions_never_run_a_subset_or_open_a_single_window() {
+    let partial_text = "Open two new Chrome windows. Put one on each side of the view.";
+    for text in [
+        "Open two new Chrome windows.",
+        "Open two new Chrome windows. Put one on the left.",
+        "Open two new Chrome windows. Put Calculator on each side.",
+        "Open two new Chrome windows. Put one on each side of the view and close Safari.",
+        "Open two new Chrome windows. Put one on each side of the view. Minimize the others.",
+        "Open two new Chrome windows. Minimize them and put one on each side.",
+        "Switch to desktop two, then open two fresh Chrome windows, put one on each side.",
+        "Open two fresh Chrome windows and move one to each side of a different Space.",
+        "Open two fresh Chrome windows and move one to each side, actually cancel.",
+        "Open two new Chrome windows and move one to each side if Chrome is running.",
+        "Don't open two fresh Chrome windows, put one on each side.",
+        "She said open two new Chrome windows. Put one on each side of the view.",
+        "“Open two new Chrome windows. Put one on each side of the view.”",
+        "Open two new Chrome windows. Put one on each side is what she said.",
+        "Open two new Chrome windows. Put one on each side and explain gravity.",
+        "Open two new Chrome windows. Put one on each side of the view, never mind.",
+        "Open two new Chrome windows. Put one on the left and the other on the left.",
+        "Open two new Chrome windows. Put one on each side of the view\nand open Notes.",
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        assert!(e.push(partial(partial_text), 100).is_empty());
+        assert!(e.push(Input::Tick, 1_100).is_empty());
+        assert!(e.push(partial(text), 1_200).is_empty(), "{text}");
+        assert!(e.push(Input::Tick, 2_100).is_empty(), "{text}");
+        assert_eq!(rt_engine::chrome_request(text), None, "{text}");
+        let events = e.push(commit(text), 2_200);
+        assert!(events.contains(&Effect::Done), "{text}: {events:?}");
+        assert!(e.private_input());
+        assert_eq!(
+            (e.stats().actions, e.stats().speculations, e.stats().rounds),
+            (0, 0, 0),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn typed_chrome_revisions_do_not_trigger_speculation_or_an_early_open() {
     let mut e = listening(true);
     let mut at = 0;

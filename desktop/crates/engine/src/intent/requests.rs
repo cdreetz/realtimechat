@@ -62,12 +62,19 @@ fn chrome_prefix(words: &[&str]) -> bool {
         "up",
         "the",
         "a",
+        "two",
+        "2",
+        "pair",
         "new",
         "another",
         "fresh",
         "brand",
         "brand-new",
         "window",
+        "windows",
+        "side",
+        "by",
+        "side-by-side",
         "in",
         "of",
         "google",
@@ -166,18 +173,36 @@ fn chrome(words: &[&str]) -> Option<ChromeMode> {
         ["two" | "2", rest @ ..] | ["a", "pair", "of", rest @ ..] => rest,
         _ => return None,
     };
-    let rest = rest.strip_prefix(&["new"]).unwrap_or(rest);
+    let (rest, fresh) = match rest {
+        ["new" | "fresh" | "brand-new", rest @ ..] | ["brand", "new", rest @ ..] => (rest, true),
+        _ => (rest, false),
+    };
     if let ["side-by-side", pair @ ..] | ["side", "by", "side", pair @ ..] = rest {
         return chrome_windows(pair, "windows")?
             .is_empty()
             .then_some(ChromeMode::Pair);
     }
-    let rest = chrome_windows(rest, "windows")?;
-    let rest = rest.strip_prefix(&[","]).unwrap_or(rest);
-    let layout = match rest {
-        ["and", "then", "put" | "place" | "arrange" | "tile", rest @ ..]
-        | ["and" | "then", "put" | "place" | "arrange" | "tile", rest @ ..] => rest,
-        _ => rest,
+    // A speech pause after an explicit fresh pair can become a comma or
+    // a period. Consume that boundary only before a placement of the pair
+    // itself. Never split the request into two independent actions.
+    let (rest, period) = match chrome_windows(rest, "windows") {
+        Some(rest) => (rest.strip_prefix(&[","]).unwrap_or(rest), false),
+        None if fresh => (chrome_name(rest)?.strip_prefix(&["windows."])?, true),
+        None => return None,
+    };
+    let (order, joined) = match rest {
+        ["and", "then", rest @ ..] | ["and" | "then", rest @ ..] => (rest, true),
+        _ => (rest, false),
+    };
+    let layout = match order {
+        ["put" | "place" | "arrange" | "tile", rest @ ..] if joined && !period => rest,
+        ["put" | "place" | "arrange" | "tile" | "move", rest @ ..]
+            if fresh && matches!(rest, ["one" | "them", ..]) =>
+        {
+            rest
+        }
+        _ if period || joined => return None,
+        _ => order,
     };
     let layout = layout.strip_prefix(&["them"]).unwrap_or(layout);
     let tiled = match layout {
@@ -190,6 +215,7 @@ fn chrome(words: &[&str]) -> Option<ChromeMode> {
             )
         }
         ["one", "on", "each" | "either", "side", tail @ ..] => screen_tail(tail),
+        ["one", "to", "each" | "either", "side", tail @ ..] if fresh => screen_tail(tail),
         ["one", rest @ ..] => {
             let and = rest.iter().position(|word| *word == "and")?;
             let first = rest[..and].strip_suffix(&[","]).unwrap_or(&rest[..and]);
