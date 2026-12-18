@@ -8,7 +8,26 @@ The [Mac connection guide](../../packaging/macos/README.md#connect-to-a-private-
 
 The private `realtime-inference-linux-sm90.tar.gz` bundle contains the compiled Linux services, runtime scripts, checksums and dependency notices. It excludes tokens, weights and Python packages. Use the matching SHA-256 from a trusted source. The Mac app itself is in a separate ZIP.
 
-Choose an isolated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. A tested shape had 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. On the Mac, from `desktop/dist`, with `SANDBOX_ID` set to the current sandbox, upload only the Linux bundle and its checksum.
+Choose a new, dedicated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. A tested shape had 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. The sandbox needs root access and outbound downloads for packages and model weights.
+
+### Deploy from the Mac
+
+From `desktop/`, set `SANDBOX_ID` to the existing sandbox and `TRUSTED_SHA256` to the expected archive digest from your trusted build. Use the signed-in Prime CLI.
+
+```sh
+python3 packaging/macos/provision.py "$SANDBOX_ID" \
+  --archive dist/realtime-inference-linux-sm90.tar.gz --sha256 "$TRUSTED_SHA256"
+python3 packaging/macos/provision.py "$SANDBOX_ID" --status
+python3 packaging/macos/connect.py "$SANDBOX_ID" --server-tasks --check-only
+```
+
+The first command checks the archive locally, reserves a fresh runtime, uploads the Linux bundle, verifies the digest and file manifest on the H200, and starts installation detached. The second reports the stage. Bootstrap can take several minutes. Only the last command checks authenticated readiness. Omit `--check-only` to open the Mac preview with server tasks enabled.
+
+The installer refuses existing deployment paths. If installation stops, check `/root/rt-start.log` privately on the sandbox. Preserve any needed files before replacing the sandbox. Quitting the Mac app leaves the sandbox running and billed.
+
+### Manual installation
+
+For a manual installation instead, start from `desktop/dist` on the Mac. Upload only the Linux bundle and its checksum.
 
 ```sh
 archive=realtime-inference-linux-sm90.tar.gz

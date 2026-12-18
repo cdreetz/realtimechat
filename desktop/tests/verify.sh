@@ -15,6 +15,7 @@ cargo test --locked --workspace
 python3 packaging/linux/test_verify.py
 python3 packaging/macos/test_acceptance.py
 python3 packaging/macos/test_connect.py
+python3 packaging/macos/test_provision.py
 python3 packaging/macos/test_check_cpu.py
 python3 packaging/macos/test_live_calculator.py
 python3 tests/test_continuous_voice.py

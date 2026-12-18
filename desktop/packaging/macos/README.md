@@ -16,6 +16,8 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ## Connect to a private inference server
 
+Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. The app itself never allocates a GPU.
+
 If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), use this shortcut from `desktop/` on the Mac with the Prime CLI signed in.
 
 ```sh
