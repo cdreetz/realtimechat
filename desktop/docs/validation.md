@@ -1,5 +1,41 @@
 # Desktop validation
 
+## Build 32 Mac voice preview
+
+**December 18 UTC, Apple Silicon development ZIP.** [Measurements](build32-webkit.json) · [Reproduction steps](../packaging/macos/README.md#replay-speech-through-the-packaged-mac-panel). Five of five trials passed through the packaged WebKit panel and a private Prime H200. The test used synthetic speech and simulated desktop actions. Build 31 below covers actual window movement.
+
+### What changed
+
+Typing after a completed voice turn used to send Stop, which cleared the last verified window. The panel now releases the mic on this handoff. Unfinished speech, a failed connection or an explicit Stop still clear the target.
+
+The [Mac test](../tests/mac_voice_preview.py) injected “Open Calculator and move it left and explain gravity” through the panel’s 24 kHz audio worklet. Every partial reached the app. Both preview actions finished before the final transcript. Each run produced one chat request, text on the expected topic and non-silent audio in the WebKit playback scheduler. After muting replies, the test typed “Move it to the top right” while capture was active. It checked the target, the mic release, the displayed receipt and that a later Stop cancelled a visible proposal. All five extracted sessions closed cleanly.
+
+| WebKit measurement | Median of 5 |
+| --- | ---: |
+| Audio start to first transcript | 783 ms |
+| Audio start to Calculator preview starting | 1,750 ms |
+| Audio start to left placement preview starting | 2,902 ms |
+| Audio start to final transcript | 4,664 ms |
+| Left placement start before final transcript | 1,756 ms |
+| Final transcript to first answer text | 160 ms |
+| Final transcript to first scheduled non-silent audio | 623 ms |
+| Typed follow-up to preview starting | 4 ms |
+| Stop click to mic-off, clear-audio and idle messages | 1 ms |
+
+The [WebKit checks](../packaging/macos/VoicePreview.swift) measured each interval within the same run. The input was one fixed recording. The hardware audio sink was disconnected. The task used Whisper small.en, Qwen3-1.7B Q8_0 and Piper LJSpeech medium. The second fresh server took about 162 seconds from creation to the authenticated health check, including runtime installation and model downloads. Session measurements start after that setup.
+
+### Packaging and access
+
+Two fresh ZIP extractions passed the Mac audit. A new [launch bridge](../packaging/macos/LaunchBridge.swift) verifies the selected signed app before it reports startup. An earlier probe started the Rust helper before AppKit registered and macOS returned the helper's identity. A second issue affected temporary paths where Foundation dropped the `/private` prefix. The fixed silent probe launches only AppKit and compares physical paths. Five invalid launches were rejected, covering missing session input, missing bridge ownership, a different owner and an app alias.
+
+The extracted app reported missing Mac control permission even though the directly launched helper passed its host check. These are separate results. The speech test started the packaged executable directly with a private relay. The bridge test used no credentials. A complete voice shortcut session with Finder permissions, microphone, speaker and live control still needs validation. This ad hoc build has no Developer ID or notarization. The selected voice app was left unchanged.
+
+### Independent verification
+
+The [concurrent H200 test](../tests/vision_overlap.py) passed 12 of 12 rounds. Recognition, chat, a worker and voice overlapped an image request. All original and replacement targets matched. Replacement headers arrived after a median 26.83 ms following cancellation. The images were test fixtures. Both GPU sandboxes were released.
+
+The [Linux suite](../tests/verify.sh) passed in 321.157 seconds with 402 release-profile Rust test passes, 10 timing passes including repeats, 23 Node audio passes and Chromium checks. All 16 XCalc overlap cases passed. With a delayed launch, a simulated reply finished at 39.98 ms and the action receipt arrived at 501.55 ms. Across 250 native and 250 panel interruptions there were no stale model or approval actions. Median time to the audio-clear message was 0.151 ms for native Stop and 0.061 ms for panel Stop. Voice interruption took 40.7 ms in a separate trial.
+
 ## Build 31 Mac window follow-up
 
 **December 18 UTC, development build.** [Measurements](build31-placement.json) · [Mac setup](../packaging/macos/README.md#try-voice-on-this-development-mac). The packaged helper moved the same real Calculator window left and then to the top right in three trials. Two met the early movement deadline. All three restored the prior geometry and foreground app. The Finder-launched Build 31 passed preview and reported missing control access. These tests do not cover a complete Finder-launched session with live microphone, speaker, screen capture and desktop actions.

@@ -4,7 +4,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-The [Build 31 test record](docs/validation.md#build-31-mac-window-follow-up) covers real Calculator movement, a follow-up after an unrelated answer and Stop. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+The [Build 32 test record](docs/validation.md#build-32-mac-voice-preview) covers the packaged Mac voice panel with real private inference and simulated actions. The [Build 31 test record](docs/validation.md#build-31-mac-window-follow-up) covers real Calculator movement, a follow-up after an unrelated answer and Stop. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
 
 | Where | What runs there |
 | --- | --- |
@@ -32,7 +32,7 @@ Choose **Inspect** beside a window for a local list of supported native buttons.
 
 ## Current release status
 
-**The [voice shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) now uses Build 27 and private vision on this development Mac.** New servers use Whisper small.en for speech, separate Qwen3-1.7B services for conversation and background work, Piper for replies and Qwen3-VL-4B for reviewed images. The [Build 27 checks](docs/validation.md#build-27-private-vision) used a synthetic image and a real Chrome activation. Real main-display capture remains unverified. The shortcut opens in Preview. Choose Launch only to open apps and ask about the screen without full window control. Quit other copies before launching.
+**The [voice shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) uses the build selected in `dist/.voice-build`.** The shortcut prints the selected build. New servers use Whisper small.en for speech, separate Qwen3-1.7B services for conversation and background work, Piper for replies and Qwen3-VL-4B for reviewed images. The [Build 27 checks](docs/validation.md#build-27-private-vision) used a synthetic image and a real Chrome activation. Real main-display capture remains unverified. The shortcut opens in Preview. Choose Launch only to open apps and ask about the screen without full window control. Quit other copies before launching.
 
 **Build 22 passed real Calculator movement and Chrome window creation and tiling in the Finder-launched app.** The test used typed requests in Live control. Build 23 adds grouped Finder icon selection, more speech variants, worker cancellation during stalled writes and permission recovery. Its helper passed the desktop file review and cancellation checks through a test launcher. Its Finder launch passed preview only. Both are development builds. See [the test record](docs/validation.md#build-23-on-apple-silicon).
 

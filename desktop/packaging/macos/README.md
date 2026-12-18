@@ -53,6 +53,8 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 For Build 28, look for **Build 28** in Terminal and in the app’s title bar. A local `dist/.voice-build` containing `28` selects `dist/Mac Build 28/Realtime Desktop.app`. The voice shortcut verifies that build number. Without the marker the voice shortcut opens `dist/Realtime Desktop.app`. Keep any older authorized copy installed. Quit it before launching another copy so it doesn’t hold Global Stop.
 
+Starting with Build 32, private voice sessions use macOS Launch Services, the same launch method as the setup check. The signed bridge checks the selected app and waits for a new instance to finish launching. It rejects other running copies, a replaced binary or a missing bridge. Keep the Terminal window open during the session. Closing the connection asks only that new instance to quit. If the bridge disappears, the new app also monitors its exit. Earlier builds still use direct launches and may have different permissions in a voice session.
+
 For visual buttons, double-click **Set Up Realtime Desktop.command** in the checkout’s `desktop` folder. It verifies the selected app and checks permissions through Launch Services. It reveals the exact app in Finder and opens the missing pane in System Settings. On macOS 27, enable **Realtime Desktop** under **Device Control and Data Access**. Earlier versions call it **Accessibility**. Run the shortcut again for **Screen & System Audio Recording**. Quit and reopen after changing a grant. If the app isn't listed, drag the selected app into the pane or use the plus button to choose it. Only grant permissions to a copy you trust.
 
 The setup shortcut requires a numbered build from 28 onward. To check status without opening Finder or Settings, run `./"Set Up Realtime Desktop.command" --check-only`. It takes no image, starts no model and never edits permissions. A nonzero result indicates missing access or a failed check.
@@ -74,7 +76,7 @@ To test an actual launch, use **Session settings → Launch only → Apply and r
 
 Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. To include the screenshot model, append `--private-vision` to the `provision.py` archive command. The installer checks the trusted archive digest and rejects older bootstraps without vision support before uploading. Manual provisioning defaults to the text-only planner. The app itself never allocates a GPU.
 
-If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` opens `dist/Realtime Desktop.app` directly. The setup and voice shortcuts use the `dist/.voice-build` selection.
+If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` and the voice shortcut both use the `dist/.voice-build` selection. Without a selection, they open `dist/Realtime Desktop.app`.
 
 ```sh
 python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only
@@ -154,7 +156,7 @@ packaging/macos/install.sh
 
 The default client uses `RT_LOCAL_ASR=0` and excludes local Whisper. Remote speech works in this build. For an optional build with on-device recognition, install CMake, Clang and libclang and use `RT_LOCAL_ASR=1 packaging/macos/build.sh`. Neither build bundles model weights.
 
-The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It tests URL validation, model routing, server check responses, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc by default. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
+The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It tests URL validation, model routing, server check responses, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher, Launch Services bridge and Rust helper, then signs and verifies all three. Development builds are signed ad hoc by default. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
 
 The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It checks for local commands, keyboard input, no managed model status, hidden tasks and disabled voice replies. It ignores provider settings, skips global shortcut registration and denies all media capture requests. A successful smoke test gives no assurance that an external model or server executable works.
 
@@ -164,6 +166,17 @@ The embedded WebKit page loads the bundled `/mic.js` AudioWorklet from its own l
 
 The installer verifies the signature and copies the app into `~/Applications`. Quit a previous installation and use `packaging/macos/install.sh --replace` to update it. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
 
+## Replay speech through the packaged Mac panel
+
+Use an unlocked Mac, Python 3.11 or newer with websockets 15, and a private Prime server running the `prime-vision-small-en-v1` profile. The [fixture recipe](../../tests/placement_voice.py) specifies the exact PCM file. The preview checks the ZIP digest and recording digest before use.
+
+```sh
+python3 -IB tests/mac_voice_preview.py "$ZIP" --sha256 "$DIGEST" \
+    --preview "$SANDBOX_ID" --clip "$CLIP"
+```
+
+The test feeds synthetic speech through WebKit's audio worklet. It checks the two early Calculator previews, a spoken answer, a typed follow-up that refers to the same window and Stop during a proposal. Device capture, audible playback, live controls and online forecasts stay off. A loopback relay limits model requests to the fixture and reports counts. [Results and limits](../../docs/validation.md#build-32-mac-voice-preview)
+
 ## Test the exact ZIP
 
 Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs code from that ZIP. An ad hoc signature alone cannot authenticate the publisher. Supply a SHA-256 digest obtained independently from the builder when accepting a transferred artifact. Run the following from the desktop directory with Python 3 and the Xcode command line tools.
@@ -172,13 +185,15 @@ Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs cod
 python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip
 ```
 
-The script extracts a private copy with `ditto`. It verifies both signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. It checks that the launcher and helper each declare macOS 13.0 as their minimum OS and that this agrees with `Info.plist`, even on a newer test Mac. Add `--expect-local-asr` only when testing a build that must include local Whisper. Such a build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model.
+The script extracts a private copy with `ditto`. It verifies the signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. It checks that all bundled executables declare macOS 13.0 as their minimum OS and that this agrees with `Info.plist`, even on a newer test Mac. Add `--expect-local-asr` only when testing a build that must include local Whisper. Such a build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model.
+
+Build 32 adds a silent launch check before the previews. The signed bridge starts a windowless AppKit process, verifies its identity and requests shutdown. This check uses no credentials and starts no desktop helper. It tests launch and shutdown only. The audit measures control permission separately.
 
 Expect two preview launches in sequence. The first runs the extracted executable directly with an isolated environment. After it exits successfully, the `launch_services` check uses `/usr/bin/open -n -W` with the exact path to the extracted app. This exercises the macOS launch path without asking the system to find an installed copy by name or bundle identifier. Each launch gets 45 seconds. The second launch must write both success markers to its own fresh, private output file. Neither the first run's output nor Launch Services' exit status alone can pass the check.
 
 On each launch, AppKit must authenticate to its own server, remove the token from the URL, pass the silent AudioWorklet check and acknowledge Stop. A private notification center then simulates overlapping system sleep, display sleep and login switching. The first helper must exit successfully. After all three return events, the test activates **Restart preview**, verifies a fresh authenticated session, invokes Stop again and requires a second clean exit. No system power event is sent.
 
-The audit discards the temporary output files and excludes paths and raw diagnostics from its JSON report. If Launch Services fails or times out, cleanup looks for processes using the two extracted executables and verifies the executable path before signaling a process. It skips other installations. A failed check still requires attention if the test account prevents the audit from identifying or stopping a remaining test process.
+The audit discards the temporary output files and excludes paths and raw diagnostics from its JSON report. If Launch Services fails or times out, cleanup looks for processes using the extracted executables and verifies the executable path before signaling a process. It skips other installations. A failed check still requires attention if the test account prevents the audit from identifying or stopping a remaining test process.
 
 For Build 22 and newer the audit launches the extracted app through Launch Services with `--check-access`. It verifies the build number, the app's Accessibility decision and the bundled helper's preflight under that app. It also checks the helper separately with `--check-host` under the command-line launcher. During preview, `app_access` or `host` can be `unavailable`. Both `--require-host` and `--live-calculator` require both checks to pass. A missing or malformed access report always fails. Older archives require their matching audit script and a separate manual app permission check.
 
@@ -287,8 +302,8 @@ After creation the check attempts cleanup on errors. A forced interruption or Ke
 
 Use a trusted Mac with a Developer ID Application certificate and a preconfigured notarytool Keychain profile. The build requires a dotted three-part release version and a monotonically increasing numeric build number. Set `RT_SIGN_IDENTITY`, `RT_NOTARY_PROFILE`, `RT_VERSION` and `RT_BUILD` in that environment, then run `packaging/macos/release.sh`. No secret belongs in the repository or command history.
 
-This explicit release step builds in a private staging directory, checks the Developer ID requirement for the app and helper, submits the signed archive to Apple and waits for acceptance. After stapling the ticket it repacks the ZIP. The acceptance script extracts that final archive, checks its SHA-256, signatures, signed microphone entitlement, ticket and Gatekeeper assessment, then runs the preview checks. Use a logged-in graphical session. The previous output stays in place during these checks.
+This explicit release step builds in a private staging directory, checks the Developer ID requirement for the app and both helpers, submits the signed archive to Apple and waits for acceptance. After stapling the ticket it repacks the ZIP. The acceptance script extracts that final archive, checks its SHA-256, signatures, signed microphone entitlement, ticket and Gatekeeper assessment, then runs the preview checks. Use a logged-in graphical session. The previous output stays in place during these checks.
 
-Starting in Build 31, the signed identifiers are `com.cdreetz.RealtimeDesktop` and `com.cdreetz.RealtimeDesktop.helper`. The [signing check](signing.py) requires the same Developer ID team on both executables before submission and during the final release audit. Ad hoc builds still require separate permission checks after every rebuild. A matching identifier alone does not establish that a grant carried over.
+Starting in Build 31, the signed identifiers are `com.cdreetz.RealtimeDesktop` and `com.cdreetz.RealtimeDesktop.helper`. Build 32 adds `com.cdreetz.RealtimeDesktop.bridge`. The [signing check](signing.py) requires the same Developer ID team on all three executables before submission and during the final release audit. Ad hoc builds still require separate permission checks after every rebuild. A matching identifier alone does not establish that a grant carried over.
 
 Only distribute the final ZIP and matching SHA-256 checksum after the command succeeds. Verify the pair with `shasum -a 256 -c RealtimeDesktop-macOS.zip.sha256` from the folder containing both files. The script does not upload to a public distribution channel. Run the live microphone, Calculator and global Stop checks on a second Mac before release. The smoke test covers neither microphone permissions nor Accessibility behavior.
