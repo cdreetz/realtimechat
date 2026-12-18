@@ -1,4 +1,10 @@
-"""Check voice shortcut ownership and cleanup without allocating a sandbox."""
+"""Offline voice shortcut tests. No real apps, keyboard events, SDK or sandboxes."""
+import os
+from pathlib import Path
+import plistlib
+import signal
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,6 +20,8 @@ class Trial(unittest.TestCase):
         self.provision = self.stub(voice.provision, "main", 0)
         self.ready = self.stub(voice, "ready", None)
         self.connect = self.stub(voice.connect, "main", 0)
+        self.preflight = self.stub(voice, "preflight", ("23", ("identity",)))
+        self.warm = self.stub(voice, "warm_server", self.sandbox)
         self.stub(voice, "print", None)
 
     def stub(self, obj, name, result):
@@ -31,6 +39,7 @@ class Trial(unittest.TestCase):
 
     def test_own_session_cleans_up_after_quit(self):
         self.assertEqual(voice.run(self.client), 0)
+        self.ready.assert_called_once_with(self.sandbox, cold=True)
         self.client.wait_for_creation.assert_called_once_with(self.sandbox, max_attempts=90)
         self.provision.assert_called_once_with([self.sandbox, "--archive", str(voice.BUNDLE),
                                                 "--sha256", voice.EXPECTED])
@@ -60,6 +69,268 @@ class Trial(unittest.TestCase):
         self.assertEqual(voice.run(self.client, self.sandbox), 1)
         self.create.assert_not_called()
         self.client.delete.assert_not_called()
+
+    def test_duplicate_before_billing_or_during_setup(self):
+        self.preflight.side_effect = voice.provision.Failure(voice.DUPLICATE)
+        with self.assertRaisesRegex(voice.provision.Failure, "Quit the other copy"):
+            voice.run(self.client)
+        self.create.assert_not_called()
+        self.preflight.side_effect = [("23", ()), voice.provision.Failure(voice.DUPLICATE)]
+        with self.assertRaisesRegex(voice.provision.Failure, "Quit the other copy"):
+            voice.run(self.client)
+        self.create.assert_called_once()
+        self.client.delete.assert_called_once_with(self.sandbox)
+        self.connect.assert_not_called()
+
+    def test_build_changed_while_awaiting_NEW(self):
+        with self.assertRaisesRegex(voice.provision.Failure, "No new GPU"):
+            voice.run(self.client, identity=("22", ("old",)))
+        self.create.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_different_bundle_or_borrowed_hint_during_setup(self):
+        self.preflight.side_effect = [("23", (1,)), ("23", (2,))]
+        with self.assertRaisesRegex(voice.provision.Failure, "build changed"):
+            voice.run(self.client, self.sandbox)
+        self.preflight.side_effect = None
+        self.warm.return_value = "b" * 24
+        with self.assertRaisesRegex(voice.provision.Failure, "server changed"):
+            voice.run(self.client, self.sandbox)
+        self.create.assert_not_called()
+        self.connect.assert_not_called()
+        self.client.delete.assert_not_called()
+
+    def test_terminal_closes_during_create(self):
+        previous = signal.getsignal(signal.SIGHUP)
+
+        def allocated(_):
+            handler = signal.getsignal(signal.SIGHUP)
+            self.assertTrue(callable(handler))
+            handler(signal.SIGHUP, None)  # Invoke our handler only. No real signal.
+            return self.sandbox
+
+        self.create.side_effect = allocated
+        with self.assertRaises(KeyboardInterrupt):
+            voice.run(self.client)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), previous)
+        self.client.wait_for_creation.assert_not_called()
+        self.client.delete.assert_called_once_with(self.sandbox)
+
+    def test_assignment_and_cleanup_failures_are_private_and_fatal(self):
+        self.client.wait_for_creation.side_effect = RuntimeError("secret")
+        with self.assertRaisesRegex(voice.provision.Failure, "GPU capacity") as failed:
+            voice.run(self.client)
+        self.assertNotIn("secret", str(failed.exception))
+        self.client.delete.assert_called_once_with(self.sandbox)
+        self.client.wait_for_creation.side_effect = None
+        self.client.delete.side_effect = RuntimeError("secret")
+        with self.assertRaisesRegex(voice.provision.Failure, "confirm shutdown") as unconfirmed:
+            voice.run(self.client)
+        self.assertNotIn("secret", str(unconfirmed.exception))
+
+    def test_preflight_only_never_calls_the_service(self):
+        self.warm.return_value = None
+        self.assertEqual(voice.offline(), 0)
+        self.archive.assert_called_once()
+        self.warm.return_value = self.sandbox
+        self.archive.return_value = False
+        self.assertEqual(voice.offline(), 0)
+        self.warm.side_effect = voice.HintError("expired")
+        with self.assertRaisesRegex(voice.provision.Failure, "archive"):
+            voice.offline()
+        for stage in (self.create, self.provision, self.ready, self.connect):
+            stage.assert_not_called()
+
+
+class Bundle(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        contents = Path(work.name) / "Realtime Desktop.app/Contents"
+        self.app = contents / "MacOS/RealtimeDesktop"
+        self.helper = contents / "Helpers/realtime-desktop"
+        for file in (self.app, self.helper):
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"stub")
+            file.chmod(0o700)
+        self.plist = contents / "Info.plist"
+        self.metadata = dict(CFBundleVersion="23", CFBundleExecutable="RealtimeDesktop",
+                             CFBundlePackageType="APPL", CFBundleIdentifier="com.cdreetz.RealtimeDesktop",
+                             NSMicrophoneUsageDescription="For speech.")
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.entitled = True
+        self.signed = True
+        self.pgrep = 1
+        self.pids = b"123\n456\n"
+        for change in (patch.object(voice, "DIST", Path(work.name)),
+                       patch.object(voice.connect, "APP", self.app),
+                       patch.object(voice.connect.select, "kqueue", create=True),
+                       patch.object(voice.shutil, "which", return_value="/mock"),
+                       patch.object(voice, "local_tool", side_effect=self.tool)):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def tool(self, args):
+        if args[0] == "/usr/bin/pgrep":
+            self.assertEqual(args, ["/usr/bin/pgrep", "-x", "-u", str(os.geteuid()), self.app.name])
+            return subprocess.CompletedProcess(args, self.pgrep, self.pids)
+        self.assertEqual(args[0], "/usr/bin/codesign")
+        return subprocess.CompletedProcess(args, 0 if self.signed else 1,
+                                           plistlib.dumps({"com.apple.security.device.audio-input": self.entitled}))
+
+    def test_device_check_and_duplicate_detection(self):
+        self.assertEqual(voice.preflight()[0], "23")
+        self.pgrep = 0
+        with self.assertRaisesRegex(voice.provision.Failure, "already running") as blocked:
+            voice.preflight()
+        for label in ("Build 23", "no window", "Activity Monitor", "PID 123, 456", "Stop → Quit"):
+            self.assertIn(label, str(blocked.exception))
+        self.pids = b"123\nsecret\n"
+        with self.assertRaises(voice.provision.Failure) as blocked:
+            voice.preflight()
+        self.assertNotIn("secret", str(blocked.exception))
+        self.assertEqual(voice.preflight(check_only=True)[0], "23")
+        self.pgrep = 2
+        with self.assertRaisesRegex(voice.provision.Failure, "Cannot check"):
+            voice.preflight()
+
+    def test_local_build_number_must_match_the_signed_target_and_folder(self):
+        path = voice.DIST / ".voice-build"
+        path.write_text("23\n")
+        path.chmod(0o600)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        folder = voice.DIST / "Mac Build 23"
+        folder.mkdir()
+        bundle = self.app.parents[2]
+        bundle.rename(folder / bundle.name)
+        voice.connect.APP = folder / self.app.relative_to(voice.DIST)
+        self.assertEqual(voice.preflight()[0], "23")
+        for value in ("21", "23/../24", "023", "23\n4", "9" * 20, ""):
+            path.write_text(value)
+            with self.assertRaises(voice.provision.Failure):
+                voice.preflight()
+        path.write_text("23")
+        path.chmod(0o666)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        path.unlink()
+        path.symlink_to(folder / "missing")
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+
+    def test_rejects_unusable_bundle(self):
+        for field in ("CFBundleIdentifier", "CFBundleVersion", "NSMicrophoneUsageDescription"):
+            self.plist.write_bytes(plistlib.dumps({**self.metadata, field: ""}))
+            with self.assertRaises(voice.provision.Failure):
+                voice.preflight()
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.signed = False
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.signed, self.entitled = True, False
+        with self.assertRaisesRegex(voice.provision.Failure, "microphone"):
+            voice.preflight()
+        self.entitled = True
+        self.helper.chmod(0o600)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.helper.unlink()
+        self.helper.symlink_to(self.app)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+
+
+class Hints(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.file = Path(work.name) / ".voice-preview"
+        self.sandbox = "b" * 24
+        for change in (patch.object(voice, "DIST", self.file.parent),
+                       patch.object(voice.time, "time", return_value=100),
+                       patch.object(voice, "print", create=True)):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def write(self, text):
+        self.file.write_text(text)
+        self.file.chmod(0o600)
+
+    def test_only_absent_or_explicit_NEW_uses_cold_path(self):
+        self.assertIsNone(voice.choose_server())
+        self.write(self.sandbox + " 101\n")
+        self.assertEqual(voice.choose_server(), self.sandbox)
+        self.write(self.sandbox + " 100\n")
+        with patch.object(voice.sys.stdin, "isatty", return_value=False), patch("builtins.input") as prompt:
+            with self.assertRaisesRegex(voice.provision.Failure, "No new GPU"):
+                voice.choose_server()
+            prompt.assert_not_called()
+        with patch.object(voice.sys.stdin, "isatty", return_value=True):
+            for answer in ("", "yes", "new", "NEW "):
+                with patch("builtins.input", return_value=answer), self.assertRaises(voice.provision.Failure):
+                    voice.choose_server()
+            with patch("builtins.input", return_value="NEW"):
+                self.assertIsNone(voice.choose_server())
+        self.assertTrue(self.file.exists())
+
+    def test_unsafe_or_corrupt_is_never_absent(self):
+        for invalid in ("", "secret 101", self.sandbox + " 101 " * 80):
+            self.write(invalid)
+            with self.assertRaises(voice.HintError):
+                voice.warm_server()
+        self.write(self.sandbox + " 101")
+        self.file.chmod(0o666)
+        with self.assertRaises(voice.HintError):
+            voice.warm_server()
+        self.file.unlink()
+        self.file.symlink_to(self.file.with_name("missing"))
+        with self.assertRaises(voice.HintError):
+            voice.warm_server()
+        self.file.unlink()
+        os.mkfifo(self.file)
+        with self.assertRaises(voice.HintError):
+            voice.warm_server()
+
+    def test_remote_readiness_is_bounded_and_confined(self):
+        with patch.object(voice.provision, "prime", return_value=b"RT_READY_TO_AUTH\n") as prime:
+            for cold, route in ((False, "borrowed"), (True, "cold")):
+                voice.ready(self.sandbox, cold=cold)
+                args = prime.call_args.args[0]
+                self.assertEqual(args[-1], route)
+                self.assertEqual(args[-3], voice.READY)
+                self.assertNotIn("token", voice.READY)
+                self.assertEqual(prime.call_args.kwargs["timeout"], 280 if cold else 45)
+            prime.return_value = b"RT_READY_TO_AUTH\nRT_READY_TO_AUTH\n"
+            with self.assertRaises(voice.provision.Failure):
+                voice.ready(self.sandbox)
+
+    def test_ready_requires_both_cold_models_but_never_probes_borrowed_backends(self):
+        # All commands are shell fixtures. No executable search, network
+        # connection, real process signal, delay or access to a PID file.
+        fake = r"""
+        round=0
+        cat() { echo 123; }
+        kill() { (( round < 3 )); }
+        grep() { return 1; }
+        sleep() { round=$((round + 1)); }
+        curl() {
+            case "$*" in
+                *127.0.0.1:9041/v1/health) echo 401; echo gateway >&2 ;;
+                *127.0.0.1:8087/health) echo 200; echo chat >&2 ;;
+                *127.0.0.1:8088/health)
+                    if (( round == 0 )); then echo 503; else echo 200; fi
+                    echo worker >&2 ;;
+                *) return 1 ;;
+            esac
+        }
+        """
+        for role, probes in (("borrowed", ["gateway"]), ("cold", ["gateway", "chat", "worker"] * 2)):
+            result = subprocess.run(["/bin/bash", "-c", fake + voice.READY, "ready", role],
+                                    env={"PATH": "/nonexistent"}, capture_output=True, timeout=3, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "RT_READY_TO_AUTH\n")
+            self.assertEqual(result.stderr.splitlines(), probes)
 
 
 if __name__ == "__main__":

@@ -243,15 +243,17 @@ class Launcher(unittest.TestCase):
             self.assertEqual(self.run_cli("box", "--model", model, status=status, body=body(connect.PROFILES[0])), 1)
             self.assertEqual(self.spawn.call_count, 1)
 
-    def test_pinned_provision_fallback_only_after_verified_health(self):
+    def test_pinned_provision_requires_verified_health_profile(self):
         args = dict(provisioned_profile="prime-small-en-v1")
-        self.assertEqual(self.run_cli("box", **args), 0)
+        body = b'{"model":"qwen","status":"ready","profile":"prime-small-en-v1"}'
+        self.assertEqual(self.run_cli("box", body=body, **args), 0)
         self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_PROFILE"], "prime-small-en-v1")
         body = b'{"model":"qwen","status":"ready","profile":"prime-hosted-base-en-v1"}'
-        self.assertEqual(self.run_cli("box", body=body, **args), 0)
-        self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_PROFILE"], "prime-hosted-base-en-v1")
-        self.assertEqual(self.run_cli("box", provisioned_profile="unrecognized"), 0)
-        self.assertNotIn("RT_REMOTE_PROFILE", self.spawn.call_args.kwargs["env"])
+        self.assertEqual(self.run_cli("box", body=body, **args), 1)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assertEqual(self.run_cli("box", **args), 1)
+        self.assertEqual(self.run_cli("box", "--check-only", **args), 1)
+        self.assertEqual(self.run_cli("box", provisioned_profile="unrecognized"), 1)
         self.assertEqual(self.run_cli("box", status=401, **args), 1)
         self.assertEqual(self.spawn.call_count, 1)
         self.assertEqual(self.run_cli("box", "--provisioned-profile", "prime-small-en-v1"), 1)

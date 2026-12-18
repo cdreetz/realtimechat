@@ -260,12 +260,12 @@ def main(argv, *, provisioned_profile=None):
         profile = health(ssh, monitor, port, key, args.model, args.server_tasks)
         require_tunnel(ssh, monitor)
         interrupted()
+        if provisioned_profile is not None and profile != provisioned_profile:
+            raise Failure("The new server did not confirm the expected voice models. Check the GPU archive.")
         if args.check_only:
             print("Private gateway ready. Model matched.")
             return 0
-        # Only the pinned provisioning shortcut knows the profile of its own
-        # freshly created legacy gateway. Never infer it from the model name.
-        app = launch(port, key, args.model, args.server_tasks, profile or provisioned_profile)
+        app = launch(port, key, args.model, args.server_tasks, profile)
         del key
         print("Connected in preview. Quit the app or press Control+C to disconnect.", flush=True)
         while True:
