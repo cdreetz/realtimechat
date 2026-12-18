@@ -4,6 +4,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+**[Build 43](docs/validation.md#build-43-on-macos)** moved the same Chrome window 434 ms after a recorded “Move it right” ended, 151 ms before final recognition. This was one guarded Mac test. [Select the tested build](packaging/macos/README.md#choose-a-verified-development-build) to use that version in the voice shortcut. Grant window access to the exact app it reveals.
+
 **[Build 42 moved the same real Chrome window twice from recorded speech](docs/validation.md#two-spoken-requests-on-real-chrome).** The first request opened a new window on the left while the recording was still playing. “Move it right” reused that window and the same speech connection. This was a guarded test on an idle Mac with synthetic inputs. The test archives leave the selected voice app and its permissions alone.
 
 [Use one installed Mac app for voice and setup](packaging/macos/README.md#keep-setup-and-voice-on-one-installed-app). This optional selection prevents a different checkout build from taking its place. The app must already be installed and trusted.

@@ -1,5 +1,34 @@
 # Desktop validation
 
+## Build 43 on macOS
+
+**The Mac moved the same real Chrome window 434 ms after “Move it right” ended.** The movement receipt reached the panel 151 ms before the final transcript. This was one guarded trial with fixed recordings and a signed development helper. The [measurement record](build43-chrome-endpoint.json) includes the Mac package checks, speech timing, relay counters and comparisons.
+
+The first recording requested a new Chrome window on the left and an explanation of gravity. The window reached the left side 1,097 ms before the last audible input frame. The conversational reply started 159 ms after the final transcript. Nonsilent reply audio reached the client after 550 ms. The second recording began once the client received all the first reply audio. The test did not play it through speakers or simulate real-time playback.
+
+The test relay checked the two recordings, the first command and three matching follow-up updates. The observer rechecked the original Chrome window before the third match was released. The client waited through the normal 420 ms speech detector pause. From the last audible frame, the speech commit took 380 ms and the verified move took another 54 ms. The detector and the recording's amplitude threshold mark the end of speech differently. The observer checked both placements, closed only the new blank window and verified the original windows and focus. Both audio digests, Stop and a heartbeat passed.
+
+### Comparing the same two recordings
+
+Six unfiltered previews ran against one private H200. All six passed. Each used one recognition socket, one planner call and two audio responses. Timings are medians of three trials per build.
+
+| Interval | Build 42 | Build 43 |
+| --- | ---: | ---: |
+| Last audible follow-up frame to commit | 380.59 ms | 380.07 ms |
+| Commit observed at relay to action start at panel | 200.58 ms | 0.12 ms |
+| Last audible follow-up frame to simulated receipt | 581.65 ms | 380.26 ms |
+| Stop to clear audio | 0.49 ms | 0.43 ms |
+
+The preview difference was 201.39 ms. The commit and panel events travel on separate sockets. The submillisecond interval is observed arrival order. It does not measure GPU execution. One additional guarded Build 43 preview passed with the follow-up updates withheld and waited for the final. Another passed with early updates allowed. The real Mac test and the earlier Build 42 Mac test used different observer timing. Use the unfiltered previews for the comparison. Neither the recordings nor the controlled Mac run establish an error rate for natural speech.
+
+For the unfiltered [preview driver](../tests/chrome_conversation.py) pass `--expect-early-followup` with Build 43 only. For the [guarded Mac driver](../tests/mac_chrome_voice.py), use `--early-test --spoken-followup PATH --endpoint-test --preview` first. The separate live option requires an idle test Mac and can leave a new window open if observation fails. Without `--endpoint-test` the relay still requires the exact final before a follow-up. The new opening trace records structural differences without saving the spoken words. The earlier missed growth check did not recur. Its precise cause remains unknown.
+
+### Launcher and automated checks
+
+The arm64 build took 44.46 seconds at two jobs with peak resident memory of 963,297,280 bytes and zero swaps. Preview, restart, local signing and launch bridge checks passed. The [tested-build shortcut](../packaging/macos/README.md#choose-a-verified-development-build) selected Build 43. An isolated checkout accepted 28 → 42 → 43 → 43 → 28, rejected a Build 42 app in the Build 43 folder and retained the prior selection on failure. The Finder-launched Build 43 still needed window and screen access at the time of testing. The separate helper test used no microphone, screenshots or personal content. The app is ad hoc signed and has no notarization.
+
+Prime Linux verification finished in 323 seconds with 458 Rust release tests, 11 timing checks and 23 panel audio tests. None of the 500 interruptions produced stale model or approval actions. Median Stop to clear audio was 0.058 ms from the panel and 0.137 ms through the native route. A separate Mac packaging test rerun on Linux passed 145 checks, including updated setup tests. The counts overlap. The private H200 passed its first authenticated check 126 seconds after being requested. Both Prime sandboxes were released.
+
 ## Two spoken requests on real Chrome
 
 **Build 42 created a new window on the left and moved that same window right after hearing a second recording.** One guarded Mac trial passed. The [record](build42-spoken-followup.json) also includes a restricted rehearsal, three unfiltered previews and their failure details. This used the same signed helper as the [earlier trials](#build-42-on-macos).
