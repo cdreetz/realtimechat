@@ -43,6 +43,19 @@ for setting in RT_GATEWAY_BIN RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL \
                RT_WHISPER_MODEL RT_PIPER_PYTHON RT_PIPER_MODEL; do
     if [[ -v $setting ]]; then bundled=0; fi
 done
+# Reject mixed routing before installing any packages or downloading weights.
+[[ -z ${!RT_VISION_*} ]] || fail 'Remove vision upstream overrides before using bootstrap.'
+case ${RT_PRIVATE_VISION-0} in
+    0) ;;
+    1)
+        (( bundled )) || fail 'Private vision requires the default bundled models and executables.'
+        for setting in RT_PRIME_CHAT_MODEL RT_PRIME_API_KEY_FILE RT_PRIME_TEAM_ID \
+                       RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WORKER_BASE_URL RT_WORKER_API_KEY RT_WORKER_MODEL; do
+            [[ ! -v $setting ]] || fail 'Private vision requires the bundled private planner and worker.'
+        done
+        ;;
+    *) fail 'Set RT_PRIVATE_VISION to 0 or 1.' ;;
+esac
 export RT_GATEWAY_STATE_DIR="${RT_GATEWAY_STATE_DIR-$state/tasks}"
 export TMPDIR="$state" RT_GATEWAY_TOKEN_FILE="$state/gateway.token"
 export RT_LLAMA_SERVER="$bin/llama-server" RT_GATEWAY_BIN="$bin/rt-gateway"
@@ -116,7 +129,7 @@ PY
 
 exports=$(mktemp "$state/.models.XXXXXXXX")
 trap 'rm -f -- "$exports"' EXIT
-"${clean[@]}" "RT_WHISPER_VARIANT=${RT_WHISPER_VARIANT-small.en}" \
+"${clean[@]}" "RT_WHISPER_VARIANT=${RT_WHISPER_VARIANT-small.en}" "RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}" \
     "$scripts/models.sh" "$state/models" >"$exports" || fail 'Model download or checksum verification failed.'
 # Source only the fresh, successful output of the bundled verifier.
 source "$exports"

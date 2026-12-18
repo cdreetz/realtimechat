@@ -34,6 +34,7 @@ struct Service {
     voice: Voice,
     planner: Provider,
     worker: Option<Provider>,
+    visual: Option<Provider>,
     profile: Option<ManagedProfile>,
     capacity: Capacity,
     jobs: Option<jobs::Jobs>,
@@ -51,6 +52,10 @@ enum ManagedProfile {
     HostedSmall,
     #[serde(rename = "prime-hosted-base-en-v1")]
     HostedBase,
+    #[serde(rename = "prime-vision-small-en-v1")]
+    VisionSmall,
+    #[serde(rename = "prime-vision-base-en-v1")]
+    VisionBase,
 }
 
 impl ManagedProfile {
@@ -72,8 +77,8 @@ impl ManagedProfile {
         let profile: Self = serde_json::from_value(json!(value)).map_err(|_| invalid)?;
         let hosted = matches!(profile, Self::HostedSmall | Self::HostedBase);
         let file = match profile {
-            Self::Small | Self::HostedSmall => "ggml-small.en.bin",
-            Self::Base | Self::HostedBase => "ggml-base.en.bin",
+            Self::Small | Self::HostedSmall | Self::VisionSmall => "ggml-small.en.bin",
+            Self::Base | Self::HostedBase | Self::VisionBase => "ggml-base.en.bin",
         };
         let worker = worker.ok_or(invalid)?;
         let planner_matches = if hosted {
@@ -97,6 +102,7 @@ impl ManagedProfile {
 struct Capacity {
     foreground: Arc<Semaphore>,
     workers: Arc<Semaphore>,
+    visual: Arc<Semaphore>,
     waiting: Semaphore,
     max_wait: Duration,
 }
@@ -106,6 +112,7 @@ impl Capacity {
         Self {
             foreground: Arc::new(Semaphore::new(4)),
             workers: Arc::new(Semaphore::new(2)),
+            visual: Arc::new(Semaphore::new(1)),
             waiting: Semaphore::new(2),
             max_wait,
         }
@@ -163,6 +170,13 @@ fn base_url(raw: &str) -> Result<String, String> {
 }
 
 impl Provider {
+    async fn optional_ready(provider: Option<&Self>) -> bool {
+        match provider {
+            Some(backend) => backend.ready().await,
+            None => true,
+        }
+    }
+
     fn load(prefix: &str, fallback: Option<&str>) -> Result<Self, String> {
         let raw = env::var(format!("{prefix}_BASE_URL")).map_err(|_| "Missing model base URL.")?;
         let key = env::var_os(format!("{prefix}_API_KEY"))
@@ -271,14 +285,12 @@ async fn authorize(State(service): State<Shared>, req: Request, next: Next) -> R
 }
 
 async fn health(State(service): State<Shared>) -> Response {
-    let (planner, worker) = tokio::join!(service.planner.ready(), async {
-        if let Some(backend) = &service.worker {
-            backend.ready().await
-        } else {
-            true
-        }
-    });
-    if !planner || !worker {
+    let (planner, worker, visual) = tokio::join!(
+        service.planner.ready(),
+        Provider::optional_ready(service.worker.as_ref()),
+        Provider::optional_ready(service.visual.as_ref()),
+    );
+    if !planner || !worker || !visual {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     Json(health_report(
@@ -316,7 +328,14 @@ async fn realtime(State(service): State<Shared>, uri: Uri, ws: WebSocketUpgrade)
 
 // Only forward the desktop planner's fixed request envelope. Credentials,
 // headers and upstream selection are local to this service.
-fn validate(body: &Value, planner: &Provider) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Chat,
+    Worker,
+    Vision,
+}
+
+fn validate(body: &Value, planner: &Provider, private_vision: bool) -> Option<Route> {
     let stream = body["stream"].as_bool()?;
     let messages = body["messages"].as_array()?;
     if body["model"] != planner.model
@@ -332,43 +351,74 @@ fn validate(body: &Value, planner: &Provider) -> Option<bool> {
         return None;
     }
     if messages.iter().all(vision::text_message) {
-        return Some(stream);
+        return Some(if stream { Route::Chat } else { Route::Worker });
     }
-    // Images never enter a worker, the local text runtime or a fallback.
+    if !stream || body.get("tools").is_some() || !vision::visual_question(messages) {
+        return None;
+    }
+    // Only an explicit, validated local role can receive private frames.
+    // An unavailable or busy vision backend must never fall back to chat.
+    if private_vision {
+        return Some(Route::Vision);
+    }
+    // A legacy hosted image request shares the HTTPS planner's capacity.
     let key = planner.key.as_deref()?;
-    (stream
-        && body.get("tools").is_none()
-        && planner.base.starts_with("https://")
+    (planner.base.starts_with("https://")
         && !key.is_empty()
-        && key.bytes().all(|b| b.is_ascii_graphic())
-        && vision::visual_question(messages))
-    .then_some(true)
+        && key.bytes().all(|b| b.is_ascii_graphic()))
+    .then_some(Route::Chat)
 }
 
 async fn chat(
     State(service): State<Shared>,
     Json(body): Json<Value>,
 ) -> Result<Response, StatusCode> {
-    let stream = validate(&body, &service.planner).ok_or(StatusCode::BAD_REQUEST)?;
-    let backend = if stream {
-        &service.planner
-    } else {
-        service.worker.as_ref().unwrap_or(&service.planner)
+    dispatch_chat(
+        &service.planner,
+        service.worker.as_ref(),
+        service.visual.as_ref(),
+        &service.capacity,
+        body,
+    )
+    .await
+}
+
+async fn dispatch_chat(
+    planner: &Provider,
+    worker: Option<&Provider>,
+    visual: Option<&Provider>,
+    capacity: &Capacity,
+    body: Value,
+) -> Result<Response, StatusCode> {
+    let route = validate(&body, planner, visual.is_some()).ok_or(StatusCode::BAD_REQUEST)?;
+    let backend = match route {
+        Route::Chat => planner,
+        Route::Worker => worker.unwrap_or(planner),
+        Route::Vision => visual.ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
     };
-    forward(backend, &service.capacity, stream, body).await
+    forward(backend, capacity, route, body).await
 }
 
 async fn forward(
     backend: &Provider,
     capacity: &Capacity,
-    stream: bool,
+    route: Route,
     mut body: Value,
 ) -> Result<Response, StatusCode> {
     if let Some(rejection) = backend.cooldown.rejection() {
         return Ok(rejection);
     }
     // Local capacity rejections carry no upstream rate-limit information.
-    let permit = capacity.admit(stream).await?;
+    let stream = route != Route::Worker;
+    let permit = if route == Route::Vision {
+        capacity
+            .visual
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+    } else {
+        capacity.admit(stream).await?
+    };
     body["model"] = json!(backend.model);
     let timeout = Duration::from_secs(if stream { 25 } else { 90 });
     let request = backend
@@ -447,6 +497,7 @@ async fn main() -> Result<(), String> {
         &path,
         env::var_os("RT_PIPER_MODEL").as_deref(),
     )?;
+    let visual = vision::configured(profile, &planner, worker.as_ref(), &token)?;
     let asr = tokio::task::spawn_blocking(move || Asr::load(&path));
     let voice = Voice::load().await?;
     let asr = asr.await.map_err(|_| "ASR startup failed.")??;
@@ -482,6 +533,7 @@ async fn main() -> Result<(), String> {
         auth: format!("Bearer {token}"),
         planner,
         worker,
+        visual,
         profile,
         asr,
         voice,
@@ -534,6 +586,8 @@ mod tests {
         for (id, planner, variant) in [
             ("prime-small-en-v1", &local, "small"),
             ("prime-base-en-v1", &local, "base"),
+            ("prime-vision-small-en-v1", &local, "small"),
+            ("prime-vision-base-en-v1", &local, "base"),
             ("prime-hosted-small-en-v1", &hosted, "small"),
             ("prime-hosted-base-en-v1", &hosted, "base"),
         ] {
@@ -616,7 +670,9 @@ mod tests {
         let worker = Provider::new(&format!("{base}/worker"), None, "job".into(), None).unwrap();
         let pool = Capacity::new(Duration::from_secs(5));
         let body = json!({"stream":true, "messages":[{"role":"user","content":"question"}]});
-        let first = forward(&planner, &pool, true, body.clone()).await.unwrap();
+        let first = forward(&planner, &pool, Route::Chat, body.clone())
+            .await
+            .unwrap();
         assert_eq!(first.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(first.headers()[header::RETRY_AFTER], "20");
         assert_eq!(first.headers()[header::CACHE_CONTROL], "no-store");
@@ -625,7 +681,7 @@ mod tests {
 
         for busy in [false, true] {
             let _slots = busy.then(|| pool.foreground.try_acquire_many(4).unwrap());
-            let request = forward(&planner, &pool, true, body.clone());
+            let request = forward(&planner, &pool, Route::Chat, body.clone());
             let Poll::Ready(Ok(reply)) = futures_util::poll!(Box::pin(request)) else {
                 panic!("rate-limited foreground request should finish immediately");
             };
@@ -635,7 +691,9 @@ mod tests {
         }
         let mut background = body;
         background["stream"] = json!(false);
-        let reply = forward(&worker, &pool, false, background).await.unwrap();
+        let reply = forward(&worker, &pool, Route::Worker, background)
+            .await
+            .unwrap();
         assert_eq!(reply.status(), StatusCode::OK);
         assert_eq!(to_bytes(reply.into_body(), 16).await.unwrap(), "ok");
         assert_eq!(calls.load(Ordering::Relaxed), 1);

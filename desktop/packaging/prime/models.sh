@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 if (( $# != 1 )) || [[ -z ${1-} ]]; then
-    echo 'Usage: [RT_WHISPER_VARIANT=small.en|base.en] models.sh MODEL_DIRECTORY' >&2
+    echo 'Usage: [RT_PRIVATE_VISION=1] [RT_WHISPER_VARIANT=small.en|base.en] models.sh MODEL_DIRECTORY' >&2
     exit 2
 fi
 # Select only pinned speech weights. Existing installations can keep both.
@@ -32,6 +32,29 @@ assets=(
     '6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22 rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx'
     '141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860 rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json'
 )
+batch=()
+case ${RT_PRIVATE_VISION-0} in
+    0) ;;
+    1)
+        for setting in RT_PRIME_CHAT_MODEL RT_PRIME_API_KEY_FILE RT_PRIME_TEAM_ID \
+                       RT_CHAT_MODEL RT_CHAT_BASE_URL RT_CHAT_API_KEY; do
+            if [[ -v $setting ]]; then
+                echo 'Private vision requires the bundled private planner.' >&2
+                exit 2
+            fi
+        done
+        vision=Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266
+        assets=(
+            "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a $vision/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+            "256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331 $vision/mmproj-Qwen3VL-4B-Instruct-F16.gguf"
+            "${assets[@]}"
+        )
+        # Start the three large GGUF transfers together. One curl owns
+        # every transfer so failure and signal cleanup remain bounded.
+        batch=(--parallel --parallel-max 3)
+        ;;
+    *) echo 'Set RT_PRIVATE_VISION to 0 or 1.' >&2; exit 2 ;;
+esac
 
 verified() {
     local path=$1 expected=$2 actual
@@ -67,14 +90,19 @@ if (( ${#missing[@]} )); then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    downloads=()
     for asset in "${missing[@]}"; do
         read -r expected source <<< "$asset"
         name=${source##*/}
         echo "Downloading $name" >&2
-        curl --disable --fail --location --silent --show-error \
-            --proto '=https' --proto-redir '=https' --connect-timeout 20 \
-            --max-time 600 --retry 3 --retry-connrefused \
-            --output "$stage/$name.part" "https://huggingface.co/$source?download=true"
+        downloads+=(--output "$stage/$name.part" --url "https://huggingface.co/$source?download=true")
+    done
+    curl --disable --fail --fail-early --location --silent --show-error \
+        --proto '=https' --proto-redir '=https' --connect-timeout 20 \
+        --max-time 600 --retry 3 --retry-connrefused "${batch[@]}" "${downloads[@]}"
+    for asset in "${missing[@]}"; do
+        read -r expected source <<< "$asset"
+        name=${source##*/}
         verified "$stage/$name.part" "$expected" || {
             echo "SHA-256 mismatch for $name" >&2
             exit 1

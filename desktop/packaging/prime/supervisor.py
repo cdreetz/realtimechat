@@ -19,6 +19,8 @@ STARTUP_SECONDS = 180
 PROBE_SECONDS = 2
 PROBE_INTERVAL = 5
 MAX_MISSES = 3
+VISION_GGUF = "Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+VISION_PROJECTOR = "mmproj-Qwen3VL-4B-Instruct-F16.gguf"
 
 
 class ConfigurationError(Exception):
@@ -84,14 +86,28 @@ def hosted_planner(token):
     return config
 
 
-def profile_args(variant, hosted):
+def private_vision(variant):
+    if any(name.startswith("RT_VISION_") for name in os.environ):
+        raise ConfigurationError("Remove vision upstream overrides from the managed service.")
+    mode = os.environ.get("RT_PRIVATE_VISION", "0")
+    if mode not in ("0", "1"):
+        raise ConfigurationError("Set RT_PRIVATE_VISION to 0 or 1.")
+    if mode == "0":
+        return False
+    if variant is None or any(name in os.environ for name in (
+            "RT_PRIME_CHAT_MODEL", "RT_PRIME_API_KEY_FILE", "RT_PRIME_TEAM_ID", "RT_CHAT_MODEL")):
+        raise ConfigurationError("Private vision requires bootstrap and the bundled private planner.")
+    return True
+
+
+def profile_args(variant, hosted, vision):
     """Only bootstrap supplies a verified variant. Neither filenames nor a
     chat alias identify weights in an ordinary serve.sh deployment."""
     if variant is None:
         return []
     profiles = {
-        "small.en": ("prime-small-en-v1", "prime-hosted-small-en-v1"),
-        "base.en": ("prime-base-en-v1", "prime-hosted-base-en-v1"),
+        "small.en": ("prime-small-en-v1", "prime-hosted-small-en-v1", "prime-vision-small-en-v1"),
+        "base.en": ("prime-base-en-v1", "prime-hosted-base-en-v1", "prime-vision-base-en-v1"),
     }
     if variant not in profiles:
         raise ConfigurationError("Invalid bundled speech variant.")
@@ -113,8 +129,8 @@ def profile_args(variant, hosted):
     }
     if "RT_CHAT_MODEL" in os.environ or any(os.environ.get(k) != str(v) for k, v in expected.items()):
         return []
-    local, remote = profiles[variant]
-    return ["--managed-profile", remote if hosted else local]
+    local, remote, visual = profiles[variant]
+    return ["--managed-profile", visual if vision else remote if hosted else local]
 
 
 def reaped(children, timeout):
@@ -232,8 +248,18 @@ def run(variant=None):
     if not config.is_file() or not config.stat().st_size:
         raise ConfigurationError("Missing adjacent Piper .json configuration.")
     token = read_token()
+    vision = private_vision(variant)
     hosted = hosted_planner(token)
-    profile = profile_args(variant, hosted)
+    profile = profile_args(variant, hosted, vision)
+    if vision:
+        if not profile:
+            raise ConfigurationError("Private vision requires verified bundled weights.")
+        models = Path(model).parent
+        visual = models / VISION_GGUF
+        projector = models / VISION_PROJECTOR
+        if models.is_symlink() or any(p.is_symlink() or not p.is_file() or not p.stat().st_size
+                                      for p in (visual, projector)):
+            raise ConfigurationError("Missing verified vision weights or projector.")
     alias = os.environ.get("RT_CHAT_MODEL", "qwen")
     if not re.fullmatch(r"[\w./:-]{1,128}", alias, re.ASCII):
         raise ConfigurationError("Invalid RT_CHAT_MODEL.")
@@ -248,6 +274,8 @@ def run(variant=None):
     port = gateway_env["RT_GATEWAY_PORT"]
     if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
         raise ConfigurationError("RT_GATEWAY_PORT must be a fixed port between 1 and 65535.")
+    if int(port) == 8088 or (not hosted and int(port) == 8087) or (vision and int(port) == 8089):
+        raise ConfigurationError("RT_GATEWAY_PORT conflicts with a local model port.")
     ports = {"gateway": int(port)}
     if "RT_GATEWAY_STATE_DIR" in os.environ:
         directory = os.environ["RT_GATEWAY_STATE_DIR"]
@@ -276,15 +304,17 @@ def run(variant=None):
                 raise ConfigurationError(f"Failed to launch {role}.") from None
 
         try:
-            for role, port, threads, slots, context in (
-                ("chat", 8087, 4, 3, 16384), ("worker", 8088, 2, 2, 8192)
-            ):
+            # The largest model starts first, overlapping the two smaller
+            # loads and CUDA speech initialization. Keep all roles independent.
+            roles = [("worker", 8088, 2, 2, 8192, alias, model, [])]
+            if not hosted:
+                roles.insert(0, ("chat", 8087, 4, 3, 16384, alias, model, []))
+            if vision:
+                roles.insert(0, ("vision", 8089, 2, 1, 8192, "qwen-vision", str(visual),
+                                 ["--mmproj", str(projector), "--no-cache-prompt", "--cache-ram", "0"]))
+            for role, port, threads, slots, context, name, weights, extra in roles:
                 if stopping:
                     return stopping
-                # Keep the durable worker's endpoint, alias and model private
-                # even when foreground completions use Prime Inference.
-                if hosted and role == "chat":
-                    continue
                 ports[role] = port
                 key = secrets.token_hex(32)
                 keyfile = Path(state) / (role + ".key")
@@ -292,18 +322,20 @@ def run(variant=None):
                 prefix = "RT_" + role.upper()
                 gateway_env[prefix + "_API_KEY"] = key
                 gateway_env[prefix + "_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
-                gateway_env[prefix + "_MODEL"] = alias
+                gateway_env[prefix + "_MODEL"] = name
                 # Discourage runaway repetition in two-pass background drafts.
                 # Keep the foreground tool planner on its tested defaults.
                 sampling = (["--temp", "0.35", "--repeat-penalty", "1.08", "--repeat-last-n", "128"]
                             if role == "worker" else [])
+                # No --media-path. Only the gateway can supply an inline
+                # image to the vision role, never a path on the server.
                 launch(role, [
                     llama, "--host", "127.0.0.1", "--port", str(port),
-                    "--api-key-file", str(keyfile), "--model", model, "--alias", alias,
+                    "--api-key-file", str(keyfile), "--model", weights, "--alias", name,
                     "--device", "CUDA0", "--n-gpu-layers", "999", "--threads", str(threads),
                     "--threads-batch", str(threads), "--parallel", str(slots), "--ctx-size", str(context),
                     "--jinja", "--reasoning", "off", "--no-ui", "--no-slots",
-                    "--load-mode", "none", "--log-verbosity", "2", *sampling,
+                    "--load-mode", "none", "--log-verbosity", "2", *sampling, *extra,
                 ], {})
             if not stopping:
                 launch("gateway", [gateway, *profile], gateway_env)

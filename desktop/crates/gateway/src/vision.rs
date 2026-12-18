@@ -1,10 +1,65 @@
 //! Only an isolated foreground question can carry image data. Never fetch
 //! media, infer a destination from a message, or log rejected payloads.
+use crate::{ManagedProfile, Provider};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 
 const MAX_JPEG: usize = 360 * 1024;
 const DATA: &str = "data:image/jpeg;base64,";
+
+/// Only the pinned private stack has a local image server. A model alias
+/// or an ambient API key alone cannot enable it, even on loopback.
+pub(super) fn configured(
+    profile: Option<ManagedProfile>,
+    planner: &Provider,
+    worker: Option<&Provider>,
+    token: &str,
+) -> Result<Option<Provider>, String> {
+    let names = ["RT_VISION_BASE_URL", "RT_VISION_MODEL", "RT_VISION_API_KEY"];
+    let settings = names.map(std::env::var_os);
+    let required = matches!(
+        profile,
+        Some(ManagedProfile::VisionSmall | ManagedProfile::VisionBase)
+    );
+    if !required && settings.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let settings = settings
+        .each_ref()
+        .map(|v| v.as_ref().and_then(|s| s.to_str()));
+    let invalid = "Invalid private vision configuration.";
+    if !required {
+        return Err(invalid.into());
+    }
+    private_provider(settings, planner, worker.ok_or(invalid)?, token).map(Some)
+}
+
+fn private_provider(
+    settings: [Option<&str>; 3],
+    planner: &Provider,
+    worker: &Provider,
+    token: &str,
+) -> Result<Provider, String> {
+    const INVALID: &str = "Invalid private vision configuration.";
+    let [Some(base @ "http://127.0.0.1:8089/v1"), Some(model @ "qwen-vision"), Some(key)] =
+        settings
+    else {
+        return Err(INVALID.into());
+    };
+    if !(16..=4096).contains(&key.len())
+        || !key.bytes().all(|b| b.is_ascii_graphic())
+        || key == token
+        || planner.key.as_deref() == Some(key)
+        || worker.key.as_deref() == Some(key)
+        || planner.base != "http://127.0.0.1:8087/v1"
+        || worker.base != "http://127.0.0.1:8088/v1"
+        || planner.model != "qwen"
+        || worker.model != "qwen"
+    {
+        return Err(INVALID.into());
+    }
+    Provider::new(base, Some(key.into()), model.into(), None)
+}
 
 pub(super) fn text_message(message: &Value) -> bool {
     // In an ordinary tool exchange the assistant may omit content entirely.
@@ -47,12 +102,14 @@ pub(super) fn visual_question(messages: &[Value]) -> bool {
         && system["role"] == "system"
         && system["content"]
             .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 2048)
         && fields_count(user, 2)
         && user["role"] == "user"
         && fields_count(text, 2)
         && text["type"] == "text"
-        && text["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && text["text"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024)
         && fields_count(image, 2)
         && image["type"] == "image_url"
         && fields_count(url, 1)
@@ -112,8 +169,10 @@ fn jpeg_framing(bytes: &[u8]) -> bool {
             if frame
                 || header.len() < 9
                 || header.len() != 6 + 3 * usize::from(header[5])
-                || header[1..3] == [0, 0]
-                || header[3..5] == [0, 0]
+                // The Mac reduces the longest side to at most 1536 pixels.
+                // Bound decoded dimensions as well as the compressed body.
+                || !(1..=1536).contains(&u16::from_be_bytes([header[1], header[2]]))
+                || !(1..=1536).contains(&u16::from_be_bytes([header[3], header[4]]))
             {
                 return false;
             }
@@ -130,7 +189,7 @@ fn jpeg_framing(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{validate, Provider};
+    use crate::{validate, Route};
     use serde_json::json;
 
     const HOSTED: &str = "https://example.invalid/v1";
@@ -171,16 +230,164 @@ mod tests {
     }
 
     #[test]
+    fn private_dst_and_key_are_not_client_options() {
+        let chat = Provider::new(
+            "http://127.0.0.1:8087/v1",
+            Some("foreground-only-key".into()),
+            "qwen".into(),
+            None,
+        )
+        .unwrap();
+        let worker = Provider::new(
+            "http://127.0.0.1:8088/v1",
+            Some("background-only-key".into()),
+            "qwen".into(),
+            None,
+        )
+        .unwrap();
+        let gateway = "gateway-access-token";
+        let settings = [
+            Some("http://127.0.0.1:8089/v1"),
+            Some("qwen-vision"),
+            Some("synthetic-vision-key"),
+        ];
+        let provider = private_provider(settings, &chat, &worker, gateway).unwrap();
+        assert!(provider.team.is_none());
+        assert_eq!(provider.model, "qwen-vision");
+        for (i, value) in [
+            (0, None),
+            (0, Some("https://example.invalid/v1")),
+            (0, Some("http://127.0.0.1:8087/v1")),
+            (1, None),
+            (1, Some("qwen")),
+            (2, None),
+            (2, Some("short")),
+            (2, Some("with space in this")),
+            (2, Some(gateway)),
+            (2, chat.key.as_deref()),
+            (2, worker.key.as_deref()),
+        ] {
+            let mut invalid = settings;
+            invalid[i] = value;
+            assert!(private_provider(invalid, &chat, &worker, gateway).is_err());
+        }
+        let hosted = planner(HOSTED, KEY);
+        assert!(private_provider(settings, &hosted, &worker, gateway).is_err());
+    }
+
+    #[test]
+    fn private_vision_requires_exactly_one_reviewed_frame() {
+        let local = planner("http://127.0.0.1:8087/v1", KEY);
+        assert_eq!(validate(&request(), &local, true), Some(Route::Vision));
+        for (key, value) in [
+            ("stream", json!(false)),
+            ("tools", json!([])),
+            ("model", json!("qwen-vision")),
+            ("messages", json!([])),
+            ("api_key", json!("override")),
+        ] {
+            let mut body = request();
+            body[key] = value;
+            assert_eq!(validate(&body, &local, true), None);
+        }
+        let mut body = request();
+        body["messages"][1]["content"][0]["text"] = json!("x".repeat(1025));
+        assert_eq!(validate(&body, &local, true), None);
+        for offset in [5, 7] {
+            let mut bytes = jpeg();
+            let sof = bytes.windows(2).position(|p| p == [0xff, 0xc0]).unwrap();
+            bytes[sof + offset..sof + offset + 2].copy_from_slice(&1537u16.to_be_bytes());
+            assert!(!inline_jpeg(&uri(&bytes)));
+        }
+    }
+
+    #[tokio::test]
+    async fn isolated_image_socket_neither_starves_chat_nor_retries_on_busy() {
+        use crate::{dispatch_chat, Capacity};
+        use axum::{
+            body::to_bytes,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Json, Router,
+        };
+        use std::time::Duration;
+        use tokio::{net::TcpListener, sync::mpsc};
+        let (tx, mut rx) = mpsc::channel(4);
+        let server = Router::new().route(
+            "/{role}/chat/completions",
+            post(
+                move |axum::extract::Path(role): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      Json(body): Json<Value>| {
+                    let tx = tx.clone();
+                    async move {
+                        let credential = headers["authorization"].to_str().unwrap().to_owned();
+                        tx.send((role, credential, body)).await.unwrap();
+                        "ok"
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let provider = |role: &str| {
+            Provider::new(
+                &format!("http://{addr}/{role}"),
+                Some(format!("{role}-key")),
+                role.into(),
+                None,
+            )
+            .unwrap()
+        };
+        let chat = provider("chat");
+        let worker = provider("worker");
+        let visual = provider("qwen-vision");
+        let pool = Capacity::new(Duration::from_secs(1));
+        let send = |body| dispatch_chat(&chat, Some(&worker), Some(&visual), &pool, body);
+        let held = send(request()).await.unwrap();
+        let (role, key, body) = rx.recv().await.unwrap();
+        assert_eq!(role, "qwen-vision");
+        assert_eq!(key, "Bearer qwen-vision-key");
+        assert_eq!(body["model"], "qwen-vision");
+        assert_eq!(body["messages"], request()["messages"]);
+        assert_eq!(pool.foreground.available_permits(), 4);
+        assert_eq!(pool.visual.available_permits(), 0);
+        assert_eq!(
+            send(request()).await.unwrap_err(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        for (stream, role) in [(true, "chat"), (false, "worker")] {
+            let mut body = request();
+            body["stream"] = json!(stream);
+            body["messages"] = json!([{"role":"user","content":"hello"}]);
+            let reply = send(body).await.unwrap();
+            assert_eq!(to_bytes(reply.into_body(), 10).await.unwrap(), "ok");
+            let (actual, key, text) = rx.recv().await.unwrap();
+            assert_eq!(actual, role);
+            assert_eq!(key, format!("Bearer {role}-key"));
+            assert_eq!(text["messages"][0]["content"], "hello");
+        }
+        drop(held);
+        assert_eq!(pool.visual.available_permits(), 1);
+        let reply = send(request()).await.unwrap();
+        assert_eq!(to_bytes(reply.into_body(), 10).await.unwrap(), "ok");
+        assert_eq!(rx.recv().await.unwrap().0, "qwen-vision");
+        assert!(rx.try_recv().is_err());
+        task.abort();
+    }
+
+    #[test]
     fn image_requires_the_keyed_https_foreground_without_tools() {
         let hosted = planner(HOSTED, KEY);
-        assert_eq!(validate(&request(), &hosted), Some(true));
+        assert_eq!(validate(&request(), &hosted, false), Some(Route::Chat));
         for provider in [
             planner("http://127.0.0.1:8087/v1", KEY),
             planner(HOSTED, None),
             planner(HOSTED, Some("")),
             planner(HOSTED, Some(" ")),
         ] {
-            assert_eq!(validate(&request(), &provider), None);
+            assert_eq!(validate(&request(), &provider, false), None);
         }
         for (name, bad) in [
             ("stream", json!(false)),
@@ -190,7 +397,7 @@ mod tests {
         ] {
             let mut body = request();
             body[name] = bad;
-            assert_eq!(validate(&body, &hosted), None);
+            assert_eq!(validate(&body, &hosted, false), None);
         }
     }
 
@@ -211,7 +418,7 @@ mod tests {
         ] {
             let mut body = request();
             body["messages"] = messages;
-            assert_eq!(validate(&body, &hosted), None);
+            assert_eq!(validate(&body, &hosted, false), None);
         }
         for extra in [
             "/messages/0",
@@ -222,7 +429,7 @@ mod tests {
         ] {
             let mut body = request();
             body.pointer_mut(extra).unwrap()["extra"] = json!(true);
-            assert_eq!(validate(&body, &hosted), None);
+            assert_eq!(validate(&body, &hosted, false), None);
         }
     }
 
@@ -263,7 +470,7 @@ mod tests {
         let mut body = request();
         body["messages"] = json!([{"role":"user","content":"See https://example.invalid"}]);
         body["stream"] = json!(false);
-        assert_eq!(validate(&body, &local), Some(false));
+        assert_eq!(validate(&body, &local, false), Some(Route::Worker));
         body["stream"] = json!(true);
         body["tools"] = json!([]);
         let messages = body["messages"].as_array_mut().unwrap();
@@ -272,6 +479,6 @@ mod tests {
             "function":{"name":"open_app","arguments":"{}"}}]}),
         );
         messages.push(json!({"role":"tool","tool_call_id":"id","content":"done"}));
-        assert_eq!(validate(&body, &local), Some(true));
+        assert_eq!(validate(&body, &local, false), Some(Route::Chat));
     }
 }

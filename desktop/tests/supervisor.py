@@ -3,12 +3,60 @@ import argparse
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import subprocess
 import tempfile
 import time
 
 ENTRY = Path(__file__).resolve().parents[1] / "packaging/prime/serve.sh"
+
+
+def model_downloads(root):
+    # Hermetic PATH. Only this fake curl can run. Its deliberately corrupt
+    # output must fail the real SHA check without publishing any weights.
+    for name in ("mkdir", "mktemp", "sha256sum", "ln", "rm", "rmdir"):
+        (root / name).symlink_to(shutil.which(name))
+    curl = root / "curl"
+    curl.write_text(r'''#!/usr/bin/python3 -I
+from pathlib import Path
+import sys
+with (Path(__file__).parent / "args").open("a") as log:
+    for i, arg in enumerate(sys.argv[1:], 1):
+        print(arg, file=log)
+        if arg == "--output":
+            Path(sys.argv[i+1]).write_bytes(b"corrupt")
+''')
+    curl.chmod(0o700)
+    args = root / "args"
+    models = root / "models"
+
+    def fetch(**extra):
+        args.unlink(missing_ok=True)
+        result = subprocess.run(["/bin/bash", ENTRY.with_name("models.sh"), models],
+                                env=dict(PATH=str(root), **extra), capture_output=True, timeout=5)
+        assert result.returncode and not result.stdout and not any(models.iterdir())
+        if not args.exists():
+            return []
+        assert b"SHA-256 mismatch" in result.stderr
+        return args.read_text().splitlines()
+
+    ordinary = fetch()
+    enabled = fetch(RT_PRIVATE_VISION="1")
+    assert ordinary.count("--url") == 4 and not any("Qwen3VL" in arg for arg in ordinary)
+    assert enabled.count("--url") == 6 and "--parallel" in enabled
+    assert enabled[enabled.index("--parallel-max")+1] == "3"
+    commit = "1cd86afb9a95c410a6038ab3b40d8b578c892266"
+    base = f"https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/{commit}"
+    for file in ("Qwen3VL-4B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-4B-Instruct-F16.gguf"):
+        assert f"{base}/{file}?download=true" in enabled
+    assert not fetch(RT_PRIVATE_VISION="yes")
+    assert not fetch(RT_PRIVATE_VISION="1", RT_PRIME_CHAT_MODEL="hosted")
+    (models / "mmproj-Qwen3VL-4B-Instruct-F16.gguf").symlink_to(root / "missing")
+    result = subprocess.run(["/bin/bash", ENTRY.with_name("models.sh"), models],
+                            env=dict(PATH=str(root), RT_PRIVATE_VISION="1"), capture_output=True, timeout=5)
+    assert result.returncode and b"Refusing to replace" in result.stderr and not args.exists()
+
 
 FAKE = r'''#!/usr/bin/python3 -I
 import os
@@ -24,6 +72,7 @@ if root.name == "bin":
 env = os.environ
 home = Path(env["HOME"])
 role = home.name
+vision = (root / "vision").is_file()
 assert os.getpid() == os.getpgrp() == os.getsid(0)
 assert "UNRELATED_KEY" not in env
 assert "RT_GATEWAY_TOKEN_FILE" not in env
@@ -46,6 +95,20 @@ if role == "gateway":
     for name in (("worker",) if hosted else ("chat", "worker")):
         assert env["RT_" + name.upper() + "_API_KEY"] == (home.parent / (name + ".key")).read_text().strip()
     assert env["RT_CHAT_API_KEY"] != env["RT_WORKER_API_KEY"]
+    assert "RT_PRIVATE_VISION" not in env
+    fields = {key for key in env if key.startswith("RT_VISION_")}
+    if vision:
+        assert not hosted
+        assert fields == {"RT_VISION_BASE_URL", "RT_VISION_MODEL", "RT_VISION_API_KEY"}
+        assert env["RT_VISION_BASE_URL"] == "http://127.0.0.1:8089/v1"
+        assert env["RT_VISION_MODEL"] == "qwen-vision"
+        assert env["RT_VISION_API_KEY"] == (home.parent / "vision.key").read_text().strip()
+        assert len({env[f"RT_{role}_API_KEY"] for role in ("VISION", "CHAT", "WORKER")} | {credential}) == 4
+        for name, port in (("CHAT", 8087), ("WORKER", 8088)):
+            assert env[f"RT_{name}_BASE_URL"] == f"http://127.0.0.1:{port}/v1"
+            assert env[f"RT_{name}_MODEL"] == "qwen"
+    else:
+        assert not fields and not (home.parent / "vision.key").exists()
     if hosted:
         assert env["RT_CHAT_BASE_URL"] == "https://api.pinference.ai/api/v1"
         assert env["RT_CHAT_MODEL"] == "example/foreground"
@@ -59,8 +122,20 @@ if role == "gateway":
     else:
         assert "RT_PRIME_TEAM_ID" not in env
 else:
-    assert role in ("chat", "worker")
+    assert role in ("chat", "worker", "vision")
     assert not any(name.startswith("RT_") for name in env)
+    assert "--no-ui" in sys.argv and "--media-path" not in sys.argv
+    if role == "vision":
+        assert vision
+        for flag, value in (("--host", "127.0.0.1"), ("--port", "8089"),
+                            ("--alias", "qwen-vision"), ("--cache-ram", "0"),
+                            ("--model", str(root / "rt/models/Qwen3VL-4B-Instruct-Q4_K_M.gguf")),
+                            ("--mmproj", str(root / "rt/models/mmproj-Qwen3VL-4B-Instruct-F16.gguf"))):
+            assert sys.argv.count(flag) == 1 and sys.argv[sys.argv.index(flag)+1] == value
+        assert "--no-cache-prompt" in sys.argv
+        assert int(sys.argv[sys.argv.index("--ctx-size")+1]) >= 8192
+    else:
+        assert not {"--no-cache-prompt", "--cache-ram", "--mmproj"}.intersection(sys.argv)
     for flag, expected in (("--temp", "0.35"), ("--repeat-penalty", "1.08"), ("--repeat-last-n", "128")):
         if role == "worker":
             assert sys.argv[sys.argv.index(flag)+1] == expected
@@ -109,7 +184,7 @@ if mode.exists():
             event = "+"
             if role == "gateway" and scenario in ("cold-hang", "stop-hung"):
                 event = "!"
-            if role == "worker" and scenario == "hot-hang":
+            if (role, scenario) in (("worker", "hot-hang"), ("vision", "vision-hang")):
                 # First two failures recover. Only the consecutive stalls
                 # after the second success should take down the stack.
                 if len(history) in (1, 2):
@@ -142,14 +217,14 @@ supervisor.PROBE_INTERVAL = 0.12
 supervisor.PROBE_SECONDS = 30 if Path("watchdog").read_text() == "stop-hung" else 0.2
 original = supervisor.probe
 async def fixture(role, port):
-    assert port == {"chat": 8087, "worker": 8088, "gateway": 9041}[role]
+    assert port == {"chat": 8087, "worker": 8088, "vision": 8089, "gateway": 9041}[role]
     return await original(role, int(Path(role + ".port").read_text()))
 supervisor.probe = fixture
-sys.exit(supervisor.run())
+sys.exit(supervisor.run(sys.argv[2] if len(sys.argv) > 2 else None))
 '''
 
 
-def exercise(root, event, *, variant=None, override=None):
+def exercise(root, event, *, variant=None, override=None, vision=False):
     token = secrets.token_hex(32)
     provider_key = secrets.token_hex(32)
     for name in ("llama", "gateway", "python"):
@@ -170,11 +245,24 @@ def exercise(root, event, *, variant=None, override=None):
                RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token,
                RT_MANAGED_PROFILE="prime-small-en-v1")
     roles = ["chat", "worker", "gateway"]
-    watch = event in ("cold-hang", "hot-hang", "stop-hung")
+    watch = event in ("cold-hang", "hot-hang", "stop-hung", "vision-hang")
     invalid = event in ("symlink", "ambiguous", "same-key", "missing-model", "port-zero",
                         "invalid-team", "insecure", "link", "override", "missing-key")
     if event == "port-zero":
         env["RT_GATEWAY_PORT"] = "0"
+    if vision:
+        env["RT_PRIVATE_VISION"] = "1"
+        (root / "vision").touch()
+        roles.append("vision")
+        invalid |= not variant or event == "hosted" or override is not None
+    if override == "vision-override":
+        env["RT_VISION_BASE_URL"] = "https://example.invalid/v1"
+        invalid = True
+    if override == "vision-invalid":
+        env["RT_PRIVATE_VISION"] = "true"
+        invalid = True
+    if override == "vision-port":
+        env["RT_GATEWAY_PORT"] = "8089"
     if isinstance(event, str) and not watch and event not in ("symlink", "crash", "port-zero"):
         roles.remove("chat")
         provider = root / "provider"
@@ -222,6 +310,13 @@ def exercise(root, event, *, variant=None, override=None):
             os.link(root / source, path)
             env[name] = str(path)
         os.link(root / "voice.onnx.json", env["RT_PIPER_MODEL"] + ".json")
+        if vision:
+            (root / "rt/models/Qwen3VL-4B-Instruct-Q4_K_M.gguf").write_text("model")
+            projector = root / "rt/models/mmproj-Qwen3VL-4B-Instruct-F16.gguf"
+            if override == "vision-link":
+                projector.symlink_to(root / "sentinel")
+            elif override != "vision-missing":
+                projector.write_text("projector")
         lock = 'exec 9<"$HOME/rt"; flock -n 9; '
         if override == "alias":
             env["RT_CHAT_MODEL"] = "custom"
@@ -230,11 +325,14 @@ def exercise(root, event, *, variant=None, override=None):
         elif override == "unverified":
             lock = ""
         else:
-            prefix = "prime-hosted" if event == "hosted" else "prime"
+            prefix = "prime-vision" if vision else "prime-hosted" if event == "hosted" else "prime"
             (root / "expected-profile").write_text(f"{prefix}-{variant.split('.')[0]}-en-v1")
-        command = ["/bin/bash", "-ec", lock + 'exec "$@"', "fixture",
-                   "/usr/bin/python3", "-I", "-B", ENTRY.with_name("supervisor.py"),
-                   "--verified-weights", variant]
+        if watch:
+            command.append(variant)
+        else:
+            command = ["/usr/bin/python3", "-I", "-B", ENTRY.with_name("supervisor.py"),
+                       "--verified-weights", variant]
+        command = ["/bin/bash", "-ec", lock + 'exec "$@"', "fixture", *command]
     # Simulate nohup. The exec'd supervisor needs to re-enable SIGHUP.
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
@@ -275,9 +373,10 @@ def exercise(root, event, *, variant=None, override=None):
         elif event == "cold-hang":
             assert service.returncode == 1 and b"gateway startup timed out" in err
             assert (root / "gateway.seen").read_text().startswith("!")
-        elif event == "hot-hang":
-            assert service.returncode == 1 and b"worker failed consecutive local HTTP probes" in err
-            assert (root / "worker.seen").read_text() == "+--+!!!"
+        elif event in ("hot-hang", "vision-hang"):
+            stalled = "vision" if event == "vision-hang" else "worker"
+            assert service.returncode == 1 and stalled.encode() + b" failed consecutive local HTTP probes" in err
+            assert (root / (stalled + ".seen")).read_text() == "+--+!!!"
         elif event == "stop-hung":
             assert service.returncode == 128 + signal.SIGTERM
         else:
@@ -313,6 +412,8 @@ if __name__ == "__main__":
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
         assert result.returncode and b"RT_REQUIRE_CUDA requires a CUDA gateway build" in result.stderr
         print("CPU gateway rejected before model loading.")
+    with tempfile.TemporaryDirectory(prefix="vision weights ") as work:
+        model_downloads(Path(work))
     for scenario in ("symlink", signal.SIGHUP, signal.SIGTERM, signal.SIGINT, "crash",
                      "port-zero", "cold-hang", "hot-hang", "stop-hung",
                      "hosted", "ambiguous", "same-key", "missing-model", "invalid-team",
@@ -323,6 +424,17 @@ if __name__ == "__main__":
         for scenario in (signal.SIGTERM, "hosted"):
             with tempfile.TemporaryDirectory(prefix="verified launch ") as work:
                 exercise(Path(work), scenario, variant=variant)
+            with tempfile.TemporaryDirectory(prefix="verified vision ") as work:
+                exercise(Path(work), scenario, variant=variant, vision=True)
+    with tempfile.TemporaryDirectory(prefix="vision watchdog ") as work:
+        exercise(Path(work), "vision-hang", variant="small.en", vision=True)
+    with tempfile.TemporaryDirectory(prefix="vision direct ") as work:
+        exercise(Path(work), signal.SIGTERM, vision=True)
+    for override in ("alias", "weights", "unverified", "vision-override", "vision-invalid",
+                     "vision-port", "vision-missing", "vision-link"):
+        with tempfile.TemporaryDirectory(prefix="vision refusal ") as work:
+            exercise(Path(work), signal.SIGTERM, variant="small.en", vision=True, override=override)
+    print("Verified private vision routes, isolation, cache settings and watchdog passed.")
     for override in ("alias", "weights", "unverified"):
         with tempfile.TemporaryDirectory(prefix="custom launch ") as work:
             exercise(Path(work), signal.SIGTERM, variant="small.en", override=override)
