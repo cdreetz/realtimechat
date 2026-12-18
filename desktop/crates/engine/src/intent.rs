@@ -181,6 +181,16 @@ fn control_prefix(text: &str, voice: bool) -> bool {
     control_tokens(text.split(|c: char| !c.is_alphanumeric()), voice)
 }
 
+const MOVE_VERBS: &[&str] = &[
+    "move", "put", "snap", "maximize", "maximise", "position", "place", "tile", "resize",
+];
+
+fn continuation(word: &str) -> bool {
+    ["now", "and", "then"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
+}
+
 fn control_tokens<'a>(tokens: impl Iterator<Item = &'a str>, voice: bool) -> bool {
     let one_of = |word: &str, choices: &[&str]| {
         choices
@@ -200,7 +210,13 @@ fn control_tokens<'a>(tokens: impl Iterator<Item = &'a str>, voice: bool) -> boo
             )
     });
     let mut next = || words.next().unwrap_or_default();
-    let first = next();
+    // "And now move it …" must not start chat while the direction is
+    // arriving. This relaxed prefix can only hold or clarify a movement.
+    let mut first = next();
+    let continued = continuation(first);
+    while continuation(first) {
+        first = next();
+    }
     let prefixed = (one_of(first, &["can", "could", "would", "will"])
         && next().eq_ignore_ascii_case("you"))
         || (first.eq_ignore_ascii_case("i")
@@ -208,6 +224,9 @@ fn control_tokens<'a>(tokens: impl Iterator<Item = &'a str>, voice: bool) -> boo
             && next().eq_ignore_ascii_case("you")
             && next().eq_ignore_ascii_case("to"));
     let verb = if prefixed { next() } else { first };
+    if continued {
+        return one_of(verb, MOVE_VERBS);
+    }
     // Short microphone snapshots may sound like finished questions before
     // an app or a private search target is audible. Hold speculation only.
     // An already recognized launch still follows the early action grammar.
@@ -219,17 +238,13 @@ fn control_tokens<'a>(tokens: impl Iterator<Item = &'a str>, voice: bool) -> boo
     if verb.eq_ignore_ascii_case("bring") {
         return !next().eq_ignore_ascii_case("up");
     }
-    one_of(
-        verb,
-        &[
-            "click", "press", "focus", "switch", "move", "put", "snap", "maximize", "maximise",
-            "position", "place", "tile", "resize",
-        ],
-    ) || (one_of(verb, &["what", "which", "list", "show"])
-        && one_of(
-            next(),
-            &["apps", "applications", "windows", "my", "all", "visible"],
-        ))
+    one_of(verb, MOVE_VERBS)
+        || one_of(verb, &["click", "press", "focus", "switch"])
+        || (one_of(verb, &["what", "which", "list", "show"])
+            && one_of(
+                next(),
+                &["apps", "applications", "windows", "my", "all", "visible"],
+            ))
 }
 
 // Run only after the exact grammar and classifier abstained. Keep noisy
@@ -246,7 +261,9 @@ fn placement_question(text: &str) -> Option<Question> {
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '\'' | '’'))
         .filter(|w| !w.is_empty())
-        .skip_while(|w| matches!(*w, "hey" | "ok" | "okay" | "well" | "uh" | "um" | "please"))
+        .skip_while(|w| {
+            continuation(w) || matches!(*w, "hey" | "ok" | "okay" | "well" | "uh" | "um" | "please")
+        })
         .collect();
     let request = match words.as_slice() {
         ["can" | "could" | "would" | "will", "you", tail @ ..]
@@ -257,19 +274,7 @@ fn placement_question(text: &str) -> Option<Question> {
     let [verb, target @ ..] = request else {
         return None;
     };
-    if !matches!(
-        *verb,
-        "move"
-            | "put"
-            | "snap"
-            | "maximize"
-            | "maximise"
-            | "position"
-            | "place"
-            | "tile"
-            | "resize"
-    ) || veto(request)
-    {
+    if !MOVE_VERBS.contains(verb) {
         return None;
     }
     let target = target.strip_prefix(&["the"]).unwrap_or(target);
@@ -301,6 +306,11 @@ fn placement_question(text: &str) -> Option<Question> {
         )
     });
     let maximize = matches!(*verb, "maximize" | "maximise");
+    if veto(request) {
+        // Do not delegate an unresolved pronoun correction to a planner,
+        // or offer the first direction as though the user kept it.
+        return (directional && target.first() == Some(&"it")).then_some(Question::WhichApp(None));
+    }
     if let ["it", tail @ ..] = target {
         if directional || maximize || *verb == "move" && tail.is_empty() {
             let layout =
@@ -344,6 +354,22 @@ fn spoken_question(text: &str) -> Option<Question> {
     }
 }
 
+fn placed_followup(recent: Option<WindowRef>, layout: Layout) -> Intent {
+    let mut result = Intent {
+        complete: true,
+        ..Intent::default()
+    };
+    match recent {
+        Some(WindowRef::App(app)) => result.actions.push(Action::SnapWindow { app, layout }),
+        Some(WindowRef::Native) => result.actions.push(Action::PlaceWindow {
+            target: "it".into(),
+            layout,
+        }),
+        None => result.question = Some(Question::WhichApp(Some(layout))),
+    }
+    result
+}
+
 fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -> Intent {
     let mut result = Intent::default();
     if let Some((app, payload)) = dictation(text, voice) {
@@ -384,6 +410,28 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         .next()
         .unwrap_or("")
         .trim_end_matches(['.', '!', '?', ',']);
+    // Keep these introductions out of the general command grammar. Require
+    // the literal pronoun and an entire position, with no second clause,
+    // correction or filler. Only the comma after "Now" is interchangeable.
+    if first.eq_ignore_ascii_case("now") || first.eq_ignore_ascii_case("and") {
+        if is_final && recent.is_some() && text.len() <= 96 {
+            let lower = text
+                .strip_suffix(['.', '!'])
+                .unwrap_or(text)
+                .to_ascii_lowercase();
+            if let Some(direction) = lower
+                .strip_prefix("now move it ")
+                .or_else(|| lower.strip_prefix("now, move it "))
+                .or_else(|| lower.strip_prefix("and then move it "))
+            {
+                let words: Vec<_> = direction.split(' ').collect();
+                if let Some((layout, [])) = placement(&words) {
+                    return placed_followup(recent, layout);
+                }
+            }
+        }
+        return result;
+    }
     if text.len() <= 96
         && ["hey", "how", "what", "can"]
             .iter()
@@ -586,17 +634,7 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
             placement(tail).and_then(|(layout, rest)| rest.is_empty().then_some(layout))
         };
         if let Some(layout) = layout {
-            result.complete = true;
-            match recent {
-                Some(WindowRef::App(app)) => {
-                    result.actions.push(Action::SnapWindow { app, layout })
-                }
-                Some(WindowRef::Native) => result.actions.push(Action::PlaceWindow {
-                    target: "it".into(),
-                    layout,
-                }),
-                None => result.question = Some(Question::WhichApp(Some(layout))),
-            }
+            return placed_followup(recent, layout);
         } else if followup.get(1) == Some(&"that")
             || tail.iter().any(|word| {
                 matches!(

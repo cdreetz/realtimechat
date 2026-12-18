@@ -1598,6 +1598,17 @@ impl Session {
                                 }
                         })
                     {
+                        if let Some(Operation {
+                            action: Action::OpenApp { app },
+                            start,
+                            ..
+                        }) = &self.active
+                        {
+                            // The app may still be opening. Retain its name
+                            // for clarification, never a verified target.
+                            let at = start.duration_since(self.clock).as_millis() as u64;
+                            self.engine.hint_unverified_launch(*app, at);
+                        }
                         self.parallel = self.active.take();
                     }
                     self.reset();
@@ -3608,6 +3619,202 @@ mod tests {
         assert!(s.active.is_none() && s.plan.is_none());
         assert_eq!(s.engine.stats().actions, 1);
         assert_eq!(s.history, history);
+    }
+
+    #[tokio::test]
+    async fn movement_recovery_keeps_spoken_continuations_local() {
+        for (prefix, confirmed) in [
+            ("Now", false),
+            ("Now,", false),
+            ("And then", false),
+            ("Now", true),
+            ("Now,", true),
+            ("And then", true),
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            s.cfg.lifetime.host.close();
+            ask(&mut s, "Open the calculator.");
+            let id = s.active.as_ref().unwrap().id;
+            s.handle(Event::Host {
+                id,
+                result: if confirmed {
+                    Ok("Verified.".into())
+                } else {
+                    Err("Focus unconfirmed.".into())
+                },
+            });
+            let history = s.history.clone();
+            let mut speech = start_speech(&mut s);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            let command = format!("{prefix} move it to the top right.");
+            for partial in [format!("{prefix} move it"), command.clone()] {
+                s.transcript(partial, false);
+                s.clock -= Duration::from_secs(2);
+                s.drive(Input::Tick);
+                assert!(s.active.is_none() && s.plan.is_none() && s.turn.output.is_empty());
+            }
+            s.transcript(command, true);
+            assert_eq!(s.engine.stats().speculations, 0);
+            assert_eq!(s.history, history);
+            assert!(s.plan.is_none());
+            if confirmed {
+                let op = s.active.as_ref().unwrap();
+                assert!(!op.early);
+                assert_eq!(
+                    op.action,
+                    Action::SnapWindow {
+                        app: App::Calculator,
+                        layout: rt_protocol::Layout::TopRight,
+                    }
+                );
+                assert_eq!(s.engine.stats().actions, 2);
+                continue;
+            }
+            assert!(s.turn.output.contains("Which app should I move?"));
+            assert!(s.turn.output.contains("Move Calculator to the top right."));
+            assert!(speech.try_recv().is_ok());
+            assert!(s.engine.private_input() && s.active.is_none());
+            assert_eq!(s.engine.stats().actions, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn movement_recovery_never_relaxes_other_prefixes_or_borrows_stale_focus() {
+        for (text, invalidation) in [
+            ("Now move it to the top right.", "expired"),
+            ("Now, move it to the top right.", "stop"),
+            ("And then move it to the top right.", "other"),
+            ("And move it to the top right.", ""),
+            ("Now, move the active window to the top right.", ""),
+            ("Now. Move it to the top right.", ""),
+            ("And then move it to the top, right.", ""),
+            ("Now move it right and open Notes.", ""),
+            ("Now move it right, actually left.", ""),
+            ("Now move it right now.", ""),
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            s.cfg.lifetime.host.close();
+            ask(&mut s, "Open Calculator.");
+            let id = s.active.as_ref().unwrap().id;
+            s.handle(Event::Host {
+                id,
+                result: Ok("Verified.".into()),
+            });
+            match invalidation {
+                "expired" => s.clock -= Duration::from_secs(31),
+                "stop" => s.client(Client::Stop),
+                "other" => ask(&mut s, "What can you do?"),
+                _ => {}
+            }
+            ask(&mut s, text);
+            assert!(s.active.is_none() && s.parallel.is_none(), "{text}");
+            assert_eq!(s.engine.stats().actions, 1, "{text}");
+            assert!(s.plan.is_none(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn movement_recovery_requires_focus_before_the_new_utterance() {
+        for order in ["verified", "pending", "failure", "late", "stop", "expired"] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            // No OS calls. Exercise the original three turns and inject
+            // focus receipts on either side of the user's speech onset.
+            s.cfg.lifetime.host.close();
+            ask(&mut s, "Can you see my desktop?");
+            let list = s.active.as_ref().unwrap();
+            assert_eq!(list.action, Action::ListWindows);
+            s.handle(Event::WindowResult {
+                id: list.id,
+                detail: "No visible app windows found.".into(),
+                windows: rt_host::WindowSession::default(),
+            });
+            ask(&mut s, "Open the calculator.");
+            let id = s.active.as_ref().unwrap().id;
+            let verified = || Event::Host {
+                id,
+                result: Ok("Verified.".into()),
+            };
+            if order == "verified" {
+                s.handle(verified());
+            }
+            let history = s.history.clone();
+            s.drive(Input::SpeechStart);
+            s.engine.mark_voice();
+            s.turn.voice = true;
+            s.transcript("Move it to the top".into(), false);
+            assert!(s.active.is_none() && s.plan.is_none());
+            match order {
+                "failure" => s.handle(Event::Host {
+                    id,
+                    result: Err("Focus unconfirmed.".into()),
+                }),
+                "late" => s.handle(verified()),
+                "expired" => s.clock -= Duration::from_secs(31),
+                "stop" => {
+                    s.client(Client::Stop);
+                    s.handle(verified());
+                    s.drive(Input::SpeechStart);
+                }
+                _ => {}
+            }
+            s.transcript("Move it to the top right.".into(), true);
+            assert!(s.plan.is_none());
+            assert_eq!(s.engine.stats().rounds, 0);
+            assert_eq!(s.history, history);
+            if order == "verified" {
+                let op = s.active.as_ref().unwrap();
+                assert!(!op.early);
+                assert_eq!(
+                    op.action,
+                    Action::SnapWindow {
+                        app: App::Calculator,
+                        layout: rt_protocol::Layout::TopRight,
+                    }
+                );
+                continue;
+            }
+            assert!(s.active.is_none() && s.engine.private_input());
+            assert!(s.turn.output.contains("Which app should I move?"));
+            assert_eq!(
+                s.turn.output.contains("Move Calculator to the top right."),
+                matches!(order, "pending" | "failure" | "late")
+            );
+            // A detached host reply is never adopted by a later turn.
+            s.handle(verified());
+            ask(&mut s, "Move it left.");
+            assert!(!s.turn.output.contains("Calculator"));
+            assert!(s.active.is_none() && s.plan.is_none());
+            assert_eq!(s.engine.stats().actions, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn movement_recovery_discards_a_corrected_launch() {
+        let (mut s, _rx, _out) = live_fixture(false).await;
+        s.cfg.lifetime.host.close();
+        for text in ["Open Calculator", "Open Calculator and"] {
+            s.client(Client::Text {
+                text: text.into(),
+                done: false,
+            });
+        }
+        let withdrawn = s.active.as_ref().unwrap().id;
+        ask(&mut s, "Open Calculator, actually open Notes.");
+        let replacement = s.active.as_ref().unwrap().id;
+        assert_ne!(withdrawn, replacement);
+        s.drive(Input::SpeechStart);
+        for id in [withdrawn, replacement] {
+            s.handle(Event::Host {
+                id,
+                result: Ok("Late receipt.".into()),
+            });
+        }
+        s.transcript("Move it to the top right.".into(), true);
+        assert!(s.turn.output.contains("Which app should I move?"));
+        assert!(!s.turn.output.contains("Calculator") && !s.turn.output.contains("Notes"));
+        assert!(s.active.is_none() && s.plan.is_none() && s.parallel.is_none());
+        assert_eq!(s.engine.stats().actions, 2);
     }
 
     #[tokio::test]

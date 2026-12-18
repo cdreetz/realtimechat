@@ -333,6 +333,25 @@ impl Engine {
         &self.stats
     }
 
+    /// Called at speech onset when a final, named launch is still waiting
+    /// for focus. It can explain a clarification on this turn only. A later
+    /// receipt cannot retroactively authorize a pronoun in this transcript.
+    pub fn hint_unverified_launch(&mut self, app: App, started_ms: u64) {
+        if self.live
+            && !self.limited
+            && self.turn.phase == Phase::Listening
+            && self.turn.previous_window.is_none()
+            && self.turn.text.is_empty()
+            && self.turn.attempted.is_empty()
+        {
+            self.turn.previous_window = Some(WindowResult {
+                target: intent::WindowRef::App(app),
+                at: started_ms,
+                ok: false,
+            });
+        }
+    }
+
     /// A locally recognized final with a control label, native window or dictation payload
     /// must stay out of planner history. Remains valid through Done until the
     /// next SpeechStart, even if an earlier failure prevented dispatch.
