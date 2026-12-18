@@ -331,6 +331,11 @@ impl Operation {
     }
 }
 
+struct EarlyChrome {
+    id: u64,
+    result: Option<Result<String, String>>,
+}
+
 #[derive(Default)]
 struct Turn {
     // Tracks partial ingress separately from any work left after finalization.
@@ -346,6 +351,8 @@ struct Turn {
     first_audio: bool,
     speech_failed: bool,
     first_action: bool,
+    chrome_lead: Option<crate::parallel::ChromeLead>,
+    early_chrome: Option<EarlyChrome>,
     question_only: bool,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
@@ -1020,6 +1027,9 @@ impl Session {
                 if self.parallel.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
             {
                 let op = self.parallel.take().unwrap();
+                if let Some(early) = self.turn.early_chrome.as_mut().filter(|c| c.id == id) {
+                    early.result = Some(result.clone());
+                }
                 let status = if result.is_ok() { "done" } else { "failed" };
                 self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
             }
@@ -1041,6 +1051,9 @@ impl Session {
         self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
         let background = tasks::background(&text);
+        if self.turn.voice && !self.stop_pending() {
+            self.track_chrome(&text, done, background.is_some());
+        }
         if done {
             self.turn.typed = false;
             // A final-only spoken Stop must still reach Interrupted as a
@@ -1339,12 +1352,83 @@ impl Session {
     }
 
     fn start_parallel(&mut self, action: Action) {
+        self.launch_parallel(action, false);
+    }
+
+    fn track_chrome(&mut self, text: &str, done: bool, background: bool) {
+        use rt_protocol::ChromeMode;
+        let previous = self.turn.chrome_lead.take();
+        let eligible = !background
+            && !self.engine.is_dictation(text)
+            && rt_engine::stop_phrase(text).is_none();
+        let lead = eligible
+            .then(|| crate::parallel::chrome_lead(text, self.cfg.chat.is_some()))
+            .flatten();
+        if self.turn.early_chrome.is_some() {
+            // A final may drop the question entirely. In that case the
+            // foreground engine reuses the receipt below, never a new launch.
+            if lead.is_none_or(|candidate| !candidate.complete)
+                && !(done && eligible && rt_engine::chrome_request(text) == Some(ChromeMode::Open))
+            {
+                self.withdraw_chrome();
+            }
+            return;
+        }
+        if done || self.turn.first_action || self.active.is_some() || self.parallel.is_some() {
+            return;
+        }
+        if let (Some(now), Some(before)) = (&lead, previous) {
+            if now.extends(&before)
+                && (!self.cfg.live || self.cfg.lifetime.host.available_permits() != 0)
+            {
+                self.launch_parallel(
+                    Action::Chrome {
+                        mode: ChromeMode::Open,
+                    },
+                    true,
+                );
+                if let Some(op) = &self.parallel {
+                    self.turn.early_chrome = Some(EarlyChrome {
+                        id: op.id,
+                        result: None,
+                    });
+                }
+            }
+        }
+        self.turn.chrome_lead = lead;
+    }
+
+    fn withdraw_chrome(&mut self) {
+        let Some(early) = &mut self.turn.early_chrome else {
+            return;
+        };
+        if let Some(op) = self.parallel.take_if(|op| op.id == early.id) {
+            let detail = "Request changed. Chrome may already have opened.";
+            early.result = Some(Err(detail.into()));
+            let update = op.update("cancelled", detail);
+            drop(op);
+            self.emit(update);
+        }
+    }
+
+    fn launch_parallel(&mut self, action: Action, early: bool) {
         if !crate::parallel::committed(&action) {
             return;
         }
         // An earlier ASR hypothesis may have already launched the same app.
         // Never retry a withdrawn or completed early action on finalization.
-        if self.turn.first_action || self.active.is_some() {
+        // An explicit final request for a different app or Chrome mode
+        // supersedes a plain activation. Keep the old receipt separate.
+        let corrected = !early
+            && self.turn.finalized
+            && self.turn.early_chrome.is_some()
+            && !matches!(
+                action,
+                Action::Chrome {
+                    mode: rt_protocol::ChromeMode::Open
+                }
+            );
+        if (self.turn.first_action && !corrected) || self.active.is_some() {
             if self.parallel.is_none()
                 && self
                     .active
@@ -1367,7 +1451,7 @@ impl Session {
             id: u64::MAX - wire_id,
             wire_id,
             action,
-            early: false,
+            early,
             start: Instant::now(),
             work: None,
             cancelled,
@@ -1395,6 +1479,9 @@ impl Session {
     }
 
     fn reset(&mut self) {
+        if !self.turn.finalized {
+            self.withdraw_chrome();
+        }
         self.cancel_forecast();
         self.cancel_mail();
         self.cancel_plan();
@@ -1529,6 +1616,28 @@ impl Session {
                     ));
                 }
                 Effect::Execute { id, action, early } => {
+                    if matches!(
+                        action,
+                        Action::Chrome {
+                            mode: rt_protocol::ChromeMode::Open
+                        }
+                    ) {
+                        if let Some(previous) = &self.turn.early_chrome {
+                            if self.stop_pending() {
+                                return;
+                            }
+                            let result = previous
+                                .result
+                                .clone()
+                                .unwrap_or_else(|| Ok("Chrome launch is in progress.".into()));
+                            self.drive(Input::ActionResult {
+                                id,
+                                ok: result.is_ok(),
+                                detail: result.unwrap_or_else(|error| error),
+                            });
+                            continue;
+                        }
+                    }
                     // A model result or transcript can win select! just before
                     // /stop publishes its watch update on another thread.
                     let Some(cancelled) = self.cfg.begin_operation() else {
@@ -2358,6 +2467,281 @@ mod tests {
         ask(&mut s, "What is two plus two?");
         assert!(flag.load(Ordering::Acquire) && s.mail.is_none());
         drop(permit);
+    }
+
+    #[tokio::test]
+    async fn early_chrome_requires_two_growing_spoken_hypotheses() {
+        for (first, second) in [
+            ("Open Chrome", "Open Chrome and explain gravity"),
+            (
+                "Open Chrome and explain gravity",
+                "Open Chrome and explain gravity.",
+            ),
+            (
+                "Open Chrome and explain gravity",
+                "Open Chrome and explain gravitation",
+            ),
+            (
+                "Open Chrome and explain gravity",
+                "Launch Chrome and explain gravity today",
+            ),
+            (
+                "Open Chrome and explain gravity",
+                "Open Chrome and explain gravity if possible",
+            ),
+            (
+                "Open Chrome and explain gravity",
+                "Open Chrome and explain gravity actually stop",
+            ),
+            (
+                "Open Chrome and explain gravity",
+                "Open Chrome and explain gravity in my file",
+            ),
+            (
+                "Open Chrome and check the weather",
+                "Open Chrome and check the weather in Atlantis",
+            ),
+            (
+                "Open Chrome and check my email",
+                "Open Chrome and check my email from Jeff",
+            ),
+            (
+                "Open a new Chrome window and explain gravity",
+                "Open a new Chrome window and explain gravity today",
+            ),
+            (
+                "Open two Chrome windows side by side and explain gravity",
+                "Open two Chrome windows side by side and explain gravity today",
+            ),
+            (
+                "Explain gravity and also open Chrome",
+                "Explain gravity and also open Chrome please",
+            ),
+        ] {
+            let (mut s, _out) = session().await;
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            for text in [first, second] {
+                s.transcript(text.into(), false);
+                assert!(
+                    s.parallel.is_none() && s.active.is_none() && !s.turn.first_action,
+                    "{text}"
+                );
+            }
+        }
+        let (mut s, _out) = session().await;
+        for text in [
+            "Open Chrome and explain gravity",
+            "Open Chrome and explain gravity today",
+        ] {
+            s.client(Client::Text {
+                text: text.into(),
+                done: false,
+            });
+        }
+        assert!(s.parallel.is_none() && !s.turn.first_action);
+    }
+
+    fn spoken_chrome(s: &mut Session) -> (u64, Arc<AtomicBool>) {
+        s.drive(Input::SpeechStart);
+        s.turn.voice = true;
+        s.engine.mark_voice();
+        s.transcript("Open Chrome, and explain gravity.".into(), false);
+        assert!(s.parallel.is_none());
+        s.transcript("open chrome and explain gravity in".into(), false);
+        let op = s.parallel.as_ref().expect("early Chrome launch");
+        assert!(op.early && !s.turn.finalized && s.turn.first_action);
+        (op.id, op.cancelled.clone())
+    }
+
+    #[tokio::test]
+    async fn early_chrome_final_reuses_one_receipt_and_isolates_the_question() {
+        for finished in [true, false] {
+            for text in [
+                "Open Chrome.",
+                "Open Chrome and explain gravity",
+                "Open Chrome and check the weather in Texas this weekend.",
+            ] {
+                let (mut s, mut out) = session().await;
+                let (id, _) = spoken_chrome(&mut s);
+                if finished {
+                    s.handle(Event::Host {
+                        id,
+                        result: Ok("Opened once.".into()),
+                    });
+                }
+                s.transcript(text.into(), true);
+                assert_eq!(
+                    s.parallel.as_ref().map(|op| op.id),
+                    (!finished).then_some(id),
+                    "{text}"
+                );
+                if text.contains("gravity") {
+                    assert!(s.turn.question_only && s.plan.is_some());
+                    assert_eq!(s.turn.input, "explain gravity");
+                } else if text.contains("Texas") {
+                    assert!(s.turn.forecast.is_some() && s.plan.is_none());
+                } else {
+                    assert!(s.turn.output.contains(if finished {
+                        "Opened once"
+                    } else {
+                        "in progress"
+                    }));
+                }
+                assert!(s.active.is_none() && s.turn.results.is_empty());
+                let mut running = 0;
+                while let Ok(Message::Text(payload)) = out.try_recv() {
+                    let msg: Value = serde_json::from_str(&payload).unwrap();
+                    if msg["type"] == "action"
+                        && msg["status"] == "running"
+                        && msg["action"]["kind"] != "forecast"
+                    {
+                        assert_eq!(msg["action"]["kind"], "chrome");
+                        running += 1;
+                        assert_eq!(msg["early"], true);
+                    }
+                }
+                assert_eq!(running, 1);
+                s.drive(Input::SpeechStart);
+                assert_eq!(s.parallel.is_some(), !finished);
+                s.client(Client::Stop);
+                assert!(s.parallel.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn early_chrome_withdrawal_rejects_late_completions_and_oscillation() {
+        for case in ["change", "stop", "barge", "retract"] {
+            let (mut s, _out) = session().await;
+            let (id, cancelled) = spoken_chrome(&mut s);
+            match case {
+                "barge" => s.drive(Input::SpeechStart),
+                "stop" => s.client(Client::Stop),
+                "retract" => s.transcript("Don't open Chrome.".into(), true),
+                _ => {
+                    s.transcript("Open Chrome and explain my email".into(), false);
+                    for text in [
+                        "Open Chrome and explain gravity",
+                        "Open Chrome and explain gravity in",
+                    ] {
+                        s.transcript(text.into(), false);
+                    }
+                    s.transcript("Open Chrome.".into(), true);
+                    assert!(s.turn.output.contains("Request changed"));
+                }
+            }
+            assert!(
+                cancelled.load(Ordering::Acquire) && s.parallel.is_none() && s.active.is_none(),
+                "{case}"
+            );
+            s.handle(Event::Host {
+                id,
+                result: Ok("late launch".into()),
+            });
+            assert!(!s.turn.output.contains("late launch"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_stop_suppresses_reused_chrome_result() {
+        let (mut s, _out) = session().await;
+        let (id, _) = spoken_chrome(&mut s);
+        s.cfg.controller.lock().unwrap().pending =
+            Some((1, tokio::time::Instant::now() + Duration::from_secs(1)));
+        s.transcript("Open Chrome.".into(), true);
+        s.handle(Event::Host {
+            id,
+            result: Ok("late result".into()),
+        });
+        assert!(s.turn.output.is_empty() && s.plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn early_chrome_waits_for_a_real_topic() {
+        let (mut s, _out) = session().await;
+        s.drive(Input::SpeechStart);
+        s.turn.voice = true;
+        s.engine.mark_voice();
+        for text in ["Open Chrome and what is", "Open Chrome and what is the"] {
+            s.transcript(text.into(), false);
+            assert!(!s.turn.first_action);
+        }
+        s.transcript("Open Chrome and what is the password?".into(), true);
+        assert!(s.parallel.is_none() && !s.turn.first_action && s.plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn corrected_chrome_mode_has_a_separate_final_receipt() {
+        for finished in [false, true] {
+            let (mut s, _out) = session().await;
+            let (old, flag) = spoken_chrome(&mut s);
+            if finished {
+                s.handle(Event::Host {
+                    id: old,
+                    result: Ok("Opened once.".into()),
+                });
+            }
+            s.transcript(
+                "Open Chrome in a new window and explain gravity".into(),
+                true,
+            );
+            assert!(flag.load(Ordering::Acquire));
+            let new = s.parallel.as_ref().unwrap();
+            assert_ne!(old, new.id);
+            assert!(!new.early);
+            assert_eq!(
+                new.action,
+                Action::Chrome {
+                    mode: rt_protocol::ChromeMode::NewWindow
+                }
+            );
+            s.handle(Event::Host {
+                id: old,
+                result: Ok("late".into()),
+            });
+            assert!(s.parallel.is_some() && s.plan.is_some() && s.turn.question_only);
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_weather_requires_an_executable_location_before_launch() {
+        for tail in ["tomorrow", "near me", "near me minimize all windows"] {
+            let (mut s, _out) = session().await;
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            let first = "Open Chrome and check the weather";
+            s.transcript(first.into(), false);
+            let text = format!("{first} {tail}");
+            s.transcript(text.clone(), false);
+            s.transcript(text, true);
+            assert!(
+                s.parallel.is_none() && !s.turn.first_action && s.turn.forecast.is_none(),
+                "{tail}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn early_chrome_never_checks_a_forecast_before_final() {
+        let (mut s, _out) = session().await;
+        s.drive(Input::SpeechStart);
+        s.turn.voice = true;
+        s.engine.mark_voice();
+        s.transcript("Open Chrome, also check the weather".into(), false);
+        s.transcript("Open Chrome, also check the weather in Texas".into(), false);
+        assert!(s.turn.forecast.is_none() && s.plan.is_none());
+        let op = s.parallel.as_ref().unwrap();
+        assert!(op.early);
+        let id = op.id;
+        s.transcript(
+            "Open Chrome, also check the weather in Texas this weekend.".into(),
+            true,
+        );
+        assert_eq!(s.parallel.as_ref().unwrap().id, id);
+        assert!(s.turn.forecast.is_some() && s.plan.is_none());
     }
 
     #[tokio::test]

@@ -139,6 +139,46 @@ pub fn chrome_request(text: &str) -> Option<rt_protocol::ChromeMode> {
     }
 }
 
+/// Stable word key for one literal, unconditional Chrome launch clause.
+/// The caller must separately validate a growing independent question
+/// before considering early activation. This never splits a transcript,
+/// grants consent, or changes standalone Chrome's final-only scheduling.
+pub fn plain_chrome_open(clause: &str) -> Option<String> {
+    if clause.len() > 160 {
+        return None;
+    }
+    // Use the same comma or period boundary as the parallel question
+    // splitter. A question mark or exclamation point is not such a join.
+    let clause = clause.trim_matches(' ');
+    let clause = clause
+        .strip_suffix([',', '.'])
+        .unwrap_or(clause)
+        .trim_end_matches(' ');
+    if !clause
+        .bytes()
+        .all(|b| b.is_ascii_alphabetic() || matches!(b, b' ' | b','))
+        || chrome_request(clause) != Some(rt_protocol::ChromeMode::Open)
+    {
+        return None;
+    }
+    // Normalize punctuation only *after* strict parsing. Keep every word
+    // so a revised verb or qualifier cannot count as agreement.
+    let mut key = String::with_capacity(clause.len());
+    for word in clause.split([' ', ',']).filter(|w| !w.is_empty()) {
+        // Final-only Chrome accepts an explicit "even if already running"
+        // reassurance. It is outside the narrower early launch grammar.
+        if word.eq_ignore_ascii_case("if") {
+            return None;
+        }
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        key.push_str(word);
+    }
+    key.make_ascii_lowercase();
+    Some(key)
+}
+
 /// Session counters contain no transcripts, window data or tool arguments.
 #[derive(Clone, Debug, Default)]
 pub struct Stats {

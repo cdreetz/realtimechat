@@ -2285,6 +2285,94 @@ fn hold_every_prefix(e: &mut Engine, text: &str) {
 }
 
 #[test]
+fn plain_chrome_open_compares_complete_clauses_without_activating_them() {
+    use rt_engine::plain_chrome_open;
+    for (clause, key) in [
+        ("Open Chrome", "open chrome"),
+        ("  OPEN    Chrome.  ", "open chrome"),
+        ("Open Chrome,", "open chrome"),
+        (
+            "Please, launch Google Chrome",
+            "please launch google chrome",
+        ),
+        ("Start the Chrome browser", "start the chrome browser"),
+        (
+            "Hey, would you please open up Google Chrome",
+            "hey would you please open up google chrome",
+        ),
+    ] {
+        assert_eq!(plain_chrome_open(clause).as_deref(), Some(key), "{clause}");
+        assert_eq!(plain_chrome_open(key).as_deref(), Some(key));
+    }
+    assert_ne!(
+        plain_chrome_open("Open Chrome"),
+        plain_chrome_open("Open Google Chrome")
+    );
+    assert_ne!(
+        plain_chrome_open("Open Chrome"),
+        plain_chrome_open("Launch Chrome")
+    );
+
+    let mut e = listening(true);
+    hold_every_prefix(&mut e, "Hey, would you please open up Google Chrome");
+    assert_eq!((e.stats().actions, e.stats().speculations), (0, 0));
+    let events = e.push(commit("Open Chrome in a new window."), 40_000);
+    dispatch(
+        &events,
+        Action::Chrome {
+            mode: ChromeMode::NewWindow,
+        },
+        false,
+    );
+}
+
+#[test]
+fn plain_chrome_open_never_extracts_a_prefix_or_relaxes_the_final_grammar() {
+    for text in [
+        "",
+        "Chrome",
+        "Open",
+        "Open chrom",
+        "Open the browser",
+        "Focus Google Chrome",
+        "Open Chrome?",
+        "Open Chrome!",
+        "Open Chrome...",
+        "Open, Chrome",
+        "Open\nChrome",
+        "Open Chr\u{200b}ome",
+        "‘Open Chrome’",
+        "She said open Chrome",
+        "Open Chrome is what he said",
+        "Don't open Chrome",
+        "Open Chrome if I ask",
+        "Open Chrome even if Chrome is already running",
+        "Open Chrome, actually open Terminal",
+        "Open Chrome, never mind",
+        "Open Chrome and move it",
+        "Open Chrome and tell me a joke",
+        "Open Chrome and check the weather",
+        "Open Chrome and minimize all windows",
+        "Go to desktop two and open Chrome",
+        "Open a new Chrome window",
+        "Open Chrome in a new",
+        "Open Chrome in a new window",
+        "Open two Chrome windows side by side",
+    ] {
+        assert_eq!(rt_engine::plain_chrome_open(text), None, "{text}");
+    }
+    assert!(rt_engine::plain_chrome_open(&format!("Open {}Chrome", " ".repeat(160))).is_none());
+    // An explicit standalone request remains available at the final.
+    for text in [
+        "Can you open Chrome?",
+        "Open Chrome even if Chrome is already running",
+    ] {
+        assert_eq!(rt_engine::chrome_request(text), Some(ChromeMode::Open));
+        assert_eq!(rt_engine::plain_chrome_open(text), None);
+    }
+}
+
+#[test]
 fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
     for (text, mode) in [
         ("Open Chrome.", ChromeMode::Open),

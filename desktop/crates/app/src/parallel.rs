@@ -1,4 +1,5 @@
-//! Final-only split for an explicit launch and an independent question.
+//! Split an explicit launch and an independent question. Only a plain
+//! Chrome activation can qualify here before the final voice transcript.
 //! Only the independently validated question is a conversation prompt. The caller must enforce
 //! Access::Conversation even if the provider returns a tool call.
 use crate::model::{self, Access};
@@ -48,11 +49,17 @@ fn polite<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
 // The question must stand alone. Decline references to the task, a local
 // object, private content, another instruction, or another clause.
 fn independent(text: &str) -> bool {
+    question_complete(text) == Some(true)
+}
+
+// None is ineligible even as early evidence. A question consisting only
+// of its introduction can establish continuity, never launch anything.
+fn question_complete(text: &str) -> Option<bool> {
     let lower = text.to_ascii_lowercase().replace('’', "'");
     let body = lower.strip_suffix(['?', '!', '.']).unwrap_or(&lower);
     let words: Vec<_> = body.split_whitespace().collect();
     if words.len() > 24 || rt_engine::retracts_or_reports(&words) {
-        return false;
+        return None;
     }
     let words = polite(&words);
     let topic = match words {
@@ -62,17 +69,24 @@ fn independent(text: &str) -> bool {
         ["tell", "me", "a", "joke" | "riddle" | "story"] => &words[2..],
         _ => match words.strip_prefix(&["tell", "me"]).unwrap_or(words) {
             ["what" | "what's" | "why" | "how" | "who" | "where" | "which", rest @ ..] => rest,
-            _ => return false,
+            _ => return None,
         },
     };
-    !topic.is_empty()
-        && topic.iter().all(|w| {
-            (w.bytes().all(|b| b.is_ascii_alphabetic())
-                || (w.len() <= 4 && w.bytes().all(|b| b.is_ascii_digit())))
-                && !rt_engine::blocks_command(w)
-                && !dependent(w)
-        })
-        && model::access(text) == Access::Conversation
+    if !topic.iter().all(|w| {
+        (w.bytes().all(|b| b.is_ascii_alphabetic())
+            || (w.len() <= 4 && w.bytes().all(|b| b.is_ascii_digit())))
+            && !rt_engine::blocks_command(w)
+            && !dependent(w)
+    }) || model::access(text) != Access::Conversation
+    {
+        return None;
+    }
+    let intro = "a an the is are am was were be being been does do did will would can could should have has had of on to at for in by from with as about what how where when which why who";
+    Some(
+        topic
+            .iter()
+            .any(|word| !intro.split_ascii_whitespace().any(|w| w == *word)),
+    )
 }
 
 fn dependent(word: &str) -> bool {
@@ -184,6 +198,64 @@ pub(crate) fn split(input: &str) -> Option<(Action, String)> {
         }
     }
     None
+}
+
+/// Evidence for an early activation, never permission to send a question.
+/// Require the complete launch first, followed by a separately recognizable
+/// question. A second revision must extend that question by at least one word.
+pub(super) struct ChromeLead {
+    command: String,
+    question: String,
+    pub(super) complete: bool,
+}
+
+impl ChromeLead {
+    pub(super) fn extends(&self, previous: &Self) -> bool {
+        self.complete
+            && self.command == previous.command
+            && self
+                .question
+                .strip_prefix(&previous.question)
+                .is_some_and(|s| s.starts_with(' '))
+    }
+}
+
+pub(super) fn chrome_lead(input: &str, chat: bool) -> Option<ChromeLead> {
+    use crate::{
+        mail_intent,
+        weather_intent::{self, Request},
+    };
+    if input.len() > 384 || input.contains(char::is_control) || mail_intent::sensitive(input) {
+        return None;
+    }
+    let weather = weather_intent::sensitive(input);
+    clauses(input).find_map(|pair| {
+        let command = rt_engine::plain_chrome_open(pair.first)?;
+        let complete = if weather {
+            match weather_intent::parse(pair.second)? {
+                Request::Forecast { .. } => true,
+                // It can be the earlier observation, never authority for
+                // dispatch. The final mixed route also requires a location.
+                Request::MissingPlace(_) => false,
+                Request::Clarify => return None,
+            }
+        } else if chat {
+            question_complete(pair.second)?
+        } else {
+            return None;
+        };
+        Some(ChromeLead {
+            complete,
+            command,
+            question: pair
+                .second
+                .trim_end_matches(['?', '.', '!', ','])
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase(),
+        })
+    })
 }
 
 #[cfg(test)]
