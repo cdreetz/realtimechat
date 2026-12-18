@@ -73,7 +73,7 @@ class Panel:
             self.ids.add(ident)
             result = await self.expect("action", status="done", action=action, early=False, id=ident,
                                        detail=PREVIEW)
-            assert "windows" not in result
+            assert not {"windows", "controls", "owner"}.intersection(result)
         while True:
             reply = await self.expect("reply")
             if reply["final"]:
@@ -209,6 +209,13 @@ async def main(binary):
             await ui.preview_actions("Focus window one", dict(kind="focus_window", target="window 1"))
             await ui.preview_actions("Move Slack left", dict(kind="place_window", target="slack", layout="left"))
             assert len(ui.ids) == 12
+            inspect = dict(kind="inspect_window", target="window 1")
+            await ui.preview_actions("Inspect window one", inspect)
+            await ui.preview_actions("Click control 1", dict(kind="press_control", number=1))
+            await ui.preview_actions("In window one, find undo.", dict(inspect, goal="find undo."))
+            assert len(ui.ids) == 15
+            await ui.preview_actions("Open Calculator and move it to the top right", launch, corner)
+            assert len(ui.ids) == 17
 
     # Inspect the API handshake only. There are no saved tasks, model warm-up,
     # mic permissions, voice requests or user turns in this fresh environment.
@@ -227,4 +234,4 @@ if __name__ == "__main__":
         sys.exit("Enable assertions and supply at most one helper path.")
     target = sys.argv[1] if len(sys.argv) == 2 else "target/release/realtime-desktop"
     asyncio.run(asyncio.wait_for(main(Path(target).resolve(strict=True)), 30))
-    print("Preview questions, stale speculation, 5 Calculator actions, 3 visible window commands and API configuration passed.")
+    print("Preview questions, stale speculation, 7 Calculator actions, 3 window and 3 control commands and API configuration passed.")

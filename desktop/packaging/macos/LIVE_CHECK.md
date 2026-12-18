@@ -45,6 +45,11 @@ first typed packet of that command through independent native readback. The
 script never prints the session link, window metadata or helper output. If
 Calculator was running, the test refuses to send a command. It only requests
 normal termination of the newly observed Calculator after confirming identity.
+After a failed open, a fixed reason code distinguishes the helper’s diagnosis
+from a separate AppKit and WindowServer check at the time of failure. For
+example, `open_unverified_observed_visible_focused` means the helper could
+not confirm focus but the subsequent check saw a focused Calculator window.
+This cannot establish whether activation happened before the helper deadline.
 An ambiguous identity, focus change, timeout or forced interruption can leave
 an app running. Inspect or discard the test account before retrying.
 

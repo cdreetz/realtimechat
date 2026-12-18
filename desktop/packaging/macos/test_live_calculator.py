@@ -153,6 +153,23 @@ class Guards(unittest.TestCase):
         desk.owned.terminate.assert_called_once()
         desk.original.terminate.assert_not_called()
 
+    def test_failed_launch_is_observed_without_adopting_the_process_or_logging_text(self):
+        desk, _, terminal = self.window_fixture()
+        candidate, desk.owned = desk.owned, None
+        detail = "Could not verify Calculator in front. Private text"
+        self.assertEqual(str(live.launch_failure(detail, desk)), "open_unverified_observed_visible_focused")
+        desk.workspace.frontmostApplication.return_value = desk.original
+        self.assertEqual(str(live.launch_failure("Private text", desk)), "open_unknown_observed_visible_unfocused")
+        desk.quartz.CGWindowListCopyWindowInfo.return_value = [terminal]
+        self.assertEqual(desk.launch_observation(), "not_visible_unfocused")
+        desk.calculators.return_value = []
+        self.assertEqual(desk.launch_observation(), "missing")
+        desk.calculators.side_effect = RuntimeError("Private details")
+        self.assertEqual(str(live.launch_failure(None, desk)), "open_unknown_observed_unknown")
+        desk.cleanup()
+        self.assertIsNone(desk.owned)
+        candidate.terminate.assert_not_called()
+
     def test_frontmost_app_without_front_window_is_not_an_early_launch(self):
         desk, calculator, terminal = self.window_fixture()
         desk.quartz.CGWindowListCopyWindowInfo.return_value = [terminal, calculator]

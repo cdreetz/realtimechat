@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xdotool python3-pyatspi xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core \
-            libclang-dev cmake sox espeak-ng python3-websockets
+            libclang-dev cmake sox espeak-ng python3-websockets python3-gi gir1.2-gtk-3.0 libglib2.0-bin
           rustup target add aarch64-apple-darwin
           rustup component add clippy rustfmt
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.66.0

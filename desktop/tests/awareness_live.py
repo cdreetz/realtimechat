@@ -61,7 +61,7 @@ async def wait_for(check, reason):
 
 
 @asynccontextmanager
-async def desktop(home):
+async def managed_desktop(home):
     runtime = home / "run"
     runtime.mkdir(mode=0o700)
     auth = home / ".Xauthority"
@@ -83,7 +83,13 @@ async def desktop(home):
             await wait_for(lambda: "WINDOW" in query(env, "xprop", "-root", "_NET_CLIENT_LIST_STACKING"),
                            "No Openbox stacking list")
             assert server.returncode is None and wm.returncode is None
-            yield env
+            yield env, wm
+
+
+@asynccontextmanager
+async def desktop(home):
+    async with managed_desktop(home) as (env, _):
+        yield env
 
 
 def visible(env, name):
@@ -121,7 +127,8 @@ async def describe(ui, foreground, expected):
     ordered = [foreground] + [app for app in expected if app != foreground]
     assert details == " · ".join(f"{i}. {classes[name]}" + (" (focused)" if i == 1 else "")
                                  for i, name in enumerate(ordered, 1)), details
-    await completed(ui, "I can list visible windows and check focus. I can’t see screen contents. " + details)
+    await completed(ui, "I can list visible windows and check focus. I can’t see screen contents. " +
+                    details + " Say “Inspect window one” to check available controls.")
     await ui.transcript("What's open?", True)
     detail = await receipt(ui, DESCRIBE)
     # Match the entire receipt, so a title, contents or even another
@@ -163,7 +170,33 @@ TOP_RIGHT = ({"kind": "snap_window", "app": "calculator", "layout": "top_right"}
              "Placed Calculator TopRight")
 
 
-async def exercise(binary, env, planner, corners):
+async def failed_focus(ui, env, wm):
+    # Only suspend the Openbox child of this private display. XCalc starts,
+    # but cannot become active before the host's verification deadline.
+    wm.send_signal(signal.SIGSTOP)
+    try:
+        await ui.transcript("Open the calculator.", True)
+        start = await ui.expect("action", action=OPEN, status="running", early=False)
+        failed = await ui.expect("action", action=OPEN, id=start["id"], status="failed",
+                                 early=False, detail="Calculator launch requested, no active window verified yet")
+        await completed(ui, failed["detail"])
+    finally:
+        wm.send_signal(signal.SIGCONT)
+    original = await active(env, "XCalc")
+    before = frame(env, original)
+    # The target appeared late. A failed receipt must never authorize an
+    # implicit move or send the follow-up to a planner.
+    await ui.transcript("Move it to the top right.", False)
+    await ui.transcript("Move it to the top right.", True)
+    await completed(ui, "I couldn’t confirm Calculator. Which app should I move? "
+                        "If it’s visible, say “Move Calculator to the top right.”")
+    assert frame(env, original) == before and await active(env, "XCalc") == original
+    await command(ui, "Move Calculator to the top right.", TOP_RIGHT)
+    await placement(env, original, (720, 0, 720, 450))
+    print(f'Focus failure at {failed["ms"]} ms. Local clarification and explicit recovery passed.')
+
+
+async def exercise(binary, env, planner, corners, delayed_wm=None):
     starter = nullcontext() if corners else child(env, "/usr/bin/xcalc", "-title", "Synthetic private title")
     async with starter as calc:
         if corners:
@@ -185,6 +218,9 @@ async def exercise(binary, env, planner, corners):
                 await ui.send(type="auth", token=token)
                 await ui.expect("ready", live=True, agent=True, model="offline-fixture",
                                 voice=False, tts=False, remote=False)
+                if delayed_wm is not None:
+                    await failed_focus(ui, env, delayed_wm)
+                    return
                 if corners:
                     await command(ui, "Open the calculator.", (OPEN, "Opened Calculator"))
                     original = await active(env, "XCalc")
@@ -219,12 +255,13 @@ async def exercise(binary, env, planner, corners):
             assert await asyncio.wait_for(helper.wait(), 5) == 0
 
 
-async def main(binary, corners):
+async def main(binary, corners, delayed):
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
     with tempfile.TemporaryDirectory() as folder, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))  # No listening model. Panel rejects even a Model start metric.
-        async with desktop(Path(folder).resolve()) as env:
-            await exercise(binary, env, f"http://127.0.0.1:{sock.getsockname()[1]}/v1", corners)
+        async with managed_desktop(Path(folder).resolve()) as (env, wm):
+            await exercise(binary, env, f"http://127.0.0.1:{sock.getsockname()[1]}/v1",
+                           corners or delayed, wm if delayed else None)
 
 
 if __name__ == "__main__":
@@ -233,6 +270,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default="target/release/realtime-desktop")
     parser.add_argument("--corners", action="store_true", help="Check follow-up placement and actual X11 geometry")
+    parser.add_argument("--delayed-focus", action="store_true", help="Withhold focus, check refusal and recover by name")
     args = parser.parse_args()
-    asyncio.run(asyncio.wait_for(main(args.binary.resolve(strict=True), args.corners), 35))
-    print("Private live Xvfb passed. Three desktop checks with verified windows and focus.")
+    asyncio.run(asyncio.wait_for(main(args.binary.resolve(strict=True), args.corners, args.delayed_focus), 35))
+    if not args.delayed_focus:
+        print("Private live Xvfb passed. Three desktop checks with verified windows and focus.")

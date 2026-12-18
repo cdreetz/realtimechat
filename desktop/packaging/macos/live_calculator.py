@@ -144,6 +144,25 @@ class Desktop:
         require(self.workspace.frontmostApplication() in (self.original, self.owned),
                 "unexpected_focus")
 
+    def launch_observation(self):
+        """Single read after failure. Never adopt, move or quit an unclaimed process."""
+        self.tick()
+        apps = self.calculators()
+        if not apps:
+            return "missing"
+        if len(apps) != 1:
+            return "ambiguous"
+        app = apps[0]
+        q = self.quartz
+        flags = q.kCGWindowListOptionOnScreenOnly | q.kCGWindowListExcludeDesktopElements
+        rows = q.CGWindowListCopyWindowInfo(flags, 0)
+        if rows is None:
+            return "unknown"
+        visible = any(w.get(q.kCGWindowLayer) == 0 and
+                      w.get(q.kCGWindowOwnerPID) == app.processIdentifier() for w in rows)
+        front = self.workspace.frontmostApplication() == app
+        return ("visible" if visible else "not_visible") + ("_focused" if front else "_unfocused")
+
     def read_window(self, front):
         """Return the same Calculator window only when both sources agree on focus."""
         self.verify()
@@ -202,6 +221,26 @@ class Desktop:
         require(self.workspace.frontmostApplication() == self.original, "focus_restore_failed")
 
 
+def launch_failure(detail, desktop):
+    # Classify known diagnostics without ever reporting host text verbatim.
+    category = "unknown"
+    prefixes = {
+        "Calculator is visible but another app has focus": "focus_mismatch",
+        "Calculator is visible. macOS didn’t report keyboard focus": "focus_unknown",
+        "I couldn’t find a visible Calculator window on this Space": "no_window",
+        "The original Calculator window is gone": "replaced",
+        "Could not verify Calculator in front": "unverified",
+        "Launch Services": "launch_services",
+    }
+    if isinstance(detail, str):
+        category = next((code for prefix, code in prefixes.items() if detail.startswith(prefix)), category)
+    try:
+        observed = desktop.launch_observation()
+    except Exception:
+        observed = "unknown"
+    return Failure(f"open_{category}_observed_{observed}")
+
+
 def exercise(ws, desktop):
     ready = json.loads(ws.recv(timeout=3))
     require(ready["type"] == "ready" and ready["platform"] == "macos" and ready["live"] is True
@@ -246,7 +285,10 @@ def exercise(ws, desktop):
                     running = event["id"]
                     used.add(running)
                     continue
-                require(event["id"] == running and event["status"] == "done", "action_failed")
+                require(event["id"] == running, "unexpected_action_id")
+                if early and event["status"] == "failed":
+                    raise launch_failure(event.get("detail"), desktop)
+                require(event["status"] == "done", "action_failed")
                 if early:
                     require(event["detail"] == "Opened Calculator", "existing_calculator")
                     desktop.claim()

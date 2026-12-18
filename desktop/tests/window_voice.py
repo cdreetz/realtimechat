@@ -31,18 +31,32 @@ TRIAL = [
 async def turn(ws, words, expected):
     frames = audio(words) + [bytes(960)] * 38
     start = time.monotonic()
+    sent = 0
+    progress = []
 
     async def play():
+        nonlocal sent
         for i, chunk in enumerate(frames):
             await asyncio.sleep(max(0, start + i * .02 - time.monotonic()))
             await ws.send(chunk)
+            sent += 1
 
     playback = asyncio.create_task(play())
     heard = final = operation = done = None
     try:
         while True:
-            event = json.loads(await asyncio.wait_for(ws.recv(), 6))
+            try:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 6))
+            except asyncio.TimeoutError as error:
+                if playback.done():
+                    playback.result()
+                raise AssertionError(
+                    f"Speech stalled on {words!r}, sent {sent}/{len(frames)} frames, "
+                    f"last events (ms, type, final) {progress[-8:]}"
+                ) from error
             ms = round((time.monotonic() - start) * 1000, 2)
+            progress.append((ms, event["type"], event.get("final")))
+            assert event["type"] != "mic" or event["enabled"], "Capture ended before the final turn"
             assert event["type"] not in ("error", "speech_link"), event["type"]
             if event["type"] == "transcript" and event["final"]:
                 assert final is None
