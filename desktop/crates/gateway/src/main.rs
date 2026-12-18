@@ -3,6 +3,7 @@
 mod cooldown;
 mod jobs;
 mod relay;
+mod vision;
 mod voice;
 
 use axum::{
@@ -315,12 +316,11 @@ async fn realtime(State(service): State<Shared>, uri: Uri, ws: WebSocketUpgrade)
 
 // Only forward the desktop planner's fixed request envelope. Credentials,
 // headers and upstream selection are local to this service.
-fn validate(body: &Value, alias: &str) -> Option<bool> {
+fn validate(body: &Value, planner: &Provider) -> Option<bool> {
     let stream = body["stream"].as_bool()?;
-    if body["model"] != alias
-        || !body["messages"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty() && a.len() <= 128)
+    let messages = body["messages"].as_array()?;
+    if body["model"] != planner.model
+        || !(1..=128).contains(&messages.len())
         || !(1..=1024).contains(&body["max_completion_tokens"].as_u64()?)
         || body.as_object()?.keys().any(|k| {
             !matches!(
@@ -331,14 +331,25 @@ fn validate(body: &Value, alias: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(stream)
+    if messages.iter().all(vision::text_message) {
+        return Some(stream);
+    }
+    // Images never enter a worker, the local text runtime or a fallback.
+    let key = planner.key.as_deref()?;
+    (stream
+        && body.get("tools").is_none()
+        && planner.base.starts_with("https://")
+        && !key.is_empty()
+        && key.bytes().all(|b| b.is_ascii_graphic())
+        && vision::visual_question(messages))
+    .then_some(true)
 }
 
 async fn chat(
     State(service): State<Shared>,
     Json(body): Json<Value>,
 ) -> Result<Response, StatusCode> {
-    let stream = validate(&body, &service.planner.model).ok_or(StatusCode::BAD_REQUEST)?;
+    let stream = validate(&body, &service.planner).ok_or(StatusCode::BAD_REQUEST)?;
     let backend = if stream {
         &service.planner
     } else {
