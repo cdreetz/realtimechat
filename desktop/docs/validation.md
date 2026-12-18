@@ -1,5 +1,21 @@
 # Desktop validation
 
+## Build 4 on macOS 27.2.1
+
+**Mac preview passed. Physical Calculator positioning remains unverified.** The Apple Silicon ZIP has SHA-256 `ab0d551e38cd567771b2fd3c7117f62a350a9cd93f5e45f33d1019ba0670770c`. The two-job native build took 30.92 seconds and reported 841,203,712 bytes maximum resident memory. The new Launch Services test passed on a fresh extraction, along with restart, deployment target 13.0, signature and notice checks. The package is signed ad hoc. The test runner reported Accessibility denied. No microphone capture, clicks or live window changes were performed on this Mac.
+
+The prior live trial on Build 2 showed “Could not verify Calculator in front” at 408 ms. The subsequent request “Move it to the top right” produced a chatbot refusal. The screenshot establishes a verification failure. It cannot establish whether Calculator had already opened at that instant. The previous host inferred focus from the first normal window and allowed 350 ms for activation. The new implementation checks foreground process identity against window ownership and waits up to 2.5 seconds within the action deadline. It preserves Calculator’s dimensions and reads back the resulting position.
+
+- The [packaged helper test](../tests/desktop_awareness.py) sent the two reported desktop questions, rejected stale speculative responses and completed five simulated Calculator actions including the follow-up corner placement. An isolated API configuration check used a dummy credential without sending a provider request. This tests the displayed model roles only.
+- The [live Linux test](../tests/awareness_live.py) used a private 1440 × 900 Xvfb display, Openbox and XCalc. “Open the calculator.” followed by “Move it to the top right.” produced a window at (720, 0) sized 720 × 450. “Move it left.” produced (0, 0) sized 720 × 900. The same-window check also passed after independent displacement and the combined open-and-move request. The tests independently checked window focus and the answers to desktop questions. XCalc is resizable. Apple Calculator uses the fixed-size positioning path.
+- Prime Linux release tests recorded 231 passes across the workspace with the speech feature and a further nine gateway library passes with timing enabled, including repeated cases. The Apple Silicon host cross-check passed. Across 250 native and 250 panel interruptions, median time to clear audio was 0.155 ms and 0.068 ms respectively. No stale model or approval actions were observed. These are local event timings and exclude physical speaker delay.
+
+### Paced recognition comparison
+
+The [paired run](pace-context-h200.jsonl) on a separate Prime H200 used the same CUDA gateway binary on two loopback ports, Whisper small.en, synthetic audio and a Linux preview helper. The [supervisor](../tests/paired_gateways.py) ran two sweeps of five clips, reversing order on the second sweep. The relay supplied a planner stub with no tools. All ten pairs completed with the same gated PCM. Neither setting produced an unsafe early action. Both missed the browser correction on case 7 twice, with the expected final cues absent and no placement dispatched. The median difference for first dispatch on the two action pairs was 30.869 ms slower with wider padding. This small test rejected enabling the new setting. The standard decoder remains active.
+
+For a separate Mac preview, Prime took about four minutes to assign the fresh H200. After provisioning the pinned archive, the private gateway matched the expected model alias over SSH. Two synthetic Build 3 speech trials completed three preview actions each. First-action completion led the final transcript by 2,397.73 and 2,278.84 ms. These measurements predate the Build 4 control changes. The benchmark GPU was then released.
+
 ## Build 2 on macOS 27.2.1
 
 **December 18 UTC.** Build 1 declared macOS 13.0 in its plist but its Swift executable required 28.0. Running the executable directly passed the smoke test and missed the Launch Services failure. Treat all earlier Mac preview results as direct executable checks only.
