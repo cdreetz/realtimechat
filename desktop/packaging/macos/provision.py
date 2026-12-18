@@ -57,7 +57,7 @@ exec 7<&-
 # Reserve the same runtime that bootstrap and connect.py use, before apt.
 mkdir -m 700 rt
 """
-LAUNCH = r"""
+LAUNCH_TEMPLATE = r"""
 set -C
 exec 8>rt-start.log 9>rt-start.pid
 cd "$bundle"
@@ -67,10 +67,12 @@ nohup env -i HOME=/root LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
         apt-get update -qq
         apt-get install -y --no-install-recommends ca-certificates curl python3.10 python3.10-venv diffutils util-linux libgomp1
         touch /root/.rt-provision/bootstrap
-        exec packaging/prime/bootstrap.sh
+        exec {bootstrap}
     ' </dev/null >&8 2>&1 8>&- 9>&- &
 printf '%s\n' "$!" >&9
 """
+LAUNCH = LAUNCH_TEMPLATE.format(bootstrap="packaging/prime/bootstrap.sh")
+VISION_LAUNCH = LAUNCH_TEMPLATE.format(bootstrap="env RT_PRIVATE_VISION=1 packaging/prime/bootstrap.sh")
 STATUS = r"""
 state=absent
 if [[ -d $stage && ! -L $stage ]]; then
@@ -101,10 +103,24 @@ class Failure(Exception):
 
 class Options(argparse.ArgumentParser):
     def error(self, message):
-        raise Failure("Use provision.py SANDBOX_ID (--archive FILE --sha256 TRUSTED_SHA256 | --status).")
+        raise Failure("Use provision.py SANDBOX_ID (--archive FILE --sha256 TRUSTED_SHA256 [--private-vision] | --status).")
 
 
-def snapshot(source, output, expected):
+def supports_private_vision(archive, member):
+    # Compatibility check for the pinned bootstrap format. The independent
+    # archive digest, not the contents of this script, establishes trust.
+    if not member.isfile() or not 0 < member.size <= 128 * 1024:
+        return False
+    with archive.extractfile(member) as script:
+        for line in script.read().splitlines():
+            args = line.partition(b"#")[0].split()
+            if (args and args[0] == b'"${clean[@]}"'
+                    and b'"RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}"' in args):
+                return True
+    return False
+
+
+def snapshot(source, output, expected, *, private_vision=False):
     digest = hashlib.sha256()
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as src, output.open("xb") as dst:
@@ -126,6 +142,10 @@ def snapshot(source, output, expected):
                     or member.name in names or not (member.isfile() or member.isdir())):
                 raise Failure("Unexpected archive path or member type.")
             names.add(member.name)
+            if (private_vision and member.name == f"{BUNDLE}/packaging/prime/bootstrap.sh"
+                    and not supports_private_vision(archive, member)):
+                raise Failure("This archive lacks private vision support. Use a trusted vision-capable "
+                              "sm90 archive and its SHA-256. Nothing uploaded.")
     for name in ("SHA256SUMS", "bin/rt-gateway", "bin/llama-server", "packaging/prime/bootstrap.sh"):
         if f"{BUNDLE}/{name}" not in names:
             raise Failure("Incomplete sm90 archive.")
@@ -150,13 +170,15 @@ def main(argv):
         parser.add_argument("sandbox")
         parser.add_argument("--archive")
         parser.add_argument("--sha256", help="SHA-256 supplied independently by the trusted builder")
+        parser.add_argument("--private-vision", action="store_true",
+                            help="add the private screenshot model when provisioning a fresh server")
         parser.add_argument("--status", action="store_true", help="read deployment stage only")
         args = parser.parse_args(argv)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", args.sandbox):
             raise Failure("Invalid Prime sandbox ID.")
         run = ["run", args.sandbox, "--", "bash", "-c"]
         if args.status:
-            if args.archive is not None or args.sha256 is not None:
+            if args.archive is not None or args.sha256 is not None or args.private_vision:
                 parser.error("")
             output = prime([*run, ROOT + PATHS + STATUS], "Cannot check deployment status.")
             stages = re.findall(rb"(?m)^RT_PROVISION_STATUS=([a-z]+)\r?$", output)
@@ -169,11 +191,12 @@ def main(argv):
         expected = args.sha256.lower()
         with tempfile.TemporaryDirectory() as work:
             copy = Path(work).resolve() / (BUNDLE + ".tar.gz")
-            snapshot(args.archive, copy, expected)
+            snapshot(args.archive, copy, expected, private_vision=args.private_vision)
             prime([*run, ROOT + PATHS + RESERVE],
                   "Cannot reserve deployment. Check CLI access and use an empty root H200 sandbox.")
             prime(["upload", args.sandbox, str(copy), UPLOAD], "Archive upload failed.", timeout=300)
-            prime([*run, ROOT + PATHS + VERIFY + LAUNCH, "provision", expected],
+            launch = VISION_LAUNCH if args.private_vision else LAUNCH
+            prime([*run, ROOT + PATHS + VERIFY + launch, "provision", expected],
                   "Remote verification or launch failed. Check --status before retrying.")
         print("Detached launch requested. Use --status to check progress.")
         return 0

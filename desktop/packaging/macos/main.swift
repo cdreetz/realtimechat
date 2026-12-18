@@ -200,7 +200,12 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
                 self.check = nil
                 self.draft.received(profile, from: server)
                 self.button.isEnabled = true
-                self.status.stringValue = result.rawValue
+                if let vision = profile?.reviewedScreenModel {
+                    self.status.stringValue = "Ready · Private vision"
+                    self.status.toolTip = "\(vision) on the private GPU handles only screenshots you review and approve."
+                } else {
+                    self.status.stringValue = result.rawValue
+                }
             }
         }
     }
@@ -258,6 +263,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
     private var exiting = false
     private var helperTrusted: Bool?
+    private var requestedScreenRecording = false
     private var accessReview = ControlReview()
     private var accessProbe: Process?
     private let controlPane = ControlAccess.settingsPane(
@@ -414,6 +420,53 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     @objc private func microphoneSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    }
+
+    // Check setup has already stopped foreground work. Only the explicit
+    // Request Access button may ask macOS for permission, once per launch.
+    private func showScreenAccess() {
+        let id = generation
+        func current() -> Bool {
+            !test && !exiting && lifecycle.accepts(id) && VisionFrame.unlocked()
+        }
+        guard #available(macOS 14.0, *), current(), !CGPreflightScreenCaptureAccess() else { return }
+        let dialog = NSAlert()
+        dialog.messageText = "Screen Recording for Realtime Desktop"
+        let step = requestedScreenRecording
+            ? "Choose Open Settings and enable this copy of Realtime Desktop."
+            : "Choose Request Access to ask macOS for permission for this app. If access stays off, return here and choose Open Settings."
+        dialog.informativeText = """
+        Screen questions use one image of the main display. Setup takes no screenshot. You approve each capture and separately decide whether to share the image and question with the displayed service.
+
+        \(step)
+
+        After granting access, quit and reopen this app. If you started it with the private connector, run that command again. Select Launch only or Live control in Session settings.
+        """
+        dialog.addButton(withTitle: "Cancel")
+        dialog.addButton(withTitle: "Open Settings")
+        if !requestedScreenRecording { dialog.addButton(withTitle: "Request Access") }
+        let previous = cancelSettings
+        cancelSettings = { [weak dialog] in
+            previous?()
+            if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
+        }
+        defer { cancelSettings = previous }
+        let response = dialog.runModal()
+        guard current(), !CGPreflightScreenCaptureAccess() else { return }
+        if response == .alertThirdButtonReturn && !requestedScreenRecording {
+            requestedScreenRecording = true
+            let allowed = CGRequestScreenCaptureAccess()
+            guard current() else { return }
+            state.stringValue = allowed
+                ? "Screen access allowed. Quit and reopen this app."
+                : "For screen access, use Check setup → Screen Recording → Open Settings."
+            state.toolTip = state.stringValue
+        } else if response == .alertSecondButtonReturn {
+            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+            if !NSWorkspace.shared.open(url), current() {
+                alert("Open System Settings", "Choose Privacy & Security → Screen & System Audio Recording. Enable Realtime Desktop, then quit and reopen this copy.")
+            }
+        }
     }
 
     @objc private func diagnostics() {
@@ -580,9 +633,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
         let screen: String
+        let needsScreenAccess: Bool
         if #available(macOS 14.0, *) {
-            screen = CGPreflightScreenCaptureAccess() ? "Allowed. Requires a vision planner." : "Needs Screen Recording permission"
+            let allowed = remote?.reviewedScreenModel == nil
+                ? "Allowed. Requires a vision planner." : "Allowed. Review each screenshot before sharing."
+            needsScreenAccess = !CGPreflightScreenCaptureAccess()
+            screen = needsScreenAccess ? "Needs Screen Recording permission" : allowed
         } else {
+            needsScreenAccess = false
             screen = "Requires macOS 14 or later"
         }
         let launch = helperConfig.launch(live: live, launchOnly: launchOnly, apiKey: apiKey,
@@ -605,6 +663,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             "Background tasks     " + workers,
             "Voice replies     " + voice
         ]
+        if let vision = remote?.reviewedScreenModel { rows.append("Private screenshots     " + vision) }
         if remote != nil { rows.append("To check availability, use Session settings → Check server.") }
         if let issue = lastFailure { rows.append("\nPrevious issue: " + issue) }
         let report = NSTextField(wrappingLabelWithString: rows.joined(separator: "\n"))
@@ -618,6 +677,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         dialog.addButton(withTitle: "Done")
         dialog.addButton(withTitle: "Window access…")
         dialog.addButton(withTitle: "Microphone…")
+        if needsScreenAccess { dialog.addButton(withTitle: "Screen Recording…") }
         cancelSettings = { [weak dialog] in
             if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
         }
@@ -627,6 +687,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         switch response {
         case .alertSecondButtonReturn: showAccessRecovery()
         case .alertThirdButtonReturn: microphoneSettings()
+        case _ where needsScreenAccess && response.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1:
+            showScreenAccess()
         default: break
         }
     }
@@ -755,7 +817,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             note("Access token · held in memory only"), server.token,
             note("Chat model"), server.alias, server.serverTasks,
             NSStackView(views: [server.button, server.status]),
-            note("Your server receives audio, text and tool results. If selected, it stores tasks and answers in plain text and can work while your Mac sleeps. Only your Mac controls apps.")
+            note("Your server receives audio, text, tool results and screenshots you approve. If selected, it stores tasks and answers in plain text and can work while your Mac sleeps. Only your Mac controls apps.")
         ])
         let standard = provider("Keyboard and other providers", fields)
         tabs.selectTabViewItem(remote == nil ? standard : privateServer)

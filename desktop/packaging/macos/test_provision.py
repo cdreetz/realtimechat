@@ -14,9 +14,13 @@ from unittest.mock import patch
 import provision as p
 
 
-def bundle(path, extra=None, corrupt=False):
+VISION_BOOTSTRAP = (b'"${clean[@]}" "RT_WHISPER_VARIANT=${RT_WHISPER_VARIANT-small.en}" '
+                    b'"RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}" "$scripts/models.sh"\n')
+
+
+def bundle(path, extra=None, corrupt=False, bootstrap=b"fixture"):
     files = {"bin/rt-gateway": b"gateway", "bin/llama-server": b"planner",
-             "packaging/prime/bootstrap.sh": b"fixture"}
+             "packaging/prime/bootstrap.sh": bootstrap}
     files["SHA256SUMS"] = b"".join(
         f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode() for name, data in files.items())
     if corrupt:
@@ -55,6 +59,7 @@ class Cli(unittest.TestCase):
 
     def test_bad_arguments_and_paths_never_contact_prime(self):
         for args in [[], self.args[:-2], ["--status", *self.args], ["--flag", *self.args[1:]],
+                     ["abc123", "--status", "--private-vision"], [*self.args, "--private-vision=1"],
                      ["a;exit", *self.args[1:]], [*self.args[:-1], self.digest + "\n"],
                      [*self.args[:-1], "0"*64]]:
             self.invoke(args)
@@ -105,6 +110,42 @@ class Cli(unittest.TestCase):
             self.invoke(self.args, 0)
         self.assertEqual(seen, ["run", "upload", "run"])
         self.assertFalse(Path(self.run.call_args_list[1].args[0][5]).exists())
+
+    def test_private_vision_is_explicit_and_only_reaches_detached_bootstrap(self):
+        self.args[-1] = bundle(self.path, bootstrap=VISION_BOOTSTRAP)
+        for extra in ([], ["--private-vision"]):
+            self.run.reset_mock()
+            with patch.dict(os.environ, {"RT_PRIVATE_VISION": "private-data",
+                                         "RT_CHAT_API_KEY": "private-data"}):
+                self.invoke(self.args + extra, 0)
+            reserve, upload, start = self.run.call_args_list
+            for command in (reserve, upload, start):
+                self.assertNotIn("private-data", repr(command))
+                self.assertNotIn("RT_PRIVATE_VISION", command.kwargs["env"])
+            self.assertNotIn("RT_PRIVATE_VISION", repr((reserve, upload)))
+            script = start.args[0][-3]
+            self.assertEqual(script.count("RT_PRIVATE_VISION"), int(bool(extra)))
+            if extra:
+                self.assertIn("exec env RT_PRIVATE_VISION=1 packaging/prime/bootstrap.sh", script)
+            self.assertEqual(script.replace("env RT_PRIVATE_VISION=1 ", ""),
+                             p.ROOT + p.PATHS + p.VERIFY + p.LAUNCH)
+
+    def test_private_vision_rejects_legacy_or_untrusted_bootstrap_before_prime(self):
+        for script in (b"legacy", b"# " + VISION_BOOTSTRAP,
+                       b'"${clean[@]}" # "RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}"',
+                       b"case ${RT_PRIVATE_VISION-0} in\n", b"x" * 131072 + b"\n" + VISION_BOOTSTRAP):
+            digest = bundle(self.path, bootstrap=script)
+            result = self.invoke([*self.args[:-1], digest, "--private-vision"])
+            self.assertIn("lacks private vision support", result)
+        bundle(self.path, bootstrap=VISION_BOOTSTRAP)
+        self.assertIn("SHA-256 mismatch", self.invoke([*self.args, "--private-vision"]))
+        self.run.assert_not_called()
+
+    def test_private_vision_accepts_current_bundled_bootstrap(self):
+        script = Path(__file__).resolve().parents[1] / "prime/bootstrap.sh"
+        digest = bundle(self.path, bootstrap=script.read_bytes())
+        self.invoke([*self.args[:-1], digest, "--private-vision"], 0)
+        self.assertEqual(self.run.call_count, 3)
 
     def test_refusals_never_retry_or_continue(self):
         for n in range(3):

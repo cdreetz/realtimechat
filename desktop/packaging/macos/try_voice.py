@@ -20,7 +20,7 @@ import provision
 DIST = Path(__file__).resolve().parents[2] / "dist"
 BUNDLE = DIST / "realtime-inference-linux-sm90.tar.gz"
 # This development launcher uses the tested non-instrumented release archive.
-EXPECTED = "35d3118949d706f263ca6bb5a04c34fc0882d9e4c93f8193cf40f5a52dd7ab20"
+EXPECTED = "a828ce8508653d0caf03e08323632d7287311f2003d9dca0deb694bfa977c7f5"
 LIFETIME = 45
 INVALID_APP = "Rebuild the signed Realtime Desktop app and its helper together in desktop/dist."
 DUPLICATE = ("Realtime Desktop is already running. Quit the other copy so voice and Global Stop "
@@ -43,10 +43,10 @@ probe() {
 while kill -0 "$pid" 2>/dev/null; do
     # A crashed bootstrap can remain as a zombie until the init process reaps it.
     grep -q '^State:.*Z' "/proc/$pid/status" && exit 1
-    # Only the pinned cold launch guarantees these two local backends.
+    # Only the pinned cold launch guarantees these three local backends.
     # Match supervisor.py, without sending any credentials or following redirects.
     if probe 9041 v1/health 401 && {
-        [[ "$1" == borrowed ]] || { probe 8087 health 200 && probe 8088 health 200; }
+        [[ "$1" == borrowed ]] || { probe 8087 health 200 && probe 8088 health 200 && probe 8089 health 200; }
     }; then
         echo RT_READY_TO_AUTH
         exit 0
@@ -179,7 +179,8 @@ def verified_archive():
 
 
 def ready(sandbox, *, cold=False):
-    limit = 255 if cold else 20
+    # Include the additional ~3.3 GB of pinned vision weights on a fresh GPU.
+    limit = 420 if cold else 20
     message = ("Voice startup failed. Check GPU placement and model downloads." if cold else
                "The saved preview server is unavailable. Check Prime or remove dist/.voice-preview "
                "before a billed run. No replacement GPU requested.")
@@ -243,8 +244,8 @@ def run(client, existing=None, check_only=False, *, identity=None):
                 client.wait_for_creation(sandbox, max_attempts=90)
             except Exception:
                 raise provision.Failure("Prime could not make the H200 available. Check GPU capacity.") from None
-            print("Preparing the speech and chat models on Prime…", flush=True)
-            if provision.main([sandbox, "--archive", str(BUNDLE), "--sha256", EXPECTED]):
+            print("Preparing speech, chat and private screenshot models on Prime…", flush=True)
+            if provision.main([sandbox, "--archive", str(BUNDLE), "--sha256", EXPECTED, "--private-vision"]):
                 return 1
         if owned:
             ready(sandbox, cold=True)
@@ -261,8 +262,7 @@ def run(client, existing=None, check_only=False, *, identity=None):
         args = [sandbox] + (["--check-only"] if check_only else [])
         if owned:
             # Require the new archive's authenticated profile before launch.
-            print("Whisper small.en · Qwen3-1.7B Q8_0 · Piper LJSpeech medium", flush=True)
-            return connect.main(args, provisioned_profile="prime-small-en-v1")
+            return connect.main(args, provisioned_profile="prime-vision-small-en-v1")
         return connect.main(args)
     finally:
         if owned:

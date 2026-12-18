@@ -104,6 +104,19 @@ enum GatewayProfile: String, Decodable, Sendable {
     case base = "prime-base-en-v1"
     case hostedSmall = "prime-hosted-small-en-v1"
     case hostedBase = "prime-hosted-base-en-v1"
+    case visionSmall = "prime-vision-small-en-v1"
+    case visionBase = "prime-vision-base-en-v1"
+
+    var reviewedScreenModel: String? {
+        switch self {
+        case .visionSmall, .visionBase: return "Qwen3-VL-4B-Instruct Q4_K_M"
+        default: return nil
+        }
+    }
+
+    func matching(_ model: String) -> Self? {
+        reviewedScreenModel == nil || model == "qwen" ? self : nil
+    }
 }
 
 /// Bind a newly typed token to its destination. Check and Apply both
@@ -132,7 +145,7 @@ struct RemoteTokenDraft {
     /// draft as the source of a blank credential on Apply.
     mutating func received(_ profile: GatewayProfile?, from server: RemoteInference) {
         resetProfile()
-        guard let profile else { return }
+        guard let profile = profile?.matching(server.model) else { return }
         checked = server
         checked?.profile = profile
     }
@@ -157,6 +170,7 @@ struct RemoteInference: Sendable {
     private let token: String
     private let healthURL: URL
     fileprivate var profile: GatewayProfile?
+    var reviewedScreenModel: String? { profile?.matching(model)?.reviewedScreenModel }
 
     enum Issue: String, Error {
         case address = "Use https://host/v1, or http://127.0.0.1:PORT/v1 for a local SSH tunnel. Omit credentials, parameters and fragments."
@@ -203,7 +217,7 @@ struct RemoteInference: Sendable {
     var environment: [String: String] {
         var result = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": token, "RT_REMOTE_MODEL": model]
         if serverTasks { result["RT_REMOTE_TASKS"] = "server" }
-        result["RT_REMOTE_PROFILE"] = profile?.rawValue
+        result["RT_REMOTE_PROFILE"] = profile?.matching(model)?.rawValue
         return result
     }
 
@@ -393,7 +407,8 @@ enum ServerHealth: String, Sendable {
         // Parse the optional field separately. Wrong types and unknown
         // profiles must not make an otherwise valid gateway unavailable.
         struct Metadata: Decodable { let profile: GatewayProfile }
-        return (health, (try? JSONDecoder().decode(Metadata.self, from: data))?.profile)
+        let profile = try? JSONDecoder().decode(Metadata.self, from: data).profile
+        return (health, profile?.matching(model))
     }
 }
 
@@ -473,7 +488,8 @@ struct HelperConfiguration {
                 } else if let base, let token, let model {
                     do {
                         remote = try RemoteInference(base: base, token: token, model: model, serverTasks: tasks == "server")
-                        remote?.profile = environment["RT_REMOTE_PROFILE"].flatMap(GatewayProfile.init(rawValue:))
+                        remote?.profile = environment["RT_REMOTE_PROFILE"]
+                            .flatMap(GatewayProfile.init(rawValue:))?.matching(model)
                     } catch { problem = error as? RemoteInference.Issue ?? .partial }
                 } else {
                     problem = .partial

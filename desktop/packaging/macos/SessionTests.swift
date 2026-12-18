@@ -388,7 +388,8 @@ import FoundationNetworking
         func body(_ value: String) -> Data {
             Data(#"{"status":"ready","model":"qwen","profile":\#(value)}"#.utf8)
         }
-        for id in ["prime-small-en-v1", "prime-base-en-v1", "prime-hosted-small-en-v1", "prime-hosted-base-en-v1"] {
+        for id in ["prime-small-en-v1", "prime-base-en-v1", "prime-hosted-small-en-v1", "prime-hosted-base-en-v1",
+                   "prime-vision-small-en-v1", "prime-vision-base-en-v1"] {
             let reply = body("\"\(id)\"")
             let (status, profile) = ServerHealth.checked(status: 200, data: reply, model: "qwen")
             precondition(status == .ready && profile?.rawValue == id)
@@ -400,6 +401,9 @@ import FoundationNetworking
             expected[name] = id
             let setup = config(expected)
             let current = setup.initialRemote!
+            let privateVision = id.hasPrefix("prime-vision-")
+            precondition(current.reviewedScreenModel == (privateVision ? "Qwen3-VL-4B-Instruct Q4_K_M" : nil))
+            precondition(profile?.reviewedScreenModel == current.reviewedScreenModel)
             precondition(setup.launch(live: false, apiKey: nil, whisper: nil, remote: current)?.environment == expected)
             precondition(setup.launch(live: false, apiKey: nil, whisper: nil)!.environment[name] == nil)
             precondition(setup.launch(live: false, apiKey: "api", whisper: "/local")!.environment[name] == nil)
@@ -411,7 +415,22 @@ import FoundationNetworking
                 try RemoteInference(base: base, token: second, model: "qwen", current: current),
                 try RemoteInference(base: base, token: "", model: "other", current: current),
                 try RemoteInference(base: "https://other.example.test/v1", token: key, model: "qwen", current: current)
-            ] { precondition(changed.environment[name] == nil) }
+            ] { precondition(changed.environment[name] == nil && changed.reviewedScreenModel == nil) }
+            if privateVision {
+                for alternate in ["Qwen", "custom"] {
+                    let spoof = Data(#"{"status":"ready","model":"\#(alternate)","profile":"\#(id)"}"#.utf8)
+                    let checked = ServerHealth.checked(status: 200, data: spoof, model: alternate)
+                    precondition(checked.0 == .ready && checked.1 == nil)
+                    var alternateEnvironment = expected
+                    alternateEnvironment["RT_REMOTE_MODEL"] = alternate
+                    let server = config(alternateEnvironment).initialRemote!
+                    precondition(server.environment[name] == nil && server.reviewedScreenModel == nil)
+                    var draft = RemoteTokenDraft()
+                    draft.received(profile, from: server)
+                    let selected = try draft.value(base: base, token: "", model: alternate, current: server)
+                    precondition(selected.environment[name] == nil && selected.reviewedScreenModel == nil)
+                }
+            }
         }
         for invalid in ["null", "false", "3", "[]", "{}", #""unknown""#, #""prime-base-en-v1 ""#] {
             let (status, profile) = ServerHealth.checked(status: 200, data: body(invalid), model: "qwen")
@@ -450,6 +469,13 @@ import FoundationNetworking
         draft.received(nil, from: checked)
         let unprofiled = try selected(second)
         precondition(unprofiled.environment[name] == nil)
+        draft.received(.visionSmall, from: checked)
+        let privateVision = try selected(second)
+        precondition(privateVision.environment[name] == "prime-vision-small-en-v1")
+        precondition(privateVision.reviewedScreenModel == "Qwen3-VL-4B-Instruct Q4_K_M")
+        draft.resetProfile()
+        let edited = try selected(second)
+        precondition(edited.environment[name] == nil && edited.reviewedScreenModel == nil)
         draft.received(.base, from: checked)
         draft.addressEdited()
         let reverted = try selected("")

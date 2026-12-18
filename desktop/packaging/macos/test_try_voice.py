@@ -42,8 +42,16 @@ class Trial(unittest.TestCase):
         self.ready.assert_called_once_with(self.sandbox, cold=True)
         self.client.wait_for_creation.assert_called_once_with(self.sandbox, max_attempts=90)
         self.provision.assert_called_once_with([self.sandbox, "--archive", str(voice.BUNDLE),
-                                                "--sha256", voice.EXPECTED])
-        self.connect.assert_called_once_with([self.sandbox], provisioned_profile="prime-small-en-v1")
+                                                "--sha256", voice.EXPECTED, "--private-vision"])
+        self.connect.assert_called_once_with([self.sandbox], provisioned_profile="prime-vision-small-en-v1")
+        self.client.delete.assert_called_once_with(self.sandbox)
+
+    def test_cold_check_only_releases_on_unconfirmed_vision(self):
+        self.connect.return_value = 1
+        self.assertEqual(voice.run(self.client, check_only=True), 1)
+        self.assertIn("--private-vision", self.provision.call_args.args[0])
+        self.connect.assert_called_once_with([self.sandbox, "--check-only"],
+                                             provisioned_profile="prime-vision-small-en-v1")
         self.client.delete.assert_called_once_with(self.sandbox)
 
     def test_untrusted_archive_does_not_allocate(self):
@@ -300,12 +308,12 @@ class Hints(unittest.TestCase):
                 self.assertEqual(args[-1], route)
                 self.assertEqual(args[-3], voice.READY)
                 self.assertNotIn("token", voice.READY)
-                self.assertEqual(prime.call_args.kwargs["timeout"], 280 if cold else 45)
+                self.assertEqual(prime.call_args.kwargs["timeout"], 445 if cold else 45)
             prime.return_value = b"RT_READY_TO_AUTH\nRT_READY_TO_AUTH\n"
             with self.assertRaises(voice.provision.Failure):
                 voice.ready(self.sandbox)
 
-    def test_ready_requires_both_cold_models_but_never_probes_borrowed_backends(self):
+    def test_ready_requires_all_cold_models_but_never_probes_borrowed_backends(self):
         # All commands are shell fixtures. No executable search, network
         # connection, real process signal, delay or access to a PID file.
         fake = r"""
@@ -321,11 +329,15 @@ class Hints(unittest.TestCase):
                 *127.0.0.1:8088/health)
                     if (( round == 0 )); then echo 503; else echo 200; fi
                     echo worker >&2 ;;
+                *127.0.0.1:8089/health)
+                    if (( round < 2 )); then echo 503; else echo 200; fi
+                    echo vision >&2 ;;
                 *) return 1 ;;
             esac
         }
         """
-        for role, probes in (("borrowed", ["gateway"]), ("cold", ["gateway", "chat", "worker"] * 2)):
+        first = ["gateway", "chat", "worker"]
+        for role, probes in (("borrowed", ["gateway"]), ("cold", first + (first + ["vision"]) * 2)):
             result = subprocess.run(["/bin/bash", "-c", fake + voice.READY, "ready", role],
                                     env={"PATH": "/nonexistent"}, capture_output=True, timeout=3, text=True)
             self.assertEqual(result.returncode, 0)

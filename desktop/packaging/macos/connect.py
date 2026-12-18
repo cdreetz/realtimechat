@@ -18,8 +18,15 @@ APP = Path(__file__).resolve().parents[2] / "dist/Realtime Desktop.app/Contents/
 HOST = "127.0.0.1"
 CLOSED = "The private tunnel closed. Restart the connection."
 NO_MONITOR = "Cannot verify the private SSH process. Check the Prime CLI version and retry on macOS."
+PRIVATE_VISION = {"prime-vision-small-en-v1": "small.en", "prime-vision-base-en-v1": "base.en"}
 PROFILES = ("prime-small-en-v1", "prime-base-en-v1",
-            "prime-hosted-small-en-v1", "prime-hosted-base-en-v1")
+            "prime-hosted-small-en-v1", "prime-hosted-base-en-v1", *PRIVATE_VISION)
+
+
+def known_profile(profile, model):
+    if not isinstance(profile, str) or profile not in PROFILES:
+        return None
+    return profile if profile not in PRIVATE_VISION or model == "qwen" else None
 
 # Fixed command for the Linux host. Check the same descriptor we read and
 # never follow a token symlink or block opening a FIFO. No secret in argv.
@@ -170,8 +177,7 @@ def health(process, monitor, port, key, model, server_tasks=False):
                 if isinstance(body, dict) and body.get("status") == "ready" and body.get("model") == model:
                     if server_tasks and body.get("server_tasks") is not True:
                         raise Failure("Server tasks unavailable. Check the gateway configuration.")
-                    profile = body.get("profile")
-                    return profile if isinstance(profile, str) and profile in PROFILES else None
+                    return known_profile(body.get("profile"), model)
     except (ValueError, OSError, http.client.HTTPException):
         pass
     finally:
@@ -190,7 +196,7 @@ def launch(port, key, model, server_tasks=False, profile=None):
         env["RT_FORECASTS"] = "1" if forecasts == "1" else "0"
     if server_tasks:
         env["RT_REMOTE_TASKS"] = "server"
-    if isinstance(profile, str) and profile in PROFILES:
+    if known_profile(profile, model):
         env["RT_REMOTE_PROFILE"] = profile
     return subprocess.Popen([str(APP)], env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -262,6 +268,10 @@ def main(argv, *, provisioned_profile=None):
         interrupted()
         if provisioned_profile is not None and profile != provisioned_profile:
             raise Failure("The new server did not confirm the expected voice models. Check the GPU archive.")
+        if profile in PRIVATE_VISION:
+            print(f"Private GPU · Whisper {PRIVATE_VISION[profile]} · Qwen3-1.7B Q8_0 · Piper LJSpeech medium\n"
+                  "Qwen3-VL-4B-Instruct Q4_K_M handles reviewed screenshots only. "
+                  "Preview never captures the screen.", flush=True)
         if args.check_only:
             print("Private gateway ready. Model matched.")
             return 0

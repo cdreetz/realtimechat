@@ -161,6 +161,7 @@ class Launcher(unittest.TestCase):
             stack.enter_context(contextlib.redirect_stderr(output))
             code = connect.main(list(args), provisioned_profile=provisioned_profile)
         self.assertNotIn(KEY, output.getvalue())
+        self.output = output.getvalue()
         self.assertEqual(self.blocks, int(action is not None))
         self.assertEqual(self.woke, action is not None)
         if self.spawn.called:
@@ -231,16 +232,34 @@ class Launcher(unittest.TestCase):
             return json.dumps(dict(status="ready", model="qwen", profile=profile, server_tasks=True)).encode()
 
         for profile in ("prime-small-en-v1", "prime-base-en-v1",
-                        "prime-hosted-small-en-v1", "prime-hosted-base-en-v1"):
+                        "prime-hosted-small-en-v1", "prime-hosted-base-en-v1",
+                        "prime-vision-small-en-v1", "prime-vision-base-en-v1"):
             self.assertEqual(self.run_cli("box", "--server-tasks", body=body(profile)), 0)
             env = self.spawn.call_args.kwargs["env"]
             self.assertEqual(env["RT_REMOTE_PROFILE"], profile)
             self.assertEqual(env["RT_REMOTE_TASKS"], "server")
+            self.assertEqual("Qwen3-VL-4B-Instruct Q4_K_M" in self.output, profile.startswith("prime-vision-"))
         for profile in (None, [], {}, 1, True, KEY, "prime-small-en-v1\n", "prime-small-en-v2"):
             self.assertEqual(self.run_cli("box", body=body(profile)), 0)
             self.assertNotIn("RT_REMOTE_PROFILE", self.spawn.call_args.kwargs["env"])
         for status, model in ((403, "qwen"), (200, "other")):
             self.assertEqual(self.run_cli("box", "--model", model, status=status, body=body(connect.PROFILES[0])), 1)
+            self.assertEqual(self.spawn.call_count, 1)
+
+    def test_private_vision_requires_exact_alias_and_cold_profile(self):
+        expected = "prime-vision-small-en-v1"
+        for alias in ("qwen", "Qwen", "other"):
+            data = json.dumps(dict(status="ready", model=alias, profile=expected)).encode()
+            self.assertEqual(self.run_cli("box", "--model", alias, body=data), 0)
+            self.assertEqual(self.spawn.call_args.kwargs["env"].get("RT_REMOTE_PROFILE"),
+                             expected if alias == "qwen" else None)
+            self.assertEqual("reviewed screenshots" in self.output, alias == "qwen")
+            self.assertEqual(self.run_cli("box", "--check-only", "--model", alias, body=data,
+                                          provisioned_profile=expected), int(alias != "qwen"))
+            self.assertEqual(self.spawn.call_count, 1)
+        for profile in (None, "prime-small-en-v1", "prime-hosted-small-en-v1", "prime-vision-base-en-v1"):
+            data = json.dumps(dict(status="ready", model="qwen", profile=profile)).encode()
+            self.assertEqual(self.run_cli("box", body=data, provisioned_profile=expected), 1)
             self.assertEqual(self.spawn.call_count, 1)
 
     def test_pinned_provision_requires_verified_health_profile(self):
