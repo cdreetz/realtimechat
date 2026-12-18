@@ -23,8 +23,14 @@ the baseline and candidate separately. The same helper must support both.
     python3 tests/hosted_voice.py --hosted > baseline.jsonl
     python3 tests/hosted_voice.py --hosted --voice-quiet-gate > gated.jsonl
     python3 tests/compare_quiet.py baseline.jsonl gated.jsonl
+
+For a separate 21-turn check add --profile heldout --voice piper to both
+launches. The prompts come from the earlier heldout_voice.py regression.
+The timing sweep used eSpeak on these prompts. Piper supplies an independent
+audio condition. The 21-turn check keeps the original grading and PCM.
 """
 import argparse
+import asyncio
 from hashlib import sha256
 import logging
 import os
@@ -39,7 +45,8 @@ from unittest.mock import patch
 
 import continuous_voice as cv
 import corrected_voice
-from compare_corrections import MODELS
+import heldout_voice as held
+from compare_corrections import HELD_DIGEST, MODELS
 
 
 def environments(home, source):
@@ -75,6 +82,20 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
+def heldout(args):
+    held.check_holdout()
+    # Render every fragment once in the original order. Piper seeds one
+    # worker with 42 for all 21 turns. Check all frames before sending any.
+    audio = held.piper_audio() if args.voice == "piper" else cv.audio
+    fixtures = [held.synthesize(case, audio) for case in held.CASES]
+    clips = [b"".join(frames) for frames, _ in fixtures]
+    digest = sha256(b"".join(clips)).hexdigest()
+    cv.require(digest == HELD_DIGEST[args.voice], "different held-out PCM")
+    cv.report(profile="heldout", fixtures=len(fixtures), voice=args.voice, remote=True,
+              pcm_sha256=digest, per_turn_sha256=[sha256(clip).hexdigest() for clip in clips])
+    asyncio.run(held.run(args.binary, fixtures, remote=True, voice_quiet_gate=args.voice_quiet_gate))
+
+
 def run(args):
     output = cv.report
     with tempfile.TemporaryDirectory() as home:
@@ -102,7 +123,10 @@ def run(args):
                 cv.require(match, "gateway startup failed")
                 client["RT_REMOTE_BASE_URL"] = f"http://127.0.0.1:{match[1].decode()}/v1"
                 with patch.dict(os.environ, client, clear=True), patch.object(cv, "report", report):
-                    corrected_voice.run(args)
+                    if args.profile == "heldout":
+                        heldout(args)
+                    else:
+                        corrected_voice.run(args)
             finally:
                 # The gateway and any Piper child share this private group.
                 try:
@@ -122,6 +146,8 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", type=Path, default=Path("target/release/rt-gateway"))
     parser.add_argument("--binary", default="target/release/realtime-desktop")
     parser.add_argument("--voice", choices=("espeak", "piper"), default="espeak")
+    parser.add_argument("--profile", choices=("corrected", "heldout"), default="corrected",
+                        help="12 correction turns or the original 21-turn held-out profile")
     parser.add_argument("--voice-quiet-gate", action="store_true",
                         help="require 100 ms of VAD quiet for the second speculative attempt")
     parser.set_defaults(remote=True, check=False, show_answers=False)

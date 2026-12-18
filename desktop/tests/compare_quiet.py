@@ -2,8 +2,9 @@
 
 Pass two files per pair. One must use --voice-quiet-gate. Positive latency
 deltas mean slower with the gate. First token is the helper marker and PCM is
-the first actual packet, both from receipt of the final transcript. All six
-dialogue turns count, including wrong answers. Same-final pairs can still have
+the first actual packet, both from receipt of the final transcript. All
+dialogue turns count, including wrong answers (6 corrected, 12 held-out).
+Same-final pairs can still have
 different partials, history and response lengths. Starts are client events,
 not charges or proof of provider-side work. Only dialogue turns with one
 winning request have an observable reuse outcome.
@@ -124,6 +125,7 @@ def compare(first, second):
     h, rows, hashes, a = audit(first)
     other, candidates, other_hashes, b = audit(second)
     check(h["voice_quiet_gate_ms"] != other["voice_quiet_gate_ms"], "need both gate settings")
+    check(h["profile"] == other["profile"], "different profiles")
     check(h["voice"] == other["voice"] and digest(h) == digest(other)
           and all(hashes[n] == other_hashes[n] for n in hashes.keys() & other_hashes.keys()), "different PCM")
     check(h["planner"] == other["planner"] and all(h[key] == other[key] for key in FILES),
@@ -133,12 +135,13 @@ def compare(first, second):
         a, b, rows, candidates = b, a, candidates, rows
     pairs = list(zip(rows, candidates))
     complete = all(run["state"] in ("passed", "failed") for run in (a, b))
-    result = dict(order="BA" if reverse else "AB", voice=h["voice"], pcm_sha256=digest(h),
+    grade = a["grade"]
+    result = dict(order="BA" if reverse else "AB", profile=h["profile"], voice=h["voice"], pcm_sha256=digest(h),
                   baseline=a, gated=b, comparable=complete,
                   changed_finals=[x["turn"] for x, y in pairs if x["heard"] != y["heard"]],
                   changed_partial_sequences=[x["turn"] for x, y in pairs
                                              if [p[1] for p in x["partials"]] != [p[1] for p in y["partials"]]],
-                  changed_grades=[x["turn"] for x, y in pairs if x["strict_hit"] != y["strict_hit"]],
+                  changed_grades=[x["turn"] for x, y in pairs if x[grade] != y[grade]],
                   same_ordered_actions=a["actions"] == b["actions"] if complete else None)
     if complete:
         dialogue = [(x, y) for x, y in pairs if x["kind"] in DIALOGUE]
