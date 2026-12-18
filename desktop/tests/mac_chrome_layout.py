@@ -32,7 +32,8 @@ async def verify(observer, command=None):
     original no-input snapshot or restarts the 12-second safety deadline.
     """
     if command is not None:
-        require(command in ("preflight", "activated", "left", "recheck-left", "right", "cleanup"),
+        require(command in ("preflight", "activated", "left", "recheck-left", "right", "cleanup",
+                            "pair", "recheck-pair", "cleanup-pair"),
                 "Invalid observer command.")
         observer.stdin.write(command.encode("ascii") + b"\n")
         await asyncio.wait_for(observer.stdin.drain(), 1)

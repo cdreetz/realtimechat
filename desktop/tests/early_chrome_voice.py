@@ -5,7 +5,11 @@ Linux generation uses the same RT_PIPER_PYTHON and RT_PIPER_MODEL as chrome_layo
 Linux replay uses RT_GATEWAY_TOKEN_FILE and the managed private loopback endpoint.
     python3 -IB tests/early_chrome_voice.py --clip /tmp/early.pcm --sha256 DIGEST --tts
 For Mac replay add --sandbox ID --binary /path/to/verified/realtime-desktop.
-Use --baseline only with the final-only Build 39 helper. Use only this synthetic
+For two new windows side by side, add --pair to both generation and replay.
+Add --clause-pause to --pair --write-clip to generate the guarded Mac fixture.
+This renders two clauses separately and inserts 100 ms of silence between them.
+Pair stops after the independent answer and never sends a movement follow-up.
+Use --baseline for final-only Build 39 (single) or Build 49 (pair). Use only this synthetic
 recording and its generated digest. No microphone, playback or live desktop.
 
 All times in ms from the first scheduled frame except followup times (from
@@ -37,58 +41,73 @@ from remote_action import PREVIEW, feed
 
 PROMPT = "Open a new Chrome window on the left and explain how gravity works on planet Earth."
 WORDS = PROMPT[:-1].lower().split()
+PAIR_PROMPT = "Open two new Chrome windows side by side and explain how gravity works on planet Earth."
+PAIR = {"kind": "chrome", "mode": "pair"}
+PAIR_WORDS = PAIR_PROMPT[:-1].lower().split()
+PAIR_DIGITS = ["open", "2", *PAIR_WORDS[2:]]
 
 
-def masked(text):
-    return re.sub(r"[^ ,.!?]+", lambda m: m[0] if m[0].lower() in WORDS else "[?]", text[:256])
+def pair_with_pause():
+    held = layout.voice.held
+    first, second = PAIR_PROMPT.split(" and ")
+    first += "."
+    second = "And " + second
+    with patch.object(held, "CASES", [held.Case("question", first + "|" + second)]):
+        audio = held.piper_audio()
+    return b"".join(held.trimmed(first, audio) + [SILENCE] * 5 + held.trimmed(second, audio))
+
+
+def masked(text, expected=WORDS):
+    return re.sub(r"[^ ,.!?]+", lambda m: m[0] if m[0].isascii() and m[0].lower() in expected
+                  else "[?]", text[:256])
 
 
 def words(text):
     return re.split(r"[ ,.!?]+", text.lower().strip(" ,.!?")) if text.isascii() else []
 
 
-def growing(previous, current):
+def growing(previous, current, expected=WORDS):
     # Two consecutive partials must both contain the complete command and
     # the question introduction, with a real topic by the second one.
-    return (10 <= len(previous) < len(current) <= len(WORDS) and len(current) >= 12
-            and previous == current[:len(previous)] and current == WORDS[:len(current)])
+    return (10 <= len(previous) < len(current) <= len(expected) and len(current) >= 12
+            and previous == current[:len(previous)] and current == expected[:len(current)])
 
 
-def shape(text, current):
+def shape(text, current, expected=WORDS):
     """Describe simple differences from a prefix without serializing any tokens."""
     if not text.isascii():
         return 0, "non_ascii"
     if not current or current == [""]:
         return 0, "empty"
     n = len(current)
-    k = next((i for i, (a, b) in enumerate(zip(current, WORDS)) if a != b),
-             min(n, len(WORDS)))
+    k = next((i for i, (a, b) in enumerate(zip(current, expected)) if a != b),
+             min(n, len(expected)))
     if k == n:
-        return k, "full" if k == len(WORDS) else "prefix"
-    if k == len(WORDS):
+        return k, "full" if k == len(expected) else "prefix"
+    if k == len(expected):
         return k, "extra_tail"
-    if k == n - 1 and WORDS[k].startswith(current[k]):
+    if k == n - 1 and expected[k].startswith(current[k]):
         return k, "truncated_word"
-    if n > 2 * len(WORDS):
+    if n > 2 * len(expected):
         return k, "long"
-    if (k + 1 < n <= len(WORDS) and current[k:k+2] == WORDS[k:k+2][::-1]
-            and current[k+2:] == WORDS[k+2:n]):
+    if (k + 1 < n <= len(expected) and current[k:k+2] == expected[k:k+2][::-1]
+            and current[k+2:] == expected[k+2:n]):
         return k, "swapped"
     # Require an aligned suffix to distinguish an insertion or omission.
     # A single unrecognized last token alone can't settle what happened.
-    if any(current[j:] == WORDS[k:k+n-j] for j in range(k+1, n)):
+    if any(current[j:] == expected[k:k+n-j] for j in range(k+1, n)):
         return k, "extra"
-    if any(current[k:] == WORDS[j:j+n-k] for j in range(k+1, len(WORDS))):
+    if any(current[k:] == expected[j:j+n-k] for j in range(k+1, len(expected))):
         return k, "missing"
     if k == n - 1:
         return k, "different_tail"
-    if current[k+1:] == WORDS[k+1:n]:
+    if current[k+1:] == expected[k+1:n]:
         return k, "substitution"
     return k, "mixed"
 
 
-def opening_observation(previous, current, text, at, last_at, growth):
-    prefix, alignment = shape(text, current)
+def opening_observation(previous, current, text, at, last_at, growth, expected=WORDS):
+    prefix, alignment = shape(text, current, expected)
     if last_at is None:
         relation = "first"
     elif current == previous:
@@ -102,7 +121,7 @@ def opening_observation(previous, current, text, at, last_at, growth):
     # This describes only the spelling accepted by the live fixture. It
     # doesn't check its sequence, audio progress, or observer requirements.
     literal = (10 <= prefix == len(current)
-               and text.removesuffix(".").lower() == " ".join(WORDS[:prefix]))
+               and text.removesuffix(".").lower() == " ".join(expected[:prefix]))
     return dict(elapsed_ms=at, gap_ms=None if last_at is None else round(at - last_at, 2),
                 tokens=0 if current == [""] else min(len(current), 33), prefix=prefix,
                 shape=alignment, relation=relation, literal=literal, growth=growth)
@@ -149,8 +168,9 @@ def timings(row):
 def check_timing(row, baseline=False, *, require_early_receipt=True):
     # Check only after measuring the whole route, including the follow-up.
     if baseline:
+        build = 49 if row.get("pair") is True else 39
         require(not row["early"] and row["dispatch_ms"] >= row["final_ms"],
-                "Build 39 baseline must dispatch only after final.")
+                f"Build {build} baseline must dispatch only after final.")
         return
     require(row["early"] and row["dispatch_before_final_ms"] > 0,
             "No Chrome dispatch before final.")
@@ -161,7 +181,9 @@ def check_timing(row, baseline=False, *, require_early_receipt=True):
 
 
 async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
-    """Return the action ID for layout.follow. Check timing separately, after cleanup."""
+    """Return the action ID. Only single windows support a placement follow-up."""
+    pair = row.get("pair") is True
+    target = PAIR if pair else layout.NEW
     partials = row.setdefault("partials", [])
     trace = row["opening_trace"] = []
     previous, growth = [], False
@@ -186,26 +208,31 @@ async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
                 require("final_ms" not in row, "Duplicate utterance.")
                 text = item["text"]
                 current = words(text)
+                # Both spellings can identify the exact pair. Keep the raw
+                # tokens for adjacency so a revised count isn't growth.
+                expected = WORDS
+                if pair:
+                    expected = PAIR_DIGITS if current[:2] == ["open", "2"] else PAIR_WORDS
                 if item["final"]:
-                    row.update(final_ms=at, transcript=masked(text), recognized=current == WORDS)
+                    row.update(final_ms=at, transcript=masked(text, expected), recognized=current == expected)
                     sender.cancel()
                     require(source.sent >= source.frames, "Premature speech boundary.")
                     require(row["recognized"], "ASR missed the exact command or question.")
                 else:
-                    partials.append([at, masked(text)])
+                    partials.append([at, masked(text, expected)])
                     if text.strip():
                         row.setdefault("first_partial_ms", at)
-                    growth = growing(previous, current)
+                    growth = growing(previous, current, expected)
                     if len(trace) < 64:
                         last_at = trace[-1]["elapsed_ms"] if trace else None
-                        trace.append(opening_observation(previous, current, text, at, last_at, growth))
+                        trace.append(opening_observation(previous, current, text, at, last_at, growth, expected))
                     else:
                         row["opening_trace_truncated"] = True
                     if growth:
                         row.setdefault("first_growth_ms", at)
                     previous = current
             elif item["type"] == "action":
-                require(item["action"] == layout.NEW and type(item["id"]) is int
+                require(item["action"] == target and type(item["id"]) is int
                         and 0 < item["id"] < 2**53, "Unexpected Chrome action.")
                 if item["status"] == "running":
                     require(ident is None and item["early"] is ("final_ms" not in row)
@@ -218,6 +245,8 @@ async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
                             and item["early"] is row["early"] and item["detail"] == receipt,
                             "Unexpected, failed or duplicate Chrome receipt.")
                     row["done_ms"] = at
+                    if pair:
+                        row["pair_operations"] = 1
                     if row.get("stop_after_action"):
                         require(receipt == PREVIEW and row["early"] and row["growth_before_dispatch"]
                                 and "final_ms" not in row and source.sent < source.audible,
@@ -274,7 +303,21 @@ async def trial(ws, pcm, row, tts, live):
         require("final_ms" not in row and row["done_before_audio_end_ms"] > 0,
                 "The voice turn ended before Stop.")
         return
-    await layout.follow(ws, row, tts, ident)
+    if row.get("pair") is True:
+        # A pair has no single target. Drain queued PCM up to the Stop
+        # receipt and reject extra actions, approvals, replies or requests.
+        await ws.send('{"type":"stop"}')
+        item = await layout.packet(ws)
+        while tts and isinstance(item, bytes):
+            item = await layout.packet(ws)
+        require(isinstance(item, dict) and item["type"] == "mic" and item["enabled"] is False,
+                "Expected Stop after exactly one pair.")
+        await layout.expect(ws, "clear_audio")
+        await layout.expect(ws, "state", state="idle")
+        await layout.send(ws, type="heartbeat", id=1)
+        await layout.expect(ws, "heartbeat", id=1)
+    else:
+        await layout.follow(ws, row, tts, ident)
     check_timing(row, baseline=row["baseline"])
 
 
@@ -288,13 +331,17 @@ def main():
     parser.add_argument("--write-clip", type=Path)
     parser.add_argument("--clip", type=Path)
     parser.add_argument("--sha256")
-    parser.add_argument("--baseline", action="store_true", help="Require a final-only Build 39 result.")
+    parser.add_argument("--pair", action="store_true", help="Preview a side-by-side pair, no follow-up.")
+    parser.add_argument("--clause-pause", action="store_true",
+                        help="Export the two-clause pair recording for the guarded Mac test.")
+    parser.add_argument("--baseline", action="store_true", help="Require a final-only result (39 single, 49 pair).")
     parser.add_argument("--stop-after-action", action="store_true",
                         help="Stop during speech, then keep sending the fixed audio to check for late work.")
     args = parser.parse_args()
     if not __debug__ or not 1 <= args.port <= 65535 or sys.platform not in ("linux", "darwin"):
         parser.error("Use Linux or macOS with assertions and a loopback port.")
     if (bool(args.clip) != (args.sha256 is not None)
+            or args.clause_pause and not (args.pair and args.write_clip)
             or args.clip and not re.fullmatch("[a-f0-9]{64}", args.sha256)
             or args.write_clip and (args.clip or args.tts or args.baseline or args.stop_after_action)
             or args.stop_after_action and args.baseline):
@@ -304,13 +351,22 @@ def main():
             parser.error("Mac preview requires --sandbox ID --clip PATH --sha256 DIGEST.")
     elif args.sandbox is not None:
         parser.error("Use Linux on the gateway itself.")
-    row = dict(reference=PROMPT, partials=[], tts=args.tts, baseline=args.baseline,
+    row = dict(reference=PAIR_PROMPT if args.pair else PROMPT, partials=[], tts=args.tts, baseline=args.baseline,
                stop_after_action=args.stop_after_action)
+    if args.pair:
+        row["pair"] = True
     try:
         # Reuse the original seeded renderer, strict clip checks, SSH owner
         # checks, managed-profile preflight and preview-only launcher.
-        with patch.object(layout, "PROMPT", PROMPT), patch.object(layout, "trial", trial):
-            layout.run(args, row)
+        with patch.object(layout, "trial", trial):
+            if args.clip:
+                layout.run(args, row)
+            else:
+                # Keep the layout module's original command and action intact.
+                with patch.object(layout.voice, "PROMPT", row["reference"]):
+                    pcm = pair_with_pause() if args.clause_pause else layout.voice.fixture()
+                with patch.object(layout, "recording", return_value=pcm):
+                    layout.run(args, row)
     except (Exception, KeyboardInterrupt) as exc:
         row["reason"] = str(exc) if isinstance(exc, Check) else type(exc).__name__
         frame = exc.__traceback__

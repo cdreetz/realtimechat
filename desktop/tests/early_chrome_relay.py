@@ -8,12 +8,18 @@ import placement_relay as base
 from placement_relay import require
 
 EARLY_SHA = "ecb03d541b23d602fbdbcbce3a19cb473a3b8138317ec564318f6326ca8fb9f9"
+# Two separately synthesized clauses, with 100 ms of room between them.
+# The unbroken version remains useful in unfiltered preview only.
+PAIR_SHA = "41c6897d1fdc3e0def2891ba8f8e03a18fc608a1ee37663d522052e0273f94cb"
+PAIR_COMMAND = "Open two new Chrome windows side by side and explain how gravity works on planet Earth."
 COMMAND = "Open a new Chrome window on the left and explain how gravity works on planet Earth."
 PREFIXES = {" ".join(COMMAND[:-1].lower().split()[:length]) for length in range(10, 17)}
 
 
 class EarlyRelay(gate.Relay):
     _question = "explain how gravity works on planet Earth"
+    _commands = (COMMAND,)
+    _prefixes = PREFIXES
 
     @staticmethod
     def _check_clip(pcm):
@@ -31,7 +37,8 @@ class EarlyRelay(gate.Relay):
         text = item["text"]
         if item["final"]:
             require(m["asr_commits"] == 1 and self._armed, "asr_order")
-            require(re.fullmatch(re.escape(COMMAND[:-1]) + r"[.!?]?", text, re.I | re.ASCII),
+            require(any(re.fullmatch(re.escape(command[:-1]) + r"[.!?]?", text, re.I | re.ASCII)
+                        for command in self._commands),
                     "asr_mismatch")
             m["asr_finals"] += 1
             return
@@ -45,7 +52,7 @@ class EarlyRelay(gate.Relay):
         # No rewriting, fabricated partials or joining across revisions.
         # Only one adjacent pair can reach the test helper. If it cannot
         # confirm the action from these frames, report a late dispatch.
-        if self._armed or not text.isascii() or key not in PREFIXES:
+        if self._armed or not text.isascii() or key not in self._prefixes:
             require(self._armed or not self._start_key, "asr_mismatch")
             m["withheld"] += 1
             return False
@@ -64,3 +71,14 @@ class EarlyRelay(gate.Relay):
     _armed = False
     _start_key = ""
     _last = 0
+
+
+class PairRelay(EarlyRelay):
+    # Whole tokens only. Never turn "too" or a missing count into a pair.
+    _commands = (PAIR_COMMAND, PAIR_COMMAND.replace("two", "2", 1))
+    _prefixes = {" ".join(command[:-1].lower().split()[:n])
+                 for command in _commands for n in range(10, 17)}
+
+    @staticmethod
+    def _check_clip(pcm):
+        require(PAIR_COMMAND == paced.PAIR_PROMPT and sha256(pcm).hexdigest() == PAIR_SHA, "clip")

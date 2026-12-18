@@ -4,6 +4,9 @@ Requires Python 3.11+, websockets 15 and a trusted Build 39+ archive.
 --preview has no window access. --new-window-and-cleanup opens one new window
 in an already-running Chrome. The native observer must prove both placements
 before it may close that blank. Errors can leave a window open. No retries.
+For Build 50+, --pair-preview or --pair-and-cleanup uses the pinned two-window
+recording. The latter opens two new windows and checks them independently
+before asking the observer to close just those two unchanged blank windows.
 No microphone, speakers, screenshots, user-supplied text or approval clicks.
 Add --early-test --spoken-followup PATH for a second fixed recording on the
 same connection. Only the exact final can move the verified new window by
@@ -30,6 +33,7 @@ from mac_placement import Check, connect, require
 
 LEFT = "Opened a new Google Chrome window. Placed Google Chrome on the left."
 RIGHT = "Placed Google Chrome on the right."
+PAIR = "Opened two new Google Chrome windows, one on each side."
 
 
 async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follow):
@@ -114,9 +118,10 @@ async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follo
 async def trial(helper, env, root, pcm, row, port, token, tunnel):
     live = row["live"]
     early = row["early_test"]
+    pair = row.get("pair", False)
     if early:
         import early_chrome_voice as paced
-        from early_chrome_relay import EarlyRelay
+        from early_chrome_relay import EarlyRelay, PairRelay
     async with AsyncExitStack() as stack:
         observer = None
         if live:
@@ -131,7 +136,7 @@ async def trial(helper, env, root, pcm, row, port, token, tunnel):
             tunnel()
             row["admitted"] = True
 
-        relay_cls = EarlyRelay if early else Relay
+        relay_cls = PairRelay if pair else EarlyRelay if early else Relay
         relay = relay_cls(port, token, pcm, verify_tunnel=tunnel, before_action=guard)
         try:
             async with relay:
@@ -140,7 +145,7 @@ async def trial(helper, env, root, pcm, row, port, token, tunnel):
                 async with host.child(command, root, dict(env, **relay.env)) as proc:
                     async with host.audio_panel(proc, live=live) as ws:
                         row["stage"] = "speech"
-                        expected = LEFT if live else speech.PREVIEW
+                        expected = (PAIR if pair else LEFT) if live else speech.PREVIEW
                         if early:
                             ident = await paced.measure(ws, pcm, row, True, receipt=expected)
                         else:
@@ -151,24 +156,32 @@ async def trial(helper, env, root, pcm, row, port, token, tunnel):
                         require(row.get("admitted") and not relay.failed.is_set(),
                                 "Final did not pass the speech gate.")
                         if live:
-                            row["stage"] = "left"
-                            await chrome.verify(observer, "left")
-                            row["left_verified"] = True
+                            first = "pair" if pair else "left"
+                            row["stage"] = first
+                            await chrome.verify(observer, first)
+                            row[first + "_verified"] = True
                         tunnel()
                         require(not relay.failed.is_set(), "Relay refused the answer.")
-                        row["stage"] = "follow"
-                        await speech.follow(ws, row, True, ident, receipt=RIGHT if live else speech.PREVIEW)
+                        if not pair:
+                            row["stage"] = "follow"
+                            await speech.follow(ws, row, True, ident, receipt=RIGHT if live else speech.PREVIEW)
                         if live:
-                            row["stage"] = "right"
-                            await chrome.verify(observer, "right")
-                            row["right_verified"] = True
+                            second = "recheck-pair" if pair else "right"
+                            row["stage"] = second
+                            await chrome.verify(observer, second)
+                            row["pair_rechecked" if pair else "right_verified"] = True
                             row["stage"] = "cleanup"
-                            await chrome.verify(observer, "cleanup")
+                            await chrome.verify(observer, "cleanup-pair" if pair else "cleanup")
                             row["originals_and_focus_restored"] = True
                         row["stage"] = "stop"
                         stop = monotonic()
                         await ws.send('{"type":"stop"}')
-                        await speech.expect(ws, "mic", enabled=False)
+                        # A pair has no follow-up to drain queued speech.
+                        item = await speech.packet(ws)
+                        while pair and isinstance(item, bytes):
+                            item = await speech.packet(ws)
+                        require(isinstance(item, dict) and item["type"] == "mic" and item["enabled"] is False,
+                                "Expected mic release without further actions.")
                         await speech.expect(ws, "clear_audio")
                         row["stop_clear_ms"] = speech.ms(stop)
                         await speech.expect(ws, "state", state="idle")
@@ -191,7 +204,9 @@ async def trial(helper, env, root, pcm, row, port, token, tunnel):
 
 
 def run(args, row):
-    if row["early_test"]:
+    if row.get("pair"):
+        from early_chrome_relay import PAIR_SHA as digest
+    elif row["early_test"]:
         from early_chrome_relay import EARLY_SHA as digest
     else:
         digest = CLIP_SHA
@@ -206,7 +221,7 @@ def run(args, row):
         env = dict(HOME=str(root), PATH="/usr/bin:/bin", RT_STATE_DIR=str(root / "state"),
                    RT_FORECASTS="0")
         helper = host.prepare(args, root, env, row, chrome_observer=True)
-        require(int(row["build"]) >= (40 if row["early_test"] else 39)
+        require(int(row["build"]) >= (50 if row.get("pair") else 40 if row["early_test"] else 39)
                 and host.acceptance.signing.verify(root / host.acceptance.NAME),
                 "Expected a verified package with this placement mode.")
         row["stage"] = "private_tunnel"
@@ -245,7 +260,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview", action="store_true")
     mode.add_argument("--new-window-and-cleanup", action="store_true")
+    mode.add_argument("--pair-preview", action="store_true")
+    mode.add_argument("--pair-and-cleanup", action="store_true")
     args = parser.parse_args()
+    pair = args.pair_preview or args.pair_and_cleanup
+    if pair and (args.early_test or args.endpoint_test or args.spoken_followup):
+        parser.error("The pair test has a separate fixed recording and no follow-up.")
+    args.preview |= args.pair_preview
     if args.spoken_followup and not args.early_test:
         parser.error("A spoken follow-up requires the --early-test recording.")
     if args.endpoint_test and not args.spoken_followup:
@@ -254,8 +275,8 @@ def main():
             or not re.fullmatch("[a-f0-9]{64}", args.sha256)):
         parser.error("Require assertions, a Prime ID and trusted archive digest.")
     logging.disable(logging.CRITICAL)
-    row = dict(passed=False, stage="package", live=args.new_window_and_cleanup,
-               early_test=args.early_test, endpoint_test=args.endpoint_test, partials=[])
+    row = dict(passed=False, stage="package", live=args.new_window_and_cleanup or args.pair_and_cleanup,
+               early_test=args.early_test or pair, endpoint_test=args.endpoint_test, partials=[], pair=pair)
     try:
         run(args, row)
         row.update(passed=True, stage="complete")

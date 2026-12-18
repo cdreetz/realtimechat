@@ -1,8 +1,12 @@
 """Deterministic helper events and PCM marks. No synthesis, network or app."""
 import asyncio
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +58,26 @@ def stream(*, early=True, dispatch=3100, done=3300, prefix=LEAD, answer=ANSWER):
         (5462, dict(type="heartbeat", id=1)),
     ]
     return sorted(events, key=lambda pair: pair[0])
+
+
+def pair_stream(*, count="two", tts=True, **kwargs):
+    prompt = e.PAIR_PROMPT.replace("two", count)
+    events = []
+    for at, item in stream(**kwargs):
+        if at >= 5430 or (not tts and isinstance(item, bytes)):
+            continue
+        if isinstance(item, dict):
+            if item["type"] == "action":
+                item["action"] = e.PAIR
+            elif item["type"] == "transcript" and at > 710:
+                item["text"] = prompt if item["final"] else " ".join(prompt.split()[:10 if at == 2800 else 12])
+        events.append((at, item))
+    if tts:
+        events.append((5429, e.SILENCE))  # a buffered packet before Stop is acknowledged
+    return events + [(5430, dict(type="mic", enabled=False)),
+                     (5431, dict(type="clear_audio")),
+                     (5432, dict(type="state", state="idle")),
+                     (5433, dict(type="heartbeat", id=1))]
 
 
 class Wire:
@@ -242,6 +266,124 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(e.Check, "explanation"):
             await self.exercise(stream(early=False, dispatch=5232, done=5237,
                                        answer="I opened a Chrome window."), baseline=True)
+
+
+class PairEvidence(unittest.IsolatedAsyncioTestCase):
+    def test_pair_export_with_pause_preserves_both_clauses(self):
+        held = e.layout.voice.held
+        original = held.CASES
+        with patch.object(held, "piper_audio", return_value=None), \
+                patch.object(held, "trimmed", side_effect=[[b"first"], [b"second"]]) as trim:
+            self.assertEqual(e.pair_with_pause(), b"first" + bytes(4800) + b"second")
+        self.assertIs(held.CASES, original)
+        self.assertEqual([item.args[0] for item in trim.call_args_list],
+                         ["Open two new Chrome windows side by side.",
+                          "And explain how gravity works on planet Earth."])
+
+    async def exercise(self, events, *, baseline=False, tts=True, stop=False, live=False):
+        self.row = dict(pair=True, baseline=baseline, stop_after_action=stop)
+        self.ws = Wire(events)
+        with patch.object(e, "feed", self.ws.feed), patch.object(e, "ms", lambda _: self.ws.now):
+            await e.trial(self.ws, PCM, self.row, tts, live)
+        self.assertEqual(self.ws.events, [])
+        self.assertEqual(self.ws.sent, [dict(type="stop"), dict(type="heartbeat", id=1)])
+        self.assertEqual(self.row["pair_operations"], 1)
+        self.assertNotIn("followup_done_ms", self.row)
+
+    def test_export_uses_pair_prompt_and_leaves_original_fixtures_intact(self):
+        command, target = e.layout.PROMPT, dict(e.layout.NEW)
+        original = e.layout.voice.PROMPT
+
+        def render():
+            self.assertEqual(e.layout.PROMPT, command)
+            self.assertEqual(e.layout.NEW, target)
+            self.assertEqual(e.layout.voice.PROMPT, "Open two new Chrome windows side by side "
+                             "and explain how gravity works on planet Earth.")
+            return PCM
+
+        with TemporaryDirectory() as root:
+            clip = Path(root) / "pair.pcm"
+            out = StringIO()
+            with patch.object(sys, "argv", ["test", "--pair", "--write-clip", str(clip)]), \
+                    patch.object(sys, "platform", "linux"), patch.object(e.layout.voice, "fixture", render), \
+                    patch.object(e.logging, "disable"), redirect_stdout(out):
+                self.assertEqual(e.main(), 0)
+            self.assertEqual(clip.read_bytes(), PCM)
+            row = json.loads(out.getvalue())
+            self.assertEqual(row["input_sha256"], sha256(PCM).hexdigest())
+            self.assertTrue(row["passed"] and row["pair"] and row["export_only"])
+            self.assertEqual(row["reference"], e.PAIR_PROMPT)
+        self.assertEqual(e.layout.voice.PROMPT, original)
+        self.assertEqual(e.layout.PROMPT, command)
+        self.assertEqual(e.layout.NEW, target)
+
+    async def test_one_pair_no_followup_and_masked_growth_with_either_count(self):
+        for count in ("two", "2"):
+            for tts in (False, True):
+                await self.exercise(pair_stream(count=count, tts=tts), tts=tts)
+                trace = self.row["opening_trace"]
+                self.assertEqual([r["prefix"] for r in trace], [1, 10, 12])
+                self.assertEqual([r["growth"] for r in trace], [False, False, True])
+                self.assertTrue(self.row["recognized"] and self.row["on_topic"] and trace[-1]["literal"])
+                self.assertNotIn("sensitive", json.dumps(self.row))
+                self.assertEqual(self.row["dispatch_before_audio_end_ms"], 1660)
+                self.assertEqual(self.row["final_to_answer_ms"], 100)
+                self.assertEqual("audible_pcm_ms" in self.row, tts)
+
+    async def test_pair_requires_adjacent_unrevised_growth_and_exact_final(self):
+        for replacement in ("Open one new Chrome windows side by side and explain",
+                            "Open two Chrome windows side by side and explain",
+                            "Open two new Chrome windows side by side and explain how gravity",
+                            "Open 2 new Chrome windows side by side and explain"):
+            events = pair_stream()
+            next(item for at, item in events if at == 2800)["text"] = replacement
+            with self.assertRaisesRegex(e.Check, "growing"):
+                await self.exercise(events)
+        for wrong in ("three", "02", "to", "secret-fixture"):
+            events = pair_stream()
+            next(item for at, item in events if at == 5230)["text"] = e.PAIR_PROMPT.replace("two", wrong)
+            with self.assertRaisesRegex(e.Check, "exact command"):
+                await self.exercise(events)
+            self.assertNotIn(wrong, self.row["transcript"].split())
+
+    async def test_pair_baseline_is_final_only_and_live_is_refused(self):
+        events = pair_stream(early=False, dispatch=5232, done=5237)
+        await self.exercise(events, baseline=True)
+        self.assertEqual(self.row["final_to_dispatch_ms"], 2)
+        with self.assertRaisesRegex(e.Check, "before final"):
+            await self.exercise(events)
+        with self.assertRaisesRegex(e.Check, "49 baseline"):
+            await self.exercise(pair_stream(), baseline=True)
+        with self.assertRaisesRegex(e.Check, "Preview"):
+            await self.exercise(pair_stream(), live=True)
+        self.assertEqual(self.ws.sent, [])
+
+    async def test_no_extra_operation_or_model_call_even_behind_pcm(self):
+        for extra in (step("running", True), step("running", False, e.PAIR, 3),
+                      step("done", True, e.PAIR), dict(type="metric", label="Model start")):
+            events = pair_stream() + [(5429, extra)]
+            with self.assertRaises(e.Check):
+                await self.exercise(sorted(events, key=lambda x: x[0]))
+        events = pair_stream()
+        next(item for at, item in events if at == 3100)["action"] = e.layout.NEW
+        with self.assertRaisesRegex(e.Check, "Unexpected Chrome action"):
+            await self.exercise(events)
+        with self.assertRaisesRegex(e.Check, "explanation"):
+            await self.exercise(pair_stream(answer=ANSWER + " I opened two windows."))
+
+    async def test_stop_before_pair_final_rejects_late_work(self):
+        events = [(at, event) for at, event in pair_stream() if at <= 3300]
+        events.extend([(3310, dict(type="mic", enabled=False)),
+                       (3311, dict(type="clear_audio")),
+                       (3312, dict(type="state", state="idle")),
+                       (6040, dict(type="heartbeat", id=1))])
+        await self.exercise(events, stop=True)
+        self.assertEqual(self.row["last_input_sent_ms"], 4780)
+        self.assertNotIn("final_ms", self.row)
+        for late in (dict(type="transcript", text=e.PAIR_PROMPT, final=True),
+                     step("running", True, e.PAIR, 2), e.SILENCE):
+            with self.assertRaisesRegex(e.Check, "heartbeat"):
+                await self.exercise(events[:-1] + [(5230, late), events[-1]], stop=True)
 
 
 if __name__ == "__main__":

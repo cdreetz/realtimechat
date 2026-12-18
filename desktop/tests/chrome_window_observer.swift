@@ -1,6 +1,6 @@
 // Independent Mac test observer. No PID, title, path, frame or window ID
 // is accepted over stdin. Retain all of them locally. Only the fixed live
-// test can ask to close a fresh, untouched New Tab window it created.
+// test can ask to close fresh, untouched New Tab windows it created.
 import AppKit
 import ApplicationServices
 import Security
@@ -111,6 +111,18 @@ private struct Surfaces {
     }
 }
 
+private typealias Pin = (id: UInt32, window: AXUIElement)
+
+// Chrome can append the profile name. Never print titles or URLs.
+private func blank(_ target: AXUIElement) throws -> Bool {
+    guard let title = try ax(target, kAXTitleAttribute) as? String,
+          try ax(target, kAXDocumentAttribute) as? String == "chrome://newtab/" else {
+        return false
+    }
+    return title == "New Tab" || ["New Tab - Google Chrome", "New Tab – Google Chrome"]
+        .contains { title == $0 || title.hasPrefix($0 + " - ") || title.hasPrefix($0 + " – ") }
+}
+
 private final class Trial {
     let start = ProcessInfo.processInfo.systemUptime
     let display = CGMainDisplayID()
@@ -120,7 +132,8 @@ private final class Trial {
     let before: Surfaces
     let originals: [AXUIElement]
     let originalFocus: CFTypeRef?
-    var pinned: (UInt32, AXUIElement)?
+    var pinned: Pin?
+    var pair: (left: Pin, right: Pin)?
 
     init() throws {
         area = try session()
@@ -196,6 +209,12 @@ private final class Trial {
         try preflight()
     }
 
+    func halfFrame(right: Bool) -> CGRect {
+        let half = floor(area.width / 2)
+        return CGRect(x: area.minX + (right ? half : 0), y: area.minY,
+                      width: right ? area.width - half : half, height: area.height)
+    }
+
     func check(right: Bool) throws {
         let now = try unchanged()
         let fresh = now.windows.filter { candidate in
@@ -216,12 +235,48 @@ private final class Trial {
         if let (previous, target) = pinned {
             guard id == previous, CFEqual(window, target) else { throw Failure.identity }
         } else if right { throw Failure.command }
-        let half = floor(area.width / 2)
-        let goal = CGRect(x: area.minX + (right ? half : 0), y: area.minY,
-                          width: right ? area.width - half : half, height: area.height)
+        let goal = halfFrame(right: right)
         guard agrees(try rect(window), frame), agrees(frame, goal) else { throw Failure.bounds }
         try noInput()
         pinned = (id, window)
+    }
+
+    func checkPair() throws {
+        guard pinned == nil else { throw Failure.command }
+        let now = try unchanged()
+        let fresh = now.windows.filter { candidate in
+            !originals.contains(where: { CFEqual(candidate, $0) })
+        }
+        let extra = now.surfaces.visible.filter { !before.ids.contains($0.key) }
+        guard fresh.count == 2, extra.count == 2,
+              now.surfaces.visible.count == before.visible.count + 2,
+              now.surfaces.chrome == before.chrome.union(extra.keys) else { throw Failure.unexpected }
+
+        // AX enumeration and Quartz order can differ. Match the two additions
+        // independently by geometry and then require the same pinned objects.
+        func side(right: Bool, previous: Pin?) throws -> Pin {
+            let goal = halfFrame(right: right)
+            let rows = extra.filter { agrees($0.value, goal) }
+            guard rows.count == 1, let (id, frame) = rows.first else { throw Failure.bounds }
+            let matches = try fresh.filter { agrees(try rect($0), frame) }
+            guard matches.count == 1, let target = matches.first else { throw Failure.identity }
+            if let previous {
+                guard previous.id == id, CFEqual(previous.window, target) else { throw Failure.changed }
+            }
+            try requireOwner(target, chrome.processIdentifier)
+            guard try ax(target, kAXRoleAttribute) as? String == kAXWindowRole,
+                  try ax(target, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+                  try ax(target, kAXMinimizedAttribute) as? Bool == false,
+                  try blank(target) else { throw Failure.changed }
+            return (id, target)
+        }
+        let left = try side(right: false, previous: pair?.left)
+        let right = try side(right: true, previous: pair?.right)
+        guard left.id != right.id, !CFEqual(left.window, right.window),
+              CFEqual(try ax(owner, kAXFocusedWindowAttribute), right.window) else { throw Failure.focus }
+        try requireFront(chrome)
+        try noInput()
+        pair = (left, right)
     }
 
     // Optional cleanup only after both independent observations. Any input,
@@ -229,15 +284,94 @@ private final class Trial {
     func finish() throws {
         try check(right: true)
         guard let (_, target) = pinned else { throw Failure.cleanup }
-        // Chrome can append the profile name. Never print titles or URLs.
-        func blank() throws -> Bool {
-            guard let title = try ax(target, kAXTitleAttribute) as? String,
-                  try ax(target, kAXDocumentAttribute) as? String == "chrome://newtab/" else {
-                return false
+        try closeBlank(target) { try check(right: true) }
+        try restore()
+    }
+
+    // AXDocument covers only the selected tab. For pair cleanup require one
+    // native tab group with exactly one tab. Chrome exposes the tabs as
+    // direct radio children. Never descend into web areas or tab contents.
+    private func onlyTab(_ window: AXUIElement) throws -> AXUIElement {
+        var groups = [(window, 0)], remaining = 192
+        var tab: AXUIElement?
+        while let (group, depth) = groups.popLast() {
+            try noInput()
+            guard let children = try ax(group, kAXChildrenAttribute) as? [AXUIElement],
+                  children.count <= remaining, depth < 12 || children.isEmpty else { throw Failure.cleanup }
+            remaining -= children.count
+            for child in children {
+                try requireOwner(child, chrome.processIdentifier)
+                guard let role = try ax(child, kAXRoleAttribute) as? String else { throw Failure.cleanup }
+                switch role {
+                case kAXGroupRole, kAXToolbarRole:
+                    groups.append((child, depth + 1))
+                case kAXTabGroupRole:
+                    guard tab == nil, depth + 2 <= 12, remaining > 0,
+                          let tabs = try ax(child, kAXChildrenAttribute) as? [AXUIElement],
+                          tabs.count == 1, let first = tabs.first else { throw Failure.cleanup }
+                    remaining -= 1
+                    try requireOwner(first, chrome.processIdentifier)
+                    guard try ax(first, kAXRoleAttribute) as? String == kAXRadioButtonRole,
+                          CFEqual(try ax(first, kAXWindowAttribute), window) else { throw Failure.cleanup }
+                    tab = first
+                case kAXSheetRole, kAXDrawerRole:
+                    throw Failure.cleanup
+                default: break
+                }
             }
-            return title == "New Tab" || ["New Tab - Google Chrome", "New Tab – Google Chrome"]
-                .contains { title == $0 || title.hasPrefix($0 + " - ") || title.hasPrefix($0 + " – ") }
         }
+        guard let tab else { throw Failure.cleanup }
+        return tab
+    }
+
+    func finishPair() throws {
+        guard let pair else { throw Failure.command }
+        try checkPair()
+        let leftTab = try onlyTab(pair.left.window)
+        let rightTab = try onlyTab(pair.right.window)
+        guard !CFEqual(leftTab, rightTab) else { throw Failure.cleanup }
+        try closeBlank(pair.right.window) {
+            guard CFEqual(try onlyTab(pair.left.window), leftTab),
+                  CFEqual(try onlyTab(pair.right.window), rightTab) else { throw Failure.cleanup }
+            try checkPair()
+        }
+
+        // WindowServer and AX can discard the closed window at different
+        // times. Only that disappearance is allowed. Never activate the left
+        // window ourselves, adopt a replacement, or repeat a close request.
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        repeat {
+            let now = try unchanged()
+            try requireFront(chrome)
+            let fresh = now.windows.filter { candidate in
+                !originals.contains(where: { CFEqual(candidate, $0) })
+            }
+            let focused = try ax(owner, kAXFocusedWindowAttribute)
+            let remaining = before.chrome.union([pair.left.id])
+            guard fresh.contains(where: { CFEqual($0, pair.left.window) }),
+                  fresh.allSatisfy({ CFEqual($0, pair.left.window) || CFEqual($0, pair.right.window) }),
+                  CFEqual(focused, pair.left.window) || CFEqual(focused, pair.right.window),
+                  now.surfaces.chrome == remaining || now.surfaces.chrome == remaining.union([pair.right.id]),
+                  let frame = now.surfaces.visible[pair.left.id],
+                  agrees(frame, halfFrame(right: false)), try blank(pair.left.window) else {
+                throw Failure.changed
+            }
+            if fresh.count == 1, now.surfaces.chrome == remaining {
+                guard CFEqual(focused, pair.left.window) else { throw Failure.focus }
+                pinned = pair.left
+                try check(right: false)
+                try closeBlank(pair.left.window) {
+                    guard CFEqual(try onlyTab(pair.left.window), leftTab) else { throw Failure.cleanup }
+                    try check(right: false)
+                }
+                try restore()
+                return
+            }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        throw Failure.cleanup
+    }
+
+    private func closeBlank(_ target: AXUIElement, verify: () throws -> Void) throws {
         let button = try ax(target, kAXCloseButtonAttribute)
         guard CFGetTypeID(button) == AXUIElementGetTypeID() else { throw Failure.cleanup }
         let close = button as! AXUIElement
@@ -246,15 +380,18 @@ private final class Trial {
               try ax(close, kAXRoleAttribute) as? String == kAXButtonRole,
               try ax(close, kAXSubroleAttribute) as? String == kAXCloseButtonSubrole,
               try ax(close, kAXEnabledAttribute) as? Bool == true,
-              try blank() else { throw Failure.cleanup }
-        try check(right: true)
+              try blank(target) else { throw Failure.cleanup }
+        try verify()
         guard CFEqual(try ax(target, kAXCloseButtonAttribute), button),
               CFEqual(try ax(close, kAXWindowAttribute), target),
               CFEqual(try ax(owner, kAXFocusedWindowAttribute), target),
-              try blank() else { throw Failure.cleanup }
+              try blank(target) else { throw Failure.cleanup }
         try requireFront(chrome)
         try noInput()
         guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { throw Failure.cleanup }
+    }
+
+    private func restore() throws {
         let deadline = ProcessInfo.processInfo.systemUptime + 1
         repeat {
             let now = try unchanged()
@@ -266,6 +403,9 @@ private final class Trial {
                     guard prior.activate(options: []) else { throw Failure.focus }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
                 }
+                let final = try unchanged()
+                guard final.windows.count == originals.count, final.surfaces.chrome == before.chrome,
+                      final.surfaces.visible.count == before.visible.count else { throw Failure.changed }
                 try requireFront(prior)
                 if let originalFocus {
                     guard CFEqual(try ax(owner, kAXFocusedWindowAttribute), originalFocus)
@@ -284,9 +424,21 @@ private func run() throws {
     print("ready")
     fflush(stdout)
     var next = "left"
+    var preflight = false
     while let line = readLine() {
         switch (next, line) {
-        case ("left", "preflight"): try trial.preflight()
+        case ("left", "preflight"):
+            try trial.preflight()
+            preflight = true
+        case ("left", "pair") where preflight:
+            try trial.checkPair()
+            next = "recheck-pair"
+        case ("recheck-pair", "recheck-pair"), ("cleanup-pair", "recheck-pair"):
+            try trial.checkPair()
+            next = "cleanup-pair"
+        case ("cleanup-pair", "cleanup-pair"):
+            try trial.finishPair()
+            next = "done"
         case ("left", "activated"):
             try trial.activated()
             next = "done"

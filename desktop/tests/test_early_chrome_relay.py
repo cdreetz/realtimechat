@@ -66,6 +66,35 @@ class Early(unittest.IsolatedAsyncioTestCase):
             await self.relay._asr(transcript(e.COMMAND, True), False)
         self.admit.assert_not_awaited()
 
+    async def test_pair_needs_exact_growing_prefixes_and_separate_clip(self):
+        for count in ("two", "2"):
+            observer = AsyncMock(return_value=True)
+            with patch.object(e, "PAIR_SHA", sha256(PCM).hexdigest()):
+                self.relay = e.PairRelay(9041, "test-only-private-token", PCM,
+                                         verify_tunnel=lambda: True, before_action=observer)
+            await self.relay._asr(text(r.UPDATE), True)
+            await self.relay._asr(r.Frame(True, r.OP_BINARY, PCM), True)
+            first = f"Open {count} new Chrome windows side by side and explain"
+            self.assertFalse(await self.receive(FIRST, 24000))
+            self.assertFalse(await self.receive(first.replace(count, "too"), 26400))
+            self.assertIsNone(await self.receive(first, 28800))
+            observer.assert_not_awaited()
+            with self.assertRaisesRegex(r.Rejected, "asr_mismatch"):
+                await self.receive(SECOND, 33600)
+            observer.assert_not_awaited()
+            self.assertIsNone(await self.receive(first + " how gravity", 38400))
+            observer.assert_awaited_once()
+            self.assertFalse(await self.receive(first + " how gravity works", 43200))
+            await self.relay._asr(text(r.COMMIT), True)
+            with self.assertRaisesRegex(r.Rejected, "asr_mismatch"):
+                await self.relay._asr(transcript(e.COMMAND, True), False)
+            final = e.PAIR_COMMAND.replace("two", count, 1)
+            self.assertIsNone(await self.relay._asr(transcript(final, True), False))
+            observer.assert_awaited_once()
+        with self.assertRaisesRegex(r.Rejected, "clip"):
+            e.PairRelay(9041, "test-only-private-token", PCM,
+                        verify_tunnel=lambda: True, before_action=self.admit)
+
     def test_prompt_and_clip_scope(self):
         with self.assertRaisesRegex(r.Rejected, "clip"):
             e.EarlyRelay(9041, "test-only-private-token", PCM,
