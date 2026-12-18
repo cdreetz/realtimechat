@@ -227,6 +227,20 @@ fn setting(name: &str, fallback: &str) -> String {
 }
 
 impl Config {
+    fn bundled_mac(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.live
+            && env::current_exe().is_ok_and(|p| p.ends_with("Contents/Helpers/realtime-desktop"))
+    }
+
+    // Presentation hint only. The native capture path independently checks
+    // the locked session, OS version and permission again after consent.
+    fn screen_review(&self) -> bool {
+        self.bundled_mac()
+            && env::var_os("RT_MAC_SCREEN_REVIEW").is_some_and(|v| v == "1")
+            && self.chat.as_ref().is_some_and(|p| p.accepts_images())
+    }
+
     // Serialize host admission with /stop. Both take controller before
     // lifetime.active. An expired receipt still blocks the old controller.
     fn begin_operation(&self) -> Option<Arc<AtomicBool>> {

@@ -277,6 +277,14 @@ async def main(binary):
             assert len(ui.ids) == 15
             await ui.preview_actions("Open Calculator and move it to the top right", launch, corner)
             assert len(ui.ids) == 17
+            # The planner fixture is closed. These complete spoken variants
+            # still resolve locally, without opening a screenshot review.
+            for words in ("How can you help me?", "What can you do right now?",
+                          "Hey, what can you help me with, please?"):
+                await ui.question(words, "help", (words,))
+            for words in ("Hey, can you see my desktop?", "Can you see my desktop, please?"):
+                await ui.question(words, "desktop", (words,))
+            assert len(ui.ids) == 19
 
     # An isolated history makes the privacy assertions independent of
     # unrelated previous turns, even when history has a short retention cap.

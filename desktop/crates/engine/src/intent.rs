@@ -218,6 +218,31 @@ fn control_prefix(text: &str, voice: bool) -> bool {
         ))
 }
 
+// Only these entire questions can use a spoken greeting or a trailing
+// courtesy. Never pass the stripped text to the command or image grammar.
+fn spoken_question(text: &str) -> Option<Question> {
+    let text = text.strip_suffix(['?', '.', '!']).unwrap_or(text);
+    let text = text
+        .strip_prefix("hey, ")
+        .or_else(|| text.strip_prefix("hey "))
+        .unwrap_or(text);
+    let text = text
+        .strip_suffix(", please")
+        .or_else(|| text.strip_suffix(" please"))
+        .unwrap_or(text);
+    let text = text
+        .strip_suffix(" right now")
+        .or_else(|| text.strip_suffix(" now"))
+        .unwrap_or(text);
+    match text {
+        "how can you help me" | "what can you do" | "what can you help me with" => {
+            Some(Question::Help)
+        }
+        "can you see my desktop" | "can you see my screen" => Some(Question::Visibility),
+        _ => None,
+    }
+}
+
 fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -> Intent {
     let mut result = Intent::default();
     if let Some((app, payload)) = dictation(text, voice) {
@@ -255,6 +280,20 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         .next()
         .unwrap_or("")
         .trim_end_matches(['.', '!', '?', ',']);
+    if text.len() <= 96
+        && ["hey", "how", "what", "can"]
+            .iter()
+            .any(|word| first.eq_ignore_ascii_case(word))
+    {
+        if let Some(question) = spoken_question(&text.to_ascii_lowercase()) {
+            result.complete = true;
+            result.question = Some(question);
+            if is_final && matches!(question, Question::Visibility) {
+                result.actions.push(Action::ListWindows);
+            }
+            return result;
+        }
+    }
     if ![
         "please", "can", "could", "would", "describe", "show", "what", "what's", "what’s", "list",
         "switch", "open", "launch", "focus", "snap", "move", "put", "maximize", "press", "click",

@@ -143,8 +143,11 @@ function showPipeline() {
     $("model-" + field).textContent = name ? name + state : "Not configured";
   }
   $("local-tools").textContent = (capabilities.limited
-    ? "Launch only. Open apps, list windows or review a screen question or Gmail search."
+    ? "Launch only. Open apps or list windows."
     : "Local window commands can start as you speak.") +
+    (capabilities.gmail_search ? " Gmail searches require approval." : "") +
+    (capabilities.screen_review ? " Review a screenshot before sharing it with your planner." :
+      capabilities.live ? " Screen questions need macOS 14, Screen Recording and a vision planner." : "") +
     (capabilities.forecasts ? " Forecast requests send city coordinates to the National Weather Service." :
       " Online forecasts are off.");
   $("planner-tools").hidden = !config.planner || !!capabilities.limited;
@@ -258,7 +261,7 @@ function status() {
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
     (!capabilities.live ? "Your desktop won’t change." :
       capabilities.limited ? "Launch only. I can open apps and list windows. New windows and movement require full control." :
-      "I can move windows and check controls. Screenshots need your approval.") +
+      "I can move windows and check controls." + (capabilities.screen_review ? " Screenshots need your approval." : "")) +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
       voice ? " Mic audio goes to the speech API." : " Speech API is off.") +
@@ -991,7 +994,13 @@ function receive(event) {
       clearTimeout(handshake);
       clearModelStatus();
       capabilities = m;
-      for (const example of examples) example.hidden = example.hasAttribute("data-launch") !== !!m.limited;
+      for (const example of examples) {
+        example.hidden = example.hasAttribute("data-launch") !== !!m.limited;
+        const tip = example.querySelector("[data-session-tip]");
+        if (tip) tip.textContent = m.screen_review ? "What’s on my screen?" :
+          m.forecasts ? "Open Calculator and check the weather in Austin" :
+          m.gmail_search ? "Find the latest email from Jeff" : "Open Calculator";
+      }
       if (m.heartbeat === true) {
         heartbeat = { next: 0, deadline: performance.now() + ECHO_TIMEOUT_MS, pending: new Map() };
       }

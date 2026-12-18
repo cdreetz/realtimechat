@@ -209,6 +209,9 @@ pub struct Engine {
     online: bool,
     live: bool,
     limited: bool,
+    mac_tools: bool,
+    screen_review: bool,
+    forecasts: bool,
     next_id: u64,
     stats: Stats,
     turn: Turn,
@@ -222,6 +225,9 @@ impl Engine {
             online,
             live: false,
             limited: false,
+            mac_tools: false,
+            screen_review: false,
+            forecasts: false,
             next_id: 0,
             stats: Stats::default(),
             turn: Turn::default(),
@@ -233,6 +239,14 @@ impl Engine {
     /// Inform spoken guidance only. Host authority remains with the driver.
     pub fn with_live_guidance(mut self, live: bool) -> Self {
         self.live = live;
+        self
+    }
+
+    /// Describes the configured session. This cannot authorize an action.
+    pub fn with_available_tools(mut self, mac: bool, screen: bool, forecasts: bool) -> Self {
+        self.mac_tools = mac;
+        self.screen_review = screen;
+        self.forecasts = forecasts;
         self
     }
 
@@ -769,6 +783,19 @@ impl Engine {
                     } else {
                         "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “List my windows” to see visible apps."
                     }.into();
+                    if self.live && self.mac_tools {
+                        response.push_str(" I can open a Gmail sender search with approval.");
+                        if !self.limited {
+                            response
+                                .push_str(" I can also find a supported desktop file by corner.");
+                        }
+                    }
+                    if self.live && self.screen_review {
+                        response.push_str(" Ask “What am I looking at?” to review a screenshot.");
+                    }
+                    if self.forecasts {
+                        response.push_str(" I can check U.S. city forecasts.");
+                    }
                     if self.online {
                         response
                             .push_str(" I can also answer questions and work on background tasks.");
@@ -778,7 +805,12 @@ impl Engine {
                     response = "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents.".into();
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
-                    response = format!("I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. {response}");
+                    let hint = if self.screen_review {
+                        "For screen contents, ask “What am I looking at?” and review the screenshot."
+                    } else {
+                        "This checks window names and focus, without reading screen contents."
+                    };
+                    response = format!("{hint} {response}");
                     if populated && !self.limited {
                         response.push_str(INSPECT_HINT);
                     }
@@ -846,8 +878,10 @@ impl Engine {
             }
             response.push_str(if self.limited {
                 "Launch only is on. Try “Open Chrome” or “List my windows”."
+            } else if self.forecasts {
+                "Try “Open Calculator” or “Weather in Austin tomorrow.” Connect a planner for general questions."
             } else {
-                "I only know desktop commands offline. Try “open Notes on the left”."
+                "Try a desktop command like “Open Calculator.” Connect a planner for general questions."
             });
         }
         if response.is_empty() {
@@ -876,8 +910,10 @@ impl Engine {
                     Some(intent::Question::Visibility)
                 ) =>
                 {
-                    if self.live {
-                        "I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. The result is in the panel."
+                    if self.live && self.screen_review {
+                        "I listed visible windows. For screen contents, ask what you're looking at and review the screenshot."
+                    } else if self.live {
+                        "The panel shows visible windows and focus when available. I haven't read the screen contents."
                     } else {
                         "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus."
                     }

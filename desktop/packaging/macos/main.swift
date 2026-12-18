@@ -440,12 +440,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
+        let screen: String
+        if #available(macOS 14.0, *) {
+            screen = CGPreflightScreenCaptureAccess() ? "Allowed. Requires a vision planner." : "Needs Screen Recording permission"
+        } else {
+            screen = "Requires macOS 14 or later"
+        }
+        let launch = helperConfig.launch(live: live, launchOnly: launchOnly, apiKey: apiKey,
+                                         whisper: localModel, remote: remote)
+        let forecasts = launch.map { options in
+            options.environment["RT_FORECASTS"].map { $0 == "1" } ??
+                (options.panel.remote || options.arguments.contains("--api"))
+        }
         var rows = [
             "App version     " + version + " (Build " + build + ")",
             "Local controller     " + server,
             "Global stop     " + (shortcut ? "Control + Command + period" : "Unavailable. Use the toolbar."),
             "Accessibility     " + appAccess,
             "Helper access     " + childAccess,
+            "Screen review     " + screen,
+            "City forecasts     " + (forecasts.map { $0 ? "National Weather Service" : "Off" } ?? "Unknown"),
             "Microphone     " + permission,
             "Speech recognition     " + speech,
             "Planner     " + planner,
@@ -606,7 +620,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         tabs.selectTabViewItem(remote == nil ? standard : privateServer)
         tabs.widthAnchor.constraint(equalToConstant: 430).isActive = true
         tabs.heightAnchor.constraint(equalToConstant: contentHeight + 76).isActive = true
-        let form = NSStackView(views: [host, limited, tabs])
+        let setting = ProcessInfo.processInfo.environment["RT_FORECASTS"]
+        let forecast = note(setting != nil && setting != "1" ? "Online forecasts are off." :
+            (setting == "1" ? "Forecast requests" : "With OpenAI or remote speech, forecast requests") +
+            " send city coordinates to the National Weather Service, even in preview.")
+        forecast.widthAnchor.constraint(equalToConstant: 425).isActive = true
+        let form = NSStackView(views: [host, limited, tabs, forecast])
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 10
@@ -759,7 +778,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let diagnostics = DispatchGroup()
         child.executableURL = helper
         child.arguments = launch.arguments
-        child.environment = launch.environment
+        var environment = launch.environment
+        if #available(macOS 14.0, *), live, CGPreflightScreenCaptureAccess() {
+            environment["RT_MAC_SCREEN_REVIEW"] = "1"
+        }
+        child.environment = environment
         child.standardOutput = out
         child.standardInput = control
         child.standardError = errors

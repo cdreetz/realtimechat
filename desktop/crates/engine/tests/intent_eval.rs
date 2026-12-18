@@ -150,6 +150,9 @@ fn visibility_is_final_only_and_grounded_in_the_host_result() {
         for text in [
             "Can you see my desktop?",
             "Can you see my screen right now?",
+            "Hey, can you see my desktop?",
+            "Can you see my desktop, please?",
+            "Hey can you see my screen right now please?",
             "What apps are open?",
         ] {
             let mut engine = Engine::new(online).with_live_guidance(true);
@@ -199,6 +202,48 @@ fn visibility_is_final_only_and_grounded_in_the_host_result() {
 }
 
 #[test]
+fn spoken_question_wrappers_never_reparse_commands_or_quotations() {
+    for phrase in [
+        "Hey, open Calculator.",
+        "Hey, look at my screen.",
+        "Hey, what’s on my screen?",
+        "Hey, can you see my desktop and open Calculator?",
+        "Hey, can you see my desktop? Never mind.",
+        "Hey, can you see my desktop, please? Take that back.",
+        "Hey, can you see my desktop, or actually my screen?",
+        "Hey, “can you see my desktop?”",
+        "She asked, “Hey, can you see my desktop?”",
+        "Hey, don't check my desktop.",
+        "Hey, can you see their desktop?",
+        "How can you help me write a report?",
+        "What can you do right now about the budget?",
+    ] {
+        let mut engine = Engine::new(true).with_live_guidance(true);
+        engine.push(Input::SpeechStart, 0);
+        engine.mark_voice();
+        let partial = engine.push(
+            Input::Transcript {
+                text: "Hey, can you see my desktop".into(),
+                is_final: false,
+            },
+            100,
+        );
+        assert!(partial.is_empty() && engine.push(Input::Tick, 1500).is_empty());
+        let events = engine.push(
+            Input::Transcript {
+                text: phrase.into(),
+                is_final: true,
+            },
+            1600,
+        );
+        assert!(
+            matches!(events.as_slice(), [Effect::Plan { text, speculative: false, .. }] if text == phrase),
+            "{phrase}: {events:?}"
+        );
+    }
+}
+
+#[test]
 fn no_control_hint_without_a_populated_live_window_list() {
     for (live, detail) in [
         (true, "No visible app windows found."),
@@ -240,14 +285,28 @@ fn no_control_hint_without_a_populated_live_window_list() {
 #[test]
 fn failed_or_withdrawn_desktop_questions_do_not_invent_observations() {
     let mut engine = Engine::new(true).with_live_guidance(true);
-    for phrase in ["What can you help me with?", "What can you do?"] {
+    for phrase in [
+        "What can you help me with?",
+        "What can you do?",
+        "What can you do right now?",
+        "How can you help me?",
+        "Hey, what can you help me with, please?",
+    ] {
         engine.push(Input::SpeechStart, 0);
+        let partial = engine.push(
+            Input::Transcript {
+                text: phrase.into(),
+                is_final: false,
+            },
+            1,
+        );
+        assert!(partial.is_empty() && engine.push(Input::Tick, 1500).is_empty());
         let help = engine.push(
             Input::Transcript {
                 text: phrase.into(),
                 is_final: true,
             },
-            1,
+            1600,
         );
         assert!(help.iter().any(|e| matches!(e, Effect::Reply {text} if text.contains("Calculator") && !text.contains("Preview"))));
         assert!(!help

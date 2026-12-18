@@ -462,6 +462,7 @@ impl Session {
         Self {
             engine: Engine::new(cfg.chat.is_some())
                 .with_live_guidance(cfg.live)
+                .with_available_tools(cfg.bundled_mac(), cfg.screen_review(), cfg.forecasts)
                 .with_launch_guidance(cfg.limited),
             cfg,
             tx,
@@ -518,6 +519,7 @@ pub async fn run(
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|crate::pipeline::identifier(&m.model)).unwrap_or("Local commands"),
         "api_voice":!s.cfg.remote && s.cfg.key.is_some() && s.cfg.piper.is_none(),
+        "screen_review":s.cfg.screen_review(),"gmail_search":s.cfg.bundled_mac(),
         "forecasts":s.cfg.forecasts,"pipeline":s.cfg.pipeline()});
     if s.cfg.remote {
         ready["mic_prepare"] = json!(true);

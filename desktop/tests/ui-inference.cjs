@@ -234,6 +234,13 @@ async function testInference(browser, url) {
     await reconnect("local", {live: true, limited: true, remote: true});
     assert.equal(await page.locator("#mode").textContent(), "Launch only");
     assert.match(await page.locator("#hint").innerText(), /Launch only/);
+    const tip = page.locator("[data-session-tip]");
+    assert.equal(await tip.textContent(), "Open Calculator");
+    await reconnect("local", {live: true, limited: true, gmail_search: true});
+    assert.equal(await tip.textContent(), "Find the latest email from Jeff");
+    await reconnect("local", {live: true, limited: true, forecasts: true});
+    assert.equal(await tip.textContent(), "Open Calculator and check the weather in Austin");
+    await reconnect("local", {live: true, limited: true, remote: true, screen_review: true});
     assert.deepEqual(await page.locator("#examples button:not([hidden])").allTextContents(),
       ["Open Chrome", "List my windows", "What’s on my screen?"]);
     await page.locator("#list-windows").click();
