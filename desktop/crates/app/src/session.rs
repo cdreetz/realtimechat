@@ -462,7 +462,7 @@ impl Session {
         Self {
             engine: Engine::new(cfg.chat.is_some())
                 .with_live_guidance(cfg.live)
-                .with_available_tools(cfg.bundled_mac(), cfg.screen_review(), cfg.forecasts)
+                .with_available_tools(cfg.mac_app(), cfg.screen_review(), cfg.forecasts)
                 .with_launch_guidance(cfg.limited),
             cfg,
             tx,
@@ -1590,9 +1590,16 @@ impl Session {
                     let invalid_window =
                         op.action.local_only() && (early || !self.engine.private_input());
                     let prohibited = self.cfg.limited && !launch_only(&op.action);
+                    let movement = matches!(
+                        op.action,
+                        Action::SnapWindow { .. } | Action::PlaceWindow { .. }
+                    );
                     self.active = Some(op);
                     if prohibited {
-                        self.finish_action(Err("Launch only. Enable live desktop control with Accessibility to use this command.".into()),false);
+                        let detail = self.engine.movement_guidance().filter(|_| movement).unwrap_or(
+                            "Launch only. Enable live desktop control with Accessibility to use this command.",
+                        );
+                        self.finish_action(Err(detail.into()), false);
                         continue;
                     }
                     if invalid_window {
@@ -2649,6 +2656,81 @@ mod tests {
             s.turn.output
         );
         assert!(!s.turn.output.contains("arrange supported apps"));
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_launch_is_only_a_hint_for_a_noisy_move_followup() {
+        let (mut s, _rx, _out) = live_fixture(false).await;
+        // The host cannot run. Inject the failed receipt synchronously.
+        s.cfg.lifetime.host.close();
+        ask(&mut s, "Open Calculator.");
+        let id = s.active.as_ref().unwrap().id;
+        s.handle(Event::Host {
+            id,
+            result: Err("Focus unconfirmed.".into()),
+        });
+        let history = s.history.clone();
+        let text = "Okay, move it to the top right.";
+        s.client(Client::Text {
+            text: text.into(),
+            done: false,
+        });
+        assert!(s.active.is_none() && s.plan.is_none() && s.turn.output.is_empty());
+        ask(&mut s, text);
+        assert!(s.turn.output.contains("couldn’t confirm Calculator"));
+        assert!(s.turn.output.contains("Move Calculator to the top right"));
+        s.client(Client::Stop);
+        ask(&mut s, "Move it left.");
+        assert!(s.turn.output.contains("Which app"));
+        assert!(!s.turn.output.contains("Calculator"));
+        assert!(s.active.is_none() && s.plan.is_none());
+        assert_eq!(s.engine.stats().actions, 1);
+        assert_eq!(s.history, history);
+    }
+
+    #[tokio::test]
+    async fn mac_movement_guidance_matches_the_control_mode_and_speech() {
+        for (live, limited, mode) in [
+            (false, false, "Preview only."),
+            (true, true, "Launch only."),
+        ] {
+            for text in [
+                "Move Calculator left.",
+                "Move XClock to the top right.",
+                "Move it to the top right.",
+                "Can you move this window to the left?",
+            ] {
+                let cfg =
+                    crate::transport_tests::fixture_with_mode(false, false, live, limited).await;
+                cfg.lifetime.host.close();
+                let (tx, mut rx) = mpsc::channel(8);
+                let (outbound, mut out) = mpsc::channel(32);
+                let mut s = Session::new(cfg, tx, outbound);
+                s.engine = Engine::new(true)
+                    .with_live_guidance(live)
+                    .with_available_tools(true, false, true)
+                    .with_launch_guidance(limited);
+                let mut speech = start_speech(&mut s);
+                s.transcript(text.into(), true);
+                if !live && s.active.is_some() {
+                    pump(&mut s, &mut rx).await;
+                }
+                let answer = &s.turn.output;
+                assert!(answer.starts_with(mode), "{text}: {answer}");
+                assert!(answer.contains("Session settings") && answer.contains("Accessibility"));
+                assert!(!answer.contains("XClock"));
+                assert_eq!(&speech.try_recv().unwrap(), answer);
+                assert!(s.active.is_none() && s.plan.is_none());
+                assert_eq!(s.engine.stats().rounds, 0);
+                while let Ok(Message::Text(frame)) = out.try_recv() {
+                    let event: Value = serde_json::from_str(&frame).unwrap();
+                    if limited && event["type"] == "action" {
+                        assert_eq!(event["status"], "failed");
+                        assert_eq!(event["detail"], answer.as_str());
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

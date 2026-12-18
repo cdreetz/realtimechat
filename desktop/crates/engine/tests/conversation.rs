@@ -934,6 +934,41 @@ fn incomplete_pronoun_directions_cannot_delegate_placement_to_a_planner() {
 }
 
 #[test]
+fn noisy_or_ambiguous_placement_can_only_ask_even_after_a_verified_launch() {
+    for request in [
+        "Okay, move it to the top right.",
+        "Move this window to the top right.",
+        "Move that to the left.",
+        "Move the active window to the left.",
+        "Resize the window.",
+        "Move Calculator to the center.",
+        "Maximize that app.",
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        let id = dispatch(&e.push(commit("Open Calculator"), 1), CALCULATOR, false);
+        e.push(result(id), 2);
+        e.push(Input::SpeechStart, 3);
+        e.mark_voice();
+        assert!(e.push(partial(request), 4).is_empty(), "{request}");
+        assert!(e.push(Input::Tick, 1504).is_empty(), "{request}");
+        let events = e.push(commit(request), 1510);
+        assert!(
+            events.iter().any(|event| matches!(
+                event, Effect::Reply { text } if text.contains("List my windows")
+            )),
+            "{request}: {events:?}"
+        );
+        assert!(e.private_input());
+        assert!(matches!(events.last(), Some(Effect::Done)));
+        // The clarification does not refresh the older receipt.
+        e.push(Input::SpeechStart, 1520);
+        needs_window(&e.push(commit("Move it right."), 1530));
+        assert_eq!(e.stats().actions, 1);
+        assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+    }
+}
+
+#[test]
 fn unrelated_ambiguous_stale_and_interrupted_targets_cannot_move() {
     for event in [
         "stale",

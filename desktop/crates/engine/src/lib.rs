@@ -256,6 +256,17 @@ impl Engine {
         self
     }
 
+    /// Fixed wording for a denied movement receipt and its spoken reply.
+    /// Never repeat a window label, file name or desktop observation here.
+    pub fn movement_guidance(&self) -> Option<&'static str> {
+        match (self.limited, self.live, self.mac_tools) {
+            (true, _, true) => Some("Launch only. In Session settings, turn off Launch only, enable live desktop control and apply. Allow Accessibility in System Settings if prompted."),
+            (true, _, false) => Some("Launch only. Start a full live control session to move windows. On Mac, allow Accessibility in System Settings."),
+            (false, false, true) => Some("Preview only. No window moved. To move windows, enable live desktop control in Session settings and allow Accessibility in System Settings."),
+            _ => None,
+        }
+    }
+
     pub fn stats(&self) -> &Stats {
         &self.stats
     }
@@ -506,6 +517,8 @@ impl Engine {
                 next.question,
                 Some(
                     intent::Question::WindowControls
+                        | intent::Question::WhichApp(_)
+                        | intent::Question::Placement
                         | intent::Question::Chrome
                         | intent::Question::DesktopFile
                         | intent::Question::Screen
@@ -771,6 +784,28 @@ impl Engine {
                     .all(|a| intent::window_ref(a) == Some(window.target))
         });
         let mut response = self.turn.last_result.take().unwrap_or_default();
+        // A preview receipt represents a simulation. A denied named window
+        // must speak the same recovery steps as a denied built-in app.
+        let movement = self.turn.attempted.last().is_some_and(|action| {
+            matches!(
+                action,
+                Action::SnapWindow { .. } | Action::PlaceWindow { .. }
+            ) && intent.actions.contains(action)
+        });
+        let clarification = !self.turn.failed
+            && matches!(
+                intent.question,
+                Some(intent::Question::WhichApp(_) | intent::Question::Placement)
+            );
+        if let Some(hint) = self
+            .movement_guidance()
+            .filter(|_| movement || clarification)
+        {
+            out.push(Effect::Reply { text: hint.into() });
+            out.push(Effect::Speak { text: hint.into() });
+            self.finish(out);
+            return;
+        }
         let populated = !response.is_empty() && response != "No visible app windows found.";
         const INSPECT_HINT: &str = " Say “Inspect window one” to check available controls.";
         if !self.turn.failed {
@@ -841,6 +876,13 @@ impl Engine {
                 Some(intent::Question::Screen) => {
                     response = "Ask a separate screen question, like “What am I looking at?” I’ll ask before sharing a screenshot.".into();
                 }
+                Some(intent::Question::Placement) if !self.live => {
+                    response =
+                        "Preview only. Give one app name and a position to preview a move.".into();
+                }
+                Some(intent::Question::Placement) => {
+                    response = "Give one app name and a position, like “Move Calculator left.” Or say “List my windows” and choose a number.".into();
+                }
                 Some(intent::Question::WhichApp(layout)) => {
                     response = match self.turn.previous_window {
                         Some(WindowResult {
@@ -866,7 +908,8 @@ impl Engine {
                             };
                             format!("I couldn’t confirm {app:?}. Which app should I move? {hint}")
                         }
-                        _ => "Which app should I move?".into(),
+                        _ if self.live => "Which app should I move? Give its name and a position, or say “List my windows” and choose a number.".into(),
+                        _ => "Which app should I move? Give its name and a position to preview the move.".into(),
                     };
                 }
                 _ => {}

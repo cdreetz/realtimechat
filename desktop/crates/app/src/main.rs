@@ -227,10 +227,13 @@ fn setting(name: &str, fallback: &str) -> String {
 }
 
 impl Config {
-    fn bundled_mac(&self) -> bool {
+    fn mac_app(&self) -> bool {
         cfg!(target_os = "macos")
-            && self.live
             && env::current_exe().is_ok_and(|p| p.ends_with("Contents/Helpers/realtime-desktop"))
+    }
+
+    fn bundled_mac(&self) -> bool {
+        self.live && self.mac_app()
     }
 
     // Presentation hint only. The native capture path independently checks

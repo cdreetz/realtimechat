@@ -19,6 +19,7 @@ pub(crate) enum Question {
     Help,
     Visibility,
     WhichApp(Option<Layout>),
+    Placement,
     WindowControls,
     Chrome,
     Workspaces,
@@ -164,6 +165,11 @@ pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<Wind
         if let Some(action) = super::classifier::predict(text) {
             intent.actions.push(action);
             intent.complete = true;
+        } else if let Some(question) = placement_question(text) {
+            // A relaxed match can only request clarification. It must never
+            // resolve a window, inherit authority or start another action.
+            intent.complete = true;
+            intent.question = Some(question);
         }
     }
     intent
@@ -209,13 +215,101 @@ fn control_prefix(text: &str, voice: bool) -> bool {
     one_of(
         verb,
         &[
-            "click", "press", "focus", "switch", "move", "put", "snap", "maximize",
+            "click", "press", "focus", "switch", "move", "put", "snap", "maximize", "maximise",
+            "position", "place", "tile", "resize",
         ],
     ) || (one_of(verb, &["what", "which", "list", "show"])
         && one_of(
             next(),
             &["apps", "applications", "windows", "my", "all", "visible"],
         ))
+}
+
+// Run only after the exact grammar and classifier abstained. Keep noisy
+// placements local, without treating a meeting or "put it another way"
+// as a desktop request. The stripped text can inform a hint only.
+fn placement_question(text: &str) -> Option<Question> {
+    if text.len() > 512
+        || !control_prefix(text, false)
+        || text.contains(['"', '“', '”', '‘', '«', '»', '\u{60}', '|'])
+    {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '\'' | '’'))
+        .filter(|w| !w.is_empty())
+        .skip_while(|w| matches!(*w, "hey" | "ok" | "okay" | "well" | "uh" | "um" | "please"))
+        .collect();
+    let request = match words.as_slice() {
+        ["can" | "could" | "would" | "will", "you", tail @ ..]
+        | ["i", "want" | "need", "you", "to", tail @ ..] => tail,
+        words => words,
+    };
+    let request = request.strip_prefix(&["please"]).unwrap_or(request);
+    let [verb, target @ ..] = request else {
+        return None;
+    };
+    if !matches!(
+        *verb,
+        "move"
+            | "put"
+            | "snap"
+            | "maximize"
+            | "maximise"
+            | "position"
+            | "place"
+            | "tile"
+            | "resize"
+    ) || veto(request)
+    {
+        return None;
+    }
+    let target = target.strip_prefix(&["the"]).unwrap_or(target);
+    let window = matches!(
+        target,
+        ["window" | "windows", ..]
+            | [
+                "this" | "that" | "my" | "current" | "active",
+                "window" | "app",
+                ..
+            ]
+    );
+    let directional = target.iter().any(|word| {
+        matches!(
+            *word,
+            "left"
+                | "right"
+                | "top"
+                | "bottom"
+                | "corner"
+                | "top-right"
+                | "top-left"
+                | "bottom-left"
+                | "bottom-right"
+                | "center"
+                | "centre"
+                | "fullscreen"
+                | "screen"
+        )
+    });
+    let maximize = matches!(*verb, "maximize" | "maximise");
+    if let ["it", tail @ ..] = target {
+        if directional || maximize || *verb == "move" && tail.is_empty() {
+            let layout =
+                placement(tail).and_then(|(layout, rest)| rest.is_empty().then_some(layout));
+            return Some(Question::WhichApp(layout));
+        }
+    }
+    let known = target.first().is_some_and(|word| app(word).is_some());
+    let ambiguous = matches!(target, ["this" | "that" | "them", ..]);
+    if window
+        || (directional || maximize) && (known || ambiguous)
+        || known && target.len() == 1 && *verb == "move"
+    {
+        return Some(Question::Placement);
+    }
+    None
 }
 
 // Only these entire questions can use a spoken greeting or a trailing
