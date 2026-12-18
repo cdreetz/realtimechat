@@ -9,6 +9,7 @@ import sys
 import websockets
 
 STALE_MESSAGE = "Document changed. Inspect again"
+LOST_APP = "App has no AT-SPI accessibility tree. Enable accessibility and try again"
 
 
 async def editor_window(original):
@@ -18,9 +19,10 @@ async def editor_window(original):
                                 text=True, capture_output=True)
         if active.returncode == 0:
             window = active.stdout.strip()
-            title = subprocess.check_output(["xdotool", "getwindowname", window],
-                                            text=True, timeout=2).strip()
-            if "mousepad" in title.lower() and ("private-control-caption" in title) == original:
+            name = subprocess.run(["xdotool", "getwindowname", window],
+                                  text=True, capture_output=True, timeout=2)
+            if (name.returncode == 0 and "mousepad" in name.stdout.lower()
+                    and ("private-control-caption" in name.stdout) == original):
                 return window
         await asyncio.sleep(0.05)
     raise AssertionError("Expected Mousepad tab did not become active")
@@ -28,6 +30,72 @@ async def editor_window(original):
 
 def key(combo):
     subprocess.run(["xdotool", "key", "--clearmodifiers", combo], check=True, timeout=3)
+
+
+def read_editor():
+    # A new AT-SPI client avoids stale objects after the process exits.
+    import pyatspi as at
+
+    menus, focused = [], []
+    for app in at.Registry.getDesktop(0):
+        if app.name.lower() != "mousepad":
+            continue
+        for obj in at.findAllDescendants(app, lambda o: o.getRoleName() in ("menu", "text")):
+            states = obj.getState()
+            if not states.contains(at.STATE_SHOWING):
+                continue
+            if obj.getRoleName() == "menu":
+                if not states.contains(at.STATE_SELECTED) and not states.contains(at.STATE_EXPANDED):
+                    menus.append(obj.name)
+            elif states.contains(at.STATE_FOCUSED) and states.contains(at.STATE_MULTI_LINE):
+                focused.append(obj.queryText().getText(0, -1))
+    print(json.dumps([sorted(menus), focused]))
+
+
+class Editor:
+    process = None
+
+    async def start(self):
+        self.process = await asyncio.create_subprocess_exec(
+            "/usr/bin/mousepad", os.path.join(os.environ["HOME"], "private-control-caption.txt"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        window = await editor_window(True)
+        pid = subprocess.check_output(["xdotool", "getwindowpid", window], timeout=2)
+        assert int(pid) == self.process.pid, "unexpected Mousepad owner"
+        return window
+
+    async def close(self):
+        # Only terminate the fixture process spawned by this test. Never
+        # signal a PID discovered from an X property or an accessible object.
+        process, self.process = self.process, None
+        if process is not None and process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 3)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+
+    def snapshot(self):
+        raw = subprocess.check_output([sys.executable, __file__, "--read"], timeout=4)
+        return json.loads(raw)
+
+    async def replace(self, label):
+        original = await editor_window(True)
+        title = subprocess.check_output(["xdotool", "getwindowname", original], timeout=2)
+        old_pid = self.process.pid
+        await self.close()
+        window = await self.start()
+        # X11 can reuse the old XID. Same title, file, class and menu are
+        # intentional. The stale approval must remain bound to the dead PID.
+        assert self.process.pid != old_pid
+        assert subprocess.check_output(["xdotool", "getwindowname", window], timeout=2) == title
+        for _ in range(20):
+            menus, focused = self.snapshot()
+            if label in menus and focused == ["private-control-content"]:
+                return [menus, focused]
+            await asyncio.sleep(0.05)
+        raise AssertionError("Replacement window did not expose the same menu and focused document")
 
 
 def tool(kind, **args):
@@ -91,8 +159,8 @@ class Planner:
 
 
 class Session:
-    def __init__(self, ws, planner):
-        self.ws, self.planner = ws, planner
+    def __init__(self, ws, planner, editor):
+        self.ws, self.planner, self.editor = ws, planner, editor
         self.events = []
 
     async def send(self, **data):
@@ -156,11 +224,24 @@ class Session:
                     expected += ["running", "failed"]
                     key("ctrl+w")
                     assert await editor_window(True) == window
+                elif mode == "replace-app":
+                    untouched = await self.editor.replace(p.target["label"])
+                    await self.send(type="approve", id=press["id"], allow=True)
+                    failure = await self.wait("action", id=press["id"], status="failed")
+                    assert failure["detail"] == LOST_APP, failure
+                    expected += ["running", "failed"]
                 else:
                     await self.send(type="approve", id=press["id"], allow=mode == "allow")
                     expected += ["running", "done"] if mode == "allow" else ["cancelled"]
                 old_id, p.old_handle = press["id"], p.target["handle"]
-        await self.wait("reply", final=True)
+        reply = await self.wait("reply", final=True)
+        if mode == "replace-app":
+            assert reply["text"] == LOST_APP, reply
+            await self.send(type="approve", id=press["id"], allow=True)
+            await self.send(type="mic", enabled=False)
+            await self.wait("mic", enabled=False)
+            assert p.request_count == count + 2, "unexpected retry after target exited"
+            assert self.editor.snapshot() == untouched, "replacement menu or document was disturbed"
         assert self.actions() == expected, self.events
         if mode == "deny-read":
             assert p.request_count == count + 1, "denied inspection reached planner"
@@ -183,16 +264,16 @@ class Session:
         return [e["status"] for e in self.events if e["type"] == "action"]
 
 
-async def run(ws, token, planner):
-    s = Session(ws, planner)
+async def run(ws, token, planner, editor):
+    s = Session(ws, planner, editor)
     await s.send(type="auth", token=token)
     await s.wait("ready", live=True, agent=True)
-    await editor_window(True)
+    await editor.start()
     await s.send(type="text", text="Open Notes", final=True)
     await s.wait("action", status="done")
     await s.wait("reply", final=True)
     old_id = None
-    for mode in ["deny-read", "deny-press", "expired", "injection", "tab-switch", "allow"]:
+    for mode in ["deny-read", "deny-press", "expired", "injection", "tab-switch", "replace-app", "allow"]:
         old_id = await s.case(mode, old_id)
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True).lower()
     assert "mousepad" in windows and "xcalc" not in windows and "gnome-calculator" not in windows
@@ -200,9 +281,8 @@ async def run(ws, token, planner):
 
 
 async def main():
-    if os.environ.get("RT_HOST_TEST") != "1" or not __debug__:
-        raise RuntimeError("Use sh tests/controls.sh with Python assertions enabled")
     planner = Planner()
+    editor = Editor()
     async with await asyncio.start_server(planner.serve, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         binary = sys.argv[1] if len(sys.argv) > 1 else "target/release/realtime-desktop"
@@ -214,14 +294,20 @@ async def main():
             origin, _, token = link.partition("/#token=")
             assert origin.startswith("http://127.0.0.1:") and token
             async with websockets.connect(origin.replace("http:", "ws:") + "/ws", origin=origin) as ws:
-                await run(ws, token, planner)
+                await run(ws, token, planner, editor)
             proc.stdin.close()
             assert await asyncio.wait_for(proc.wait(), 5) == 0
         finally:
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+            await editor.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(main(), 45))
+    if os.environ.get("RT_HOST_TEST") != "1" or not __debug__:
+        raise RuntimeError("Use sh tests/controls.sh with Python assertions enabled")
+    if sys.argv[1:] == ["--read"]:
+        read_editor()
+    else:
+        asyncio.run(asyncio.wait_for(main(), 45))

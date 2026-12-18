@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run from desktop/. No real desktop, bus, provider, home or credentials.
+# Run from desktop/. Uses the same python3-pyatspi and xdotool as insert.sh.
+# No real desktop, bus, provider, home or credentials.
 set -eu
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -15,6 +16,5 @@ env -i PATH="$PATH" HOME="$scratch" LANG=C.UTF-8 XDG_RUNTIME_DIR="$scratch/run" 
             sleep 0.02
         done
         printf "private-control-content" > "$HOME/private-control-caption.txt"
-        mousepad "$HOME/private-control-caption.txt" >"$HOME/editor.log" 2>&1 &
-        python3 tests/controls.py "$@"
+        /usr/bin/python3 tests/controls.py "$@"
     ' sh "$@"
