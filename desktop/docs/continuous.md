@@ -16,6 +16,8 @@ The Rust app accounted for 0.49 MiB of the first run's growth and Piper for 96.0
 
 To instrument a repeat use `python3 tests/piper_retention.py session --managed --turns 30` and optionally append `--no-arena`. The interpreter wrapper adds timing and process sampling only for the test. See [Piper retention](piper.md#does-memory-keep-growing-with-sentence-length) for the separate synthetic phrase comparison.
 
+The worker now releases per-frame audio, resampling arrays and the serialized PCM before generating the next frame. Tests check object lifetimes and byte-exact output with native, resampled and empty frames. The synthetic Piper input corpus kept the same SHA-256 digest. The [30-turn package retest](managed-30-final.jsonl) used SHA-256 `43251e911cc2ada1f82cbed42276d44b9ca49241314a17835c728b9760482209`. Its default arena remained enabled. It passed all 24 numeric answers, six interruptions and six background tasks in 78.2 s of paced input. Three interruptions had estimated audio remaining. Combined app and Piper growth was 38.20 MiB. Final transcript to first PCM measured 258 ms at the median and 1,118 ms at p95. Panel authentication took 126 ms. Both models became ready 22.55 s after launch. The different reply lengths and prior repeats preclude attributing the entire memory difference to buffer lifetimes.
+
 ## Running the test
 
 Run this test on an isolated Linux model host with a release build of the desktop service, Python 3 with `websockets`, eSpeak NG, SoX and a readable `/proc`. Use the [local inference setup](inference.md) for Whisper tiny.en or base.en, Piper and two local Qwen servers. Keep both model servers running across the entire session. They should serve the weights directly, with no network forwarding.

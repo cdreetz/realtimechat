@@ -1,0 +1,2 @@
+{"final_to_token_ms": 113.39733199929469, "final_to_pcm_ms": 463.2575790001283, "final_to_reply_ms": 280.01652999955695, "model_to_action_ms": 313.804694999817, "launcher_ready_ms": 749.4777179999801, "inference_ready_ms": 27035.020959000576}
+{"final_to_token_ms": 112.78818900063925, "final_to_pcm_ms": 353.0426590004936, "final_to_reply_ms": 289.5936459999575, "model_to_action_ms": 856.2102509995384, "launcher_ready_ms": 65.95415799984039, "inference_ready_ms": 6483.811912999954}

@@ -1,5 +1,33 @@
 # Desktop validation
 
+## What happens when the app owns the model servers?
+
+The [two managed trials](managed-tools.jsonl) ran on a 12-vCPU Prime Linux VM with Whisper tiny.en, two private Qwen3 1.7B servers and Piper. Each launch created new processes. Both trials delivered spoken arithmetic answers and verified an actual X11 Calculator window, completion of two background jobs, restoration and deletion of both results after restart. The tool request was typed. Only the first trial provided a matching partial 800 ms before final input.
+
+| Trial | Launcher authenticated | Both roles ready | Spoken final to first PCM | Typed final to tool dispatch |
+| --- | ---: | ---: | ---: | ---: |
+| First, with partial | 749 ms | 27.04 s | 463 ms | 314 ms |
+| Next, final only | 66 ms | 6.48 s | 353 ms | 856 ms |
+
+The test waited for readiness before asking the question. It does not measure a question spoken during model loading. The hosts' file cache state can affect startup. With one example of each condition, the difference cannot be attributed solely to overlap. Use `sh tests/providers.sh --overlap-ms 800` on a disposable X11 test host with the [managed paths](inference.md#let-the-app-run-the-local-models) set.
+
+The automated fixture in `tests/managed.py` checks native commands and cancellation during loading, isolated request routing, recovery from monitor loss or a stalled health endpoint, bounded failures, refusal to reuse a replaced model, and cleanup after the launcher exits or is killed. Chromium also exercises the loading, warming, ready, restarting and failed states at a narrow width and on reconnect.
+
+## Does Stop release the actual model?
+
+The [dedicated server check](managed-cancellation.jsonl) used the same CPU model with a single slot in a separately started llama-server. The probe verified occupancy immediately before Stop, measured the WebSocket clear acknowledgement independently and waited for the slot to become idle before asking a different question. The answer to the second question passed with no stale reply.
+
+| Interrupted work | Stop to clear | Last busy to first idle, measured from Stop | New question to first token |
+| --- | ---: | ---: | ---: |
+| Hidden provisional request | 0.53 ms | 120.18–131.80 ms | 172.27 ms |
+| Visible streaming reply | 0.43 ms | 32.98–44.49 ms | 37.38 ms |
+
+These are two individual observations from a typed preview session. The interval bounds reflect polling. They cannot establish why the decoder stopped, measure speaker silence, or guarantee cancellation at a hosted provider. For a repeat, start the isolated foreground HTTP service from the [inference guide](inference.md) with port 8121, one slot, context 8192, `--load-mode none --metrics` and slot telemetry enabled. Warm it with the matching local chat URL and model alias. Run `python3 tests/model_cancel.py --port 8121`. The production private sockets disable slot inspection.
+
+## Can speakers correct a layout before it takes effect?
+
+The [two-voice replay](acoustic.md#questions-and-spoken-corrections) includes short follow-ups, interrupted replies, unrelated statements and corrections to window commands. Both input voices reached 5/5 corrected layouts on the last run, but neither passed the full test. The [30-turn managed session](continuous.md#managed-session) separately covers memory, interruption and background jobs.
+
 ## Does the first window actually open before the request ends?
 
 Yes in 12 out of 12 repeats of the same synthetic English command. Each run started a new Rust process and a fresh Openbox desktop on Xvfb. The test streamed “Open the calculator and open the editor on the left” at wall-clock speed over the authenticated WebSocket. The unpacked x86-64-v3 release used local Whisper tiny.en on a 12-vCPU Prime sandbox. No model API or GPU was involved. The host verified that Calculator had a visible, active X11 window. It subsequently opened the editor, placed it on the left and verified both apps through the desktop summary.
@@ -122,6 +150,6 @@ The loopback provider test streams synthetic recognition deltas, fragmented plan
 
 ## Remaining Mac release gates
 
-Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher and icon code on Linux, and Foundation tests exercised session URLs, private diagnostics and graceful and forced shutdown there. Eight synthetic acceptance and packaging checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
+Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher, credential and icon code on Linux. Foundation tests exercised session URLs, helper routing, rejection of unintended speech fallback, smoke isolation, private diagnostics and graceful and forced shutdown there. Nine synthetic acceptance and packaging checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
 
 A native build and GUI smoke test still require a Mac runner. Verify WebKit, the global shortcut, real microphone input, device switching and sleep/wake there. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.
