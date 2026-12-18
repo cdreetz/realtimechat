@@ -36,6 +36,13 @@ exec 9<"$state"
 flock -n 9 || fail 'Another instance already owns this runtime directory.'
 private_dir "$state/models"
 voice="$state/voice"
+# Only advertise the bundled combination after models.sh has checked every
+# weight. Continue to support custom launches without an identity claim.
+bundled=1
+for setting in RT_GATEWAY_BIN RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL \
+               RT_WHISPER_MODEL RT_PIPER_PYTHON RT_PIPER_MODEL; do
+    if [[ -v $setting ]]; then bundled=0; fi
+done
 export RT_GATEWAY_STATE_DIR="${RT_GATEWAY_STATE_DIR-$state/tasks}"
 export TMPDIR="$state" RT_GATEWAY_TOKEN_FILE="$state/gateway.token"
 export RT_LLAMA_SERVER="$bin/llama-server" RT_GATEWAY_BIN="$bin/rt-gateway"
@@ -116,4 +123,9 @@ source "$exports"
 rm -f -- "$exports"
 trap - EXIT
 echo 'Launching inference. Confirm readiness with authenticated /v1/health.' >&2
+if (( bundled )); then
+    # Same supervisor and working directory as serve.sh. Keep verification
+    # provenance off the ambient environment of custom service launches.
+    exec /usr/bin/python3 -I -B "$scripts/supervisor.py" --verified-weights "${RT_WHISPER_VARIANT-small.en}"
+fi
 exec "$scripts/serve.sh"

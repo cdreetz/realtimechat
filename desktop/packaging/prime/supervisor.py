@@ -75,6 +75,39 @@ def hosted_planner(token):
     return config
 
 
+def profile_args(variant, hosted):
+    """Only bootstrap supplies a verified variant. Neither filenames nor a
+    chat alias identify weights in an ordinary serve.sh deployment."""
+    if variant is None:
+        return []
+    profiles = {
+        "small.en": ("prime-small-en-v1", "prime-hosted-small-en-v1"),
+        "base.en": ("prime-base-en-v1", "prime-hosted-base-en-v1"),
+    }
+    if variant not in profiles:
+        raise ConfigurationError("Invalid bundled speech variant.")
+    # Verify the supervisor still owns bootstrap's runtime directory and
+    # that no model or executable path was redirected after verification.
+    state = (Path.home() / "rt").resolve()
+    try:
+        if not os.path.samefile(9, state):
+            return []
+    except OSError:
+        return []
+    expected = {
+        "RT_GATEWAY_BIN": Path.cwd() / "bin/rt-gateway",
+        "RT_LLAMA_SERVER": Path.cwd() / "bin/llama-server",
+        "RT_GGUF_MODEL": state / "models/Qwen3-1.7B-Q8_0.gguf",
+        "RT_WHISPER_MODEL": state / f"models/ggml-{variant}.bin",
+        "RT_PIPER_PYTHON": state / "voice/bin/python",
+        "RT_PIPER_MODEL": state / "models/en_US-ljspeech-medium.onnx",
+    }
+    if "RT_CHAT_MODEL" in os.environ or any(os.environ.get(k) != str(v) for k, v in expected.items()):
+        return []
+    local, remote = profiles[variant]
+    return ["--managed-profile", remote if hosted else local]
+
+
 def reaped(children, timeout):
     deadline = time.monotonic() + timeout
     while True:
@@ -104,7 +137,7 @@ def shutdown(children):
     print("Timed out reaping inference workers.", file=sys.stderr)
 
 
-def run():
+def run(variant=None):
     if sys.platform != "linux":
         raise ConfigurationError("Use a Linux NVIDIA inference host.")
     os.umask(0o077)
@@ -131,6 +164,7 @@ def run():
         raise ConfigurationError("Missing adjacent Piper .json configuration.")
     token = read_token()
     hosted = hosted_planner(token)
+    profile = profile_args(variant, hosted)
     alias = os.environ.get("RT_CHAT_MODEL", "qwen")
     if not re.fullmatch(r"[\w./:-]{1,128}", alias, re.ASCII):
         raise ConfigurationError("Invalid RT_CHAT_MODEL.")
@@ -198,7 +232,7 @@ def run():
                     "--load-mode", "none", "--log-verbosity", "2", *sampling,
                 ], {})
             if not stopping:
-                launch("gateway", [gateway], gateway_env)
+                launch("gateway", [gateway, *profile], gateway_env)
             while not stopping:
                 for role, proc in children.items():
                     code = proc.poll()
@@ -213,7 +247,11 @@ def run():
 
 if __name__ == "__main__":
     try:
-        sys.exit(run())
+        if len(sys.argv) == 1:
+            sys.exit(run())
+        if len(sys.argv) != 3 or sys.argv[1] != "--verified-weights":
+            raise ConfigurationError("Use bootstrap.sh or serve.sh to start inference.")
+        sys.exit(run(sys.argv[2]))
     except ConfigurationError as error:
         sys.exit(str(error))
     except (OSError, ValueError):

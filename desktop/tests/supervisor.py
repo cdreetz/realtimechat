@@ -18,6 +18,8 @@ import sys
 import time
 
 root = Path(__file__).parent
+if root.name == "bin":
+    root = root.parent
 env = os.environ
 home = Path(env["HOME"])
 role = home.name
@@ -31,6 +33,10 @@ cache.mkdir(parents=True)
 (cache / "artifact").write_text("cache")
 (home / "outside").symlink_to(root / "sentinel")
 if role == "gateway":
+    profile = root / "expected-profile"
+    expected = ["--managed-profile", profile.read_text()] if profile.exists() else []
+    assert sys.argv[1:] == expected
+    assert "RT_MANAGED_PROFILE" not in env
     assert env["RT_REQUIRE_CUDA"] == "1"
     assert env["RT_GATEWAY_STATE_DIR"] == str(root / "persistent")
     credential = env["RT_GATEWAY_TOKEN"]
@@ -77,7 +83,7 @@ time.sleep(30)
 '''
 
 
-def exercise(root, event):
+def exercise(root, event, *, variant=None, override=None):
     token = secrets.token_hex(32)
     provider_key = secrets.token_hex(32)
     for name in ("llama", "gateway", "python"):
@@ -95,7 +101,8 @@ def exercise(root, event):
                RT_GATEWAY_TOKEN_FILE=str(keyfile), RT_GATEWAY_STATE_DIR=str(root / "persistent"), RT_GATEWAY_BIN=str(root / "gateway"),
                RT_LLAMA_SERVER=str(root / "llama"), RT_GGUF_MODEL=str(root / "chat.gguf"),
                RT_WHISPER_MODEL=str(root / "speech.bin"), RT_PIPER_PYTHON=str(root / "python"),
-               RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token)
+               RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token,
+               RT_MANAGED_PROFILE="prime-small-en-v1")
     roles = ["chat", "worker", "gateway"]
     invalid = event in ("symlink", "ambiguous", "same-key", "missing-model",
                         "invalid-team", "insecure", "link", "override", "missing-key")
@@ -125,12 +132,43 @@ def exercise(root, event):
     if event == "symlink":
         keyfile.rename(root / "original")
         keyfile.symlink_to(root / "original")
+    command = ["/bin/bash", "-x", ENTRY]
+    if variant:
+        # Reproduce bootstrap's paths and inherited directory descriptor
+        # without downloading weights or requiring a CUDA host.
+        env["HOME"] = str(root)
+        for name, source, target in (
+            ("RT_GATEWAY_BIN", "gateway", "bin/rt-gateway"),
+            ("RT_LLAMA_SERVER", "llama", "bin/llama-server"),
+            ("RT_PIPER_PYTHON", "python", "rt/voice/bin/python"),
+            ("RT_PIPER_MODEL", "voice.onnx", "rt/models/en_US-ljspeech-medium.onnx"),
+            ("RT_GGUF_MODEL", "chat.gguf", "rt/models/Qwen3-1.7B-Q8_0.gguf"),
+            ("RT_WHISPER_MODEL", "speech.bin", f"rt/models/ggml-{variant}.bin"),
+        ):
+            path = root / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.link(root / source, path)
+            env[name] = str(path)
+        os.link(root / "voice.onnx.json", env["RT_PIPER_MODEL"] + ".json")
+        lock = 'exec 9<"$HOME/rt"; flock -n 9; '
+        if override == "alias":
+            env["RT_CHAT_MODEL"] = "custom"
+        elif override == "weights":
+            env["RT_GGUF_MODEL"] = str(root / "chat.gguf")
+        elif override == "unverified":
+            lock = ""
+        else:
+            prefix = "prime-hosted" if event == "hosted" else "prime"
+            (root / "expected-profile").write_text(f"{prefix}-{variant.split('.')[0]}-en-v1")
+        command = ["/bin/bash", "-ec", lock + 'exec "$@"', "fixture",
+                   "/usr/bin/python3", "-I", "-B", ENTRY.with_name("supervisor.py"),
+                   "--verified-weights", variant]
     # Simulate nohup. The exec'd supervisor needs to re-enable SIGHUP.
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         service = subprocess.Popen(
-            ["/bin/bash", "-x", ENTRY], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=env, start_new_session=True,
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, cwd=root, env=env, start_new_session=True,
         )
     finally:
         signal.signal(signal.SIGHUP, previous)
@@ -195,4 +233,12 @@ if __name__ == "__main__":
                      "insecure", "link", "override", "missing-key"):
         with tempfile.TemporaryDirectory(prefix="supervisor test ") as work:
             exercise(Path(work), scenario)
+    for variant in ("small.en", "base.en"):
+        for scenario in (signal.SIGTERM, "hosted"):
+            with tempfile.TemporaryDirectory(prefix="verified launch ") as work:
+                exercise(Path(work), scenario, variant=variant)
+    for override in ("alias", "weights", "unverified"):
+        with tempfile.TemporaryDirectory(prefix="custom launch ") as work:
+            exercise(Path(work), signal.SIGTERM, variant="small.en", override=override)
+    print("Bundled and custom gateway profile checks passed.")
     print("Supervisor credential isolation, redaction, group shutdown and cleanup passed.")

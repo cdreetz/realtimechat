@@ -33,8 +33,64 @@ struct Service {
     voice: Voice,
     planner: Provider,
     worker: Option<Provider>,
+    profile: Option<ManagedProfile>,
     capacity: Capacity,
     jobs: Option<jobs::Jobs>,
+}
+
+// An optional report from the pinned launcher. Never infer weights from
+// aliases, or relay arbitrary model metadata from an upstream provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum ManagedProfile {
+    #[serde(rename = "prime-small-en-v1")]
+    Small,
+    #[serde(rename = "prime-base-en-v1")]
+    Base,
+    #[serde(rename = "prime-hosted-small-en-v1")]
+    HostedSmall,
+    #[serde(rename = "prime-hosted-base-en-v1")]
+    HostedBase,
+}
+
+impl ManagedProfile {
+    fn parse(
+        args: &[std::ffi::OsString],
+        cuda_required: bool,
+        planner: &Provider,
+        worker: Option<&Provider>,
+        whisper: &str,
+        voice: Option<&std::ffi::OsStr>,
+    ) -> Result<Option<Self>, String> {
+        use std::path::Path;
+        let invalid = "Invalid managed gateway profile.";
+        let value = match args {
+            [] => return Ok(None),
+            [flag, id] if flag == "--managed-profile" => id.to_str().ok_or(invalid)?,
+            _ => return Err(invalid.into()),
+        };
+        let profile: Self = serde_json::from_value(json!(value)).map_err(|_| invalid)?;
+        let hosted = matches!(profile, Self::HostedSmall | Self::HostedBase);
+        let file = match profile {
+            Self::Small | Self::HostedSmall => "ggml-small.en.bin",
+            Self::Base | Self::HostedBase => "ggml-base.en.bin",
+        };
+        let worker = worker.ok_or(invalid)?;
+        let planner_matches = if hosted {
+            planner.base == "https://api.pinference.ai/api/v1"
+        } else {
+            planner.base == "http://127.0.0.1:8087/v1" && planner.model == "qwen"
+        };
+        if !cuda_required
+            || !planner_matches
+            || worker.base != "http://127.0.0.1:8088/v1"
+            || worker.model != "qwen"
+            || !Path::new(whisper).ends_with(file)
+            || !Path::new(voice.ok_or(invalid)?).ends_with("en_US-ljspeech-medium.onnx")
+        {
+            return Err(invalid.into());
+        }
+        Ok(Some(profile))
+    }
 }
 
 struct Capacity {
@@ -224,11 +280,23 @@ async fn health(State(service): State<Shared>) -> Response {
     if !planner || !worker {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let mut response = json!({"status":"ready", "model":service.planner.model});
-    if let Some(jobs) = &service.jobs {
-        response["server_tasks"] = json!(jobs.available());
+    Json(health_report(
+        &service.planner.model,
+        service.profile,
+        service.jobs.as_ref().map(jobs::Jobs::available),
+    ))
+    .into_response()
+}
+
+fn health_report(model: &str, profile: Option<ManagedProfile>, tasks: Option<bool>) -> Value {
+    let mut response = json!({"status":"ready", "model":model});
+    if let Some(profile) = profile {
+        response["profile"] = json!(profile);
     }
-    Json(response).into_response()
+    if let Some(available) = tasks {
+        response["server_tasks"] = json!(available);
+    }
+    response
 }
 
 async fn realtime(State(service): State<Shared>, uri: Uri, ws: WebSocketUpgrade) -> Response {
@@ -333,7 +401,8 @@ async fn forward(
 async fn main() -> Result<(), String> {
     // A CPU development build can share the same binary path. Refuse it
     // before loading any model or binding a production listener.
-    if let Some(required) = env::var_os("RT_REQUIRE_CUDA") {
+    let cuda = env::var_os("RT_REQUIRE_CUDA");
+    if let Some(required) = &cuda {
         if required != "1" {
             return Err("Use RT_REQUIRE_CUDA=1 or leave it unset.".into());
         }
@@ -359,6 +428,14 @@ async fn main() -> Result<(), String> {
         None
     };
     let path = env::var("RT_WHISPER_MODEL").map_err(|_| "Missing RT_WHISPER_MODEL.")?;
+    let profile = ManagedProfile::parse(
+        &env::args_os().skip(1).collect::<Vec<_>>(),
+        cuda.is_some(),
+        &planner,
+        worker.as_ref(),
+        &path,
+        env::var_os("RT_PIPER_MODEL").as_deref(),
+    )?;
     let asr = tokio::task::spawn_blocking(move || Asr::load(&path));
     let voice = Voice::load().await?;
     let asr = asr.await.map_err(|_| "ASR startup failed.")??;
@@ -394,6 +471,7 @@ async fn main() -> Result<(), String> {
         auth: format!("Bearer {token}"),
         planner,
         worker,
+        profile,
         asr,
         voice,
         capacity,
@@ -430,7 +508,72 @@ async fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::task::Poll;
+
+    #[test]
+    fn managed_health_preserves_public_alias_and_never_reports_private_routes() {
+        let model = |url, name: &str| {
+            Provider::new(url, Some("private-key".into()), name.into(), None).unwrap()
+        };
+        let local = model("http://127.0.0.1:8087/v1", "qwen");
+        let hosted = model("https://api.pinference.ai/api/v1", "provider/foreground");
+        let worker = model("http://127.0.0.1:8088/v1", "qwen");
+        let voice = Some(OsStr::new("/private/en_US-ljspeech-medium.onnx"));
+        for (id, planner, variant) in [
+            ("prime-small-en-v1", &local, "small"),
+            ("prime-base-en-v1", &local, "base"),
+            ("prime-hosted-small-en-v1", &hosted, "small"),
+            ("prime-hosted-base-en-v1", &hosted, "base"),
+        ] {
+            let args = ["--managed-profile".into(), id.into()];
+            let path = format!("/private/ggml-{variant}.en.bin");
+            let profile =
+                ManagedProfile::parse(&args, true, planner, Some(&worker), &path, voice).unwrap();
+            assert_eq!(
+                health_report(&planner.model, profile, Some(true)),
+                json!({"status":"ready","model":planner.model,"profile":id,"server_tasks":true})
+            );
+        }
+
+        // Even exact aliases and filenames aren't evidence on a custom launch.
+        let path = "/private/ggml-small.en.bin";
+        let parse = ManagedProfile::parse;
+        let ordinary = parse(&[], true, &local, Some(&worker), path, voice).unwrap();
+        assert_eq!(
+            health_report(&local.model, ordinary, None),
+            json!({"status":"ready","model":"qwen"})
+        );
+        let args = ["--managed-profile".into(), "prime-small-en-v1".into()];
+        let custom = model("http://127.0.0.1:8088/v1", "private-worker");
+        for invalid in [
+            parse(&args, false, &local, Some(&worker), path, voice),
+            parse(&args, true, &hosted, Some(&worker), path, voice),
+            parse(&args, true, &local, None, path, voice),
+            parse(&args, true, &local, Some(&custom), path, voice),
+            parse(&args, true, &local, Some(&local), path, voice),
+            parse(
+                &args,
+                true,
+                &local,
+                Some(&worker),
+                "ggml-base.en.bin",
+                voice,
+            ),
+            parse(&args, true, &local, Some(&worker), path, None),
+            parse(&args[..1], true, &local, Some(&worker), path, voice),
+            parse(
+                &[args[0].clone(), "private-value".into()],
+                true,
+                &local,
+                Some(&worker),
+                path,
+                voice,
+            ),
+        ] {
+            assert_eq!(invalid.unwrap_err(), "Invalid managed gateway profile.");
+        }
+    }
 
     #[tokio::test]
     async fn cooldown_rejects_revisions_and_final_before_admission_but_not_workers() {

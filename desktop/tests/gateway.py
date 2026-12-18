@@ -107,6 +107,8 @@ def run(binary, speech, home):
     thread = threading.Thread(target=upstream.serve_forever, daemon=True)
     thread.start()
     env = dict(HOME=str(home), RT_GATEWAY_TOKEN=token, RT_GATEWAY_PORT="0",
+               # Ambient hints cannot mark an arbitrary direct launch as bundled.
+               RT_MANAGED_PROFILE="prime-small-en-v1", RT_WHISPER_VARIANT="small.en",
                RT_WHISPER_MODEL=str(speech), **fixture(home))
     for role, key in keys.items():
         prefix = "RT_" + role.upper()
@@ -139,7 +141,7 @@ def run(binary, speech, home):
         body = dict(model="chat", messages=[dict(role="user", content="hello")],
                     stream=True, max_completion_tokens=128)
         for headers in ({}, {"Authorization": "Bearer wrong"}, dict(auth, Origin="https://example.invalid")):
-            call("health", 401, headers)
+            assert b"profile" not in call("health", 401, headers)
             call("realtime?model=voice", 401, headers)
             call("realtime?intent=transcription", 401, headers)
             call(chat, 401, headers, body)
