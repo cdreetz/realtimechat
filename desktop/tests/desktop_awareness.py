@@ -63,7 +63,7 @@ class Panel:
         await self.send(type="heartbeat", id=self.serial)
         await self.expect("heartbeat", id=self.serial)
 
-    async def calculator(self, words, *expected):
+    async def preview_actions(self, words, *expected):
         self.allowed_preview = []
         await self.transcript(words, True)
         for action in expected:
@@ -71,8 +71,9 @@ class Panel:
             ident = start["id"]
             assert type(ident) is int and ident not in self.ids
             self.ids.add(ident)
-            await self.expect("action", status="done", action=action, early=False, id=ident,
-                              detail=PREVIEW)
+            result = await self.expect("action", status="done", action=action, early=False, id=ident,
+                                       detail=PREVIEW)
+            assert "windows" not in result
         while True:
             reply = await self.expect("reply")
             if reply["final"]:
@@ -81,18 +82,20 @@ class Panel:
         await self.barrier()
 
     async def question(self, text, kind, partials=()):
-        self.allowed_preview = [] if kind == "help" else [DESCRIBE]
+        action = {"kind": "list_windows"} if kind == "desktop" else DESCRIBE
+        self.allowed_preview = [] if kind == "help" else [action]
         for partial in partials:
             await self.transcript(partial, False)
         await self.transcript(text, True)
         self.allowed_preview = []
         if kind != "help":
-            start = await self.expect("action", status="running", action=DESCRIBE, early=False)
+            start = await self.expect("action", status="running", action=action, early=False)
             ident = start["id"]
             assert type(ident) is int and ident not in self.ids
             self.ids.add(ident)
-            await self.expect("action", status="done", action=DESCRIBE, early=False,
-                              id=ident, detail=PREVIEW)
+            done = await self.expect("action", status="done", action=action, early=False,
+                                     id=ident, detail=PREVIEW)
+            assert "windows" not in done
         answer = ""
         while True:
             event = await self.expect("reply")
@@ -102,10 +105,10 @@ class Panel:
                 break
         if kind == "help":
             assert "Preview" in answer and "Calculator" in answer
-            assert "what's open" in answer.lower().replace("’", "'")
+            assert "list my windows" in answer.lower()
         elif kind == "desktop":
             assert answer == ("Preview is on. I haven’t read your desktop. In live control I can "
-                              "check supported windows and focus, but I can’t see screen contents.")
+                              "list visible windows and check focus. I can’t see screen contents.")
         else:
             assert answer == PREVIEW
         await self.barrier()  # Reject duplicate actions, model dispatch or a second completion.
@@ -141,7 +144,7 @@ async def preview(binary, *, api=False, **config):
                 await child.wait()
 
 
-async def speculate(panel, connections):
+async def speculate(panel, connections, *, private_terms=()):
     # Complete an unrelated partial before recognition revises the question.
     # Closing the HTTP connection and echoing a heartbeat avoids a timing sleep.
     partial = "Explain photosynthesis?"
@@ -154,6 +157,9 @@ async def speculate(panel, connections):
         assert "Authorization" not in headers
         request = json.loads(await reader.readexactly(int(headers["Content-Length"])))
         assert request["stream"] and request["messages"][-1] == {"role": "user", "content": partial}
+        for message in request["messages"]:
+            if message.get("role") != "system":
+                assert not any(term in json.dumps(message).lower() for term in private_terms)
         choice = {"delta": {"content": STALE}, "finish_reason": "stop"}
         data = "data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n"
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
@@ -194,11 +200,15 @@ async def main(binary):
             launch = dict(kind="open_app", app="calculator")
             corner = dict(kind="snap_window", app="calculator", layout="top_right")
             left = dict(kind="snap_window", app="calculator", layout="left")
-            await ui.calculator("Open the calculator.", launch)
-            await ui.calculator("Move it to the top right.", corner)
-            await ui.calculator("Move it left.", left)
-            await ui.calculator("Open Calculator and move it left.", launch, left)
+            await ui.preview_actions("Open the calculator.", launch)
+            await ui.preview_actions("Move it to the top right.", corner)
+            await ui.preview_actions("Move it left.", left)
+            await ui.preview_actions("Open Calculator and move it left.", launch, left)
             assert len(ui.ids) == 9
+            await ui.preview_actions("List my windows", dict(kind="list_windows"))
+            await ui.preview_actions("Focus window one", dict(kind="focus_window", target="window 1"))
+            await ui.preview_actions("Move Slack left", dict(kind="place_window", target="slack", layout="left"))
+            assert len(ui.ids) == 12
 
     # Inspect the API handshake only. There are no saved tasks, model warm-up,
     # mic permissions, voice requests or user turns in this fresh environment.
@@ -217,4 +227,4 @@ if __name__ == "__main__":
         sys.exit("Enable assertions and supply at most one helper path.")
     target = sys.argv[1] if len(sys.argv) == 2 else "target/release/realtime-desktop"
     asyncio.run(asyncio.wait_for(main(Path(target).resolve(strict=True)), 30))
-    print("Preview desktop questions, stale speculation, 5 Calculator actions and API configuration passed.")
+    print("Preview questions, stale speculation, 5 Calculator actions, 3 visible window commands and API configuration passed.")

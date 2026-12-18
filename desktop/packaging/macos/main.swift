@@ -436,8 +436,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         case .disconnected, .invalid: server = "Disconnected"
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
         var rows = [
-            "App version     " + version,
+            "App version     " + version + " (Build " + build + ")",
             "Local controller     " + server,
             "Global stop     " + (shortcut ? "Control + Command + period" : "Unavailable. Use the toolbar."),
             "Accessibility     " + appAccess,

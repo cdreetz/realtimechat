@@ -189,6 +189,23 @@ async function testInference(browser, url) {
     await badge.click();
     assert.equal(await page.locator("#planner-tools").isVisible(), false);
     assert.deepEqual(await details.locator("dd[id]").allTextContents(), Array(4).fill("Not configured"));
+    await reconnect("local", {live: true, remote: true});
+    assert.match(await page.locator("#waiting").innerText(), /List my windows/);
+    const listing = { type: "action", status: "done", id: 9, action: {kind: "list_windows"},
+      windows: [{number: 1, owner: "<i>Slack</i>", focused: true}, {number: 2, owner: "Notes", focused: false}] };
+    send(listing);
+    const list = page.locator(".window-list");
+    await list.waitFor();
+    assert.equal(await list.locator("i").count(), 0);
+    assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>Focused", "Notes"]);
+    send({ type: "action", id: 10, status: "done", action: {kind: "place_window", target: "window 2", layout: "top_right"} });
+    await page.getByText("Move window 2 to the top right").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByText(/Numbers expired/).waitFor();
+    await reconnect("local");
+    send(listing);
+    await page.getByText("List visible windows").waitFor();
+    assert.equal(await list.count(), 0);
     assert.equal(await page.evaluate(() => window.captureAttempts), 0);
     assert.deepEqual(errors, []);
     console.log("Chromium model details, planner and worker status, narrow layout, keyboard fallback and reconnect passed.");

@@ -211,6 +211,11 @@ class Session:
             assert "private-fixture" not in raw and not re.search("[a-f0-9]{32}", raw), event
             if event["type"] == "error" and kind != "error":
                 raise AssertionError(event)
+            if (kind == event["type"] == "action" and fields.get("id") == event["id"]
+                    and event["status"] in ("done", "failed", "cancelled")
+                    and fields.get("status", event["status"]) != event["status"]):
+                raise AssertionError((self.planner.case, fields["status"], event["status"],
+                                      event.get("detail")))
             if event["type"] == kind and fields.items() <= event.items():
                 return event
 

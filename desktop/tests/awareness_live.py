@@ -114,13 +114,22 @@ async def completed(ui, reply):
 
 async def describe(ui, foreground, expected):
     await ui.transcript(DESKTOP, True)
+    details = await receipt(ui, {"kind": "list_windows"})
+    # Require the exact visible app classes and focus, excluding the
+    # synthetic window title and any helper identifiers.
+    classes = {"Calculator": "XCalc", "Notes": "Mousepad"}
+    ordered = [foreground] + [app for app in expected if app != foreground]
+    assert details == " · ".join(f"{i}. {classes[name]}" + (" (focused)" if i == 1 else "")
+                                 for i, name in enumerate(ordered, 1)), details
+    await completed(ui, "I can list visible windows and check focus. I can’t see screen contents. " + details)
+    await ui.transcript("What's open?", True)
     detail = await receipt(ui, DESCRIBE)
     # Match the entire receipt, so a title, contents or even another
     # supported window cannot leak into what the assistant says.
     match = re.fullmatch(r"Supported windows \[([A-Za-z, ]+)\]\. Foreground ([A-Za-z]+)\.", detail)
     assert match and match[2] == foreground
     assert sorted(match[1].split(", ")) == sorted(expected)
-    await completed(ui, "I can check supported windows and focus, but I can’t see screen contents. " + detail)
+    await completed(ui, detail)
 
 
 async def command(ui, text, *steps):

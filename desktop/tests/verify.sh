@@ -81,6 +81,7 @@ python3 tests/launch_scope.py
 python3 tests/desktop_awareness.py target/release/realtime-desktop
 python3 tests/awareness_live.py target/release/realtime-desktop
 python3 tests/awareness_live.py target/release/realtime-desktop --corners
+python3 tests/visible_windows.py target/release/realtime-desktop
 python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/remote.py

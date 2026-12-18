@@ -245,7 +245,7 @@ function status() {
     speechLink === "stopped" ? "Microphone off" :
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
-    (capabilities.live ? "Actions can change your desktop." : "Your desktop won’t change.") +
+    (capabilities.live ? "I can find and move windows. I don’t see screen contents." : "Your desktop won’t change.") +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
       voice ? " Mic audio goes to the speech API." : " Speech API is off.");
@@ -366,6 +366,7 @@ function interruptMessages() {
 
 function stopAll(notify = true) {
   clearTimeout(timer);
+  expireWindowList();
   typedPartial = turnActive = false;
   latestDraft = null;
   ++voiceGeneration;
@@ -503,7 +504,11 @@ function message({ type, text, final }) {
 
 function describe(action) {
   const app = action.app ? action.app[0].toUpperCase() + action.app.slice(1) : "";
+  const target = action.target === "it" ? "the last window" : action.target;
   switch (action.kind) {
+    case "list_windows": return "List visible windows";
+    case "focus_window": return "Focus " + target;
+    case "place_window": return action.layout === "maximize" ? "Maximize " + target : "Move " + target + " to the " + action.layout.replace("_", " ");
     case "open_app": return "Open " + app;
     case "focus_app": return "Focus " + app;
     case "snap_window": return action.layout === "maximize" ? "Maximize " + app : "Move " + app + " to the " + action.layout.replace("_", " ");
@@ -606,6 +611,33 @@ function showApproval() {
   }
 }
 
+let currentList;
+function expireWindowList() {
+  if (!currentList) return;
+  clearTimeout(currentList.timer);
+  currentList.hint.textContent = "Numbers expired. Say “List my windows” to refresh.";
+  currentList = undefined;
+}
+
+function windowList(row, event) {
+  const list = element("ol");
+  list.className = "window-list";
+  for (const item of event.windows) {
+    const entry = element("li");
+    entry.value = item.number;
+    entry.append(element("span", item.owner));
+    if (item.focused) entry.append(element("span", "Focused"));
+    list.append(entry);
+  }
+  const hint = element("p", "Say “Move window one to the left” within 30 seconds.");
+  row.append(list);
+  if (event.detail?.endsWith("More windows available by app name.")) {
+    row.append(element("p", "Only the first windows are numbered."));
+  }
+  row.append(hint);
+  currentList = { hint, timer: setTimeout(expireWindowList, 30000) };
+}
+
 function step(event) {
   const { action, id, detail, ms, early } = event;
   if (event.status === "approval" && !turnActive) return;
@@ -633,7 +665,10 @@ function step(event) {
     if (early) meta.push("Early");
     if (Number.isFinite(ms)) meta.push(Math.round(ms) + " ms");
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", describe(action)));
-    if (detail) row.append(element("p", detail));
+    if (action.kind === "list_windows") expireWindowList();
+    if (action.kind === "list_windows" && event.status === "done" && capabilities.live &&
+        Array.isArray(event.windows) && event.windows.length) windowList(row, event);
+    else if (detail) row.append(element("p", detail));
   });
   if (event.status === "approval") {
     // The server expires unanswered operations after 45 seconds. A tab that
@@ -773,6 +808,9 @@ function receive(event) {
       previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
       $("platform").textContent = m.platform;
+      $("waiting").querySelector("p").textContent = m.live
+        ? "Say or type “List my windows” to see which apps I can find."
+        : "Preview shows steps without reading or changing your desktop.";
       setVoice(!!m.tts && preferVoice);
       break;
     case "heartbeat": echo(m.id); break;
