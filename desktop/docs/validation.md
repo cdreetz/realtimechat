@@ -1,5 +1,54 @@
 # Desktop validation
 
+## Chrome, mail and weather on macOS
+
+**The Mac brought an existing Chrome window forward while the 9.32-second recording was still streaming into the helper.** The recording asked to open Chrome, find the last email from Jeff and check the Texas weekend weather. The agent requested permission to open a Gmail search and delivered the forecast while that decision was pending. The test declined the search after the reply audio arrived. No mailbox opened. [Timings, package checks and fixture digest](build46-mail-weather.json)
+
+The signed development helper ran on an Apple Silicon Mac. Whisper small.en recognized the audio on a private Prime H200. Local Rust code matched the request, checked speech progress and started the Mac action. The desktop fetched National Weather Service forecasts for Dallas, Austin and Houston. Piper on the H200 synthesized the answer. The test checked the returned speech bytes and the panel reply. No microphone, speaker, screenshot, conversation model or background task was used.
+
+### What changed between builds
+
+- **44** finished the forecast in both previews. Both missed the early launch. Whisper briefly supplied an extra mail noun and a pronoun. The controller disabled early activation even after the correct words returned.
+- **45** discarded those guesses and required two fresh, growing updates. The three unfiltered previews all started Chrome early. Median dispatch came 5,232 ms before the last input frame. A separate guarded run received the real Chrome receipt 5,315 ms before that frame. The observer then confirmed the original windows and restored the prior focus. The live guard withheld seven partial transcripts.
+- **46** keeps malformed mail requests private across later transcript revisions, including changes to a background task. A sender name cannot provide evidence to launch Chrome. The window control dialog also shows the full app path. The new test checks the desktop again before forwarding a transcript that could trigger activation. All three unfiltered previews passed. Median dispatch came 5,227 ms before the last input frame.
+
+The preview uses real recognition, forecast and speech synthesis with simulated desktop actions. It forwards every partial. A guarded Mac run permits only exact prefixes of the pinned recording and a matching final transcript. The different timing of those updates can affect activation. The observer requires existing Chrome windows, checks their identities and positions and verifies the foreground app. The clock starts at the first paced frame. `observer_received_ms` is the Chrome receipt time and `chrome_done_ms` includes focus restoration. The final transcript comes after the last audio frame. Repeated tests of this one recording do not establish general speech accuracy.
+
+### Build 46 on a real Mac
+
+The guarded run withheld eight partial transcripts and made no planner calls. The action receipt arrived 204 ms after dispatch and 5,403 ms before the last recorded frame. By 4,051 ms from the start the observer had verified the existing windows and restored focus. Mail approval appeared 1.09 ms after the final transcript and stayed pending throughout synthesis. The first forecast text arrived 117 ms after the final and the first nonsilent audio arrived after 451 ms. The test verified 11.41 seconds of streamed audio, declined the review, stopped the mic stream and received a fresh heartbeat.
+
+| Interval from the guarded run | Elapsed |
+| --- | ---: |
+| Last input frame to speech commit | 319 ms |
+| Commit to final transcript at the relay | 707 ms |
+| Final transcript at the panel to first audio | 451 ms |
+| Last input frame to first audio | 1,478 ms |
+| Stop to clear audio | 0.29 ms |
+
+The 707 ms interval includes network transport, queueing and the final recognition pass. This is the largest measured part of the delay after speech. On a separate typed test, all six forecast periods arrived in 93.22 ms, then 0.21 ms from cache. That test omitted the explicit launch and declined the Gmail review.
+
+### Reproducing the speech check
+
+Use the verified development archive, a private Prime speech sandbox and the matching, owner-only PCM fixture. The [test driver](../tests/mac_mail_voice.py) rejects other recordings. Run this from `desktop` with Python 3.12 and websockets 15.
+
+```sh
+python3 -IB tests/mac_mail_voice.py dist/RealtimeDesktop-46-macOS.zip \
+  --sha256 96cbbe765c529c65ef89b1f9a05273ceca0f1921deea5df4be366502053eaf8c \
+  --sandbox "$SANDBOX_ID" --clip dist/voice-regressions/mail-9ddb6ff8.pcm \
+  --live-weather --preview
+```
+
+The optional `--allow-chrome` mode replaces `--preview`. It can take focus on a real Mac. Use it only after a successful preview and [observer preflight](../tests/mac_chrome_layout.py) on an idle, unlocked test desktop with Chrome already visible. The test never approves a search. The panel may display a sender. The test saves timing and counts without the transcript or audio.
+
+### Remaining Mac checks
+
+These are ad hoc development builds. The package audits passed streamed preview, restart and direct helper checks. The Finder apps lacked independent window access. A helper run cannot validate the installed app’s grant. The setup selector switched between 43 and 46 and rejected a mismatched archive in an isolated folder. The existing voice selection stayed at 43. Screen capture, the interactive microphone and speaker path, Developer ID signing and notarization remain unverified here. The shell OpenAI credential returned HTTP 401 on model discovery. No key saved inside the app was tested.
+
+### Regression checks on Prime
+
+The Linux suite recorded 470 release-profile Rust passes and 11 additional timing passes including repeats. The 16 desktop layout trials used X11. A separate interruption test found zero stale actions or approvals across 250 native and 250 panel interruptions. Median time to clear audio was 0.128 ms for native Stop and 0.050 ms for panel Stop. A voice interruption cleared audio in 40.7 ms. These are local event timings on the Linux test host.
+
 ## Build 43 on macOS
 
 **The Mac moved the same real Chrome window 434 ms after “Move it right” ended.** The movement receipt reached the panel 151 ms before the final transcript. This was one guarded trial with fixed recordings and a signed development helper. The [measurement record](build43-chrome-endpoint.json) includes the Mac package checks, speech timing, relay counters and comparisons.

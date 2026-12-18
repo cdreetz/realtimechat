@@ -64,7 +64,11 @@ The two shortcuts share a selection. A new ZIP alone does not change it. From th
 ./"Set Up Realtime Desktop.command" --compare-running
 ```
 
-The first command requires the original `dist/RealtimeDesktop-43-macOS.zip` and a numbered selection of 28, 42 or 43. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection.
+The first command requires the original `dist/RealtimeDesktop-43-macOS.zip` and a numbered selection of 28, 42, 43 or 46. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection.
+
+For the [combined Chrome, mail and forecast request](../../docs/validation.md#chrome-mail-and-weather-on-macos), use `./"Set Up Realtime Desktop.command" --use-verified 46` with the original Build 46 ZIP. **Launch only** can activate Chrome and offer the search without window control. The **Use Tested Build** shortcut selects Build 43 again.
+
+In Build 46 the window control dialog shows the build and the full path to the running copy. When access is missing, choose **Show App in Finder & Open Settings**. Drag the highlighted app into the permission list and turn it on. When app access is allowed and only the helper fails, leave the grant in place and follow **Check setup**.
 
 To restore Build 28, run `./"Set Up Realtime Desktop.command" --use-verified 28` with the original signed Build 28 app still in place. Build 42 can also be selected from its original ZIP. If your current selection is an installed app, first use the instructions below to switch back to its previous development selection.
 
