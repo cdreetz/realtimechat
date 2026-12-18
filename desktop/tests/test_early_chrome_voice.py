@@ -269,6 +269,22 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
 
 
 class PairEvidence(unittest.IsolatedAsyncioTestCase):
+    def test_shifted_export_prepends_whole_frames_and_hashes_actual_input(self):
+        with TemporaryDirectory() as root:
+            for lead in (40, 80):
+                clip = Path(root) / f"pair-{lead}.pcm"
+                out = StringIO()
+                args = ["test", "--pair", "--write-clip", str(clip), "--lead-in-ms", str(lead)]
+                with patch.object(sys, "argv", args), patch.object(sys, "platform", "linux"), \
+                        patch.object(e.layout.voice, "fixture", return_value=PCM), \
+                        patch.object(e.logging, "disable"), redirect_stdout(out):
+                    self.assertEqual(e.main(), 0)
+                expected = bytes(48 * lead) + PCM
+                self.assertEqual(clip.read_bytes(), expected)
+                row = json.loads(out.getvalue())
+                self.assertEqual(row["lead_in_ms"], lead)
+                self.assertEqual(row["input_sha256"], sha256(expected).hexdigest())
+
     def test_pair_export_with_pause_preserves_both_clauses(self):
         held = e.layout.voice.held
         original = held.CASES

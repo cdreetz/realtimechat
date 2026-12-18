@@ -8,6 +8,8 @@ For Mac replay add --sandbox ID --binary /path/to/verified/realtime-desktop.
 For two new windows side by side, add --pair to both generation and replay.
 Add --clause-pause to --pair --write-clip to generate the guarded Mac fixture.
 This renders two clauses separately and inserts 100 ms of silence between them.
+To vary speech onset in preview add --lead-in-ms 40 or 80 during export.
+The live relay only accepts the unshifted two-clause recording.
 Pair stops after the independent answer and never sends a movement follow-up.
 Use --baseline for final-only Build 39 (single) or Build 49 (pair). Use only this synthetic
 recording and its generated digest. No microphone, playback or live desktop.
@@ -334,6 +336,8 @@ def main():
     parser.add_argument("--pair", action="store_true", help="Preview a side-by-side pair, no follow-up.")
     parser.add_argument("--clause-pause", action="store_true",
                         help="Export the two-clause pair recording for the guarded Mac test.")
+    parser.add_argument("--lead-in-ms", type=int, choices=(0, 40, 80), default=0,
+                        help="Prepend silence during pair export for onset sensitivity tests.")
     parser.add_argument("--baseline", action="store_true", help="Require a final-only result (39 single, 49 pair).")
     parser.add_argument("--stop-after-action", action="store_true",
                         help="Stop during speech, then keep sending the fixed audio to check for late work.")
@@ -341,7 +345,7 @@ def main():
     if not __debug__ or not 1 <= args.port <= 65535 or sys.platform not in ("linux", "darwin"):
         parser.error("Use Linux or macOS with assertions and a loopback port.")
     if (bool(args.clip) != (args.sha256 is not None)
-            or args.clause_pause and not (args.pair and args.write_clip)
+            or (args.clause_pause or args.lead_in_ms) and not (args.pair and args.write_clip)
             or args.clip and not re.fullmatch("[a-f0-9]{64}", args.sha256)
             or args.write_clip and (args.clip or args.tts or args.baseline or args.stop_after_action)
             or args.stop_after_action and args.baseline):
@@ -365,6 +369,10 @@ def main():
                 # Keep the layout module's original command and action intact.
                 with patch.object(layout.voice, "PROMPT", row["reference"]):
                     pcm = pair_with_pause() if args.clause_pause else layout.voice.fixture()
+                if args.lead_in_ms:
+                    row["lead_in_ms"] = args.lead_in_ms
+                    pcm = bytes(48 * args.lead_in_ms) + pcm
+                    require(len(pcm) <= 6 * 48000, "Shifted clip exceeds replay limit.")
                 with patch.object(layout, "recording", return_value=pcm):
                     layout.run(args, row)
     except (Exception, KeyboardInterrupt) as exc:
