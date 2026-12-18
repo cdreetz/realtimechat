@@ -127,6 +127,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pause_between_hypotheses_requires_two_fresh_observations() {
+        for renewed in [false, true] {
+            let (mut s, mut out, _frames) = fixture(false).await;
+            hypothesis(&mut s, START);
+            assert!(s.turn.new_window_lead.is_some());
+            // No intervening hypothesis. The pause breaks continuity but
+            // stays short of VAD End and within the decode spacing limit.
+            for _ in 0..12 {
+                s.frame(&[0u8; FRAME_SAMPLES * 2]);
+            }
+            feed(&mut s, 5);
+            assert!(s.turn.voice && s.turn.waiting.is_none());
+            hypothesis(&mut s, MORE);
+            assert!(s.turn.new_window_lead.is_some());
+            assert!(!s.turn.first_action && s.parallel.is_none() && s.active.is_none());
+
+            let text = format!("{MORE} today");
+            if renewed {
+                feed(&mut s, 5);
+                hypothesis(&mut s, &text);
+                assert!(s.parallel.as_ref().unwrap().early);
+            }
+            s.transcript(text, true);
+            let op = s.parallel.as_ref().unwrap();
+            assert_eq!(op.early, renewed);
+            assert_eq!(
+                op.action,
+                Action::Chrome {
+                    mode: ChromeMode::NewWindowAt(Layout::Left)
+                }
+            );
+            assert_eq!(s.turn.input, "explain gravity on Earth today");
+            assert!(s.plan.is_some());
+            let mut running = 0;
+            while let Ok(Message::Text(message)) = out.try_recv() {
+                let row: Value = serde_json::from_str(&message).unwrap();
+                if row["type"] == "action" && row["status"] == "running" {
+                    running += 1;
+                }
+            }
+            assert_eq!(running, 1);
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
     async fn fresh_private_voice_is_required_and_the_final_still_works() {
         for case in [
             "duplicate",

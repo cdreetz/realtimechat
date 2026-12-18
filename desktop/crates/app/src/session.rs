@@ -1353,6 +1353,16 @@ impl Session {
         }
         let sending = self.vad.speaking();
         let event = self.vad.push(&frame);
+        // A pause can begin and end entirely between recognition results.
+        // Expire only pending evidence, never a dispatched window receipt.
+        if self.turn.new_window_lead.is_some()
+            && self
+                .vad
+                .active_decode_ms(self.vad.segment_samples())
+                .is_none()
+        {
+            self.turn.new_window_lead = None;
+        }
         if sending {
             if matches!(event, Some(VadEvent::Continue)) {
                 self.feed_mic(Audio::Continue);
