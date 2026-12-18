@@ -5,6 +5,8 @@
 use crate::model::{self, Access};
 use rt_protocol::Action;
 
+const MAX_QUESTION_WORDS: usize = 24;
+
 pub(crate) fn committed(action: &Action) -> bool {
     matches!(action, Action::Chrome { .. } | Action::OpenApp { .. })
 }
@@ -52,13 +54,31 @@ fn independent(text: &str) -> bool {
     question_complete(text) == Some(true)
 }
 
+// Final, desktop-first plans only. Keep the original wording for one
+// tool-free request. Neither half can borrow a subject or a verb from the
+// other. The ordinary single-question check rejects any further conjunction.
+fn paired_questions(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let Some((first, second)) = lower.split_once(" and ") else {
+        return false;
+    };
+    let first = first.trim_end();
+    let second = second.trim_start();
+    let words: Vec<_> = lower.split_whitespace().collect();
+    words.len() <= MAX_QUESTION_WORDS
+        && !rt_engine::retracts_or_reports(&words)
+        && independent(first.strip_suffix(',').unwrap_or(first))
+        && independent(second.strip_prefix("also ").unwrap_or(second))
+        && model::access(text) == Access::Conversation
+}
+
 // None is ineligible even as early evidence. A question consisting only
 // of its introduction can establish continuity, never launch anything.
 fn question_complete(text: &str) -> Option<bool> {
     let lower = text.to_ascii_lowercase().replace('’', "'");
     let body = lower.strip_suffix(['?', '!', '.']).unwrap_or(&lower);
     let words: Vec<_> = body.split_whitespace().collect();
-    if words.len() > 24 || rt_engine::retracts_or_reports(&words) {
+    if words.len() > MAX_QUESTION_WORDS || rt_engine::retracts_or_reports(&words) {
         return None;
     }
     let words = polite(&words);
@@ -329,7 +349,7 @@ pub(crate) fn plan(input: &str) -> Option<(Vec<Action>, String)> {
         explicit,
     } in clauses(input)
     {
-        if independent(second) {
+        if independent(second) || paired_questions(second) {
             if let Some(actions) = desktop(first) {
                 return Some((actions, second.to_owned()));
             }
@@ -489,6 +509,71 @@ mod tests {
                 assert!(mixed(&text), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn two_complete_questions_share_one_verbatim_prompt_after_a_desktop_plan() {
+        let questions = "What is gravity and why is the sky blue?";
+        let input = format!("Open Calculator and move it left and {questions}");
+        let app = App::Calculator;
+        let actions = vec![
+            Action::OpenApp { app },
+            Action::SnapWindow {
+                app,
+                layout: Layout::Left,
+            },
+        ];
+        assert_eq!(plan(&input), Some((actions, questions.into())));
+        for tail in [
+            questions,
+            "Tell me about Venus, and also explain eclipses.",
+            "Why is Mars red? And what is Saturn made of?",
+        ] {
+            let input = format!("Open Chrome and {tail}");
+            assert!(mixed(&input));
+            assert!(chrome_lead(&input, true).is_none());
+            let launch = Action::Chrome {
+                mode: ChromeMode::Open,
+            };
+            assert_eq!(plan(&input), Some((vec![launch], tail.into())));
+        }
+        // The new form is never permission for a trailing desktop action.
+        assert!(plan("What is gravity and why is the sky blue, also open Chrome").is_none());
+    }
+
+    #[test]
+    fn neither_question_can_smuggle_another_action_or_private_context() {
+        for tail in [
+            "what is and why is the sky blue",
+            "explain gravity and why",
+            "explain gravity and also tell me",
+            "what is mass and energy",
+            "what is gravity and then explain tides",
+            "explain gravity and what is mass and why is ice cold",
+            "what is gravity and also open Notes",
+            "explain gravity and how to move Calculator",
+            "explain gravity and what happens if I cancel",
+            "what is gravity and explain why actually never mind",
+            "what is gravity and why not",
+            "what is gravity and what did she say",
+            "where is my password and why is Mars red",
+            "explain gravity and what is on the screen",
+            "what is gravity and what is the weather in Boston",
+            "tell me about Gmail and why is Mars red",
+        ] {
+            let input = format!("Open Chrome and {tail}");
+            assert!(mixed(&input), "{input}");
+            assert!(plan(&input).is_none(), "{input}");
+            assert!(chrome_lead(&input, true).is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn two_questions_share_the_original_word_budget() {
+        let text = "what is the reason for the changing seasons on Earth and how does the angle of sunlight affect temperatures at the equator in July?";
+        assert_eq!(text.split_whitespace().count(), MAX_QUESTION_WORDS);
+        assert!(paired_questions(text));
+        assert!(!paired_questions(&text.replace("July", "early July")));
     }
 
     #[test]

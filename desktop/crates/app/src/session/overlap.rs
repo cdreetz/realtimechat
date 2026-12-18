@@ -184,3 +184,89 @@ impl Session {
         self.spawn_parallel(Action::SnapWindow { app, layout }, false, None, false);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+
+    #[tokio::test]
+    async fn paired_voice_questions_reach_chat_once_while_the_launch_is_held() {
+        const QUESTIONS: &str = "What is gravity and why is the sky blue?";
+        const ANSWER: &str = "Masses attract. Air scatters blue light.";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let planner = model::Planner::fixture(format!("http://{address}/chat"));
+        let (requests, mut observed) = mpsc::channel(4);
+        let app = Router::new().route(
+            "/chat",
+            post(move |Json(body): Json<Value>| async move {
+                requests.send(body).await.unwrap();
+                let delta = json!({"content":ANSWER});
+                let frame = json!({"choices":[{"delta":delta,"finish_reason":"stop"}]});
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg =
+            crate::transport_tests::fixture_with_planner(false, false, true, false, Some(planner))
+                .await;
+        // Permanently consume this fixture's only host permit. The launch
+        // cannot reach a native API, even if an assertion unwinds the test.
+        cfg.lifetime.host.acquire().await.unwrap().forget();
+        assert_eq!(cfg.lifetime.host.available_permits(), 0);
+        let (tx, mut events) = mpsc::channel(16);
+        let (out, _messages) = mpsc::channel(64);
+        let mut s = Session::new(cfg, tx, out);
+        s.history = vec![
+            json!({"role":"user","content":"private history"}),
+            json!({"role":"assistant","content":"prior result"}),
+        ];
+
+        let command = format!("Open Calculator and move it left and {QUESTIONS}");
+        s.drive(Input::SpeechStart);
+        s.turn.voice = true;
+        s.engine.mark_voice();
+        s.transcript(command.clone(), false);
+        s.clock -= Duration::from_secs(1);
+        s.drive(Input::Tick);
+        assert!(s.plan.is_none() && s.active.is_none() && s.parallel.is_none());
+        s.transcript(command, true);
+        let launch = s.parallel.as_ref().unwrap();
+        let app = App::Calculator;
+        assert_eq!(launch.action, Action::OpenApp { app });
+        assert_eq!(launch.placement, Some((App::Calculator, Layout::Left)));
+        let id = launch.id;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while s.history.len() == 2 {
+                s.handle(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.parallel.as_ref().unwrap().id, id);
+        assert_eq!(s.history[2]["content"], QUESTIONS);
+        assert_eq!(s.history[3]["content"], ANSWER);
+        assert_eq!(
+            observed.try_recv().unwrap(),
+            json!({"model":"fixture","stream":true,"max_completion_tokens":768,
+                   "messages":model::conversation(&[], QUESTIONS)})
+        );
+
+        s.client(Client::Stop);
+        s.client(Client::Text {
+            text: "Open Calculator and what is gravity and what is my password?".into(),
+            done: true,
+        });
+        assert!(s.turn.output.contains("separately"));
+        assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+        assert_eq!(s.history.len(), 4);
+        assert_eq!(s.engine.stats().speculations, 0);
+        assert_eq!(s.engine.stats().rounds, 1);
+        assert!(observed.try_recv().is_err());
+        server.abort();
+    }
+}
