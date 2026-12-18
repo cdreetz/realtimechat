@@ -30,6 +30,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 x11rb::atom_manager! {
     Atoms: AtomCookies {
+        WM_CHANGE_STATE,
+        WM_STATE,
         _NET_CLIENT_LIST_STACKING,
         _NET_ACTIVE_WINDOW,
         _NET_WM_PID,
@@ -84,6 +86,23 @@ fn known_executable(app: App, pid: u32) -> Result<bool> {
     Ok(programs(app)
         .iter()
         .any(|p| std::fs::canonicalize(p).is_ok_and(|exe| exe == executable)))
+}
+
+// The Linux controller can be a tab in any browser, without a trusted
+// panel XID. Minimizing it would hide Stop. Restrict this operation to
+// known native applications and the three X11 utilities below. Match the
+// actual executable of the X-Resource owner, never WM_CLASS alone.
+fn minimize_executable(owner: &str) -> Option<&'static str> {
+    APPS.into_iter()
+        .filter(|app| *app != App::Browser)
+        .flat_map(programs)
+        .copied()
+        .chain(["/usr/bin/xmessage", "/usr/bin/xeyes", "/usr/bin/xclock"])
+        .find(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(owner))
+        })
 }
 
 // WM_CLASS is an instance string followed by the application class. The
@@ -481,6 +500,54 @@ impl Display {
         self.ready(guard, || Ok(self.active()? == Some(id)))
     }
 
+    // ICCCM WM_STATE is exactly two 32-bit words (state, icon window).
+    // An unmapped window alone could simply have changed desktops. The
+    // per-connection event mask also disappears if the XID is recycled.
+    fn watched_state(&self, id: Window) -> Result<(u32, bool)> {
+        let atom = self.atoms.WM_STATE;
+        let state = self
+            .conn
+            .get_property(false, id, atom, atom, 0, 2)?
+            .reply()?;
+        let attrs = self.conn.get_window_attributes(id)?.reply()?;
+        if attrs.your_event_mask != EventMask::STRUCTURE_NOTIFY
+            || state.type_ != atom
+            || state.format != 32
+            || state.value_len != 2
+            || state.bytes_after != 0
+        {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        let state = state
+            .value32()
+            .and_then(|mut words| words.next())
+            .ok_or(WINDOW_CHANGED_MESSAGE)?;
+        Ok((state, attrs.map_state == MapState::VIEWABLE))
+    }
+
+    fn minimize(&self, target: &VisibleWindow, guard: &Guard) -> Result<()> {
+        const NORMAL: u32 = 1;
+        const ICONIC: u32 = 3;
+        let id = target.id;
+        let path = minimize_executable(&target.owner).ok_or(WINDOW_CHANGED_MESSAGE)?;
+        self.watch(id, guard)?;
+        let current = self.visible_clients(Some(id), guard, true)?;
+        if !matches!(current.as_slice(), [w] if w.pid == target.pid && w.owner == target.owner)
+            || target.pid == std::process::id()
+            || std::fs::read_link(format!("/proc/{}/exe", target.pid))?
+                != std::fs::canonicalize(path)?
+            || self.watched_state(id)? != (NORMAL, true)
+        {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        guard.check()?;
+        self.send(id, self.atoms.WM_CHANGE_STATE, [ICONIC, 0, 0, 0, 0])?;
+        // A single WM request, no activation, unmap fallback or retry.
+        self.verify_until(guard, Duration::from_millis(750), || {
+            Ok(self.watched_state(id)? == (ICONIC, false))
+        })
+    }
+
     fn ready(&self, guard: &Guard, probe: impl FnMut() -> Result<bool>) -> Result<()> {
         self.verify_until(guard, Duration::from_millis(350), probe)
     }
@@ -593,6 +660,7 @@ impl Display {
             | Action::PressNamedControl { .. }
             | Action::ListWindows
             | Action::FocusWindow { .. }
+            | Action::MinimizeWindow { .. }
             | Action::PlaceWindow { .. }
             | Action::InspectWindow { .. }
             | Action::PressControl { .. }
@@ -700,6 +768,19 @@ pub(super) fn operate_visible(
     guard.check()?;
     result
         .map_err(|_| "Could not verify that window change. Say list my windows to refresh.".into())
+}
+
+pub(super) fn minimize_visible(
+    target: &VisibleWindow,
+    guard: &Guard,
+) -> std::result::Result<(), String> {
+    guard.check()?;
+    if minimize_executable(&target.owner).is_none() {
+        return Err("I can only minimize supported native apps on X11. Browsers may contain the control panel.".into());
+    }
+    let result = Display::connect().and_then(|d| d.minimize(target, guard));
+    guard.check()?;
+    result.map_err(|_| "I couldn’t verify minimization. Check the window before retrying.".into())
 }
 
 pub(super) fn execute(action: &Action, guard: &Guard) -> std::result::Result<String, String> {
@@ -840,6 +921,21 @@ mod tests {
         assert_eq!(classify(b"gnome\0org.gnome.Terminal\0"), None);
         assert_eq!(classify(b"xterm"), None);
         assert_eq!(classify(b"foo\0my-GeDiT\0"), None);
+    }
+
+    #[test]
+    fn minimize_excludes_panel_hosts_and_unknown_clients() {
+        assert_eq!(minimize_executable("Xmessage"), Some("/usr/bin/xmessage"));
+        assert_eq!(minimize_executable("XCalc"), Some("/usr/bin/xcalc"));
+        for owner in [
+            "Firefox",
+            "Chromium",
+            "Google-chrome",
+            "Realtime Desktop",
+            "Other",
+        ] {
+            assert!(minimize_executable(owner).is_none());
+        }
     }
 
     #[test]

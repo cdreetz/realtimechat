@@ -282,6 +282,7 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
         | Action::DesktopFile { .. }
         | Action::ListWindows
         | Action::FocusWindow { .. }
+        | Action::MinimizeWindow { .. }
         | Action::PlaceWindow { .. }
         | Action::InspectWindow { .. }
         | Action::PressControl { .. } => {

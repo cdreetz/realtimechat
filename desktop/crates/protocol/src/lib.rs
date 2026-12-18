@@ -91,6 +91,10 @@ pub enum Action {
         target: String,
     },
     #[serde(skip_deserializing)]
+    MinimizeWindow {
+        target: String,
+    },
+    #[serde(skip_deserializing)]
     PlaceWindow {
         target: String,
         layout: Layout,
@@ -146,7 +150,10 @@ impl Action {
         self.uses_window_controls()
             || matches!(
                 self,
-                Self::ListWindows | Self::FocusWindow { .. } | Self::PlaceWindow { .. }
+                Self::ListWindows
+                    | Self::FocusWindow { .. }
+                    | Self::PlaceWindow { .. }
+                    | Self::MinimizeWindow { .. }
             )
     }
 }

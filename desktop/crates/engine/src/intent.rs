@@ -27,6 +27,7 @@ pub(crate) enum Question {
     WindowControls,
     Chrome,
     Workspaces,
+    Minimize,
     DesktopFile,
     Screen,
     Point,
@@ -422,7 +423,7 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         }
         return result;
     }
-    if let Some(request) = requests::parse(text, is_final) {
+    if let Some(request) = requests::parse(text, is_final, recent == Some(WindowRef::Native)) {
         return request;
     }
     // Most hypotheses are ordinary conversation. Reject those before
@@ -960,6 +961,8 @@ fn window_name(words: &[&str]) -> Option<String> {
         "switch",
         "snap",
         "maximize",
+        "minimize",
+        "minimise",
         "press",
         "click",
         "type",

@@ -878,6 +878,78 @@ fn verified_corner_placement() {
 }
 
 #[test]
+#[ignore = "opt-in single owned AppKit window with existing Accessibility access"]
+fn minimize_one_owned_window() {
+    use crate::WindowSession;
+    use std::sync::atomic::Ordering;
+    assert_eq!(std::env::var("RT_TEST_OWNED_WINDOWS").as_deref(), Ok("1"));
+    let _session = session();
+    let previous = super::foreground_pid().expect("No verified foreground app");
+    let mut editor = Fixture::start(EDITOR, Some(previous));
+    editor.wait_active(true);
+    editor.call("allow-minimize");
+    let cancelled = AtomicBool::new(false);
+    let guard = || crate::Guard {
+        cancelled: &cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    let only = super::visible(&guard()).unwrap();
+    assert_eq!(only.len(), 1);
+    let selected = &only[0];
+    assert_eq!(selected.pid, editor.child.id());
+    // Give the child a chance to finish its opening animation before the
+    // test command. Resolve the same ID and PID, never a replacement.
+    let (_, owner) = super::visible_owner(selected, &guard()).unwrap();
+    let until = Instant::now() + Duration::from_secs(1);
+    while super::resolve_visible(&owner, selected, &guard()).is_err() {
+        assert!(Instant::now() < until, "Test window never stabilized");
+        thread::sleep(Duration::from_millis(15));
+    }
+    let (_, windows) = WindowSession::default()
+        .execute(&Action::ListWindows, &cancelled)
+        .unwrap();
+    let minimize = Action::MinimizeWindow {
+        target: "window 1".into(),
+    };
+    let mut stale = selected.clone();
+    stale.id = selected.id.wrapping_add(1);
+    assert!(super::minimize_visible(&stale, &guard()).is_err());
+    cancelled.store(true, Ordering::Release);
+    assert!(windows.clone().execute(&minimize, &cancelled).is_err());
+    cancelled.store(false, Ordering::Release);
+    assert_eq!(editor.call("activation")["minimized"], false);
+    editor.wait_active(true);
+    let start = Instant::now();
+    let (detail, after) = windows
+        .execute(&minimize, &cancelled)
+        .unwrap_or_else(|error| {
+            panic!(
+                "Minimize failed after {:?}, AppKit minimized={}. {error}",
+                start.elapsed(),
+                editor.call("activation")["minimized"]
+            )
+        });
+    let elapsed = start.elapsed();
+    assert_eq!(detail, format!("Minimized {}.", selected.owner));
+    assert_eq!(editor.call("activation")["minimized"], true);
+    assert!(super::visible(&guard()).unwrap().is_empty());
+    assert!(after.execute(&minimize, &cancelled).is_err());
+    if super::foreground_pid() == Some(previous) {
+        editor.restore_to = None;
+    } else {
+        assert!(
+            editor.return_focus(),
+            "Could not confirm the foreground handoff"
+        );
+    }
+    assert_eq!(super::foreground_pid(), Some(previous));
+    eprintln!(
+        "OWNED_MINIMIZE elapsed_us={} appkit=verified focus=restored",
+        elapsed.as_micros()
+    );
+}
+
+#[test]
 #[ignore = "opt-in two owned AppKit windows with existing Accessibility access"]
 fn tracked_window_requires_the_original_document_and_selected_window() {
     use crate::{execute_tracked, Layout};

@@ -2448,6 +2448,11 @@ impl Session {
             self.windows = rt_host::WindowSession::default();
         }
         let windows = action.uses_window_session().then(|| self.windows.clone());
+        if live && matches!(action, Action::MinimizeWindow { .. }) {
+            // The OS may have accepted the write even if Stop overtakes
+            // its receipt. Give only this operation the original list.
+            self.windows = rt_host::WindowSession::default();
+        }
         let tracked = (live && !self.cfg.limited && tracking::app(&action).is_some())
             .then(|| self.pins.claim(&action, window_target));
         let task = self.cfg.lifetime.spawn(async move {
@@ -5524,6 +5529,9 @@ mod tests {
             },
             Action::PressControl { number: 1 },
             Action::FocusWindow {
+                target: "window 2".into(),
+            },
+            Action::MinimizeWindow {
                 target: "window 2".into(),
             },
             Action::PlaceWindow {

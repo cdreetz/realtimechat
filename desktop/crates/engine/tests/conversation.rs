@@ -638,6 +638,12 @@ fn focus_window(target: &str) -> Action {
     }
 }
 
+fn minimize_window(target: &str) -> Action {
+    Action::MinimizeWindow {
+        target: target.into(),
+    }
+}
+
 fn place_window(target: &str, layout: Layout) -> Action {
     Action::PlaceWindow {
         target: target.into(),
@@ -657,6 +663,10 @@ fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
     for (text, expected) in [
         ("List windows", Action::ListWindows),
         ("List apps", Action::ListWindows),
+        ("Minimize window two.", minimize_window("window 2")),
+        ("Minimise the Slack window.", minimize_window("slack")),
+        ("Minimize Calculator.", minimize_window("calculator")),
+        ("Minimize Chrome", minimize_window("google chrome")),
         ("List my windows.", Action::ListWindows),
         ("Show all windows", Action::ListWindows),
         ("What apps are visible?", Action::ListWindows),
@@ -900,12 +910,65 @@ fn spoken_window_numbers_bind_only_the_final_revised_selection() {
 }
 
 #[test]
+fn minimize_requires_an_unambiguous_final_and_consumes_the_native_reference() {
+    plan(
+        &listening(true).push(commit("Minimize the cost of shipping a package."), 100),
+        false,
+    );
+    for bad in [
+        "Minimize it",
+        "Minimize window zero",
+        "Minimize window 17",
+        "Minimize Window 01",
+        "Minimize the current window",
+        "Minimize window 1 and open Calculator",
+        "Minimize window two or three",
+        "Please don't minimize Calculator",
+        "Do not minimize window 2",
+        "Minimize all windows",
+        "Minimize window two actually window one",
+        "Minimize window two. Open Chrome",
+        "Minimize it\nMinimize window one",
+        "If I say minimize Chrome",
+        "‘Minimize Chrome’",
+    ] {
+        let mut engine = listening(true);
+        let events = engine.push(commit(bad), 100);
+        assert!(
+            !events.iter().any(|e| matches!(e, Effect::Execute { .. })),
+            "{bad}: {events:?}"
+        );
+    }
+    let mut engine = listening(true).with_live_guidance(true);
+    let id = dispatch(
+        &engine.push(commit("Focus window two"), 100),
+        focus_window("window 2"),
+        false,
+    );
+    engine.push(result(id), 110);
+    engine.push(Input::SpeechStart, 120);
+    let id = dispatch(
+        &engine.push(commit("Minimize it"), 130),
+        minimize_window("it"),
+        false,
+    );
+    let done = engine.push(result(id), 140);
+    assert!(done.contains(&Effect::Speak {
+        text: "Minimized that window.".into()
+    }));
+    engine.push(Input::SpeechStart, 150);
+    let later = engine.push(commit("Minimize it"), 160);
+    assert!(!later.iter().any(|e| matches!(e, Effect::Execute { .. })));
+}
+
+#[test]
 fn private_window_details_never_reach_speech_even_on_failure() {
     for live in [false, true] {
         for ok in [false, true] {
             for (request, action) in [
                 ("List my windows", Action::ListWindows),
                 ("Focus XClock", focus_window("xclock")),
+                ("Minimize window one", minimize_window("window 1")),
                 ("Move XClock left", place_window("xclock", Layout::Left)),
                 ("Inspect XClock", inspect_window("xclock", None)),
                 (

@@ -77,6 +77,12 @@ class Windows(Panel):
                         failure or f"Moved Xmessage to the {side.replace('_', ' ')}.",
                         failed=bool(failure), partial=True)
 
+    async def minimize(self, number, failure=None):
+        word = {1: "one", 2: "two"}[number]
+        return await self.step(f"Minimize window {word}.",
+                               {"kind": "minimize_window", "target": f"window {number}"},
+                               failure or "Minimized Xmessage.", failed=bool(failure), partial=True)
+
 
 async def activate(env, window):
     query(env, "xdotool", "windowactivate", window)
@@ -134,6 +140,52 @@ async def tracked_calculator(env, ui):
             assert frame(env, new) == before
             placement(env, original, (0, 0, 720, 900))
     await wait_for(lambda: not visible(env, "XCalc"), "Calculator did not close")
+
+
+def window_state(env, window):
+    # An absent window or a client moved off the current desktop is not
+    # proof of minimization. Independently check ICCCM and map visibility.
+    state = query(env, "xprop", "-id", window, "WM_STATE")
+    match = re.search(r"(?im)^\s*window state:\s*(Normal|Iconic)\s*$", state)
+    assert match, "No ICCCM window state"
+    return match[1].lower()
+
+
+async def minimize_numbered(env, ui):
+    async with child(env, "/usr/bin/xeyes", "-xrm", "*input: true", "-title", PRIVATE):
+        eyes = await foreground(env, "XEyes")
+        eyes_frame = frame(env, eyes)
+        async with child(env, *XMESSAGE) as original:
+            await foreground(env, "Xmessage")
+            await activate(env, eyes)
+            await ui.inventory("XEyes", "Xmessage")
+        await wait_for(lambda: not visible(env, "Xmessage"), "Old window remained visible")
+
+        async with child(env, *XMESSAGE) as replacement:
+            assert replacement.pid != original.pid
+            target = await foreground(env, "Xmessage")
+            before = frame(env, target)
+            await activate(env, eyes)
+            # Same title, class and number. The old list must not be
+            # rebound to the new client even if Xvfb reused the XID.
+            await ui.minimize(2, STALE)
+            assert visible(env, "Xmessage") == target and frame(env, target) == before
+            assert window_state(env, target) == "normal"
+            await ui.inventory("XEyes", "Xmessage")
+            await ui.focus("window 2")
+            assert await active(env, "Xmessage") == target
+            # The target is now first in stacking order. Keep its old
+            # number and retire the entire list after a verified receipt.
+            await ui.minimize(2)
+            assert replacement.returncode is None
+            assert window_state(env, target) == "iconic" and not visible(env, "Xmessage")
+            assert await active(env, "XEyes") == eyes
+            await ui.minimize(1, NEED_LIST)
+            assert visible(env, "XEyes") == eyes and frame(env, eyes) == eyes_frame
+            assert window_state(env, eyes) == "normal"
+            assert window_state(env, target) == "iconic"
+            await ui.inventory("XEyes")
+    await wait_for(lambda: not visible(env, "XEyes"), "Minimize fixture did not close")
 
 
 async def exercise(env, ui):
@@ -220,6 +272,7 @@ async def main(binary):
                     await ui.expect("ready", live=True, remote=False, voice=False, tts=False,
                                     model="offline-fixture", agent=True)
                     await tracked_calculator(env, ui)
+                    await minimize_numbered(env, ui)
                     await exercise(env, ui)
                     # Capture the very next planner request in a loopback
                     # fixture. Neither live results nor private commands
@@ -230,6 +283,7 @@ async def main(binary):
                         await speculate(ui, connections, private_terms=(
                             "xmessage", "xeyes", "list my windows", "focus window 1",
                             "move window 2", "move calculator", "move it", "placed calculator",
+                            "minimize window", "minimized", "say list my windows first",
                             "verify the same window", PRIVATE.lower()))
                         assert connections.empty()
                 helper.stdin.close()
@@ -244,4 +298,4 @@ if __name__ == "__main__":
         sys.exit("Use a disposable Linux host with assertions enabled and at most one helper path.")
     target = sys.argv[1] if len(sys.argv) == 2 else "target/release/realtime-desktop"
     asyncio.run(asyncio.wait_for(main(Path(target).resolve(strict=True)), 35))
-    print("Private Xvfb windows passed. Focus, placement, same-app identity, Stop and stale targets verified.")
+    print("Private Xvfb windows passed. Focus, placement, minimization, Stop and stale targets verified.")

@@ -59,6 +59,8 @@ async function testInference(browser, url) {
         requests.push(m);
         send({ ...m, type: "transcript" });
         if (m.text === "List my windows") send(listing);
+        else if (m.text === "Minimize window 2") send({ type: "action", id: 19, status: "done",
+          action: { kind: "minimize_window", target: "window 2" } });
         else if (m.text === "Inspect window 1") send(found);
         else if (m.text === "Click control 1") send(press);
         else if (m.text === "In window 1, find undo.") send(disclose);
@@ -302,7 +304,7 @@ async function testInference(browser, url) {
     const list = page.locator(".window-list:not(.control-list)");
     await list.getByRole("button", { name: "Inspect window 1" }).waitFor();
     assert.equal(await list.locator("i").count(), 0);
-    assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>FocusedInspect", "NotesInspect"]);
+    assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>FocusedInspectMinimize", "NotesInspectMinimize"]);
     await list.getByRole("button", { name: "Inspect window 1" }).click();
     const buttons = page.locator(".control-list");
     await buttons.waitFor();
@@ -340,6 +342,10 @@ async function testInference(browser, url) {
     send({ ...press, id: 16 });
     send({ type: "tasks", items: [] });
     assert.equal(await approval.isVisible(), false);
+    assert.equal(await list.locator("button").count(), 0);
+    await page.locator("#list-windows").click();
+    await list.getByRole("button", { name: "Minimize window 2" }).click();
+    await page.locator("#steps .done").getByText("Minimize window 2", { exact: true }).waitFor();
     assert.equal(await list.locator("button").count(), 0);
     for (const [id, mode, label] of [
       [20, "open", "Open Chrome"], [21, "new_window", "Open a new Chrome window"],

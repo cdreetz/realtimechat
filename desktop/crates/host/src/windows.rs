@@ -209,6 +209,15 @@ impl WindowSession {
         let now = Instant::now();
         let (name, layout) = match action {
             Action::ListWindows => return Ok((self.remember_list(windows, now), self)),
+            Action::MinimizeWindow { target } => {
+                let window = self.resolve(target, &windows, now)?;
+                guard.check()?;
+                platform::minimize_visible(window, &guard)?;
+                guard.check()?;
+                // The old list includes a window that is now hidden. Never
+                // let a later pronoun or number resolve against that list.
+                return Ok((format!("Minimized {}.", window.owner), Self::default()));
+            }
             Action::FocusWindow { target } => (target, None),
             Action::PlaceWindow { target, layout } => (target, Some(*layout)),
             _ => unreachable!(),

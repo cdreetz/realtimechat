@@ -304,6 +304,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         | Action::DesktopFile { .. }
         | Action::ListWindows
         | Action::FocusWindow { .. }
+        | Action::MinimizeWindow { .. }
         | Action::PlaceWindow { .. }
         | Action::InspectWindow { .. }
         | Action::PressControl { .. }
@@ -683,6 +684,54 @@ fn visible_owner(target: &VisibleWindow, guard: &Guard) -> Result<(i32, Element)
     Ok((pid, Element::app(pid)?))
 }
 
+/// Minimize the retained window without focusing its app, driving a menu
+/// or falling back to a new frontmost window during the Dock animation.
+pub(super) fn minimize_visible(target: &VisibleWindow, guard: &Guard) -> Result<()> {
+    let (pid, owner) = visible_owner(target, guard)?;
+    let window = resolve_visible(&owner, target, guard)?;
+    if !window.attribute_settable("AXMinimized")? {
+        return Err("This window cannot be minimized.".into());
+    }
+    verify_visible(&window, target, guard, None)?;
+    VerifiedWrite::Minimized.apply(
+        |key| window.set_status(key, &CFBoolean::true_value()),
+        || {
+            let cutoff = (Instant::now() + Duration::from_millis(1500)).min(guard.deadline);
+            loop {
+                guard.check()?;
+                if window.pid()? != pid {
+                    return Err(WINDOW_CHANGED.into());
+                }
+                // AppKit may not answer a 100 ms read during its Dock
+                // animation. Only poll the retained element after delivery.
+                // Never retry the write or select another window.
+                let minimized = || -> Result<bool> {
+                    guard.check()?;
+                    match window.read_attribute("AXMinimized")? {
+                        Read::Pending => Ok(false),
+                        Read::Value(value) => Ok(value == CFBoolean::true_value().into_CFType()),
+                        Read::Absent => {
+                            Err("Could not read back the window’s minimized state.".into())
+                        }
+                    }
+                };
+                if minimized()?
+                    && !native_rows(guard, Some(target.pid), None)?
+                        .iter()
+                        .any(|(id, _, _)| *id == target.id)
+                    && minimized()?
+                {
+                    return guard.check();
+                }
+                if Instant::now() >= cutoff {
+                    return Err("Could not verify the minimized window. Check the Dock.".into());
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        },
+    )
+}
+
 pub(super) fn operate_visible(
     target: &VisibleWindow,
     layout: Option<Layout>,
@@ -1025,8 +1074,12 @@ impl Element {
     }
 
     fn size_settable(&self) -> Result<bool> {
+        self.attribute_settable("AXSize")
+    }
+
+    fn attribute_settable(&self, name: &str) -> Result<bool> {
         let mut writable = 0;
-        let key = CFString::new("AXSize");
+        let key = CFString::new(name);
         // SAFETY: a checked AX element and live input/output slots.
         let status = unsafe {
             AXUIElementIsAttributeSettable(
@@ -1038,7 +1091,7 @@ impl Element {
         if status == -25205 {
             return Ok(false);
         }
-        check(status, "Check window resizing support")?;
+        check(status, "Check window attribute support")?;
         Ok(writable != 0)
     }
 

@@ -741,7 +741,37 @@ fn held(question: Question, action: Option<Action>, is_final: bool) -> Intent {
     intent
 }
 
-pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
+// Never infer a window from focus, an app-level receipt or the current
+// stacking order. A pronoun needs the same successful native selection
+// that lets a follow-up placement resolve a retained window.
+fn minimize_window(words: &[&str], recent_native: bool) -> Option<Action> {
+    let ["minimize" | "minimise", tail @ ..] = words else {
+        return None;
+    };
+    let target = match tail.strip_prefix(&["the"]).unwrap_or(tail) {
+        ["that", "window"] | ["it"] if recent_native && !tail.starts_with(&["the"]) => {
+            "it".to_owned()
+        }
+        ["window", n] => format!("window {}", super::exact_number(n, 16)?),
+        other => {
+            let (name, explicit) = match other {
+                [name @ .., "window"] => (name, true),
+                _ => (other, false),
+            };
+            match name {
+                ["chrome"] | ["google", "chrome"] => "google chrome".to_owned(),
+                [name @ ("calculator" | "finder" | "terminal" | "notes" | "textedit" | "safari")] => {
+                    (*name).to_owned()
+                }
+                _ if explicit && !name.contains(&"window") => super::window_name(name)?,
+                _ => return None,
+            }
+        }
+    };
+    Some(Action::MinimizeWindow { target })
+}
+
+pub(super) fn parse(text: &str, is_final: bool, recent_native: bool) -> Option<Intent> {
     let mut normalized = text.to_ascii_lowercase();
     if normalized.contains('’') {
         normalized = normalized.replace('’', "'");
@@ -761,6 +791,7 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
     let mut has_open = false;
     let mut has_file = false;
     let mut minimize = false;
+    let mut window_hint = false;
     let mut workspace = false;
     let mut chrome_command = false;
     for word in normalized.split(|c: char| !c.is_alphanumeric()) {
@@ -769,6 +800,10 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
             "open" => has_open = true,
             "file" => has_file = true,
             "minimize" | "minimise" | "min" => minimize = true,
+            "window" | "windows" | "app" | "apps" | "applications" | "it" | "everything"
+            | "calculator" | "finder" | "terminal" | "notes" | "textedit" | "safari" => {
+                window_hint = true
+            }
             "desktop" | "desktops" | "space" | "spaces" | "workspace" | "workspaces" => {
                 workspace = true
             }
@@ -776,6 +811,29 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
             | "focus" | "bring" | "maximize" | "snap" | "press" | "click" => chrome_command = true,
             _ => {}
         }
+    }
+    if minimize
+        && !workspace
+        && (window_hint || has_chrome || words.len() == 1)
+        && matches!(words, ["minimize" | "minimise", ..])
+    {
+        let action = if is_final && !text.chars().any(char::is_control) && !veto(words) {
+            minimize_window(words, recent_native)
+        } else {
+            None
+        };
+        let multiple = words
+            .iter()
+            .any(|word| matches!(*word, "apps" | "windows" | "everything" | "all"));
+        return Some(held(
+            if multiple {
+                Question::Workspaces
+            } else {
+                Question::Minimize
+            },
+            action,
+            is_final,
+        ));
     }
     if (minimize
         && (has_chrome

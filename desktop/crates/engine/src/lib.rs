@@ -857,6 +857,7 @@ impl Engine {
                             | intent::Question::Screen
                             | intent::Question::Point
                             | intent::Question::Workspaces
+                            | intent::Question::Minimize
                     )
                 )
                 || next.actions.iter().any(|action| {
@@ -1237,16 +1238,21 @@ impl Engine {
                         response.push_str(INSPECT_HINT);
                     }
                 }
-                Some(intent::Question::WindowControls | intent::Question::DesktopFile)
-                    if self.limited =>
-                {
+                Some(
+                    intent::Question::WindowControls
+                    | intent::Question::DesktopFile
+                    | intent::Question::Minimize,
+                ) if self.limited => {
                     response = self.launch_restriction().into();
                 }
                 Some(intent::Question::Chrome) if self.limited => {
                     response = "Ask me to open Chrome. Creating or arranging windows requires full live control.".into();
                 }
                 Some(intent::Question::Workspaces) if self.limited => {
-                    response = "I can’t switch macOS Spaces or minimize apps. Launch only can open Chrome on this desktop.".into();
+                    response = "I can’t switch macOS Spaces or minimize windows in Launch only. I can open Chrome on this desktop.".into();
+                }
+                Some(intent::Question::Minimize) => {
+                    response = "Choose one visible window. Say “List my windows”, then “Minimize window two” using its number.".into();
                 }
                 Some(intent::Question::WindowControls) => {
                     response = "Please specify one window or control. Try “Inspect window one” or “Click control two.”".into();
@@ -1255,7 +1261,7 @@ impl Engine {
                     response = "Ask me to open Chrome, open a new Chrome window, or open two new Chrome windows side by side.".into();
                 }
                 Some(intent::Question::Workspaces) => {
-                    response = "I can’t switch macOS Spaces or minimize apps. To stay on this desktop, ask me to open two new Chrome windows side by side.".into();
+                    response = "I can’t switch macOS Spaces or minimize all apps. I can minimize one visible window or open two new Chrome windows side by side on this desktop.".into();
                 }
                 Some(intent::Question::DesktopFile) => {
                     response = "Name one corner of your desktop. For example, say “Open the file on the top right of my desktop.”".into();
@@ -1343,6 +1349,7 @@ impl Engine {
                 }
                 Action::DesktopFile { .. } if !self.live => "Preview only. No file was opened.",
                 Action::DesktopFile { .. } => "Opened the desktop file.",
+                Action::MinimizeWindow { .. } if self.limited => self.launch_restriction(),
                 _ if self.turn.failed => {
                     "I couldn’t complete that window request. Check the panel."
                 }
@@ -1368,6 +1375,7 @@ impl Engine {
                     "I listed the visible windows. Choose one by name or number."
                 }
                 Action::FocusWindow { .. } => "Focused that window.",
+                Action::MinimizeWindow { .. } => "Minimized that window.",
                 Action::InspectWindow { goal: None, .. } => {
                     "Check the panel for available controls."
                 }

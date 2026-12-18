@@ -312,6 +312,9 @@ static uint64_t processStart(pid_t pid) {
         puts(ok ? "returned" : "refused");
         fflush(stdout);
         return;
+    } else if ([op isEqual:@"allow-minimize"]) {
+        if (!self.previous || ![self holdsFocus] || !self.window.isKeyWindow) exit(2);
+        self.window.styleMask |= NSWindowStyleMaskMiniaturizable;
     } else if ([op isEqual:@"reset"]) {
         self.first.readsUntilSelection = 0;
         self.window.armAfterDocumentRead = NO;
@@ -474,6 +477,7 @@ static uint64_t processStart(pid_t pid) {
         snapshot = @{
             @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
             @"active": @(NSApp.isActive), @"key": @(self.window.isKeyWindow),
+            @"minimized": @(self.window.isMiniaturized),
             @"front": @((BOOL)(front.processIdentifier == getpid()))
         };
     }

@@ -585,6 +585,7 @@ function describe(action) {
     case "press_control": return "Press control " + action.number;
     case "list_windows": return "List visible windows";
     case "focus_window": return "Focus " + target;
+    case "minimize_window": return "Minimize " + target;
     case "place_window": return placementLabel(target, action.layout);
     case "open_app": return "Open " + app;
     case "focus_app": return "Focus " + app;
@@ -902,7 +903,10 @@ function windowList(row, event) {
     entry.value = item.number;
     entry.append(element("span", item.owner));
     if (item.focused) entry.append(element("span", "Focused"));
-    if (!limited) listCommand(entry, "Inspect", "Inspect window " + item.number, currentList);
+    if (!limited) {
+      listCommand(entry, "Inspect", "Inspect window " + item.number, currentList);
+      listCommand(entry, "Minimize", "Minimize window " + item.number, currentList);
+    }
     list.append(entry);
   }
   row.append(list);
@@ -970,7 +974,10 @@ function step(event) {
     }
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", label));
     expireControls();
-    if (action.kind === "list_windows") expireWindowList();
+    if (action.kind === "list_windows" ||
+        (action.kind === "minimize_window" && capabilities.live && !capabilities.limited)) {
+      expireWindowList();
+    }
     if (action.kind === "list_windows" && event.status === "done" && capabilities.live &&
         Array.isArray(event.windows) && event.windows.length) windowList(row, event);
     else if (action.kind === "inspect_window" && event.status === "done" && capabilities.live && !capabilities.limited &&

@@ -74,11 +74,12 @@ pub(super) fn activation_receipt(
 
 pub(super) const CANNOT_COMPLETE: i32 = -25204;
 
-/// kAXErrorCannotComplete leaves delivery indeterminate. Only focus and
-/// position have independent, guarded readback. Never replay the write.
+/// kAXErrorCannotComplete leaves delivery indeterminate. Each operation
+/// requires independent, guarded readback. Never replay the write.
 pub(super) enum VerifiedWrite {
     Frontmost,
     Position,
+    Minimized,
 }
 
 impl VerifiedWrite {
@@ -90,6 +91,7 @@ impl VerifiedWrite {
         let key = match self {
             Self::Frontmost => "AXFrontmost",
             Self::Position => "AXPosition",
+            Self::Minimized => "AXMinimized",
         };
         match write(key) {
             0 | CANNOT_COMPLETE => readback(),
@@ -736,6 +738,16 @@ mod tests {
             );
             assert_eq!(result, Ok(42));
             assert_eq!(writes, 1);
+            let result: Result<(), String> = VerifiedWrite::Minimized.apply(
+                |key| {
+                    assert_eq!(key, "AXMinimized");
+                    writes += 1;
+                    status
+                },
+                || Err("still visible".into()),
+            );
+            assert_eq!(result.unwrap_err(), "still visible");
+            assert_eq!(writes, 2);
             for reason in ["cancelled", "wrong PID", "not focused"] {
                 let result: Result<(), String> = VerifiedWrite::Frontmost.apply(
                     |key| {
