@@ -1,4 +1,41 @@
-# Local spoken replies
+# Spoken replies with Piper
+
+## Linux NVIDIA gateway
+
+In remote mode the [gateway](../crates/gateway/README.md) synthesizes speech on Linux. The Mac plays the returned audio. Set the following paths on the server only. Build the gateway with `--features cuda`. A build with just `--features asr` uses CPU speech for integration tests.
+
+The H200 verification used Python 3.10, CUDA 12, cuDNN 9 and a separate virtual environment. Start from a clean environment on a Linux host with a compatible NVIDIA driver and the CUDA 12 libraries. The following recipe installs the Python packages into a fresh virtual environment under the current account.
+
+```sh
+python3 -m venv "$HOME/rt-tts"
+export RT_PIPER_PYTHON="$HOME/rt-tts/bin/python"
+export RT_PIPER_MODEL=/models/en_US-ljspeech-medium.onnx
+"$RT_PIPER_PYTHON" -m pip install numpy==2.2.6 pathvalidate==3.3.1 \
+    onnxruntime-gpu==1.23.2 nvidia-cudnn-cu12==9.12.0.46
+"$RT_PIPER_PYTHON" -m pip install --no-deps piper-tts==1.9.2
+```
+
+Piper declares the CPU `onnxruntime` package as a dependency. The GPU distribution provides the same Python module. Installing Piper with `--no-deps` after its runtime dependencies prevents a conflicting installation. A package metadata check may still report the missing CPU distribution. Put the trusted model's JSON file beside it as `en_US-ljspeech-medium.onnx.json`. Check the voice's license before distribution. The verified ONNX file's SHA-256 was `6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22`.
+
+At startup the worker requests the CUDA execution provider and disables runtime fallback. It profiles one fixed warm-up utterance in a private temporary directory and checks for both audio samples and a convolution executed by CUDA. It ends profiling and removes the temporary directory before accepting user text. The gateway refuses startup if verification fails. ONNX Runtime can still place shape operations on the CPU. The worker also performs text processing and PCM conversion on the host CPU. Only the GPU worker inherits `CUDA_VISIBLE_DEVICES` and `LD_LIBRARY_PATH` for device selection and library loading. It receives no gateway keys.
+
+An authenticated WebSocket at `/v1/realtime?model=voice` accepts one `{"type":"speak","text":"Four."}` message at a time. Each phrase produces raw signed 16-bit little-endian mono PCM at 24 kHz, followed by `{"type":"done"}`. The client must wait for completion before sending another phrase. A malformed request, overlapping phrase or failed synthesis ends that stream with `{"type":"error"}`. Closing the socket cancels delivery. Up to eight voice sockets share one supervised worker.
+
+### Measuring GPU onset
+
+From `desktop/` on the GPU host, run `python3 tests/piper_latency.py --compare-cuda` with the paths above. The probe uses ten short fixed phrases twice in one warmed process per device. It times writing the phrase through reading the first 20 ms of PCM. These figures exclude the network, planner and playback. The CPU comparison is a diagnostic.
+
+On a shared H200 verification host with other native builds running, median time to first audio was as follows.
+
+| Worker setting | First ten phrases | Same phrases repeated |
+| --- | ---: | ---: |
+| Default exhaustive CUDA convolution search | 1,194 ms | 1,200 ms |
+| CUDA heuristic search used by the gateway | 259 ms | 262 ms |
+| CPU comparison, four threads | 109 ms | 90 ms |
+
+Exhaustive cuDNN search cost longer than a second on most new input shapes. Heuristic selection reduced this cost substantially. This small model still produced audio sooner on CPU in that run. The final CUDA worker started in 2.30 seconds and returned three additional phrases with onset at 259, 264 and 266 ms. All three had non-silent PCM and no clipped samples. These are component checks on one model and machine.
+
+## Optional standalone client
 
 Set the two absolute paths from the [local inference guide](inference.md) before launching the service. The Python environment needs Piper and ONNX Runtime, plus the voice model's adjacent JSON file. Use a trusted installation. The service launches an isolated interpreter with a cleared environment, which keeps unrelated API keys out of the child process. The worker runs with the host user's privileges.
 
@@ -12,7 +49,11 @@ An exact final transcript can release many sentences of an already generated ans
 
 Stop and barge-in invalidate the speech generation in the session. Each phrase also has its own bounded PCM channel. Dropping that receiver isolates later speech from the cancelled audio, even if the worker is halfway through writing a frame.
 
-The supervisor has up to 120 ms to read and discard the remainder of an interrupted phrase. It preserves the same partially completed read and reuses the loaded worker only after a valid end marker. If draining stalls, the service kills the worker and immediately begins loading a replacement. The panel can acknowledge Stop while that cleanup is still running. A new spoken reply can wait for cleanup and loading.
+The CUDA worker waits for a one-byte acknowledgement after each complete sentence frame. When the listener goes away, Rust consumes the current frame and asks the Python generator to skip the remaining sentences. This prevents a cancelled multi-sentence request from monopolizing the GPU or forcing a cold restart. The worker still sends an end marker, and the next listener gets a fresh private channel.
+
+A synthetic four-sentence request was disconnected on its first audio frame. A new connection immediately requested one sentence. In one paired run through a Mac SSH tunnel, the interval from disconnect to fresh PCM fell from [2,594 ms](remote-voice-mac-before.json) to [324 ms](remote-voice-mac-after.json). A separate H200 loopback pair went from [2,123 ms](remote-voice-gpu-before.json) to [305 ms](remote-voice-gpu-after.json). The server reported a successful drain in both retests. One interval per condition is a regression check. It does not establish the distribution of recovery times. The post-change tests used a second gateway on the same H200 with a separate speech worker while a longer session ran. Run `python3 tests/remote_voice.py --runs 3` against a forwarded gateway for three short speech probes followed by one interruption and restart.
+
+The supervisor has up to 120 ms on CPU or 400 ms on CUDA to read and discard the remainder of an interrupted phrase. The CUDA budget lets an ordinary short phrase finish without paying for another model load. The supervisor preserves the same partially completed read and reuses the worker only after a valid end marker. If draining stalls, the service kills the worker and immediately begins loading a replacement. The panel can acknowledge Stop while that cleanup is still running. A new spoken reply can wait for cleanup and loading.
 
 The service caps each input at 16 KiB and each result at 60 seconds of PCM. Startup and synthesis each have a 20-second deadline. A malformed result or timeout produces a local voice error and retires that worker. Already submitted text is never replayed automatically. If failures persist, verify the Python environment and matching model configuration. The text reply remains available with voice output off.
 
@@ -28,6 +69,8 @@ python3 tests/piper_latency.py --rounds 3 --threads 1 2 4
 cargo build --locked --release -p realtime-desktop
 python3 tests/piper_turns.py --rounds 5
 python3 tests/speech_burst.py
+cargo test --locked -p rt-speech
+cargo test --locked -p rt-gateway --features asr --bin rt-gateway voice::tests
 cargo test --locked -p realtime-desktop piper::tests
 ```
 

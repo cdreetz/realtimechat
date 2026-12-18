@@ -101,4 +101,12 @@ RT_TEST_AX=1 cargo test --locked -p rt-host --lib -- --ignored --exact platform:
 
 This opens one temporary AppKit window. Leave that window undisturbed. Only the child with the exact test executable path and PID is eligible as Editor. The fixture protocol uses private pipes. Its two text views and button report their actual state independently of AX. The test checks a Unicode insertion and a single button press, then verifies stale approvals fail on changes to the caret, selection, equal-length text, active field and document. The document switch keeps the same window, title, text and button. Only the fixture's Accessibility document identifier changes.
 
-The test compiles the fixture locally on the test Mac and removes its private temporary directory on normal return or test panic. No real Editor, Notes or Calculator window is needed. This verifies the AX host path in a test binary. It does not grant or verify permissions for the signed launcher, exercise the WebView approval flow or prove how third-party editors report Accessibility metadata.
+To test switching focus between apps, use a **disposable macOS VM or dedicated test desktop**. Never run this check in a personal session. Keep the session unlocked and leave both temporary windows undisturbed. The extra environment variable confirms that this desktop may be used for focus changes.
+
+```sh
+RT_TEST_AX=1 RT_DISPOSABLE_MAC=1 cargo test --locked -p rt-host --lib -- --ignored --exact platform::ax_fixture::focus_selected_process
+```
+
+The second test opens two private app bundles with the same executable name and window title. The second app takes focus first. Only the original child is eligible as Editor. The test checks that the host distinguishes the two, brings Editor forward, recognizes a repeated request and leaves both documents unchanged. Each app reports its own AppKit activation, key window and NSWorkspace foreground status over its private pipe. The test also checks the controller hint against real WindowServer ordering by passing the second child's PID to the summary function. The test runner is outside the signed launcher, so this step does not exercise parent discovery in the installed app.
+
+Both tests compile their fixtures on the test Mac and remove private temporary directories on normal return or test panic. Launch Services fallback is disabled during fixture control, including if Accessibility access is revoked. No real Editor, Notes or Calculator window is needed. These checks verify the AX host in a test binary. They do not grant or verify permissions for the signed launcher, exercise the WebView approval flow or prove how third-party editors report Accessibility metadata.

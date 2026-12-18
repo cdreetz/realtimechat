@@ -1,10 +1,12 @@
 # Realtime Speech Chat
 
-**[Realtime Desktop for macOS and Linux X11](desktop/README.md)** is the new
-Rust implementation. It can open and position real windows before the end
-of a spoken request. Start with the no-key preview, try local Whisper, or
-enable API speech and planning. The Python server and RetroVoice OS demo
-below remain available separately.
+**[Realtime Desktop](desktop/README.md)** pairs a native
+[Mac app](desktop/packaging/macos/README.md) with a private
+[Linux GPU service](desktop/crates/gateway/README.md). The Mac can prepare
+actions while speech is still coming in. Start in preview before granting
+live control. [Validation results](desktop/docs/validation.md) cover
+Apple Silicon preview, H200 inference and the separate Linux X11 tests.
+The original Python server and RetroVoice OS demo remain available below.
 
 Real-time voice conversations with an LLM: a GPU server runs the models, and
 you talk to it from a browser (or a Python CLI client) on your local machine.

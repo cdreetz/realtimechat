@@ -32,7 +32,7 @@ mv "$temp/release.zip" "$zip"
 (cd "$temp"; shasum -a 256 "$archive" > "$archive.sha256")
 # Check the final archive after stapling and repacking, before replacing dist.
 audit=("$zip" --require-notarized --sha256 "$(awk 'NR == 1 {print $1}' "$zip.sha256")")
-if [[ ${RT_LOCAL_ASR:-1} == 1 ]]; then audit+=(--expect-local-asr); fi
+if [[ ${RT_LOCAL_ASR:-0} == 1 ]]; then audit+=(--expect-local-asr); fi
 python3 packaging/macos/acceptance.py "${audit[@]}"
 python3 packaging/macos/publish.py "$temp" dist
 echo "Stapled release archive and checksum ready in dist."

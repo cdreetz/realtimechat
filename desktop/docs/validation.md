@@ -1,6 +1,39 @@
 # Desktop validation
 
-## Current managed Linux build
+## Apple Silicon and private Prime inference
+
+The development ZIP passed on an arm64 Mac without bundled speech weights. Verification checked the ad hoc signature, 138 Rust dependencies and 249 notice files, the native WebKit controller, its silent AudioWorklet, authenticated Stop and shutdown. One incremental rebuild with two low-priority jobs took 17.77 s. The Mac build target used 289 MiB. ZIP acceptance took 1.84 s. Accessibility was unavailable. The tests below sent synthetic PCM directly to the bundled helper in preview, with no physical microphone, playback or desktop action.
+
+* A [spoken, three-action sequence](remote-action-mac.json) produced a partial at 801 ms and completed its first preview at 1,726 ms, 2,443 ms before the final transcript. In order, the helper proposed opening Calculator, opening the editor and placing the editor on the left. The H200 ran another paced session concurrently.
+* A separate SSH-forwarded request to Whisper small.en, Qwen3 1.7B and Piper returned the first token 168 ms and first PCM 607 ms after the final transcript. Two completed background tasks survived a helper restart. A typed Calculator tool request with a matching partial 650 ms before submission dispatched 0.24 ms after the final. That figure reflects a precomputed tool decision. It excludes OS execution.
+* The [speech restart probe](piper.md#what-happens-when-you-interrupt) cut off a multi-sentence request at the first frame and immediately requested another. The Mac received fresh PCM in 324 ms after the change, compared with 2,594 ms before. This includes a new WebSocket handshake over SSH. The probes do not measure audible speaker delay.
+
+* The [paired archive check](remote-action-mac-bundle.json) repeated the same three actions after extracting the H200 binary bundle, provisioning its Python environment and verifying preexisting weights. The first preview completed 2,392 ms before the final. The packaged helper and service also returned the first PCM 403 ms after the final transcript of a synthetic question, dispatched a separate speculative tool request and restored two completed jobs. The launcher’s private `--check-only` path passed against the packaged gateway. The full app session through this launcher still needs a user-facing test.
+
+### Which speech model should the GPU host use?
+
+Each Linux preview ran 20 turns on the same Prime H200 as the private service. The direct and follow-up scores use repeated numeric questions. The last column counts interruptions that reached the app before the planner completed its text. A perfect score on that measure alone can come from a slower planner. First PCM is measured after the final transcript across 16 answers, including misses.
+
+| Whisper weights | Direct | Follow-ups | First PCM median / p95 | Interrupted text |
+| --- | ---: | ---: | ---: | ---: |
+| [Base English](remote-h200-base.en.jsonl) | 12/12 | 0/4 | 304 / 421 ms | 1/4 |
+| [Large v3 Turbo](remote-h200-large-v3-turbo.jsonl) | 12/12 | 0/4 | 296 / 484 ms | 3/4 |
+| [Small English](remote-h200-small.en.jsonl) | 12/12 | 4/4 | 273 / 325 ms | 3/4 |
+| [Tiny English](remote-h200-tiny.en.jsonl) | 10/12 | 2/4 | 293 / 381 ms | 4/4 |
+
+All four trials failed at least one strict check. The [separate CPU trial](remote-cpu.jsonl) completed all 20 turns, including all four text interruptions. Its first PCM median was 388 ms with p95 1,993 ms. CPU and GPU results used different model settings and shared their machines with other work. These are observations from a small suite.
+
+The [60-turn H200 repeat](remote-h200-small-60.jsonl) used small.en, now the default for the H200 installer. It scored 36/36 direct and 12/12 follow-up answers and completed 12 background jobs in 147.9 seconds. The median and p95 time from final transcript to first PCM were 272 and 328 ms. The client reused 40 of 95 speculative attempts, discarding 55. Ten interruptions arrived during text generation. Two caught finished text with estimated audio pending. The strict 12/12 text-interruption check failed. Median time from the next synthetic utterance starting to clear was 40.5 ms. This run predates the sentence cancellation change. See [test interpretation](continuous.md#private-linux-gateway).
+
+The [packaged Linux gateway](remote-h200-bundle.jsonl) then ran a separate 20-turn check using its own extracted libraries, a new voice environment and the verified small.en weights. All 16 answers and four jobs passed. First PCM had a median of 270 ms and p95 of 338 ms. The strict interruption gate failed with three stories still generating text and one with text finished and audio pending. These are Linux loopback results, separate from the Mac timings.
+
+The [broader eSpeak test](remote-held-espeak.jsonl) passed 6/6 initial questions and only 1/6 follow-ups. The [Piper input test](remote-held-piper.jsonl) passed 5/6 in each category. Both passed two restarts, two negative commands and five corrected layouts. In the Piper run, recognition changed a spoken correction to Tokyo, and the model answered Berlin. The following question was also mistranscribed. These failures block claims of reliable open-ended conversation. The lexical grader also rejects an answer that mentions competing labels, even when it names the right one.
+
+### Platform regression coverage
+
+Prime Linux passed 117 release Rust tests across the client workspace and the gateway's CPU speech build. Two isolated X11 host checks ran separately, along with 19 Node audio cases, browser checks and 500 simulated interruptions with no stale approval or action. In an isolated X11 session one real window was visible 2,146 ms before the final spoken transcript. The Mac preview sequence above measures a separate operation.
+
+## Earlier managed Linux build
 
 The packaged x86-64-v3 executable has SHA-256 `3ab5aef085ce95b9edc00b6fb39b024dd19e89422c030ceb1cfd4dc839d96129`. Longer studies below identify earlier builds and distinct workloads. The tests ran on disposable 12-vCPU Prime hosts with synthetic audio. They exclude physical device input, output latency and native Mac behavior.
 
@@ -168,6 +201,6 @@ The loopback provider test streams synthetic recognition deltas, fragmented plan
 
 ## Remaining Mac release gates
 
-Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher, credential and icon code on Linux. Foundation tests exercised session URLs, helper routing, rejection of unintended speech fallback, smoke isolation, private diagnostics and graceful and forced shutdown there. Nine synthetic acceptance and packaging checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
+Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher, credential and icon code on Linux. Foundation tests exercised session URLs, helper routing, rejection of unintended speech fallback, smoke isolation, private diagnostics and graceful and forced shutdown there. Ten synthetic acceptance and eight private launcher checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
 
-A native build and GUI smoke test still require a Mac runner. Verify WebKit, the global shortcut, real microphone input, device switching and sleep/wake there. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.
+The native Apple Silicon development build and WebKit smoke check passed. The installed app still needs live Accessibility actions on a test desktop, verification of the global shortcut, real microphone input, device switching and sleep/wake. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.

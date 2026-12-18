@@ -1,4 +1,56 @@
 //! AX ownership rules independent of Apple frameworks, also tested on Linux.
+use super::App;
+use std::path::Path;
+
+/// Only the helper's own packaged launcher can be the controller. A shell
+/// parent or another copy of the same bundle must not qualify.
+pub(super) fn is_launcher(helper: &Path, parent: &Path) -> bool {
+    helper.is_absolute()
+        && helper.ends_with("Contents/Helpers/realtime-desktop")
+        && helper
+            .ancestors()
+            .nth(2)
+            .is_some_and(|contents| contents.join("MacOS/RealtimeDesktop") == parent)
+}
+
+/// Keep the first two distinct owners, even when unsupported. The second
+/// can supply context behind our panel but must never satisfy a focus check.
+#[derive(Default)]
+pub(super) struct Foreground {
+    first: Option<(i32, Option<App>)>,
+    next: Option<(i32, Option<App>)>,
+}
+
+impl Foreground {
+    pub(super) fn observe(&mut self, pid: i32, app: Option<App>) {
+        if self.first.get_or_insert((pid, app)).0 != pid && self.next.is_none() {
+            self.next = Some((pid, app));
+        }
+    }
+
+    pub(super) fn matches(&self, app: App, expected_pid: Option<i32>) -> bool {
+        self.first.is_some_and(|(pid, name)| {
+            name == Some(app) && expected_pid.is_none_or(|expected| expected == pid)
+        })
+    }
+
+    pub(super) fn summary(
+        &self,
+        windows: impl Iterator<Item = App>,
+        launcher: Option<i32>,
+    ) -> String {
+        if launcher.is_some_and(|pid| self.first == Some((pid, None))) {
+            let names = super::describe_windows(windows);
+            return match self.next {
+                Some((_, Some(app))) => {
+                    format!("{names} Foreground controller. {app:?} is directly behind it.")
+                }
+                _ => format!("{names} Foreground controller."),
+            };
+        }
+        super::describe(windows, self.first.and_then(|(_, app)| app))
+    }
+}
 
 /// A background app may lack a focused window while the user approves.
 /// A failed accessibility read must never redirect an operation to another window.
@@ -27,6 +79,60 @@ pub(super) fn belongs_to<T: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_parent_in_the_same_bundle_is_the_launcher() {
+        let helper = Path::new("/A.app/Contents/Helpers/realtime-desktop");
+        let launcher = Path::new("/A.app/Contents/MacOS/RealtimeDesktop");
+        assert!(is_launcher(helper, launcher));
+        assert!(!is_launcher(helper, Path::new("/bin/zsh")));
+        let other = Path::new("/B.app/Contents/MacOS/RealtimeDesktop");
+        assert!(!is_launcher(helper, other));
+        assert!(!is_launcher(Path::new("/tmp/realtime-desktop"), launcher));
+    }
+
+    #[test]
+    fn controller_context_does_not_claim_focus() {
+        let mut front = Foreground::default();
+        let windows = || std::iter::once(App::Editor);
+        front.observe(30, None);
+        front.observe(30, None);
+        front.observe(42, Some(App::Editor));
+        assert_eq!(
+            front.summary(windows(), Some(30)),
+            "Supported windows [Editor]. Foreground controller. Editor is directly behind it."
+        );
+        assert_eq!(
+            front.summary(windows(), Some(31)),
+            "Supported windows [Editor]. Foreground other or none."
+        );
+        assert!(!front.matches(App::Editor, None));
+        assert!(!front.matches(App::Editor, Some(42)));
+
+        let mut raised = Foreground::default();
+        raised.observe(42, Some(App::Editor));
+        raised.observe(30, None);
+        assert!(raised.matches(App::Editor, Some(42)));
+        assert!(raised.matches(App::Editor, None));
+        assert!(!raised.matches(App::Editor, Some(43)));
+        assert!(!raised.matches(App::Notes, Some(42)));
+        assert_eq!(
+            raised.summary(windows(), Some(30)),
+            "Supported windows [Editor]. Foreground Editor."
+        );
+    }
+
+    #[test]
+    fn unsupported_window_behind_controller_blocks_a_deeper_hint() {
+        let mut front = Foreground::default();
+        front.observe(30, None);
+        front.observe(31, None);
+        front.observe(42, Some(App::Editor));
+        assert_eq!(
+            front.summary(std::iter::once(App::Editor), Some(30)),
+            "Supported windows [Editor]. Foreground controller."
+        );
+    }
 
     #[test]
     fn main_window_only_when_focus_is_absent() {

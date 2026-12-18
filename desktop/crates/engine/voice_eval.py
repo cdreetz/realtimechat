@@ -45,7 +45,7 @@ if os.getenv("RT_EVAL_EXTRA") == "1":
 
 
 def synthesize(python, model):
-    worker = Path(__file__).resolve().parents[1] / "app/src/piper.py"
+    worker = Path(__file__).resolve().parents[1] / "speech/src/piper.py"
     with subprocess.Popen([python, "-I", "-u", worker, model, "4"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as proc:
         assert proc.stdout.read(8) == b"RTPIPER1", "Piper did not become ready"

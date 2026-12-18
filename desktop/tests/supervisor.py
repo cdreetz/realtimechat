@@ -1,0 +1,151 @@
+"""Linux-only lifecycle checks. No model, network, CUDA, or voice dependencies."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import tempfile
+import time
+
+ENTRY = Path(__file__).resolve().parents[1] / "packaging/prime/serve.sh"
+
+FAKE = r'''#!/usr/bin/python3 -I
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+root = Path(__file__).parent
+env = os.environ
+home = Path(env["HOME"])
+role = home.name
+assert os.getpid() == os.getpgrp() == os.getsid(0)
+assert "UNRELATED_KEY" not in env
+assert "RT_GATEWAY_TOKEN_FILE" not in env
+assert env["CUDA_VISIBLE_DEVICES"] == "3"
+assert (home.stat().st_mode & 0o777) == 0o700
+cache = home / ".nv/ComputeCache"
+cache.mkdir(parents=True)
+(cache / "artifact").write_text("cache")
+(home / "outside").symlink_to(root / "sentinel")
+if role == "gateway":
+    assert env["RT_REQUIRE_CUDA"] == "1"
+    credential = env["RT_GATEWAY_TOKEN"]
+    assert credential == (root / "token").read_text().strip()
+    for name in ("chat", "worker"):
+        assert env["RT_" + name.upper() + "_API_KEY"] == (home.parent / (name + ".key")).read_text().strip()
+    assert env["RT_CHAT_API_KEY"] != env["RT_WORKER_API_KEY"]
+else:
+    assert role in ("chat", "worker")
+    assert not any(name.startswith("RT_") for name in env)
+    keyfile = Path(sys.argv[sys.argv.index("--api-key-file") + 1])
+    assert (keyfile.stat().st_mode & 0o777) == 0o600
+    credential = keyfile.read_text().strip()
+    assert len(credential) == 64
+assert credential not in " ".join(sys.argv)
+print("private diagnostic", credential, flush=True)
+print("private diagnostic", credential, file=sys.stderr, flush=True)
+if (root / "stubborn").exists():
+    if role == "chat":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if role == "gateway" and os.fork() == 0:
+        role = "piper"
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(root / (role + ".pid")).write_text(str(os.getpid()))
+time.sleep(30)
+'''
+
+
+def exercise(root, event):
+    token = secrets.token_hex(32)
+    for name in ("llama", "gateway", "python"):
+        exe = root / name
+        exe.write_text(FAKE)
+        exe.chmod(0o700)
+    for name in ("chat.gguf", "speech.bin", "voice.onnx", "voice.onnx.json", "sentinel"):
+        (root / name).write_text("fixture")
+    keyfile = root / "token"
+    keyfile.write_text(token + "\n")
+    keyfile.chmod(0o600)
+    state = root / "tmp"
+    state.mkdir()
+    env = dict(PATH="/usr/bin:/bin", TMPDIR=str(state), CUDA_VISIBLE_DEVICES="3",
+               RT_GATEWAY_TOKEN_FILE=str(keyfile), RT_GATEWAY_BIN=str(root / "gateway"),
+               RT_LLAMA_SERVER=str(root / "llama"), RT_GGUF_MODEL=str(root / "chat.gguf"),
+               RT_WHISPER_MODEL=str(root / "speech.bin"), RT_PIPER_PYTHON=str(root / "python"),
+               RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token)
+    roles = ["chat", "worker", "gateway"]
+    if event == "crash":
+        (root / "stubborn").touch()
+        roles.append("piper")
+    if event == "symlink":
+        keyfile.rename(root / "original")
+        keyfile.symlink_to(root / "original")
+    # Simulate nohup. The exec'd supervisor needs to re-enable SIGHUP.
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        service = subprocess.Popen(
+            ["/bin/bash", "-x", ENTRY], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env, start_new_session=True,
+        )
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    pids = {}
+    try:
+        if event != "symlink":
+            deadline = time.monotonic() + 6
+            while len(pids) < len(roles):
+                assert service.poll() is None, "supervisor terminated before all roles started"
+                assert time.monotonic() < deadline, "startup timeout"
+                for role in roles:
+                    marker = root / (role + ".pid")
+                    if marker.is_file() and marker.stat().st_size:
+                        pids[role] = int(marker.read_text())
+                time.sleep(0.025)
+            if event == "crash":
+                os.kill(pids["gateway"], signal.SIGKILL)
+            else:
+                service.send_signal(event)
+        out, err = service.communicate(timeout=8)
+        assert token.encode() not in out + err and b"private diagnostic" not in out + err
+        if event == "symlink":
+            assert service.returncode and not list(root.glob("*.pid"))
+        elif event == "crash":
+            assert service.returncode == 1 and b"gateway exited with status -9" in err
+        else:
+            assert service.returncode == 128 + event
+        assert not any(Path(f"/proc/{pid}").exists() for pid in pids.values()), "surviving worker"
+        assert not any(state.iterdir()), "private state or cache left behind"
+        assert (root / "sentinel").read_text() == "fixture"
+    finally:
+        if service.poll() is None:
+            service.kill()
+            service.wait(timeout=3)
+        for role, pid in pids.items():
+            if Path(f"/proc/{pid}").exists():
+                try:
+                    if role == "piper":
+                        os.kill(pid, signal.SIGKILL)
+                    else:
+                        os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Enable assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cpu-gateway", type=Path, help="Additionally verify CPU build refusal")
+    args = parser.parse_args()
+    if args.cpu_gateway:
+        result = subprocess.run([args.cpu_gateway.resolve(strict=True)], env={"RT_REQUIRE_CUDA": "1"},
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        assert result.returncode and b"RT_REQUIRE_CUDA requires a CUDA gateway build" in result.stderr
+        print("CPU gateway rejected before model loading.")
+    for scenario in ("symlink", signal.SIGHUP, signal.SIGTERM, signal.SIGINT, "crash"):
+        with tempfile.TemporaryDirectory(prefix="supervisor test ") as work:
+            exercise(Path(work), scenario)
+    print("Supervisor credential isolation, redaction, group shutdown and cleanup passed.")

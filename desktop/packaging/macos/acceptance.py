@@ -57,7 +57,9 @@ class Options(argparse.ArgumentParser):
 
 
 def arguments(argv):
-    parser = Options(description=__doc__)
+    # Require the complete live opt-in. A prefix such as --l must never
+    # cause the test helper to launch or focus an application.
+    parser = Options(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path, help="Trusted ZIP produced by build.sh or release.sh")
     parser.add_argument("--sha256", help="Expected digest obtained separately from the trusted builder")
     parser.add_argument("--expect-local-asr", action="store_true", help="Require the local Whisper build")

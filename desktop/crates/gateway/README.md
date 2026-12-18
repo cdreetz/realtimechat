@@ -1,0 +1,135 @@
+# Private inference for Realtime Desktop
+
+The Mac runs the controller, audio I/O, action policy and Accessibility driver. The gateway runs on a dedicated NVIDIA Linux host. It receives speech and planning requests from the Mac and returns transcript revisions, text, proposed tools and speech. It cannot operate the Mac directly. The Mac decides which actions need approval and cancels playback locally when you interrupt.
+
+The [Mac connection guide](../../packaging/macos/README.md#connect-to-a-private-inference-server) explains the SSH tunnel, server check, credentials and preview. For a keyboard-only preview you can skip the server entirely. The Mac's OpenAI mode also works independently of this deployment and requires separate API access.
+
+## Start from the H200 archive
+
+The private `realtime-inference-linux-sm90.tar.gz` bundle contains the compiled Linux services, runtime scripts, checksums and dependency notices. It excludes tokens, weights and Python packages. Use the matching SHA-256 from a trusted source. The Mac app itself is in a separate ZIP.
+
+Choose an isolated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. A tested shape had 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. On the Mac, from `desktop/dist`, with `SANDBOX_ID` set to the current sandbox, upload only the Linux bundle and its checksum.
+
+```sh
+archive=realtime-inference-linux-sm90.tar.gz
+shasum -a 256 -c "$archive.sha256" &&
+  prime --plain sandbox upload "$SANDBOX_ID" "$archive" "/root/$archive" &&
+  prime --plain sandbox upload "$SANDBOX_ID" "$archive.sha256" "/root/$archive.sha256"
+```
+
+On that Linux host, use an empty destination. Install missing prerequisites there. The following example assumes the image runs as root.
+
+```bash
+cd /root
+umask 077
+nohup bash -ec '
+  sha256sum -c realtime-inference-linux-sm90.tar.gz.sha256
+  tar xzf realtime-inference-linux-sm90.tar.gz
+  cd realtime-inference-linux-sm90
+  sha256sum -c --quiet SHA256SUMS
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y --no-install-recommends ca-certificates curl python3.10 python3.10-venv diffutils util-linux libgomp1
+  exec packaging/prime/bootstrap.sh
+' >"$HOME/rt-start.log" 2>&1 </dev/null &
+echo $! >"$HOME/rt-start.pid"
+```
+
+The bootstrap script creates a private gateway token, provisions the CUDA voice environment, verifies model digests and starts the service. Check `tail "$HOME/rt-start.log"`. The launch message precedes model loading. Check availability from the Mac using `python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only` from `desktop/`. Omit `--check-only` to open the app in preview. This connection method needs no pasted credential. Quit the app to close the tunnel. **Closing the tunnel leaves the sandbox running.** When finished, terminate the dedicated test sandbox through Prime.
+
+On an existing host with an intact installation, start only `packaging/prime/bootstrap.sh` under a supervisor from the extracted directory. Keep the installation at the original absolute path. The installer refuses to overwrite an incomplete voice environment or a mismatched model. Check the failure and preserve any needed files before rebuilding in a fresh directory.
+
+## Prepare a Prime GPU sandbox from source
+
+Run these commands on a private Linux GPU host from the repository's `desktop/` directory. The verification host was x86-64 Ubuntu 22.04 with an H200, a CUDA 12.8 development image, 8 vCPUs, 20 GiB RAM and 40 GiB disk. Use persistent storage for the build and weights when reusing the same GPU architecture. Keep secrets off build hosts and out of saved images.
+
+The build needs the CUDA toolkit and driver, Rust with Cargo (tested with 1.97.1), a C++ compiler, CMake, Ninja, libclang, Git, curl, OpenSSL, Python 3.10 with venv, and CA certificates. Confirm `nvidia-smi` and `nvcc --version` work. Put the toolkit's bin and lib64 directories on the paths used by the following commands.
+
+```bash
+umask 077
+export PATH="/usr/local/cuda/bin:$PATH"
+export LD_LIBRARY_PATH="/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+mkdir -p "$HOME/rt"
+nohup bash packaging/prime/build.sh >"$HOME/rt/build.log" 2>&1 </dev/null &
+nohup bash packaging/prime/models.sh "$HOME/rt/models" >"$HOME/rt/models.env" 2>"$HOME/rt/models.log" </dev/null &
+nohup bash packaging/prime/voice.sh "$HOME/rt/voice" >"$HOME/rt/voice.log" 2>&1 </dev/null &
+```
+
+Check each log and confirm all three jobs have succeeded before starting the service. The build prints two output paths when done. It compiles a pinned llama.cpp server and the Rust gateway for the selected CUDA device. `RT_BUILD_JOBS` defaults to four. The first build takes minutes. The voice installer creates a new isolated Python directory and writes `voice.env` after checking the CUDA libraries. Reuse a successful install. To retry a failed install, choose a fresh directory.
+
+For the H200 archive, install `patchelf` on the build host and run `packaging/prime/package.sh` from `desktop/` after compilation. Find the tarball and its SHA-256 in `target/packages/`. The packager removes build-directory library paths. It requires a CUDA gateway, an sm90 llama.cpp build and no embedded browser assets.
+
+The [weights script](../../packaging/prime/models.sh) verifies SHA-256 for Qwen3 1.7B Q8_0, Whisper small.en and the Piper LJSpeech medium voice and configuration. It refuses to replace unexpected files. Set `RT_WHISPER_VARIANT=base.en` when running the script to select base.en instead. The [streaming test](ASR.md) covers the original base.en configuration. Check the licenses for your intended deployment. These are evaluation models. See the [recognition limits](../../docs/acoustic.md) and [measured results](../../docs/validation.md).
+
+## Start and stop the service
+
+Use a private directory owned by the service account. Provision the client and server with the same random token through a secure channel. Do not put it in command arguments, logs, Git or a public URL. The following example creates a new token once on Linux.
+
+```bash
+umask 077
+export RT_GATEWAY_TOKEN_FILE="$HOME/rt/gateway.token"
+( set -C; openssl rand -hex 32 >"$RT_GATEWAY_TOKEN_FILE" )
+```
+
+For each launch, in a fresh Linux shell in `desktop/`, set the following values. If you selected another CUDA device for the build, set `CUDA_VISIBLE_DEVICES` consistently.
+
+```bash
+umask 077
+export LD_LIBRARY_PATH="/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+source "$HOME/rt/models.env"
+source "$HOME/rt/voice/voice.env"
+export RT_GATEWAY_TOKEN_FILE="$HOME/rt/gateway.token"
+export RT_LLAMA_SERVER="$PWD/target/prime/llama-build/bin/llama-server"
+export RT_CHAT_MODEL=qwen
+nohup bash packaging/prime/serve.sh >"$HOME/rt/service.log" 2>&1 </dev/null &
+echo $! >"$HOME/rt/service.pid"
+```
+
+The supervisor requires an owner-only token file (0400 or 0600). The gateway binds to 127.0.0.1 on port 9041. The two private llama.cpp processes bind to loopback ports 8087 and 8088 with distinct, temporary credentials. The gateway requires CUDA for this launcher. Whisper initializes the device and Piper checks a real CUDA convolution before the gateway binds. The supervisor stops sibling processes on a crash and logs the failed role and exit status. The supervisor itself needs an external service manager for automatic restart.
+
+Check readiness without exposing the credential in the process list.
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$RT_GATEWAY_TOKEN_FILE")" |
+  curl --disable --noproxy '*' -fsS --max-time 6 -K - http://127.0.0.1:9041/v1/health
+```
+
+An authenticated HTTP 200 response with `{"model":"qwen","status":"ready"}` means both planner aliases were found. Test the actual speech path in preview as well. To stop, check that the PID still belongs to the supervisor, then send `kill -TERM "$(cat "$HOME/rt/service.pid")"`. The supervisor stops the model and speech process groups, reaps descendants and removes ephemeral credentials. Destroy the sandbox or stop billing when finished. Rotate the gateway token before sharing or restoring a saved environment.
+
+## Connect the Mac
+
+Use SSH forwarding for a private Prime sandbox. Forward only the gateway. Keep the session open for the duration of the test.
+
+```sh
+prime --plain sandbox ssh "$SANDBOX_ID" -- -N -L 127.0.0.1:19041:127.0.0.1:9041 -o ExitOnForwardFailure=yes
+```
+
+Choose **Session settings → Remote inference** in the Mac app. Enter `http://127.0.0.1:19041/v1`, the gateway token and `qwen`. Use **Check server** and **Apply and restart**. Leave live control disabled for preview. A remote HTTPS deployment needs a trusted TLS proxy with WebSocket upgrades and unbuffered streaming. The gateway is single-user and has no built-in TLS or tenant isolation. Keep the raw ports private.
+
+The CLI equivalent is `RT_REMOTE_BASE_URL`, `RT_REMOTE_API_KEY` and `RT_REMOTE_MODEL` together. Do not mix local model variables, separate provider settings or `--api` with this route. The SSH tunnel closes on disconnect. Jobs are stored in the Mac helper, and interrupted remote jobs require explicit retry after a helper restart.
+
+## Service contract
+
+All requests require one bearer credential. Browser-originated requests and redirects to other providers are rejected. Speech and chat can contain private context. Limit access to the service account and review the [data flow](../../packaging/macos/README.md#what-the-server-receives).
+
+| Route | Behavior |
+| --- | --- |
+| GET `/v1/health` | Checks the configured foreground and optional worker model IDs. A failed lookup gives 503. |
+| WS `/v1/realtime?intent=transcription` | Streams signed 16-bit mono 24 kHz speech, cumulative partial text and one final per commit. Segment IDs start at 1 on each connection. Stale revisions cannot open another turn. |
+| POST `/v1/chat/completions` | Forwards bounded streaming foreground requests and non-streaming worker jobs to fixed upstreams. Four foreground and two worker permits. Dropping a client stream releases the upstream response. |
+| WS `/v1/realtime?model=voice` | Accepts one phrase at a time. Returns binary 24 kHz PCM and a terminal event. Closing a socket cancels delivery. See [Piper](../../docs/piper.md). |
+
+For an API planner behind the gateway, run the gateway binary directly with `RT_REQUIRE_CUDA=1`, `RT_GATEWAY_TOKEN` injected by a secret manager, the speech paths above and an HTTPS `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL` and provider-specific `RT_CHAT_API_KEY`. The provider must support the models endpoint, streamed Chat Completions, tool calls and the desktop request parameters. To isolate workers use `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL` and `RT_WORKER_API_KEY`. If the worker URL is absent both roles use the planner. The Mac receives only the gateway token. External API compatibility requires a separate provider check.
+
+## Verification
+
+`sh tests/verify.sh` with `LOCAL_MODEL` set runs CPU integration, authentication, cancellation and supervisor failure tests on a disposable Linux host. A standard CUDA build can run its GPU transcription check with the paths below. Use a synthetic 24 kHz signed little-endian mono PCM speech file. Set `CARGO_TARGET_DIR` to the architecture-specific cache when using the packaged build script.
+
+```bash
+export CARGO_TARGET_DIR="$PWD/target/prime/cargo-sm90"
+export RT_TEST_WHISPER_MODEL="$RT_WHISPER_MODEL"
+export RT_TEST_PCM24=/path/to/synthetic-speech.pcm
+cargo test --locked --release -p rt-gateway --features cuda --lib real_stream_recognition -- --ignored --nocapture
+```
+
+For repeated turns use the [continuous test](../../docs/continuous.md) from a separate Linux preview client. Its loopback measurements exclude Mac network time, device capture and audible playback.

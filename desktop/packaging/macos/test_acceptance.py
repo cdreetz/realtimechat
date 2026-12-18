@@ -40,7 +40,7 @@ class Acceptance(unittest.TestCase):
             out.writestr(root + "Helpers/realtime-desktop", b"stub")
             out.writestr(root + "Resources/Realtime.icns", b"icon")
             out.writestr(root + "Resources/third-party.json", json.dumps(self.rows))
-            out.writestr(root + "Resources/notices/whisper-rs-sys-0.1/LICENSE", b"notice")
+            out.writestr(root + "Resources/notices/" + self.rows[0]["crate"] + "/LICENSE", b"notice")
             if bad_entry:
                 out.writestr(bad_entry, b"forbidden")
 
@@ -111,6 +111,12 @@ class Acceptance(unittest.TestCase):
         self.fail = "--check-calculator"
         self.probe("--live-calculator", failure="calculator")
 
+    def test_calculator_requires_full_flag_before_any_process_can_run(self):
+        self.package()
+        for prefix in ("--l", "--live", "--live-c", "--live-calculato"):
+            self.probe(prefix, failure="arguments")
+            self.assertFalse(self.cmds)
+
     def test_authentication_requires_positive_smoke_marker(self):
         self.package()
         for old in [b"raw diagnostic", b"Native preview, authenticated stop and graceful shutdown passed"]:
@@ -127,6 +133,7 @@ class Acceptance(unittest.TestCase):
         inherited = {key: "private-value" for key in (
             "RT_LLAMA_SERVER", "RT_GGUF_MODEL", "RT_CHAT_API_KEY", "RT_WORKER_API_KEY",
             "OPENAI_API_KEY", "RT_WHISPER_MODEL", "RT_PIPER_MODEL", "DYLD_INSERT_LIBRARIES",
+            "RT_REMOTE_BASE_URL", "RT_REMOTE_MODEL", "RT_REMOTE_API_KEY",
         )}
         with patch.dict(app.os.environ, inherited), patch.object(app.subprocess, "Popen") as spawn:
             process = spawn.return_value.__enter__.return_value
@@ -169,13 +176,19 @@ class Acceptance(unittest.TestCase):
         self.probe(failure="signature")
         self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
 
-    def test_api_only_archive_requires_matching_configuration(self):
+    def test_default_client_passes_without_local_asr_and_rejects_mixed_notices(self):
         self.info.pop("RTWhisperBaselineVerified")
         self.info.pop("RTLocalASR")
         self.rows.append({"crate": "serde-1", "files": []})
         self.package()
         self.probe("--expect-local-asr", failure="recognition")
         self.probe(failure="notices")
+        self.rows = [{"crate": "serde-1", "files": ["notices/serde-1/LICENSE"]}]
+        self.package()
+        report = self.probe()
+        self.assertFalse(report["local_asr"])
+        self.assertEqual(report["status"], "preview_passed")
+        self.assertEqual(report["checks"]["calculator"], "not_requested")
 
     def test_failed_archive_replacement_rolls_back_bundle_and_checksum(self):
         output = self.zip.parent

@@ -1,4 +1,4 @@
-//! Opt-in test only. Only the fixture child is eligible as an AX target.
+//! Opt-in tests only. Only the Editor child is eligible as an AX target.
 use super::{identify, target, App};
 use crate::{execute, insert_approved, prepare_insertion, Action};
 use serde_json::{json, Value};
@@ -8,14 +8,25 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{atomic::AtomicBool, mpsc, OnceLock},
+    sync::{atomic::AtomicBool, mpsc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
 
-// Install before any native lookup. No path or PID is accepted from the user.
-// The process is reaped only on teardown, so its PID cannot be recycled.
-pub(super) static TARGET: OnceLock<(i32, String)> = OnceLock::new();
+const EDITOR: &str = "org.realtimechat.axfixture";
+const COVER: &str = "org.realtimechat.axfixture.cover";
+
+// No path or PID is accepted from the user. Remove the identity before
+// reaping its process so the PID cannot be recycled while eligible.
+pub(super) static TARGET: Mutex<Option<(i32, String)>> = Mutex::new(None);
+
+fn session() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    assert_eq!(std::env::var("RT_TEST_AX").as_deref(), Ok("1"));
+    let serial = SERIAL.lock().unwrap();
+    super::preflight().unwrap();
+    serial
+}
 
 struct Scratch(PathBuf);
 
@@ -28,19 +39,27 @@ impl Drop for Scratch {
 struct Fixture {
     child: Child,
     replies: mpsc::Receiver<String>,
+    bundle: &'static str,
     _scratch: Scratch,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if self.bundle == EDITOR {
+            *TARGET.lock().unwrap() = None;
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
 impl Fixture {
-    fn launch() -> Self {
-        let dir = PathBuf::from(format!("/private/tmp/rt-host-ax-{}", std::process::id()));
+    fn launch(bundle: &'static str) -> Self {
+        assert!(matches!(bundle, EDITOR | COVER));
+        let dir = PathBuf::from(format!(
+            "/private/tmp/rt-host-ax-{}-{bundle}",
+            std::process::id()
+        ));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let scratch = Scratch(dir);
         let contents = scratch.0.join("RTAXFixture.app/Contents");
@@ -48,14 +67,16 @@ impl Fixture {
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
         fs::write(
             contents.join("Info.plist"),
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>org.realtimechat.axfixture</string>
+<key>CFBundleIdentifier</key><string>{bundle}</string>
 <key>CFBundleExecutable</key><string>RTAXFixture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleName</key><string>RTAXFixture</string>
 <key>CFBundleVersion</key><string>1</string>
-</dict></plist>"#,
+</dict></plist>"#
+            ),
         )
         .unwrap();
         let source = scratch.0.join("fixture.m");
@@ -86,10 +107,13 @@ impl Fixture {
         let mut fixture = Self {
             child,
             replies,
+            bundle,
             _scratch: scratch,
         };
         let pid = i32::try_from(fixture.child.id()).unwrap();
-        TARGET.set((pid, path)).unwrap();
+        if bundle == EDITOR {
+            *TARGET.lock().unwrap() = Some((pid, path));
+        }
         let pipe = fixture.child.stdout.take().unwrap();
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -100,6 +124,11 @@ impl Fixture {
         });
         let ready = fixture.call("reset");
         assert_eq!(ready["focus"], 1);
+        if bundle == COVER {
+            assert!(TARGET.lock().unwrap().is_some());
+            assert_eq!(identify(pid), None);
+            return fixture;
+        }
         assert_eq!(identify(pid), Some(App::Editor));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -121,9 +150,64 @@ impl Fixture {
         let line = self.replies.recv_timeout(Duration::from_secs(5)).unwrap();
         let state: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(state["pid"], self.child.id());
-        assert_eq!(state["bundle"], "org.realtimechat.axfixture");
+        assert_eq!(state["bundle"], self.bundle);
         state
     }
+
+    fn wait_active(&mut self, expected: bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = self.call("activation");
+            if state["active"] == expected && state["key"] == expected && state["front"] == expected
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline, "Unexpected activation {state}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn focus_selected_process() {
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let mut cover = Fixture::launch(COVER);
+    cover.wait_active(true);
+    editor.wait_active(false);
+
+    // Same executable name, window title, fields and button in both apps.
+    // Only the exact editor PID and executable path qualify as a target.
+    let before = editor.call("read");
+    let other = cover.call("read");
+    assert_eq!(
+        execute(&Action::DescribeDesktop).unwrap(),
+        "Supported windows [Editor]. Foreground other or none."
+    );
+    // Exercise a controller hint with real WindowServer ordering. The cover
+    // is deliberately not our parent and cannot qualify in the live lookup.
+    let list = super::windows().unwrap();
+    let names = list.supported.iter().map(|&(app, _)| app);
+    let cover_pid = i32::try_from(cover.child.id()).unwrap();
+    assert_eq!(
+        list.foreground.summary(names, Some(cover_pid)),
+        "Supported windows [Editor]. Foreground controller. Editor is directly behind it."
+    );
+    let focus = Action::FocusApp { app: App::Editor };
+    assert_eq!(execute(&focus).unwrap(), "Focused Editor");
+    assert_eq!(
+        execute(&Action::DescribeDesktop).unwrap(),
+        "Supported windows [Editor]. Foreground Editor."
+    );
+    // AppKit and NSWorkspace attest independently of the host's CG window list.
+    editor.wait_active(true);
+    cover.wait_active(false);
+    assert_eq!(execute(&focus).unwrap(), "Editor is already in front");
+    assert_eq!(editor.call("read"), before);
+    assert_eq!(cover.call("read"), other);
 }
 
 fn button() -> Action {
@@ -145,9 +229,8 @@ fn button() -> Action {
 #[test]
 #[ignore = "logged-in macOS test account with Accessibility access only"]
 fn document_and_caret() {
-    assert_eq!(std::env::var("RT_TEST_AX").as_deref(), Ok("1"));
-    super::preflight().unwrap();
-    let mut fixture = Fixture::launch();
+    let _session = session();
+    let mut fixture = Fixture::launch(EDITOR);
     let app = App::Editor;
     let cancelled = AtomicBool::new(false);
     let insert = Action::TypeText {

@@ -3,8 +3,89 @@ import ApplicationServices
 import AVFoundation
 import WebKit
 
+/// Own the draft only for the lifetime of the settings dialog. Checking a
+/// server neither applies this draft nor sends any audio, conversation or tools.
 @MainActor
-final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+private final class RemoteFields: NSObject, NSTextFieldDelegate {
+    let base: NSTextField
+    let token = NSSecureTextField()
+    let alias: NSTextField
+    let status = NSTextField(labelWithString: "")
+    let button = NSButton(title: "Check server", target: nil, action: nil)
+    private let current: RemoteInference?
+    private var draft = RemoteTokenDraft()
+    private var check: URLSessionTask?
+    private var revision = 0
+
+    init(current: RemoteInference?) {
+        self.current = current
+        base = NSTextField(string: current?.base ?? "")
+        alias = NSTextField(string: current?.model ?? "")
+        super.init()
+        base.placeholderString = "https://gpu.example.com/v1"
+        token.placeholderString = current == nil ? "Server token for this session" : "Blank reuses the token only for the original server"
+        alias.placeholderString = "Chat model name"
+        for field in [base, token, alias] { field.delegate = self }
+        button.target = self
+        button.action = #selector(test)
+        button.toolTip = "Send only an authenticated health check. No conversation data is sent."
+        status.font = .systemFont(ofSize: 12)
+        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    }
+
+    func value() throws -> RemoteInference {
+        try draft.value(base: base.stringValue, token: token.stringValue,
+                        model: alias.stringValue, current: current)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        reset()
+        guard let field = notification.object as? NSTextField else { return }
+        if field === base {
+            draft.addressEdited()
+            token.stringValue = ""
+        } else if field === token {
+            draft.tokenEdited(base: base.stringValue)
+        }
+    }
+
+    func reset() {
+        revision += 1
+        check?.cancel()
+        check = nil
+        status.stringValue = ""
+        status.toolTip = nil
+        button.isEnabled = true
+    }
+
+    @objc private func test() {
+        reset()
+        let server: RemoteInference
+        do {
+            server = try value()
+        } catch {
+            let issue = error as? RemoteInference.Issue
+            status.stringValue = issue == .token ? "Check the server token" :
+                (issue == .model ? "Check the model name" : "Check the server URL")
+            status.toolTip = issue?.rawValue
+            return
+        }
+        status.stringValue = "Checking…"
+        button.isEnabled = false
+        let version = revision
+        check = server.checkServer { [weak self] result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, version == self.revision else { return }
+                self.check = nil
+                self.button.isEnabled = true
+                self.status.stringValue = result.rawValue
+            }
+        }
+    }
+}
+
+@MainActor
+final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private let helperConfig = HelperConfiguration(
         environment: ProcessInfo.processInfo.environment,
         smokeTest: CommandLine.arguments.contains("--smoke-test"),
@@ -18,7 +99,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var service: Process?
     private var input: Pipe?
     private var session: Session?
+    private var connection: Panel.Connection = .starting
     private var shortcut = false
+    private var remote: RemoteInference?
     private var apiKey: String?
     private var localModel: String?
     private weak var modelField: NSTextField?
@@ -78,6 +161,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         localModel = helperConfig.supportsWhisper ? helperConfig.initialWhisper : nil
+        remote = helperConfig.initialRemote
         preview()
         if test {
             DispatchQueue.main.asyncAfter(deadline: .now() + 35) { self.exitTest(false) }
@@ -94,7 +178,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         appMenu.addItem(withTitle: "Check setup…", action: #selector(diagnostics), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Accessibility settings…", action: #selector(accessibilitySettings), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Microphone settings…", action: #selector(microphoneSettings), keyEquivalent: "").target = self
-        appMenu.addItem(withTitle: "Remove saved API key", action: #selector(forgetKey), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Remove saved OpenAI key", action: #selector(forgetKey), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Realtime Desktop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu(title: "Edit")
@@ -129,23 +213,37 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let appAccess = AXIsProcessTrusted() ? "Allowed" : "Required for live control"
         let childAccess = helperTrusted.map { $0 ? "Passed" : "Failed. Reopen the installed app after granting access." }
             ?? "Checked when enabling live control"
-        let speech = localModel != nil ? "Local Whisper" : (apiKey != nil ? "OpenAI" : "Off")
+        let speech: String
+        let voice: String
         let planner: String
         let workers: String
-        if helperConfig.managedModels {
-            planner = helperConfig.issue == nil ? "Local GGUF" : "Check local model settings"
-            workers = helperConfig.issue == nil ? "Separate local GGUF server" : "Unavailable"
+        if remote != nil {
+            speech = "Private server configured"
+            voice = speech
+            planner = speech
+            workers = speech
         } else {
-            planner = env["RT_CHAT_BASE_URL"] != nil ? "Custom endpoint" : (apiKey != nil ? "OpenAI" : "Local commands")
-            workers = apiKey == nil && env["RT_CHAT_BASE_URL"] == nil ? "Off" :
-                (env["RT_WORKER_BASE_URL"] != nil ? "Separate endpoint" : "Same endpoint as planner")
+            speech = localModel != nil ? "Local Whisper" : (apiKey != nil ? "OpenAI" : "Off")
+            voice = env["RT_PIPER_MODEL"] != nil ? "Local Piper" : (apiKey != nil ? "OpenAI" : "Off")
+            if helperConfig.managedModels {
+                planner = helperConfig.issue == nil ? "Local GGUF" : "Check local model settings"
+                workers = helperConfig.issue == nil ? "Separate local GGUF server" : "Unavailable"
+            } else {
+                planner = env["RT_CHAT_BASE_URL"] != nil ? "Custom endpoint" : (apiKey != nil ? "OpenAI" : "Local commands")
+                workers = apiKey == nil && env["RT_CHAT_BASE_URL"] == nil ? "Off" :
+                    (env["RT_WORKER_BASE_URL"] != nil ? "Separate endpoint" : "Same endpoint as planner")
+            }
         }
-        let voice = env["RT_PIPER_MODEL"] != nil ? "Local Piper" : (apiKey != nil ? "OpenAI" : "Off")
-        let server = session == nil ? "Not connected" : (live ? "Live control" : "Preview only")
+        let server: String
+        switch connection {
+        case .starting: server = session == nil ? "Not connected" : "Connecting"
+        case .ready: server = live ? "Live control" : "Preview only"
+        case .disconnected, .invalid: server = "Disconnected"
+        }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
         var rows = [
             "App version     " + version,
-            "Desktop server     " + server,
+            "Local controller     " + server,
             "Global stop     " + (shortcut ? "Control + Command + period" : "Unavailable. Use the toolbar."),
             "Accessibility     " + appAccess,
             "Helper access     " + childAccess,
@@ -155,6 +253,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             "Background tasks     " + workers,
             "Voice replies     " + voice
         ]
+        if remote != nil { rows.append("To check availability, use Session settings → Check server.") }
         if let issue = lastFailure { rows.append("\n" + issue) }
         let report = NSTextField(wrappingLabelWithString: rows.joined(separator: "\n"))
         report.preferredMaxLayoutWidth = 390
@@ -196,7 +295,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         do {
             try Credentials.write(nil)
             apiKey = nil
-            preview()
+            if remote == nil { preview() }
         } catch { alert("Couldn’t remove the key", error.localizedDescription) }
     }
 
@@ -205,7 +304,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         stop()
         let dialog = NSAlert()
         dialog.messageText = "Session settings"
-        dialog.informativeText = "Applying changes restarts the session. Live control lets the agent open and move windows during speech. Some actions require additional review."
+        dialog.informativeText = "Applying restarts the session using the selected tab. Live control lets the agent open and move windows during speech. Some actions require review."
         let apiTitle = helperConfig.managedModels ? "Use OpenAI for speech" : "Use OpenAI for planning and AI voice"
         let api = NSButton(checkboxWithTitle: apiTitle, target: nil, action: nil)
         api.state = apiKey == nil ? .off : .on
@@ -230,32 +329,77 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 disclosure += " Background task text goes to a separate worker endpoint."
             }
         }
-        let explanation = NSTextField(wrappingLabelWithString: disclosure)
-        explanation.preferredMaxLayoutWidth = 385
-        explanation.font = .systemFont(ofSize: 12)
-        let form = NSStackView()
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 10
-        var fields: [NSView] = [host, api, key, save]
+        func note(_ message: String) -> NSTextField {
+            let label = NSTextField(wrappingLabelWithString: message)
+            label.preferredMaxLayoutWidth = 385
+            label.font = .systemFont(ofSize: 12)
+            return label
+        }
+        var fields: [NSView] = [api, key, save]
         if local {
             fields.append(NSButton(title: "Choose local speech model…", target: self, action: #selector(chooseModel)))
             fields.append(model)
         }
-        fields.append(explanation)
-        for view in fields {
-            form.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalToConstant: 385).isActive = true
+        fields.append(note(disclosure))
+        let server = RemoteFields(current: remote)
+        defer { server.reset() }
+        let tabs = NSTabView()
+        var contentHeight: CGFloat = 0
+        func provider(_ title: String, _ views: [NSView]) -> NSTabViewItem {
+            let item = NSTabViewItem(identifier: title)
+            item.label = title
+            let page = NSView()
+            let column = NSStackView(views: views)
+            column.orientation = .vertical
+            column.alignment = .leading
+            column.spacing = 8
+            column.translatesAutoresizingMaskIntoConstraints = false
+            for view in views { view.widthAnchor.constraint(equalToConstant: 385).isActive = true }
+            page.addSubview(column)
+            column.topAnchor.constraint(equalTo: page.topAnchor, constant: 12).isActive = true
+            column.centerXAnchor.constraint(equalTo: page.centerXAnchor).isActive = true
+            contentHeight = max(contentHeight, column.fittingSize.height)
+            item.view = page
+            tabs.addTabViewItem(item)
+            return item
         }
+        let privateServer = provider("Remote inference", [
+            note("Private server URL · HTTPS or an SSH tunnel on 127.0.0.1"), server.base,
+            note("Access token · held in memory only"), server.token,
+            note("Chat model"), server.alias,
+            NSStackView(views: [server.button, server.status]),
+            note("This server receives microphone audio, text, background tasks and tool results, including desktop context. It runs recognition, planning and voice synthesis. Your Mac plays replies and controls apps. Use only a server you trust.")
+        ])
+        let standard = provider("Keyboard and other providers", fields)
+        tabs.selectTabViewItem(remote == nil ? standard : privateServer)
+        tabs.widthAnchor.constraint(equalToConstant: 430).isActive = true
+        tabs.heightAnchor.constraint(equalToConstant: contentHeight + 76).isActive = true
+        let form = NSStackView(views: [host, tabs])
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 10
         form.frame = NSRect(origin: .zero, size: form.fittingSize)
         dialog.accessoryView = form
         dialog.addButton(withTitle: "Apply and restart")
         dialog.addButton(withTitle: "Cancel")
-        guard dialog.runModal() == .alertFirstButtonReturn else { return }
-        if host.state == .on && !AXIsProcessTrusted() {
-            alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
-            accessibilitySettings()
-            return
+        while true {
+            guard dialog.runModal() == .alertFirstButtonReturn else { return }
+            if host.state == .on && !AXIsProcessTrusted() {
+                alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
+                accessibilitySettings()
+                return
+            }
+            guard tabs.selectedTabViewItem === privateServer else { break }
+            do {
+                remote = try server.value()
+                apiKey = nil
+                localModel = nil
+                live = host.state == .on
+                start()
+                return
+            } catch {
+                alert("Check remote inference", (error as? RemoteInference.Issue)?.rawValue ?? StartupIssue.remote.rawValue)
+            }
         }
         let path = model.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !path.isEmpty && (!path.hasPrefix("/") || !FileManager.default.isReadableFile(atPath: path)) {
@@ -282,6 +426,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         live = host.state == .on
         localModel = path.isEmpty ? nil : path
+        remote = nil
         start()
     }
 
@@ -351,11 +496,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func launch(_ id: Int) {
-        guard let launch = helperConfig.launch(live: live, apiKey: apiKey, whisper: localModel) else {
+        guard let launch = helperConfig.launch(live: live, apiKey: apiKey, whisper: localModel, remote: remote) else {
             failed(helperConfig.issue ?? StartupIssue.managed.rawValue)
             return
         }
         let child = Process()
+        let panel = launch.panel
         let out = Pipe()
         let control = Pipe()
         let errors = Pipe()
@@ -405,7 +551,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             if line.isEmpty { return }
             DispatchQueue.main.async {
                 guard id == self.generation else { return }
-                guard let link = Session(line) else {
+                guard let link = Session(line, panel: panel) else {
                     self.failed("No valid session link. Check your session settings and restart preview.")
                     return
                 }
@@ -423,6 +569,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         session = link
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(self, contentWorld: .defaultClient, name: "connection")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: area.bounds, configuration: config)
@@ -432,15 +579,40 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         view.allowsBackForwardNavigationGestures = false
         area.addSubview(view)
         web = view
-        view.load(URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        state.stringValue = "Connecting to the control panel…"
+        guard view.load(URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData)) != nil else {
+            failed("Unable to start the control panel. Restart preview.")
+            return
+        }
+        // Getting a link only confirms that the server opened a socket. A
+        // stalled navigation or unresponsive web process cannot stay live.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak view] in
+            guard let self, let view, view === self.web, self.connection == .starting else { return }
+            self.failed("Control panel connection timed out. Restart preview.")
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Recheck after returning from System Settings without asking for access.
+        refreshStatus()
+    }
+
+    private func refreshStatus() {
+        guard connection == .ready, let panel = session?.panel else { return }
         if lastFailure != nil {
             state.stringValue = "Live access failed. Preview only. Check setup."
         } else if !shortcut {
             state.stringValue = "Global shortcut unavailable. Use Stop here."
-        } else if !live && apiKey == nil && localModel == nil {
+        } else if !panel.voice {
             state.stringValue = "Choose Session settings to enable voice."
         } else {
-            state.stringValue = "Global stop enabled"
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .denied: state.stringValue = "Mic denied. Open Check setup → Microphone."
+            case .restricted: state.stringValue = "Mic blocked by system policy. You can still type."
+            case .notDetermined: state.stringValue = "Choose Start mic to request access."
+            case .authorized: state.stringValue = panel.remote ? "Private server configured · Global stop enabled" : "Global stop enabled"
+            @unknown default: state.stringValue = "Check setup for microphone access."
+            }
         }
         state.toolTip = lastFailure ?? state.stringValue
     }
@@ -460,7 +632,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         req.setValue("Bearer " + link.token, forHTTPHeaderField: "Authorization")
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
-        let transport = URLSession(configuration: config)
+        // The request timeout alone measures inactivity between bytes.
+        config.timeoutIntervalForResource = 2
+        let transport = URLSession(configuration: config, delegate: DirectRequest(), delegateQueue: nil)
         transport.dataTask(with: req) { _, response, error in
             let ok = error == nil && (response as? HTTPURLResponse).map {
                 link.acknowledgesStop(status: $0.statusCode, at: $0.url)
@@ -477,6 +651,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private func shutDown() {
         generation += 1
         session = nil
+        connection = .starting
+        web?.configuration.userContentController.removeScriptMessageHandler(forName: "connection", contentWorld: .defaultClient)
+        // A pending WebKit callback can retain a detached page. Stop its
+        // devices even on controller timeout, before replacing the web view.
+        web?.setMicrophoneCaptureState(.none, completionHandler: nil)
+        web?.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         web?.navigationDelegate = nil
         web?.uiDelegate = nil
         web?.stopLoading()
@@ -490,6 +670,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private func failed(_ message: String) {
         if test { return exitTest(false) }
         shutDown()
+        live = false
         lastFailure = message
         state.stringValue = message
         state.toolTip = message
@@ -516,9 +697,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
-        let valid = !test && webView === web && type == .microphone && frame.isMainFrame && origin.protocol == "http" &&
-            origin.host == "127.0.0.1" && origin.port == session?.port
-        decisionHandler(valid ? .prompt : .deny)
+        guard !test, webView === web, session?.permitsMicrophone(
+            ready: connection == .ready, page: webView.url, scheme: origin.protocol, host: origin.host,
+            port: origin.port, mainFrame: frame.isMainFrame, microphoneOnly: type == .microphone
+        ) == true else { return decisionHandler(.deny) }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized, .notDetermined: decisionHandler(.prompt)
+        case .denied, .restricted:
+            refreshStatus()
+            decisionHandler(.deny)
+        @unknown default: decisionHandler(.deny)
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -537,19 +726,60 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard test, webView === web else { return }
+        guard webView === web else { return }
         // Both gates are optional Objective-C delegate methods. A signature
         // mismatch can silently select WebKit's permissive defaults.
         guard responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")),
               responds(to: NSSelectorFromString("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"))
-        else { return exitTest(false) }
-        let check = """
-        for (let i=0; i<100; i++) {
-          if (document.querySelector('#connection.online')) break;
-          await new Promise(resolve => setTimeout(resolve, 100));
+        else { return failed("This version of WebKit cannot verify the controller permissions.") }
+        // Observe only authenticated connection transitions. Retain the
+        // observer in a separate world with no message handler in page JS.
+        let probe = """
+        const connection = document.querySelector('#connection');
+        if (!connection) return false;
+        function report() {
+          const sink = window.webkit.messageHandlers.connection;
+          if (!connection.classList.contains('online')) return sink.postMessage([]);
+          const mic = document.querySelector('#mic');
+          if (location.hash || !mic || mic.disabled) return sink.postMessage(['invalid']);
+          sink.postMessage([document.querySelector('#mode')?.textContent || '',
+                            mic.querySelector('use')?.getAttribute('href') || '',
+                            connection.dataset.remote || '']);
         }
+        new MutationObserver(report).observe(connection, { attributes: true, attributeFilter: ['class'] });
+        report();
+        return true;
+        """
+        webView.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+            guard let self, let webView, webView === self.web else { return }
+            guard case .success(let ok) = result, ok as? Bool == true else {
+                return self.failed("Couldn’t check the control panel. Restart preview.")
+            }
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let web, message.webView === web, message.frameInfo.isMainFrame,
+              message.name == "connection", let panel = session?.panel else { return }
+        let next = panel.connection(after: connection, controls: message.body as? [String])
+        guard next != connection else { return }
+        connection = next
+        switch next {
+        case .ready:
+            refreshStatus()
+            if test { checkAudio(web) }
+        case .disconnected:
+            if test { return exitTest(false) }
+            state.stringValue = "Disconnected. Choose Reconnect or restart preview."
+            state.toolTip = state.stringValue
+        case .invalid: failed("Couldn’t verify the control panel. The session was closed. Restart preview.")
+        case .starting: break
+        }
+    }
+
+    private func checkAudio(_ webView: WKWebView) {
+        let check = """
         if (!document.querySelector('#connection.online') || location.hash ||
-            document.querySelector('#mode').textContent !== "Preview only" ||
             document.querySelector('#model').textContent !== "Local commands" ||
             document.querySelector('#inference').textContent.trim() ||
             !document.querySelector('#task-toggle').hidden ||
@@ -607,7 +837,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
           await ctx.close();
         }
         """
-        webView.callAsyncJavaScript(check, arguments: [:], in: nil, in: .page) { result in
+        webView.callAsyncJavaScript(check, arguments: [:], in: nil, in: .page) { [weak self, weak webView] result in
+            guard let self, let webView, webView === self.web else { return }
             guard case .success(let ready) = result, ready as? Bool == true else { return self.exitTest(false) }
             self.stop()
         }

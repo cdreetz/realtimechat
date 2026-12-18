@@ -9,7 +9,7 @@ import struct
 import subprocess
 from time import perf_counter
 
-SCRIPT = (Path(__file__).resolve().parents[1] / "crates/app/src/piper.py").read_text()
+SCRIPT = (Path(__file__).resolve().parents[1] / "crates/speech/src/piper.py").read_text()
 SAMPLES = {
     "short": "Four.",
     "answer": "Two plus two equals four.",
@@ -47,6 +47,48 @@ def measure(process, text):
     end = perf_counter()
     assert first and total > 0
     return [(first - start) * 1000, (end - start) * 1000, total / 48]
+
+
+def compare(args, cuda):
+    """Same phrases, CPU budget and interpreter. Exclude startup and the warm-up."""
+    phrases = (
+        "Four.", "Done.", "Opening Notes.", "I found two windows.",
+        "The editor is ready.", "Two plus two equals four.",
+        "I moved it to the left.", "Which file should I open?",
+        "The calculation is complete.", "I can put them side by side.",
+    )
+    env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+    command = [args.python, "-I", "-u", "-c", SCRIPT, args.model, "4", "--warm"]
+    marker = b"RTPIPER1"
+    if cuda:
+        command.append("--cuda")
+        marker += b"RTCUDAV1"
+        for key in ("CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    start = perf_counter()
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    try:
+        signal.alarm(20)
+        if proc.stdout.read(len(marker)) != marker:
+            raise RuntimeError("Voice worker failed its startup check")
+        ready = round((perf_counter() - start) * 1000, 1)
+        for phase in ("first", "repeat"):
+            first, total, audio = zip(*(measure(proc, phrase) for phrase in phrases))
+            print(json.dumps(dict(device="cuda" if cuda else "cpu", phase=phase,
+                                  count=len(phrases), ready_ms=ready,
+                                  first_ms=[round(t, 2) for t in first],
+                                  median_first_ms=round(median(first), 2),
+                                  median_total_ms=round(median(total), 2),
+                                  median_audio_ms=round(median(audio), 2))), flush=True)
+    finally:
+        signal.alarm(0)
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def run(args, threads, warm):
@@ -96,10 +138,16 @@ if __name__ == "__main__":
     parser.add_argument("--model", default=os.getenv("RT_PIPER_MODEL"))
     parser.add_argument("--threads", nargs="+", type=int, default=[1, 2, 4])
     parser.add_argument("--rounds", type=int, choices=range(1, 51), default=4)
+    parser.add_argument("--compare-cuda", action="store_true",
+                        help="Compare ten short phrases twice per device using four CPU threads")
     args = parser.parse_args()
     if not args.python or not args.model:
         parser.error("Specify --python and --model or set RT_PIPER_PYTHON and RT_PIPER_MODEL")
     signal.signal(signal.SIGALRM, timed_out)
-    for n in args.threads:
-        for warm in [False, True]:
-            run(args, n, warm)
+    if args.compare_cuda:
+        for cuda in (True, False):
+            compare(args, cuda)
+    else:
+        for n in args.threads:
+            for warm in [False, True]:
+                run(args, n, warm)

@@ -1,13 +1,187 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 #if canImport(Darwin)
 import Darwin
 #else
 import Glibc
 #endif
 
+/// Bind a newly typed token to its destination without storing another copy
+/// of the secret. Check and Apply both validate this binding, even if the
+/// URL changed programmatically without an AppKit edit notification.
+struct RemoteTokenDraft {
+    private var enteredAt: String?
+
+    mutating func tokenEdited(base: String) {
+        if enteredAt == nil { enteredAt = base }
+    }
+
+    mutating func addressEdited() {
+        enteredAt = nil
+    }
+
+    func value(base: String, token: String, model: String, current: RemoteInference?) throws -> RemoteInference {
+        guard token.isEmpty || enteredAt == base else { throw RemoteInference.Issue.token }
+        return try RemoteInference(base: base.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   token: token,
+                                   model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   current: current)
+    }
+}
+
+/// A private inference server supplies all model services. A token entered
+/// here must not be read from Keychain or reused at a different destination.
+struct RemoteInference {
+    let base: String
+    let model: String
+    private let token: String
+    private let healthURL: URL
+
+    enum Issue: String, Error {
+        case address = "Use https://host/v1, or http://127.0.0.1:PORT/v1 for a local SSH tunnel. Omit credentials, parameters and fragments."
+        case token = "Enter a server token of 16–4096 visible ASCII characters without spaces. Changing the server requires a new token."
+        case model = "Enter a model name of 1–128 ASCII letters, digits or . _ / : - characters."
+        case partial = "Set RT_REMOTE_BASE_URL, RT_REMOTE_API_KEY and RT_REMOTE_MODEL together, or unset all three and use Session settings."
+        case mixed = "Remove local, OpenAI-compatible endpoint and speech provider settings before launching with RT_REMOTE_*."
+    }
+
+    init(base: String, token: String, model: String, current: RemoteInference? = nil) throws {
+        let url = base.hasSuffix("/") ? String(base.dropLast()) : base
+        guard base.utf8.count <= 2048,
+              url.utf8.allSatisfy({ (33...126).contains($0) && !"@\\%".utf8.contains($0) }),
+              let components = URLComponents(string: url), components.url != nil,
+              let scheme = components.scheme, let host = components.host, !host.isEmpty,
+              host != ".", host != "..",
+              components.port.map({ (1...65535).contains($0) }) ?? true,
+              scheme == "https" || (scheme == "http" && host == "127.0.0.1" &&
+                  components.port != nil && components.port != 80)
+        else { throw Issue.address }
+        let suffix = components.port.map { ":\($0)" } ?? ""
+        guard url == "\(scheme)://\(host)\(suffix)/v1",
+              let healthURL = URL(string: url + "/health") else { throw Issue.address }
+        self.healthURL = healthURL
+        let key = token.isEmpty && current?.base == url ? (current?.token ?? "") : token
+        guard (16...4096).contains(key.utf8.count),
+              key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Issue.token }
+        guard (1...128).contains(model.utf8.count), model.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) ||
+                "._/:-".utf8.contains($0)
+        }) else { throw Issue.model }
+        self.base = url
+        self.token = key
+        self.model = model
+    }
+
+    var environment: [String: String] {
+        ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": token, "RT_REMOTE_MODEL": model]
+    }
+
+    var healthRequest: URLRequest {
+        var request = URLRequest(url: healthURL,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "GET"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    static var healthConfiguration: URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
+        return config
+    }
+
+    func checkServer(_ completion: @escaping @Sendable (ServerHealth) -> Void) -> URLSessionTask {
+        let request = healthRequest
+        let delegate = HealthProbe(url: healthURL, model: model, completion: completion)
+        let session = URLSession(configuration: Self.healthConfiguration, delegate: delegate, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        task.resume()
+        session.finishTasksAndInvalidate()
+        return task
+    }
+}
+
+/// Never forward credentials or accept a success after a redirect. This
+/// applies equally to the remote health check and the native Stop request.
+class DirectRequest: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Only these fixed messages are safe to show. Neither a hostile response
+/// body nor the failing URL from a networking error reaches the dialog.
+enum ServerHealth: String, Sendable {
+    case ready = "Ready · model matched"
+    case mismatch = "Check the model name"
+    case unavailable = "Backend unavailable"
+    case denied = "Access denied. Check the token."
+    case invalid = "Invalid server response"
+    case timeout = "No reply within 5 seconds"
+    case failed = "Check the server or tunnel"
+
+    static let limit = 4096
+    static func result(status: Int, data: Data, model: String) -> Self {
+        if status == 401 || status == 403 { return .denied }
+        if status == 503 { return .unavailable }
+        struct Reply: Decodable {
+            let status: String
+            let model: String
+        }
+        guard status == 200, data.count <= limit,
+              let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              reply.status == "ready", !reply.model.isEmpty else { return .invalid }
+        return reply.model == model ? .ready : .mismatch
+    }
+}
+
+// URLSession invokes these delegates on its private serial queue. Bound
+// accumulated data even for a chunked response without a Content-Length.
+private final class HealthProbe: DirectRequest, URLSessionDataDelegate, @unchecked Sendable {
+    private let url: URL
+    private let model: String
+    private let completion: @Sendable (ServerHealth) -> Void
+    private var data = Data()
+    private var overflow = false
+
+    init(url: URL, model: String, completion: @escaping @Sendable (ServerHealth) -> Void) {
+        self.url = url
+        self.model = model
+        self.completion = completion
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard chunk.count <= ServerHealth.limit - data.count else {
+            overflow = true
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if overflow { return completion(.invalid) }
+        if let error { return completion((error as? URLError)?.code == .timedOut ? .timeout : .failed) }
+        guard let response = task.response as? HTTPURLResponse, response.url == url else { return completion(.invalid) }
+        completion(.result(status: response.statusCode, data: data, model: model))
+    }
+}
+
 /// Build the exact helper command from a fixed allowlist. OpenAI and Whisper
 /// settings come from the active session, never directly from the environment.
 struct HelperConfiguration {
+    private static let basic = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "SHELL", "LC_ALL"])
+    private static let speech = ["RT_ASR_MODEL", "RT_VOICE_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL"]
     private static let managed = ["RT_LLAMA_SERVER", "RT_GGUF_MODEL"]
     private static let endpoint = [
         "RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_CHAT_API_KEY",
@@ -17,24 +191,43 @@ struct HelperConfiguration {
     let smokeTest: Bool
     let supportsWhisper: Bool
     let initialWhisper: String?
+    let initialRemote: RemoteInference?
+    private let remoteIssue: RemoteInference.Issue?
 
     init(environment: [String: String], smokeTest: Bool, supportsWhisper: Bool) {
         self.smokeTest = smokeTest
         self.supportsWhisper = supportsWhisper
         initialWhisper = smokeTest ? nil : environment["RT_WHISPER_MODEL"]
-        var allowed = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "SHELL", "LC_ALL"])
+        var allowed = Self.basic
+        var remote: RemoteInference?
+        var problem: RemoteInference.Issue?
         if !smokeTest {
-            allowed.formUnion(Self.managed)
-            allowed.formUnion(Self.endpoint)
-            allowed.formUnion(["RT_ASR_MODEL", "RT_VOICE_MODEL", "RT_PIPER_PYTHON",
-                               "RT_PIPER_MODEL", "RT_STATE_DIR"])
+            let providers = Self.managed + Self.endpoint + Self.speech
+            allowed.formUnion(providers)
+            allowed.insert("RT_STATE_DIR")
+            let base = environment["RT_REMOTE_BASE_URL"]
+            let token = environment["RT_REMOTE_API_KEY"]
+            let model = environment["RT_REMOTE_MODEL"]
+            if base != nil || token != nil || model != nil {
+                if initialWhisper != nil || providers.contains(where: { environment[$0] != nil }) {
+                    problem = .mixed
+                } else if let base, let token, let model {
+                    do { remote = try RemoteInference(base: base, token: token, model: model) }
+                    catch { problem = error as? RemoteInference.Issue ?? .partial }
+                } else {
+                    problem = .partial
+                }
+            }
         }
+        initialRemote = remote
+        remoteIssue = problem
         inherited = environment.filter { allowed.contains($0.key) }
     }
 
     var managedModels: Bool { Self.managed.contains { inherited[$0] != nil } }
 
     var issue: String? {
+        if let problem = remoteIssue { return problem.rawValue }
         if initialWhisper != nil && !supportsWhisper {
             return "RT_WHISPER_MODEL requires a build with local recognition. Install that build or unset this variable and relaunch the app."
         }
@@ -53,14 +246,28 @@ struct HelperConfiguration {
     struct Launch {
         let arguments: [String]
         let environment: [String: String]
+
+        // Match the helper's ready message, including smoke-test overrides.
+        var panel: Panel {
+            let remote = environment["RT_REMOTE_BASE_URL"] != nil
+            return Panel(live: arguments.contains("--live"),
+                         voice: remote || arguments.contains("--api") || environment["RT_WHISPER_MODEL"] != nil,
+                         remote: remote)
+        }
     }
 
-    func launch(live: Bool, apiKey: String?, whisper: String?) -> Launch? {
+    func launch(live: Bool, apiKey: String?, whisper: String?, remote: RemoteInference? = nil) -> Launch? {
         guard issue == nil, smokeTest || supportsWhisper || whisper == nil else { return nil }
         var arguments = ["--launcher"]
         var environment = inherited
         if !smokeTest {
             if live { arguments.append("--live") }
+            if let remote {
+                guard apiKey == nil, whisper == nil else { return nil }
+                environment = inherited.filter { Self.basic.contains($0.key) || $0.key == "RT_STATE_DIR" }
+                environment.merge(remote.environment) { _, value in value }
+                return Launch(arguments: arguments, environment: environment)
+            }
             environment["RT_WHISPER_MODEL"] = whisper
             // The managed planner and workers cannot use an OpenAI key.
             let localSpeech = whisper != nil && inherited["RT_PIPER_MODEL"] != nil
@@ -73,14 +280,41 @@ struct HelperConfiguration {
     }
 }
 
+/// Bind the initial panel check to what was actually launched. Never send
+/// the child environment, token or any user input through the WebKit probe.
+struct Panel {
+    let live: Bool
+    let voice: Bool
+    let remote: Bool
+    enum Connection { case starting, ready, disconnected, invalid }
+
+    init(live: Bool, voice: Bool, remote: Bool = false) {
+        self.live = live
+        self.voice = voice
+        self.remote = remote
+    }
+
+    func matches(_ controls: [String]?) -> Bool {
+        controls == [live ? "Live control" : "Preview only", voice ? "#mic-icon" : "#keyboard",
+                     remote ? "true" : "false"]
+    }
+
+    func connection(after prior: Connection, controls: [String]?) -> Connection {
+        guard prior != .invalid else { return .invalid }
+        if controls == [] { return prior == .starting ? .starting : .disconnected }
+        return matches(controls) ? .ready : .invalid
+    }
+}
+
 /// The child sends a single private loopback link on a pipe. Reject any other
 /// origin, credentials, encoding, path or token before loading the controller.
 struct Session {
     let url: URL
     let port: Int
     let token: String
+    let panel: Panel
 
-    init?(_ line: String) {
+    init?(_ line: String, panel: Panel = Panel(live: false, voice: false)) {
         guard line.utf8.count <= 200,
               let address = URLComponents(string: line),
               address.scheme == "http", address.host == "127.0.0.1",
@@ -94,6 +328,7 @@ struct Session {
         self.url = url
         self.port = port
         self.token = token
+        self.panel = panel
     }
 
     var root: String { "http://127.0.0.1:\(port)/" }
@@ -106,11 +341,18 @@ struct Session {
     func allows(_ request: URL?) -> Bool {
         request == url || request?.absoluteString == root
     }
+
+    func permitsMicrophone(ready: Bool, page: URL?, scheme: String, host: String,
+                           port: Int, mainFrame: Bool, microphoneOnly: Bool) -> Bool {
+        ready && panel.voice && page?.absoluteString == root && mainFrame && microphoneOnly &&
+            scheme == "http" && host == "127.0.0.1" && port == self.port
+    }
 }
 
 /// Only fixed descriptions may reach the panel. A provider or model loader
 /// can write a private path, URL, credential or transcript to stderr.
 enum StartupIssue: String {
+    case remote = "Remote inference could not start. Check the private server address, token and chat model in Session settings."
     case conflict = "Another session owns the task store. Close the other session and restart preview."
     case storage = "Task storage is unavailable. Check the app’s data folder permissions and free space."
     case model = "The speech model could not load. Choose a readable, compatible Whisper model or clear the path."
@@ -123,6 +365,9 @@ enum StartupIssue: String {
 
     static func classify(_ diagnostic: String) -> Self {
         let text = diagnostic.lowercased()
+        if text.contains("rt_remote") || text.contains("remote inference") || text.contains("inference url") {
+            return .remote
+        }
         if text.contains("rt_llama_server") || text.contains("rt_gguf_model") ||
             text.contains("managed local models") || text.contains("local model settings") ||
             text.contains("model settings must name regular files") || text.contains("local model transport") {

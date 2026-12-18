@@ -76,16 +76,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test Rust, native linking and local recognition
+      - name: Test Rust, native linking and the remote client
         run: |
           rustup component add clippy rustfmt
           cargo fmt --all --check
-          cargo test --workspace --locked --all-features
-          cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+          cargo test --workspace --exclude rt-gateway --locked
+          cargo clippy --workspace --exclude rt-gateway --locked --all-targets -- -D warnings
       - name: Build and validate the Mac application
         run: |
-          RT_LOCAL_ASR=1 packaging/macos/build.sh
-          python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip --expect-local-asr
+          RT_LOCAL_ASR=0 packaging/macos/build.sh
+          python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip
           mkdir -p target/packages
           cp dist/RealtimeDesktop-macOS.zip target/packages/realtime-desktop-mac.zip
           cd target/packages

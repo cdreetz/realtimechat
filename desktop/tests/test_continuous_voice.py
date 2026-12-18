@@ -24,6 +24,17 @@ def ordinary(number=1):
 
 
 class ContinuousVoiceTests(unittest.TestCase):
+    def test_remote_excludes_local_models_and_ambient_credentials(self):
+        server = dict(RT_REMOTE_BASE_URL="http://127.0.0.1:9041/v1",
+                      RT_REMOTE_API_KEY="test-only-private", RT_REMOTE_MODEL="model")
+        with patch.dict(os.environ, dict(server, OPENAI_API_KEY="unused", RT_PIPER_MODEL="/model"), clear=True):
+            self.assertEqual(voice.local_env(".", remote=True), dict(server, HOME=".", RT_STATE_DIR="tasks"))
+            with self.assertRaises(voice.Check):
+                voice.local_env(".", remote=True, managed=True)
+            os.environ["RT_REMOTE_BASE_URL"] = "https://external.invalid/v1"
+            with self.assertRaises(voice.Check):
+                voice.local_env(".", remote=True)
+
     def test_managed_is_explicit_and_excludes_credentials_and_other_routes(self):
         path = str(Path(__file__).resolve())
         files = dict(RT_WHISPER_MODEL=path, RT_PIPER_PYTHON=sys.executable,
@@ -65,6 +76,25 @@ class ContinuousVoiceTests(unittest.TestCase):
                 states[role] = phase
                 with self.assertRaisesRegex(voice.Check, role):
                     event(probe, 5, type="inference", **states)
+
+    def test_standby_is_not_worker_readiness(self):
+        state = dict(type="inference", foreground="ready", background="standby")
+        ws = SimpleNamespace(recv=AsyncMock(return_value=json.dumps(state)))
+        probe = voice.Probe(ws, 0, managed=True)
+        with patch.object(voice, "monotonic", side_effect=[2, 3]):
+            asyncio.run(probe.wait_models(1))
+        self.assertEqual(probe.startup["launch_to_foreground"], 2000)
+        for key in ("launch_to_background", "launch_to_both", "panel_to_both"):
+            self.assertIsNone(probe.startup[key])
+        with self.assertRaisesRegex(voice.Check, "before submission"):
+            event(probe, 4, **{**state, "background": "loading"})
+        probe.submitted = 5
+        event(probe, 6, **{**state, "background": "loading"})
+        event(probe, 7, **{**state, "background": "ready"})
+        event(probe, 8, **{**state, "background": "ready"})
+        self.assertEqual(probe.startup["first_submit_to_background"], 2000)
+        with self.assertRaisesRegex(voice.Check, "degraded"):
+            event(probe, 9, **state)
 
     def test_managed_startup_never_bypasses_errors_or_missing_status(self):
         for update in (dict(type="inference", foreground="failed", background="loading"),
@@ -112,8 +142,11 @@ class ContinuousVoiceTests(unittest.TestCase):
             (proc / "4/task/4/children").write_text("")
             with self.assertRaisesRegex(voice.Check, "one server"):
                 voice.rss(1, managed=True, proc=proc)
-            (proc / "1/task/1/children").write_text("2")
             (thread / "children").write_text("")
+            self.assertEqual(voice.rss(1, managed=True, proc=proc, standby=True), (140, 200, 1100, 0, 4))
+            with self.assertRaisesRegex(voice.Check, "process tree"):
+                voice.rss(1, managed=True, proc=proc)
+            (proc / "1/task/1/children").write_text("2")
             self.assertEqual(voice.rss(1, proc=proc), (140, 200))
 
     def test_job_submitted_between_turns_does_not_leak_into_previous_turn(self):
@@ -176,6 +209,50 @@ class ContinuousVoiceTests(unittest.TestCase):
         self.assertEqual(memory["app"]["growth"], -5)
         self.assertEqual(memory["piper"]["growth"], 25)
         self.assertEqual(memory["peak"], 320)
+
+    def test_interruption_diagnostics_partition_stories_without_relaxing_gate(self):
+        probe = voice.Probe(None, 0, workers=False)
+        for number in range(1, 21):
+            turn = ordinary(number)
+            if number in (4, 9, 14, 19):
+                turn.prompt, turn.expected = "story", 0
+                turn.interrupt = "token" if number in (4, 14) else "pcm"
+                if number == 4:  # still generating, with PCM already buffered
+                    turn.finished = 0
+                elif number == 14:  # no packet observed by clear_audio
+                    turn.pcm = turn.size = 0
+                elif number == 19:  # received 200 ms, all could have played
+                    turn.pcm = 2.3
+            probe.rows.append(turn.row(2.65, probe.worker_clock))
+        with patch.object(voice, "report") as report:
+            with self.assertRaisesRegex(voice.Check, "missed the streaming reply"):
+                voice.summarize(probe, 20, 1)
+        summary = report.call_args.kwargs
+        self.assertEqual(summary["interrupted_streams"], [1, 4])
+        self.assertEqual(summary["interrupted_with_pending_pcm"], 2)
+        self.assertEqual(summary["interruption_outcomes"], dict(
+            before_text_finished=1, finished_with_pending_pcm=1,
+            finished_with_pcm_drained=1, finished_without_observed_pcm=1))
+
+    def test_reply_before_first_pcm_counts_observed_pairs_in_wire_order(self):
+        probe = voice.Probe(None, 0)
+        for number, interrupt, first in [
+                (1, "", "text"), (2, "pcm", "text"), (3, "pcm", "audio"), (4, "token", "no packet")]:
+            probe.active = turn = ordinary(number)
+            turn.interrupt = interrupt
+            turn.pcm = turn.size = turn.finished = 0
+            event(probe, 2.3, type="metric", label="First audio")
+            # Same timestamp for both events. A marker can precede the
+            # final text even when the packet arrives after it or never.
+            if first != "audio":
+                event(probe, 2.4, type="reply", text="4", final=True)
+            if first != "no packet":
+                with patch.object(voice, "monotonic", return_value=2.4):
+                    probe.update(voice.SILENCE)
+                    probe.update(voice.SILENCE)
+            if first == "audio":
+                event(probe, 2.4, type="reply", text="4", final=True)
+        self.assertEqual(probe.reply_before_first_pcm, dict(ordinary=1, story=1))
 
     def test_control_requires_no_worker_url_and_rejects_background_work(self):
         path = str(Path(__file__).resolve())

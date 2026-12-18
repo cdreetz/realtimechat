@@ -170,6 +170,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
         live: false,
+        remote: false,
         piper: None,
         tasks: None,
         stop: watch::channel(0).0,

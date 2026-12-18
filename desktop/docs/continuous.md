@@ -1,4 +1,10 @@
-# Continuous local voice test
+# Continuous voice test
+
+## Private Linux gateway
+
+Run `python3 tests/continuous_voice.py --remote --turns 20 --binary target/release/realtime-desktop` on a Linux client with eSpeak NG, SoX, Python websockets and the [gateway client environment](../crates/gateway/README.md#connect-the-mac). Use a loopback address or SSH forwarding. The test drives preview at microphone speed. It excludes physical devices and records client memory only. The zero local Piper value means the voice process is on the gateway.
+
+The interruption gate requires a story whose **text** is still streaming at the next speech boundary. If a fast planner has already finished the text, the check fails even when playback was interrupted. The `interruption_outcomes` summary separates those cases, estimates pending playback from the length of received audio and reports when no audio had arrived. No sample is removed from the original gate. See the [H200 trials](validation.md).
 
 ## Managed session
 
@@ -47,7 +53,7 @@ python3 tests/continuous_voice.py --turns 20 --binary target/release/realtime-de
 
 The harness rejects non-loopback endpoints and requires different foreground and worker ports in the default mode. It passes only the local model settings and a temporary home and task directory to the service. It launches `--launcher` without API or live flags, verifies preview and local recognition, and fails on any desktop action. It uses neither a physical microphone nor a playback device. The test sends no credentials and starts no paid providers.
 
-To include model startup, use the [managed GGUF setup](inference.md#let-the-app-run-the-local-models), without chat or worker URLs. Run `python3 tests/continuous_voice.py --managed --turns 30`. The harness records panel and model readiness from launch in `managed_startup_ms`. It begins paced audio when both roles are ready and fails if either subsequently degrades. The ordinary turn timings exclude this startup interval. The approximate server and monitor RSS samples in `rss_mib.managed` are separate from the app and Piper memory check. Summing process RSS can count shared pages more than once.
+To include model startup, use the [managed GGUF setup](inference.md#let-the-app-run-the-local-models), without chat or worker URLs. Run `python3 tests/continuous_voice.py --managed --turns 30`. The harness records panel and model readiness from launch in `managed_startup_ms`. It begins paced audio when the planner is ready and the workers are either ready or on standby. A deferred worker leaves the initial combined times null. The first submission starts a separate timer, `first_submit_to_background`. The test fails if either role loses readiness. An absent standby process contributes zero worker RSS. The ordinary turn timings exclude this startup interval. The approximate server and monitor RSS samples in `rss_mib.managed` are separate from the app and Piper memory check. Summing process RSS can count shared pages more than once.
 
 For a control run, append `--no-workers`. This omits all task submissions, ignores worker endpoint settings and rejects any observed job. Use the same binary, server configuration, number of turns and speech fixtures. Alternate the order across paired runs to reduce warm-up bias. A server can retain state between sessions. The comparison measures behavior under these conditions and cannot isolate a particular scheduler or cache effect. Run `python3 tests/test_continuous_voice.py` to check the timing logic with simulated events.
 

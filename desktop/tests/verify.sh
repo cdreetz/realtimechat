@@ -5,12 +5,15 @@ set -eu
 SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
 LOCAL_MODEL="${LOCAL_MODEL:-}"
 unset RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
+      RT_REMOTE_BASE_URL RT_REMOTE_API_KEY RT_REMOTE_MODEL RT_GATEWAY_TOKEN \
       RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
       RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
 cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/linux/test_verify.py
 python3 packaging/macos/test_acceptance.py
+python3 packaging/macos/test_connect.py
+python3 packaging/macos/test_check_cpu.py
 python3 tests/test_continuous_voice.py
 python3 tests/test_compare_continuous.py
 python3 tests/score_voice.py --self-test
@@ -22,8 +25,13 @@ cargo run --locked -p rt-engine --example vad_replay -- "$SPEECH_SAMPLE"
 sh crates/host/tests/xvfb.sh
 if [ -n "$LOCAL_MODEL" ]; then
     cargo build --locked -p realtime-desktop --release --features local-asr
-    cargo test --locked --release --workspace --all-features
-    cargo clippy --locked --release --workspace --all-features --all-targets -- -D warnings
+    cargo test --locked --release --workspace --exclude rt-gateway --all-features
+    cargo test --locked --release -p rt-gateway --features asr
+    cargo build --locked --release -p rt-gateway --features asr
+    python3 tests/supervisor.py --cpu-gateway target/release/rt-gateway
+    python3 tests/gateway.py target/release/rt-gateway "$LOCAL_MODEL"
+    cargo clippy --locked --release -p rt-gateway --features asr --all-targets -- -D warnings
+    cargo clippy --locked --release --workspace --exclude rt-gateway --all-features --all-targets -- -D warnings
     cargo run --locked --release -p rt-local-asr --features whisper --example replay -- "$LOCAL_MODEL" "$SPEECH_SAMPLE"
     RT_WHISPER_MODEL="$LOCAL_MODEL" sh tests/desktop.sh
     RT_WHISPER_MODEL="$LOCAL_MODEL" sh tests/desktop.sh target/release/realtime-desktop barge-in
@@ -36,6 +44,7 @@ sh tests/insert.sh
 python3 tests/interruptions.py
 python3 tests/speech_burst.py
 python3 tests/recovery.py
+python3 tests/remote.py
 python3 tests/managed.py target/release/realtime-desktop
 python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs

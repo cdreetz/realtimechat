@@ -8,10 +8,11 @@ use std::{
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
-    sync::watch,
+    sync::{watch, Notify},
     task::JoinHandle,
     time::{sleep, timeout, Instant},
 };
@@ -21,10 +22,10 @@ const WINDOW: Duration = Duration::from_secs(60);
 const MAX_STARTS: usize = 3;
 const ENV: [&str; 2] = ["RT_LLAMA_SERVER", "RT_GGUF_MODEL"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Phase {
-    #[default]
+    Standby,
     Loading,
     Warming,
     Ready,
@@ -32,7 +33,7 @@ enum Phase {
     Failed,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Status {
     foreground: Phase,
     background: Phase,
@@ -72,10 +73,16 @@ pub struct Gate {
     role: Role,
     pub destination: String,
     status: watch::Receiver<Status>,
+    demand: Option<Arc<Notify>>,
 }
 
 impl Gate {
     pub async fn ready(&self) -> Result<(), String> {
+        // Both recovered and newly submitted jobs pass through this gate.
+        // notify_one retains the first permit even before the supervisor polls.
+        if let Some(demand) = &self.demand {
+            demand.notify_one();
+        }
         let mut status = self.status.clone();
         let wait = async {
             loop {
@@ -181,7 +188,10 @@ impl Runtime {
         // Ephemeral socket paths change every launch. Bind task recovery to
         // the selected files instead, using the store's normal fingerprint.
         let identity = model_identity(&server, &model)?;
-        let (updates, status) = watch::channel(Status::default());
+        let (updates, status) = watch::channel(Status {
+            foreground: Phase::Loading,
+            background: Phase::Standby,
+        });
         let (stop, _) = watch::channel(false);
         let mut runtime = Self {
             status,
@@ -200,10 +210,12 @@ impl Runtime {
                 .timeout(Duration::from_secs(25))
                 .build()
                 .map_err(|_| "Cannot configure local model transport.")?;
+            let demand = matches!(role, Role::Background).then(|| Arc::new(Notify::new()));
             let gate = Gate {
                 role,
                 destination: identity.clone(),
                 status: runtime.status.clone(),
+                demand: demand.clone(),
             };
             let spec = Spec {
                 role,
@@ -213,12 +225,20 @@ impl Runtime {
                 client: client.clone(),
             };
             let planner = Planner::local(client, gate);
-            let stop = runtime.stop.subscribe();
+            let mut stop = runtime.stop.subscribe();
             let tx = updates.clone();
             let warm = planner.clone();
-            runtime
-                .supervisors
-                .push(tokio::spawn(supervise(spec, live, tx, warm, stop)));
+            runtime.supervisors.push(tokio::spawn(async move {
+                // Defer the second weight allocation until the first job.
+                // Once launched, keep the same supervisor and restart budget.
+                if let Some(demand) = demand {
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        _ = demand.notified() => {}
+                    }
+                }
+                supervise(spec, live, tx, warm, stop).await;
+            }));
             Ok(planner)
         };
         let foreground = spawn(Role::Foreground)?;

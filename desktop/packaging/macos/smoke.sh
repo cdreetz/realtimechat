@@ -10,4 +10,23 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --verify --strict --verbose=2 "$app/Contents/Helpers/realtime-desktop"
 codesign --verify --deep --strict --verbose=2 "$app"
 # Requires a logged-in WindowServer. No mic, API credentials or live control.
-"$app/Contents/MacOS/RealtimeDesktop" --smoke-test
+# Match the release audit's clean environment, timeout and positive check.
+python3 -I - "$app" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path("packaging/macos").resolve()))
+from acceptance import SMOKE, run
+
+launcher = Path(sys.argv[1]).resolve() / "Contents/MacOS/RealtimeDesktop"
+try:
+    with tempfile.TemporaryDirectory() as work:
+        status, output = run([launcher, "--smoke-test"], work, capture="smoke", timeout=45)
+except subprocess.TimeoutExpired:
+    raise SystemExit("Native smoke test timed out.")
+if status or SMOKE not in output.splitlines():
+    raise SystemExit("Native smoke test failed or did not confirm graceful shutdown.")
+print(SMOKE.decode())
+PY

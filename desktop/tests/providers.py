@@ -13,7 +13,8 @@ import websockets
 
 
 class Probe:
-    def __init__(self, ws):
+    def __init__(self, ws, sample=None):
+        self.sample = sample
         self.ws = ws
         self.started = time.monotonic()
         self.items = []
@@ -55,10 +56,13 @@ class Probe:
                 return item
 
     async def speak(self):
-        audio = subprocess.check_output(["espeak-ng", "-s", "145", "-v", "en-us", "--stdout",
-                                         "What is two plus two?"])
-        pcm = subprocess.check_output(["sox", "-t", "wav", "-", "-t", "raw", "-r", "24000",
-                                       "-c", "1", "-b", "16", "-e", "signed-integer", "-L", "-"], input=audio)
+        if self.sample is not None:
+            pcm = self.sample
+        else:
+            audio = subprocess.check_output(["espeak-ng", "-s", "145", "-v", "en-us", "--stdout",
+                                             "What is two plus two?"])
+            pcm = subprocess.check_output(["sox", "-t", "wav", "-", "-t", "raw", "-r", "24000",
+                                           "-c", "1", "-b", "16", "-e", "signed-integer", "-L", "-"], input=audio)
         pcm += bytes((-len(pcm)) % 960 + 960*40)
         await self.send(type="mic", enabled=True)
         began = time.monotonic()
@@ -143,13 +147,15 @@ async def run_app(args, state, restore):
         origin, _, token = url.partition("/#token=")
         assert origin.startswith("http://127.0.0.1:") and token, "no launcher URL"
         async with websockets.connect(origin.replace("http:", "ws:") + "/ws", origin=origin) as ws:
-            test = Probe(ws)
+            test = Probe(ws, getattr(args, "sample", None))
             await test.send(type="auth", token=token)
             ready = await test.receive()
             launch_ms = (time.monotonic() - start) * 1000
             assert ready["voice"] and ready["agent"] and ready["tasks"] and ready["tts"] and ready["live"] == args.isolated_x11
             await test.wait(lambda x: x.get("type") == "tasks")
             metrics = None
+            if env.get("RT_REMOTE_BASE_URL"):
+                assert ready["remote"] and not ready["local_asr"]
             if restore:
                 assert len(test.items) == 2 and all(i["status"] == "done" for i in test.items)
                 for item in test.items:
@@ -159,7 +165,8 @@ async def run_app(args, state, restore):
                 startup = {"launcher_ready_ms": launch_ms}
                 if env.get("RT_LLAMA_SERVER"):
                     def warmed(item):
-                        return item.get("type") == "inference" and item["foreground"] == item["background"] == "ready"
+                        return (item.get("type") == "inference" and item["foreground"] == "ready"
+                                and item["background"] in ("standby", "ready"))
                     if not any(warmed(event) for _, event in test.events):
                         await test.wait(warmed)
                     startup["inference_ready_ms"] = (time.monotonic() - start) * 1000

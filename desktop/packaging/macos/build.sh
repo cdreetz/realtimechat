@@ -4,6 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $(uname -s) == Darwin ]] || { echo "Use a Mac build host." >&2; exit 1; }
 src=packaging/macos
+arch=$(uname -m)
+triple=$(rustc -vV | awk '/^host: / {print $2}')
+case "$arch/$triple" in
+    arm64/aarch64-apple-darwin|x86_64/x86_64-apple-darwin) ;;
+    *) echo "Use a native Mac Rust toolchain matching $arch." >&2; exit 1 ;;
+esac
+if [[ $(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true) == 1 ]]; then
+    echo "Build with a native arm64 terminal and Rust toolchain on Apple Silicon." >&2
+    exit 1
+fi
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dist-macos}"
 # release.sh supplies a private output directory until notarization succeeds.
@@ -16,8 +26,8 @@ app="$temp/$name"
 contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Resources,Helpers} "$temp/Realtime.iconset"
 cp "$src/Info.plist" "$contents/Info.plist"
-args=(build --locked --release -p realtime-desktop)
-case ${RT_LOCAL_ASR:-1} in
+args=(build --locked --release --target "$triple" --message-format=json-render-diagnostics -p realtime-desktop)
+case ${RT_LOCAL_ASR:-0} in
     1)
     export CMAKE_PROJECT_INCLUDE="$PWD/$src/baseline.cmake"
     args+=(--features local-asr)
@@ -35,16 +45,16 @@ if [[ -n ${RT_BUILD:-} ]]; then
     plutil -replace CFBundleVersion -string "$RT_BUILD" "$contents/Info.plist"
 fi
 plutil -lint "$contents/Info.plist" "$src/Entitlements.plist"
-cargo "${args[@]}"
-triple=$(rustc -vV | awk '/^host: / {print $2}')
-[[ "$triple" == *-apple-darwin ]] || exit 1
-python3 packaging/notices.py "$contents/Resources" "$triple" "${RT_LOCAL_ASR:-1}"
-if [[ ${RT_LOCAL_ASR:-1} == 1 ]]; then
-    python3 "$src/check_cpu.py" "$CARGO_TARGET_DIR/release/build"
+cargo "${args[@]}" > "$temp/artifacts.jsonl"
+# Bind both the helper and its speech audit to this invocation, even on cache hits.
+helper=$(python3 -I "$src/check_cpu.py" "$temp/artifacts.jsonl" "$arch" "${RT_LOCAL_ASR:-0}")
+install -m 755 "$helper" "$contents/Helpers/realtime-desktop"
+/usr/bin/lipo "$contents/Helpers/realtime-desktop" -verify_arch "$arch"
+python3 packaging/notices.py "$contents/Resources" "$triple" "${RT_LOCAL_ASR:-0}"
+if [[ ${RT_LOCAL_ASR:-0} == 1 ]]; then
     # Seal the successful build-time check into the signed bundle.
     plutil -insert RTWhisperBaselineVerified -bool YES "$contents/Info.plist"
 fi
-install -m 755 "$CARGO_TARGET_DIR/release/realtime-desktop" "$contents/Helpers/realtime-desktop"
 swift=(xcrun --sdk macosx swiftc -swift-version 5 -O)
 "${swift[@]}" "$src/Session.swift" "$src/SessionTests.swift" -o "$temp/session-tests"
 "$temp/session-tests"
@@ -56,6 +66,7 @@ xcrun --sdk macosx clang -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$temp/HotKey.o" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
+/usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"
 identity=${RT_SIGN_IDENTITY:--}
 sign=(codesign --force --sign "$identity" --options runtime)
 if [[ "$identity" != - ]]; then sign+=(--timestamp); fi

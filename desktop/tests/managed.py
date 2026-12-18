@@ -16,7 +16,7 @@ import time
 
 CANARY = "managed-fixture-never-forward"
 CANCELLED = "cancelled-during-load"
-STATES = {"loading", "warming", "ready", "restarting", "failed"}
+STATES = {"standby", "loading", "warming", "ready", "restarting", "failed"}
 
 
 def serve():
@@ -335,10 +335,9 @@ async def host(binary, reject=False):
                 panel = Panel(fixture, app, ws)
                 mark = await panel.send(type="auth", token=token)
                 await panel.expect(mark, "ready", agent=True, tasks=True, live=False)
-                await panel.status("loading", "loading")
-                await panel.wait("two cold health checks", lambda: all(
-                    fixture.rows("health", role) for role in ("fg", "bg")))
-                assert len({Path(r["socket"]).parent for r in fixture.rows("start")}) == 2
+                await panel.status("loading", "standby")
+                await panel.wait("foreground health check", lambda: fixture.rows("health", "fg"))
+                assert not fixture.rows("start", "bg")
                 yield panel, fixture
         finally:
             # Rescue only our own fake processes after a failed assertion.
@@ -355,6 +354,7 @@ async def recover_foreground(binary, fault):
     async with host(binary) as (ui, fake):
         for gate in ("bg", "fg", "warm"):
             fake.gate(gate)
+        await ui.verified(await ui.submit("before fault"))
         await ui.status("ready", "ready")
         old = fake.rows("start", "fg")[0]["nonce"]
         assert alive(fake.home / old)
@@ -412,7 +412,7 @@ async def reject_model_replacement(binary):
     async with host(binary) as (ui, fake):
         for gate in ("bg", "fg", "warm"):
             fake.gate(gate)
-        await ui.status("ready", "ready")
+        await ui.status("ready", "standby")
         model = fake.home / "model.gguf"
         original = model.stat()
         replacement = fake.home / "replacement.gguf"
@@ -423,26 +423,37 @@ async def reject_model_replacement(binary):
         assert model.stat().st_ino != original.st_ino
 
         fake.crash("fg")
-        await ui.status("failed", "ready")
+        await ui.status("failed", "standby")
         mark = await ui.chat("changed model")
         await ui.expect(mark, "error")
-        fake.crash("bg")
-        await ui.status("failed", "failed")
         objective = await ui.submit("changed model")
+        await ui.status("failed", "failed")
         await ui.wait("refused changed worker model",
                       lambda: ui.tasks.get(objective, {}).get("status") == "failed")
         await ui.native()
         await ui.shutdown()
-        assert len(fake.rows("start")) == 2, "replacement launched with changed model"
+        assert len(fake.rows("start")) == 1, "replacement launched with changed model"
         assert len(fake.rows("warm")) == 2
         assert not (fake.rows("stream") or fake.rows("draft") or fake.rows("review"))
 
 
 async def exercise(binary):
+    async with host(binary) as (ui, fake):
+        fake.gate("fg")
+        fake.gate("warm")
+        await ui.status("ready", "standby")
+        await ui.native()
+        await ui.expect(await ui.chat("no worker"), "reply", final=True, text="Foreground reply.")
+        await ui.shutdown()
+        assert not fake.rows("start", "bg"), "unused worker model was loaded"
+
     async with host(binary, reject=True) as (ui, fake):
         await ui.native()
         objective = await ui.submit("cold")
         first = await ui.chat("cold")
+        await ui.status("loading", "loading")
+        await ui.wait("worker health check", lambda: fake.rows("health", "bg"))
+        assert len({Path(r["socket"]).parent for r in fake.rows("start")}) == 2
         fake.gate("bg")
         await ui.status("loading", "ready")
         await ui.verified(objective)
@@ -483,12 +494,12 @@ async def exercise(binary):
         # No readiness transition between these failures. A waiting chat must
         # fail at the restart budget, leaving the other role and commands usable.
         fake.gate("bg")
-        await ui.status("loading", "ready")
+        await ui.status("loading", "standby")
         pending = await ui.chat("budget")
         for count in (1, 2, 3):
             await ui.wait("foreground launch", lambda: len(fake.rows("start", "fg")) == count)
             fake.crash("fg")
-        await ui.status("failed", "ready")
+        await ui.status("failed", "standby")
         await ui.expect(pending, "error")
         await ui.native()
         await ui.verified(await ui.submit("after failure"))
@@ -496,7 +507,9 @@ async def exercise(binary):
         assert len(fake.rows("start", "bg")) == 1
         await ui.shutdown()
 
-    async with host(binary) as (ui, _):
+    async with host(binary) as (ui, fake):
+        await ui.submit("before shutdown")
+        await ui.wait("worker health check", lambda: fake.rows("health", "bg"))
         await ui.shutdown(crash=True)
     await cancel_during_load(binary)
     await reject_model_replacement(binary)

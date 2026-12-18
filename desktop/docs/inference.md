@@ -2,6 +2,10 @@
 
 The Rust service runs its own turn scheduler, acoustic activity detector, incremental command parser and statistical intent model. It uses whisper.cpp for local English transcription. A Chat Completions service handles general requests and workers. A separate output stream uses either OpenAI Realtime or a supervised Piper ONNX process. This is a hybrid runtime. The project does not implement Whisper, transformer or ONNX tensor kernels from scratch.
 
+## Mac client with remote inference
+
+For a Mac controlling its own desktop and a separate Linux NVIDIA server, use the [gateway guide](../crates/gateway/README.md) and the [Mac connection instructions](../packaging/macos/README.md#connect-to-a-private-inference-server). The remaining sections describe optional standalone configurations.
+
 ## Self-hosted setup
 
 The Linux verification environment used the following software on a 12-vCPU host.
@@ -28,7 +32,7 @@ export RT_PIPER_MODEL=/models/en_US-ljspeech-medium.onnx
 
 The example starts in preview. Use `--live` on the intended desktop after checking preview. The two model paths work independently of the speech settings. With `--api`, the local planner and workers stay local and OpenAI can handle speech input or output for which you have no local override. Leave out `--api` for the fully local setup. Do not combine the two paths with `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL`, `RT_CHAT_API_KEY`, the three corresponding `RT_WORKER_*` variables, `RT_WARM_PLANNER` or `--warm-planner`.
 
-The planner has three slots and four CPU threads. Workers share a separate two-slot, two-thread server. Budget for two copies of the weights, attention caches, speech and the desktop. The tested llama.cpp build supports Unix sockets, `--load-mode none`, `--no-slots`, `--no-ui`, `--jinja` and `--reasoning off`. The app assigns each process a private 0700 directory, clears inherited credentials and disables HTTP proxies, redirects and automatic request retries for the model clients.
+The planner has three slots and four CPU threads. Workers share a separate two-slot, two-thread server. It stays on standby until the first submitted, retried or recovered job needs the model. The first job pays the cold-load cost. Viewing completed jobs leaves the worker unloaded. Budget for two copies of the weights, attention caches, speech and the desktop. The tested llama.cpp build supports Unix sockets, `--load-mode none`, `--no-slots`, `--no-ui`, `--jinja` and `--reasoning off`. The app assigns each process a private 0700 directory, clears inherited credentials and disables HTTP proxies, redirects and automatic request retries for the model clients.
 
 The panel shows the two services independently. The planner prepares the fixed tool and conversation prompts before accepting user content. Native window commands can run while that happens. Requests waiting for a model time out after 90 seconds. Stop cancels a waiting foreground request. Cancel a background job in its own row.
 
@@ -71,7 +75,7 @@ Use `--live` to allow changes to the host desktop. On Linux the process needs th
 - `RT_WARM_PLANNER=1` sends one extra fixed greeting with tool definitions at launch, with a one-token output budget. It can incur charges. A cold CPU server can take several seconds to process this request while an incoming conversation waits. Leave it unset when using the separate warm-up command. Changes to provisional input can also cause extra inference work.
 - A worker uses the same client and credentials as the planner unless `RT_WORKER_BASE_URL` is set. A separately configured destination uses only `RT_WORKER_API_KEY`. The host never forwards a foreground key to a different worker URL. A changed worker endpoint or model interrupts saved queued items until explicitly retried. See [worker recovery](workers.md).
 - Up to two workers run, eight wait and 24 records are retained. Objectives are limited to 2,048 bytes and final outputs to 8,192 bytes. **Forget** makes room. The queue is locked to one process and uses an atomic replacement file with user-only permissions. Choose a private absolute `RT_STATE_DIR` to override its location. The state is unencrypted. Do not use secrets as task objectives.
-- Reconnecting restores task state. Restarting resumes queued items at the same destination. A running item becomes interrupted to avoid repeating a provider call. Cancelling drops the outstanding request and suppresses late results. Provider-side computation or billing can continue.
+- Reconnecting restores task state. Restarting interrupts running items. The private gateway route also interrupts queued items, because a tunnel may now point elsewhere. Other routes resume queued items at the same destination. Cancelling drops the outstanding request and suppresses late results. Provider-side computation or billing can continue.
 
 ## Verifying real services
 

@@ -1,4 +1,4 @@
-"""Collect dependency notices for the host-specific Rust helper."""
+"""Collect dependency notices for a target-specific desktop or gateway build."""
 import json
 from pathlib import Path
 import shutil
@@ -6,15 +6,18 @@ import subprocess
 import sys
 
 
-def notices(stage, target, local):
+def notices(stage, target, local, gateway=False):
     args = ["cargo", "metadata", "--locked", "--offline", "--format-version=1",
             "--filter-platform", target]
-    if local:
+    root_name = "rt-gateway" if gateway else "realtime-desktop"
+    if gateway:
+        args += ["--features", "rt-gateway/cuda"]
+    elif local:
         args += ["--features", "realtime-desktop/local-asr"]
     metadata = json.loads(subprocess.check_output(args))
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-    root = next(p for p in packages.values() if p["name"] == "realtime-desktop")
+    root = next(p for p in packages.values() if p["name"] == root_name)
     pending, seen = [root["id"]], set()
     while pending:
         item = pending.pop()
@@ -51,4 +54,4 @@ def notices(stage, target, local):
 
 
 if __name__ == "__main__":
-    notices(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1")
+    notices(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1", sys.argv[3] == "gateway")

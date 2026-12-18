@@ -1,6 +1,54 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 @main struct SessionTests {
+    static func checkHealth() throws {
+        let key = "fixture-key-only"
+        let server = try RemoteInference(base: "https://gpu.example.test:9443/v1/", token: key, model: "chat")
+        let request = server.healthRequest
+        let url = URL(string: "https://gpu.example.test:9443/v1/health")!
+        precondition(request.httpMethod == "GET" && request.httpBody == nil && request.url == url)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + key)
+        precondition(request.timeoutInterval == 5)
+        let config = RemoteInference.healthConfiguration
+        precondition(config.urlCache == nil && config.urlCredentialStorage == nil && config.httpCookieStorage == nil)
+        precondition(config.timeoutIntervalForResource == 5 && config.timeoutIntervalForRequest == 5)
+        let tunnel = try RemoteInference(base: "http://127.0.0.1:9400/v1", token: key, model: "chat")
+        precondition(tunnel.healthRequest.url?.absoluteString == "http://127.0.0.1:9400/v1/health")
+
+        let valid = Data(#"{"status":"ready","model":"chat"}"#.utf8)
+        precondition(ServerHealth.result(status: 200, data: valid, model: "chat") == .ready)
+        precondition(ServerHealth.result(status: 200, data: valid, model: "Chat") == .mismatch)
+        precondition(ServerHealth.result(status: 503, data: valid, model: "chat") == .unavailable)
+        for status in [401, 403] {
+            precondition(ServerHealth.result(status: status, data: valid, model: "chat") == .denied)
+        }
+        for status in [201, 204, 301, 302, 307, 308, 404, 500] {
+            precondition(ServerHealth.result(status: status, data: valid, model: "chat") == .invalid)
+        }
+        for reply in ["", "private diagnostic " + key, #"{"status":"ready"}"#,
+                      #"{"status":"loading","model":"chat"}"#, #"{"status":"ready","model":2}"#,
+                      #"{"status":"ready","model":"chat"}"# + String(repeating: " ", count: 4096)] {
+            let result = ServerHealth.result(status: 200, data: Data(reply.utf8), model: "chat")
+            precondition(result == .invalid && !result.rawValue.contains(key))
+        }
+
+        // Invoke the actual redirect policy without ever starting a request.
+        let session = URLSession(configuration: config)
+        let task = session.dataTask(with: request)
+        let redirect = HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil)!
+        let finished = DispatchSemaphore(value: 0)
+        DirectRequest().urlSession(session, task: task, willPerformHTTPRedirection: redirect,
+                                   newRequest: tunnel.healthRequest) { next in
+            precondition(next == nil)
+            finished.signal()
+        }
+        precondition(finished.wait(timeout: .now()) == .success)
+        session.invalidateAndCancel()
+    }
+
     static func checkHelperConfiguration() {
         let managed = ["RT_LLAMA_SERVER": "/opt/Local Tools/llama-server",
                        "RT_GGUF_MODEL": "/Users/private/Model Ω.gguf"]
@@ -53,6 +101,7 @@ import Foundation
                     if needsKey { expected["OPENAI_API_KEY"] = "active" }
                     precondition(launch.environment == expected)
                     precondition(launch.arguments == ["--launcher", "--live"] + (needsKey ? ["--api"] : []))
+                    precondition(launch.panel.live && launch.panel.voice == (whisper || api))
                 }
             }
         }
@@ -64,6 +113,7 @@ import Foundation
         let standard = HelperConfiguration(environment: ambient, smokeTest: false, supportsWhisper: true)
         let api = standard.launch(live: false, apiKey: "active", whisper: nil)!
         precondition(api.arguments == ["--launcher", "--api"] && api.environment == ["OPENAI_API_KEY": "active"])
+        precondition(api.panel.matches(["Preview only", "#mic-icon", "false"]))
 
         var all = managed.merging(custom) { _, new in new }.merging(ambient) { _, new in new }
         all["HOME"] = "/test"
@@ -85,13 +135,162 @@ import Foundation
         precondition(!smoke.managedModels && smoke.issue == nil && smoke.initialWhisper == nil)
         let preview = smoke.launch(live: true, apiKey: "active", whisper: "/current")!
         precondition(preview.arguments == ["--launcher"] && preview.environment == ["HOME": "/test"])
+        precondition(preview.panel.matches(["Preview only", "#keyboard", "false"]))
+        precondition(!preview.panel.matches(["Preview only", "#mic-icon", "false"]))
+        precondition(!preview.panel.matches(["Live control", "#keyboard", "false"]))
+    }
+
+    static func checkRemote() throws {
+        let base = "https://gpu.example.test:8443/v1"
+        let key = "fixture-key-only"
+        let model = "namespace/model-7.2_A:fast"
+        let remote = try RemoteInference(base: base + "/", token: key, model: model)
+        let env = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": key, "RT_REMOTE_MODEL": model]
+        precondition(remote.environment == env)
+        let tunnel = try RemoteInference(base: "http://127.0.0.1:8800/v1", token: key, model: model)
+        precondition(tunnel.base == "http://127.0.0.1:8800/v1")
+        let same = try RemoteInference(base: base, token: "", model: "new", current: remote)
+        precondition(same.environment["RT_REMOTE_API_KEY"] == key)
+        // A checked token stays in the secure field until the address changes.
+        // Neither a second Check nor Apply may silently use it on a new host.
+        var draft = RemoteTokenDraft()
+        let fresh = "fresh-fixture-token"
+        let other = "https://other.example.test/v1"
+        draft.tokenEdited(base: base)
+        let checked = try draft.value(base: base, token: fresh, model: model, current: remote)
+        precondition(checked.healthRequest.value(forHTTPHeaderField: "Authorization") == "Bearer " + fresh)
+        let revised = try draft.value(base: base, token: fresh, model: "new", current: remote)
+        precondition(revised.environment["RT_REMOTE_API_KEY"] == fresh)
+        // Even without an edit callback, a field value must match its original destination.
+        precondition((try? draft.value(base: other, token: fresh, model: model, current: remote)) == nil)
+        draft.addressEdited()
+        for stale in [fresh, ""] {
+            precondition((try? draft.value(base: other, token: stale, model: model, current: remote)) == nil)
+        }
+        let original = try draft.value(base: base, token: "", model: model, current: remote)
+        precondition(original.environment == env)
+        let replacement = "different-fixture-token"
+        draft.tokenEdited(base: other)
+        let applied = try draft.value(base: other, token: replacement, model: model, current: remote)
+        precondition(applied.environment["RT_REMOTE_BASE_URL"] == other)
+        precondition(applied.environment["RT_REMOTE_API_KEY"] == replacement)
+        precondition(applied.healthRequest.value(forHTTPHeaderField: "Authorization") == "Bearer " + replacement)
+        precondition((try? draft.value(base: tunnel.base, token: replacement, model: model, current: nil)) == nil)
+        for server in ["https://other.example.test/v1", "https://gpu.example.test/v1", tunnel.base] {
+            precondition((try? RemoteInference(base: server, token: "", model: model, current: remote)) == nil)
+        }
+        for server in ["", "http://gpu.example.test/v1", "http://127.0.0.1/v1", "http://localhost:8800/v1",
+                       "http://127.0.0.1:0/v1", "http://127.0.0.1:80/v1", "https://gpu.example.test:99999/v1",
+                       "https://user@example.test/v1", "https://" + String(repeating: "h", count: 2048) + "/v1",
+                       "https://127.0.0.1:8080@example.test/v1", "https://host/v1/../v1", "https://host/%76%31",
+                       "https://host/v2", base + "//", base + "/chat", base + "?q=1", base + "#hidden"] {
+            precondition((try? RemoteInference(base: server, token: key, model: model)) == nil)
+        }
+        for secret in ["", String(repeating: "x", count: 15), key + " ", key + "\n", key + "漢",
+                       String(repeating: "x", count: 4097)] {
+            precondition((try? RemoteInference(base: base, token: secret, model: model)) == nil)
+        }
+        for alias in ["", "a b", "a?", "aΩ", "a\n", "a&b", String(repeating: "m", count: 129)] {
+            precondition((try? RemoteInference(base: base, token: key, model: alias)) == nil)
+        }
+        _ = try RemoteInference(base: "https://example.test/v1", token: String(repeating: "x", count: 4096),
+                                model: String(repeating: "m", count: 128))
+
+        func config(_ input: [String: String]) -> HelperConfiguration {
+            HelperConfiguration(environment: input, smokeTest: false, supportsWhisper: false)
+        }
+        var ambient = env
+        ambient["OPENAI_API_KEY"] = "ambient"
+        let explicit = config(ambient)
+        precondition(explicit.initialRemote?.environment == env && explicit.issue == nil)
+        let launch = explicit.launch(live: true, apiKey: nil, whisper: nil, remote: explicit.initialRemote)!
+        precondition(launch.environment == env && launch.arguments == ["--launcher", "--live"])
+        precondition(launch.panel.matches(["Live control", "#mic-icon", "true"]))
+        precondition(!launch.panel.matches(["Live control", "#mic-icon", "false"]))
+        precondition(!launch.panel.matches(["Live control", "#mic-icon"]))
+        precondition(explicit.launch(live: true, apiKey: "mixed", whisper: nil, remote: remote) == nil)
+        precondition(explicit.launch(live: true, apiKey: nil, whisper: "/local", remote: remote) == nil)
+        let smoke = HelperConfiguration(environment: ambient, smokeTest: true, supportsWhisper: true)
+        precondition(smoke.issue == nil && smoke.initialRemote == nil)
+        let probe = smoke.launch(live: true, apiKey: key, whisper: "/local", remote: remote)!
+        precondition(probe.environment.isEmpty && !probe.panel.voice && !probe.panel.remote)
+
+        func rejected(_ input: [String: String]) {
+            let bad = config(input)
+            precondition(bad.initialRemote == nil && bad.issue != nil)
+            precondition(!bad.issue!.contains(key) && !bad.issue!.contains("gpu.example"))
+            precondition(bad.launch(live: true, apiKey: "fallback", whisper: nil) == nil)
+        }
+        for name in env.keys { rejected(env.filter { $0.key != name }) }
+        for name in ["RT_WHISPER_MODEL", "RT_LLAMA_SERVER", "RT_GGUF_MODEL", "RT_CHAT_API_KEY",
+                     "RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_WORKER_MODEL", "RT_WORKER_API_KEY",
+                     "RT_WORKER_BASE_URL", "RT_WARM_PLANNER", "RT_PIPER_MODEL", "RT_PIPER_PYTHON",
+                     "RT_VOICE_MODEL", "RT_ASR_MODEL"] {
+            var invalid = env
+            invalid[name] = ""
+            rejected(invalid)
+        }
+        // UI selection replaces standard provider settings without copying
+        // provider keys, paths or endpoint options to the server process.
+        let custom = config(["HOME": "/test", "RT_STATE_DIR": "/state", "RT_CHAT_API_KEY": "private",
+                             "RT_PIPER_MODEL": "/voice", "RT_CHAT_BASE_URL": "https://other.example.test"])
+        let chosen = custom.launch(live: false, apiKey: nil, whisper: nil, remote: remote)!
+        let expected = env.merging(["HOME": "/test", "RT_STATE_DIR": "/state"]) { _, new in new }
+        precondition(chosen.arguments == ["--launcher"] && chosen.environment == expected)
+        precondition(chosen.panel.matches(["Preview only", "#mic-icon", "true"]))
+        let cleared = explicit.launch(live: false, apiKey: nil, whisper: nil)!
+        precondition(cleared.environment.isEmpty && cleared.panel.matches(["Preview only", "#keyboard", "false"]))
+    }
+
+    static func checkCapture(_ line: String) {
+        let keyboard = Session(line)!
+        let local = Session(line, panel: Panel(live: true, voice: true))!
+        let root = URL(string: local.root)!
+        precondition(local.panel.matches(["Live control", "#mic-icon", "false"]))
+        let invalid: [[String]] = [[], ["Live control"], ["Offline", "#mic-icon"],
+                                   ["Live control", "#keyboard"], ["Preview only", "#mic-icon"]]
+        for controls in invalid {
+            precondition(!local.panel.matches(controls))
+        }
+        precondition(!local.panel.matches(nil))
+        let ready = ["Live control", "#mic-icon", "false"]
+        var connection = local.panel.connection(after: .starting, controls: [])
+        precondition(connection == .starting)
+        connection = local.panel.connection(after: connection, controls: ready)
+        precondition(connection == .ready)
+        connection = local.panel.connection(after: connection, controls: [])
+        precondition(connection == .disconnected)
+        precondition(local.panel.connection(after: connection, controls: []) == .disconnected)
+        precondition(local.panel.connection(after: connection, controls: ready) == .ready)
+        connection = local.panel.connection(after: connection, controls: ["Live control", "#mic-icon", "true"])
+        precondition(connection == .invalid)
+        precondition(local.panel.connection(after: connection, controls: ready) == .invalid)
+        precondition(local.panel.connection(after: .ready, controls: nil) == .invalid)
+        func prompt(_ link: Session, page: URL, ready: Bool = true, scheme: String = "http",
+                    host: String = "127.0.0.1", port: Int = 31415, main: Bool = true, mic: Bool = true) -> Bool {
+            link.permitsMicrophone(ready: ready, page: page, scheme: scheme, host: host, port: port,
+                                   mainFrame: main, microphoneOnly: mic)
+        }
+        precondition(prompt(local, page: root))
+        precondition(!prompt(keyboard, page: root))
+        precondition(!prompt(local, page: root, ready: false))
+        precondition(!prompt(local, page: local.url)) // token still visible
+        precondition(!prompt(local, page: local.stopURL))
+        precondition(!prompt(local, page: root, scheme: "https"))
+        precondition(!prompt(local, page: root, host: "localhost"))
+        precondition(!prompt(local, page: root, port: local.port + 1))
+        precondition(!prompt(local, page: root, main: false))
+        precondition(!prompt(local, page: root, mic: false))
     }
 
     static func main() throws {
         checkHelperConfiguration()
+        try checkRemote()
+        try checkHealth()
         let key = String(repeating: "Ab19", count: 10)
         let root = "http://127.0.0.1:31415/"
         let suffix = "#token=" + key
+        checkCapture(root + suffix)
         guard let valid = Session(root + suffix) else { fatalError("valid link refused") }
         precondition(valid.port == 31415 && valid.token == key)
         precondition(valid.allows(valid.url) && valid.allows(URL(string: root)))
@@ -117,6 +316,8 @@ import Foundation
             ("Loading speech model failed", .model),
             ("Cannot launch local Piper voice.", .voice),
             ("Invalid model endpoint.", .planner),
+            ("Invalid RT_REMOTE_API_KEY.", .remote),
+            ("Use an HTTPS inference URL ending in /v1 or a loopback tunnel.", .remote),
             ("Cannot resolve RT_LLAMA_SERVER.", .managed),
             ("Invalid file for RT_GGUF_MODEL.", .managed),
             ("Unset RT_CHAT_API_KEY when using managed local models.", .managed),

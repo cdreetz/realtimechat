@@ -80,6 +80,22 @@ struct State {
     items: Vec<Item>,
 }
 impl State {
+    fn bind_remote(&mut self) {
+        // A forwarded port and alias can point to a different private server
+        // on every launch. Never infer consent from them or store a token
+        // fingerprint. A distinct marker also prevents automatic recovery
+        // when switching to a custom planner at the very same address.
+        self.destination = "remote-explicit-retry-v1".into();
+        for item in &mut self.items {
+            if item.status == Status::Queued {
+                item.update(
+                    Status::Interrupted,
+                    "Remote session restarted. Check the server before choosing Retry.".into(),
+                );
+            }
+        }
+    }
+
     // Route equality is a recovery guard, not authentication. Avoid persisting
     // provider URLs (including private path segments), model names or keys.
     // Hash changes across Rust releases conservatively require explicit retry.
@@ -349,11 +365,15 @@ impl Tasks {
                 }
             }
         };
-        Self::open(path, planner)
+        Self::open(path, planner, crate::remote::configured())
     }
-    fn open(path: PathBuf, planner: Planner) -> Result<Self, String> {
+    fn open(path: PathBuf, planner: Planner, remote: bool) -> Result<Self, String> {
         let (store, mut state) = Store::open(path)?;
-        state.bind_route(planner.destination(), &planner.model);
+        if remote {
+            state.bind_remote();
+        } else {
+            state.bind_route(planner.destination(), &planner.model);
+        }
         store
             .save(&state)
             .map_err(|_| "Cannot persist task recovery.")?;
@@ -592,6 +612,90 @@ mod tests {
         assert_eq!(state.items[0].status, Status::Interrupted);
         let stored = serde_json::to_string(&state).unwrap();
         assert!(!stored.contains("127.0.0.1") && !stored.contains("different"));
+    }
+
+    #[test]
+    fn same_url_and_alias_never_bridge_private_and_custom_routes() {
+        let address = "http://127.0.0.1:19041/v1/chat/completions";
+        let mut state = State::default();
+        // Also covers upgrading an older private-server store, which
+        // recorded the same fingerprint as the custom planner.
+        state.bind_route(address, "local");
+        state.apply(submit("queued")).unwrap();
+        state.bind_remote();
+        assert_eq!(state.items[0].status, Status::Interrupted);
+        state.apply(Request::Retry { id: 1 }).unwrap();
+        state.bind_route(address, "local");
+        assert_eq!(state.items[0].status, Status::Interrupted);
+    }
+
+    #[tokio::test]
+    async fn remote_restart_holds_queued_work_until_explicit_retry() {
+        timeout(Duration::from_secs(5), async {
+            let dir = Directory::new();
+            let (store, mut state) = Store::open(dir.0.clone()).unwrap();
+            state.bind_remote();
+            for name in ["queued", "running", "finished", "cancelled", "failed"] {
+                state.apply(submit(name)).unwrap();
+            }
+            state.items[1].status = Status::Running;
+            state.items[2].update(Status::Done, "saved answer".into());
+            state.items[3].status = Status::Cancelled;
+            state.items[4].update(Status::Failed, "saved error".into());
+            let preserved = serde_json::to_value(&state.items[2..]).unwrap();
+            store.save(&state).unwrap();
+            drop(store);
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let remote = crate::remote::Server {
+                base: format!("http://{addr}/v1"),
+                speech: format!("ws://{addr}/v1/realtime"),
+                key: "replacement-server-token".into(),
+                model: "private-alias".into(),
+            };
+            let (calls, mut received) = mpsc::unbounded_channel();
+            let provider = Router::new().route(
+                "/v1/chat/completions",
+                post(move |body: Json<Value>| {
+                    calls
+                        .send(body.0["messages"][1]["content"].clone())
+                        .unwrap();
+                    endpoint(body)
+                }),
+            );
+            let server =
+                tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+            let planner = Planner::remote(&remote).unwrap();
+            let mut tasks = Tasks::open(dir.0.clone(), planner, true).unwrap();
+            {
+                let items = tasks.snapshots.borrow();
+                assert_eq!(items[0].status, Status::Interrupted);
+                assert_eq!(items[1].status, Status::Interrupted);
+                assert_eq!(serde_json::to_value(&items[2..]).unwrap(), preserved);
+            }
+            let saved = fs::read_to_string(dir.0.join("tasks.json")).unwrap();
+            assert!(!saved.contains(&remote.key));
+            assert!(!saved.contains(&remote.model));
+            assert!(!saved.contains("127.0.0.1"));
+            let recovered: State = serde_json::from_str(&saved).unwrap();
+            assert_eq!(recovered.items[0].status, Status::Interrupted);
+
+            request(&tasks, Request::Retry { id: 1 }).await;
+            let done = tasks
+                .snapshots
+                .wait_for(|items| items.iter().any(|i| i.id == 1 && i.status == Status::Done))
+                .await
+                .unwrap();
+            assert_eq!(done.last().unwrap().output, "checked");
+            // Exactly the two passes of the explicitly retried objective.
+            assert_eq!(received.try_recv().unwrap(), "queued");
+            assert_eq!(received.try_recv().unwrap(), "queued");
+            assert!(received.try_recv().is_err());
+            server.abort();
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -867,7 +971,7 @@ mod tests {
                 .await
                 .unwrap()
         });
-        let mut tasks = Tasks::open(dir.0.clone(), planner).unwrap();
+        let mut tasks = Tasks::open(dir.0.clone(), planner, false).unwrap();
         for objective in ["hold", "hold", "go", "fail"] {
             request(&tasks, submit(objective)).await;
         }

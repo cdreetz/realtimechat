@@ -48,7 +48,7 @@ async function testInference(browser, url) {
 
   const bar = page.locator("#inference");
   const labels = { loading: "loading", warming: "warming up", restarting: "restarting",
-    ready: "ready", failed: "failed" };
+    ready: "ready", failed: "failed", standby: "on standby" };
   async function update(foreground, background) {
     send({ type: "inference", foreground, background });
     for (const [id, role, state] of [["foreground", "Planner", foreground], ["background", "Workers", background]]) {
@@ -87,6 +87,8 @@ async function testInference(browser, url) {
     assert.equal(await bar.getAttribute("role"), "status");
     assert.equal(await bar.getAttribute("aria-live"), "polite");
     assert.equal(await bar.getAttribute("aria-atomic"), "true");
+    await update("loading", "standby");
+    await update("ready", "standby");
     await update("loading", "loading");
     await update("warming", "loading");
     await update("ready", "warming");

@@ -3,6 +3,7 @@ mod managed;
 mod model;
 mod piper;
 mod realtime;
+mod remote;
 mod session;
 mod tasks;
 #[cfg(test)]
@@ -93,6 +94,7 @@ impl Controller {
 
 struct Config {
     live: bool,
+    remote: bool,
     #[cfg(feature = "local-asr")]
     recognizer: Option<Arc<tokio::sync::Mutex<rt_local_asr::Recognizer>>>,
     key: Option<String>,
@@ -140,7 +142,11 @@ impl Config {
             #[cfg(not(target_os = "macos"))]
             rt_host::available()?;
         }
-        let key = if api {
+        let server = remote::Server::from_env(api)?;
+        let remote = server.is_some();
+        let key = if let Some(server) = &server {
+            Some(server.key.clone())
+        } else if api {
             Some(
                 env::var("OPENAI_API_KEY")
                     .ok()
@@ -154,7 +160,10 @@ impl Config {
         if env::var_os("RT_WHISPER_MODEL").is_some() {
             return Err("RT_WHISPER_MODEL requires a build with --features local-asr".into());
         }
-        let (chat, worker, runtime) = if managed::configured() {
+        let (chat, worker, runtime) = if let Some(server) = &server {
+            let plan = model::Planner::remote(server)?;
+            (Some(plan.clone()), Some(plan), None)
+        } else if managed::configured() {
             let (runtime, foreground, background) = managed::Runtime::start(live)?;
             (Some(foreground), Some(background), Some(runtime))
         } else {
@@ -164,6 +173,7 @@ impl Config {
         };
         let config = Self {
             live,
+            remote,
             #[cfg(feature = "local-asr")]
             recognizer: env::var_os("RT_WHISPER_MODEL")
                 .map(|path| {
@@ -180,9 +190,18 @@ impl Config {
             chat,
             inference: runtime.as_ref().map(|r| r.status.clone()),
             authority,
-            realtime_url: "wss://api.openai.com/v1/realtime".into(),
-            asr_model: setting("RT_ASR_MODEL", "gpt-live-transcribe"),
-            voice_model: setting("RT_VOICE_MODEL", "gpt-realtime-2.1-mini"),
+            realtime_url: server
+                .map_or_else(|| "wss://api.openai.com/v1/realtime".into(), |s| s.speech),
+            asr_model: if remote {
+                "asr".into()
+            } else {
+                setting("RT_ASR_MODEL", "gpt-live-transcribe")
+            },
+            voice_model: if remote {
+                "voice".into()
+            } else {
+                setting("RT_VOICE_MODEL", "gpt-realtime-2.1-mini")
+            },
             token: rand::rng()
                 .sample_iter(rand::distr::Alphanumeric)
                 .take(40)
@@ -233,7 +252,7 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
         }
     }
     if warm {
-        if launcher || api || managed::configured() {
+        if launcher || api || managed::configured() || remote::configured() {
             return Err("Use --warm-planner separately with RT_CHAT_BASE_URL.".into());
         }
         let planner =

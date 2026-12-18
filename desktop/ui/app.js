@@ -51,7 +51,7 @@ $("dismiss").onclick = () => notice("");
 
 const modelStates = new Map([
   ["loading", "loading"], ["warming", "warming up"], ["ready", "ready"],
-  ["restarting", "restarting"], ["failed", "failed"]
+  ["restarting", "restarting"], ["failed", "failed"], ["standby", "on standby"]
 ]);
 
 function clearModelStatus() {
@@ -65,7 +65,7 @@ function inference({ foreground, background }) {
   // A custom endpoint can also name a model "local". Only the managed
   // runtime sends lifecycle events. Never show a raw provider status here.
   if (capabilities?.model !== "local") return;
-  if (!modelStates.has(foreground) || !modelStates.has(background)) return;
+  if (foreground === "standby" || !modelStates.has(foreground) || !modelStates.has(background)) return;
   if ($("foreground").dataset.state === foreground && $("background").dataset.state === background) return;
   $("model").textContent = "Local GGUF";
   for (const [id, label, state] of [["foreground", "Planner", foreground], ["background", "Workers", background]]) {
@@ -97,7 +97,9 @@ function status() {
     capabilities?.live ? "May move focus before Enter" : "Can act before Enter";
 
   const connected = $("connection");
-  connected.textContent = on ? "Connected" : "Disconnected";
+  if (on) connected.dataset.remote = String(capabilities.remote === true);
+  else delete connected.dataset.remote;
+  connected.textContent = on ? (capabilities.remote ? "Controller connected" : "Connected") : "Disconnected";
   connected.classList.toggle("online", on);
   $("mode").textContent = !on ? "Offline" : capabilities.live ? "Live control" : "Preview only";
   $("mode").parentElement.classList.toggle("live", !!capabilities?.live);
@@ -112,7 +114,8 @@ function status() {
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
     (capabilities.live ? "Actions can change your desktop." : "Your desktop won’t change.") +
-    (capabilities.local_asr ? " Speech recognition runs locally." :
+    (capabilities.remote ? " Audio, text and action results go to your inference server." :
+      capabilities.local_asr ? " Speech recognition runs locally." :
       voice ? " Mic audio goes to the speech API." : " Speech API is off.");
 }
 

@@ -1032,6 +1032,7 @@ dependencies = [
  "rt-host",
  "rt-local-asr",
  "rt-protocol",
+ "rt-speech",
  "serde",
  "serde_json",
  "tokio",
@@ -1131,6 +1132,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "libc",
+ "rand 0.9.5",
+ "reqwest",
+ "rt-local-asr",
+ "rt-speech",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-tungstenite",
+ "whisper-rs",
+]
+
+[[package]]
 name = "rt-host"
 version = "0.1.0"
 dependencies = [
@@ -1155,6 +1176,13 @@ name = "rt-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rt-speech"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

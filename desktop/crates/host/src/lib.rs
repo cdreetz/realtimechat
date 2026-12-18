@@ -149,14 +149,18 @@ const APPS: [App; 6] = [
 
 /// No titles, URLs, paths, accessibility contents or untrusted client strings.
 fn describe(windows: impl Iterator<Item = App>, active: Option<App>) -> String {
+    let focus = active.map_or_else(|| "other or none".into(), |app| format!("{app:?}"));
+    format!("{} Foreground {focus}.", describe_windows(windows))
+}
+
+fn describe_windows(windows: impl Iterator<Item = App>) -> String {
     let mut seen = Vec::new();
     for app in windows {
         if !seen.contains(&app) {
             seen.push(app);
         }
     }
-    let focus = active.map_or_else(|| "other or none".into(), |app| format!("{app:?}"));
-    format!("Supported windows {seen:?}. Foreground {focus}.")
+    format!("Supported windows {seen:?}.")
 }
 
 /// Cover all columns including the center column on an odd-width display.

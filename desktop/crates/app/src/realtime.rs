@@ -29,9 +29,12 @@ async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
             .parse()
             .map_err(|_| "Invalid API key format.")?,
     );
+    let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(4 * 1024 * 1024))
+        .max_frame_size(Some(4 * 1024 * 1024));
     let (ws, _) = timeout(
         Duration::from_secs(6),
-        tokio_tungstenite::connect_async_with_config(request, None, true),
+        tokio_tungstenite::connect_async_with_config(request, Some(limits), true),
     )
     .await
     .map_err(|_| "Realtime connection timed out.")?
@@ -53,7 +56,20 @@ async fn receive(socket: &mut Socket) -> Result<Value, String> {
                     serde_json::from_str(&text).map_err(|_| "Invalid Realtime event.")?;
                 match data["type"].as_str() {
                     Some("error" | "conversation.item.input_audio_transcription.failed") => {
-                        let code = data["error"]["code"].as_str().unwrap_or("unknown");
+                        let code = data["error"]["code"]
+                            .as_str()
+                            .filter(|code| {
+                                matches!(
+                                    *code,
+                                    "speech_overloaded"
+                                        | "invalid_speech_input"
+                                        | "speech_failed"
+                                        | "invalid_api_key"
+                                        | "rate_limit_exceeded"
+                                        | "model_not_found"
+                                )
+                            })
+                            .unwrap_or("unknown");
                         return Err(format!(
                             "Realtime API error ({code}). Check model access and configuration."
                         ));
@@ -183,6 +199,7 @@ pub async fn transcribe(
     let mut committed = None;
     let mut deadline = tokio::time::Instant::now();
     let mut recent = std::collections::VecDeque::with_capacity(32);
+    let mut remote_segment = 1u64;
     let mut bytes = Vec::with_capacity(14400);
     loop {
         tokio::select! {
@@ -191,19 +208,51 @@ pub async fn transcribe(
             }
             frame = frames.recv(), if committed.is_none() => match frame {
                 Some(Audio::Pcm(samples)) => {
+                    if cfg.remote {
+                        let frame: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+                        ws.send(Message::Binary(frame.into())).await.map_err(|_|"Speech link lost.")?;
+                        continue;
+                    }
                     bytes.clear();
                     bytes.extend(samples.iter().flat_map(|s|s.to_le_bytes()));
                     send(&mut ws,json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(&bytes)})).await?;
                 }
                 Some(boundary @ (Audio::Continue | Audio::Commit)) => {
                     committed = Some(matches!(boundary, Audio::Commit));
-                    send(&mut ws,json!({"type":"input_audio_buffer.commit"})).await?;
+                    let mut commit = json!({"type":"input_audio_buffer.commit"});
+                    if cfg.remote { commit["segment"] = json!(remote_segment); }
+                    send(&mut ws,commit).await?;
                     deadline = tokio::time::Instant::now()+Duration::from_secs(8);
                 }
                 None => return Ok(()),
             },
             data = receive(&mut ws) => {
                 let data = data?;
+                if cfg.remote {
+                    // Each private-server hypothesis replaces the previous one.
+                    // The server sends a single final only in response to a commit.
+                    if data["type"] != "transcript" {
+                        return Err("Unexpected remote speech event.".into());
+                    }
+                    if data["segment"].as_u64() != Some(remote_segment) {
+                        return Err("Mismatched remote speech segment.".into());
+                    }
+                    let done = data["final"].as_bool().ok_or("Missing speech boundary.")?;
+                    let boundary = if done {
+                        remote_segment = remote_segment.checked_add(1).ok_or("Speech session exhausted.")?;
+                        Some(committed.take().ok_or("Unexpected remote completion.")?)
+                    } else { None };
+                    let part = data["text"].as_str().ok_or("Missing transcript.")?;
+                    let (full, endpoint) = utterance.update(part.to_owned(), boundary)?;
+                    // A partial can cross our commit in flight. Validate it
+                    // above, but never use it to authorize an early action.
+                    // This applies to internal acoustic boundaries as well.
+                    if !done && committed.is_some() {
+                        continue;
+                    }
+                    tx.send(Event::Transcript{generation,text:full,done:endpoint}).await.map_err(|_|"Cancelled")?;
+                    continue;
+                }
                 let done = match data["type"].as_str() {
                     Some("conversation.item.input_audio_transcription.delta") => false,
                     Some("conversation.item.input_audio_transcription.completed") => true,
@@ -267,6 +316,42 @@ async fn say(
     }
 }
 
+async fn remote_say(
+    ws: &mut Socket,
+    phrase: String,
+    generation: u64,
+    tx: &Sender<Event>,
+) -> Result<(), String> {
+    send(ws, json!({"type":"speak","text":phrase})).await?;
+    let mut total = 0;
+    while let Some(Ok(packet)) = ws.next().await {
+        match packet {
+            Message::Ping(_) | Message::Pong(_) => continue,
+            Message::Binary(bytes) if !bytes.is_empty() && bytes.len().is_multiple_of(2) => {
+                total += bytes.len();
+                if total > 24_000 * 2 * 120 {
+                    return Err("Remote voice exceeded the phrase limit.".into());
+                }
+                tx.send(Event::Speech {
+                    generation,
+                    chunk: bytes.to_vec(),
+                })
+                .await
+                .map_err(|_| "Cancelled")?;
+            }
+            Message::Text(text)
+                if total > 0
+                    && text.len() <= 256
+                    && serde_json::from_str::<Value>(&text).is_ok_and(|v| v["type"] == "done") =>
+            {
+                return Ok(())
+            }
+            _ => break,
+        }
+    }
+    Err("Remote voice reply interrupted.".into())
+}
+
 /// One ordered queue for speech. Drop the socket on barge-in to cancel the
 /// provider as well as local playback. No audio or history spans two turns.
 pub async fn synthesize(
@@ -280,10 +365,13 @@ pub async fn synthesize(
     }
     let mut ws = connect(&cfg, &format!("model={}", cfg.voice_model)).await?;
     while let Some(phrase) = phrases.recv().await {
-        timeout(
-            Duration::from_secs(25),
-            say(&mut ws, phrase, generation, &tx),
-        )
+        timeout(Duration::from_secs(25), async {
+            if cfg.remote {
+                remote_say(&mut ws, phrase, generation, &tx).await
+            } else {
+                say(&mut ws, phrase, generation, &tx).await
+            }
+        })
         .await
         .map_err(|_| "Voice reply timed out.")??;
     }

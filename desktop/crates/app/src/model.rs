@@ -33,6 +33,24 @@ fn validated_base(url: String) -> Result<String, String> {
 }
 
 impl Planner {
+    pub fn remote(server: &crate::remote::Server) -> Result<Self, String> {
+        Ok(Self {
+            gate: None,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(25))
+                .build()
+                .map_err(|_| "Cannot configure the remote planner.")?,
+            endpoint: format!("{}/chat/completions", server.base),
+            key: Some(server.key.clone()),
+            model: server.model.clone(),
+        })
+    }
+
     #[cfg(test)]
     pub fn fixture(endpoint: String) -> Self {
         Self {

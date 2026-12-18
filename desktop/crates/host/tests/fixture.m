@@ -56,7 +56,7 @@
     } else if ([op isEqual:@"focus"]) {
         [self.window makeFirstResponder:self.other];
         self.other.selectedRange = NSMakeRange(3, 0);
-    } else if (![op isEqual:@"read"]) {
+    } else if (![op isEqual:@"read"] && ![op isEqual:@"activation"]) {
         exit(2);
     }
     // Read from the two views, not AX. Respond only after the main-thread change.
@@ -69,6 +69,15 @@
         @"focus": @(self.window.firstResponder == self.first ? 1 :
                     self.window.firstResponder == self.other ? 2 : 0)
     };
+    if ([op isEqual:@"activation"]) {
+        // Only report this child's activation. Never return another app's ID.
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        snapshot = @{
+            @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
+            @"active": @(NSApp.isActive), @"key": @(self.window.isKeyWindow),
+            @"front": @(front.processIdentifier == getpid())
+        };
+    }
     NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:NULL];
     fwrite(json.bytes, 1, json.length, stdout);
     putchar('\n');
@@ -87,6 +96,12 @@
     button.frame = NSMakeRect(10, 15, 160, 32);
     [self.window.contentView addSubview:button];
     [self.window center];
+    // Leave both windows partly visible even when the cover is in front.
+    if ([NSBundle.mainBundle.bundleIdentifier hasSuffix:@".cover"]) {
+        NSPoint origin = self.window.frame.origin;
+        origin.x += 80;
+        [self.window setFrameOrigin:origin];
+    }
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 

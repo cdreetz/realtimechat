@@ -5,7 +5,7 @@ use super::{
     controls::{safe_label, Control, LIMIT},
     Guard,
 };
-use super::{describe, span, Action, App, APPS};
+use super::{span, Action, App, APPS};
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFIndex, CFRange, CFType, CFTypeID, CFTypeRef, TCFType},
@@ -47,19 +47,34 @@ fn bundle(app: App) -> &'static str {
     }
 }
 
-fn identify(pid: i32) -> Option<App> {
-    let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+fn executable(pid: i32, buffer: &mut [u8]) -> Option<&str> {
     // SAFETY: the writable buffer has the advertised capacity.
     let size = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if size <= 0 {
         return None;
     }
-    let path = std::str::from_utf8(buffer.get(..size as usize)?)
-        .ok()?
-        .trim_end_matches('\0');
+    std::str::from_utf8(buffer.get(..size as usize)?)
+        .ok()
+        .map(|path| path.trim_end_matches('\0'))
+}
+
+fn launcher_pid() -> Option<i32> {
+    // SAFETY: getppid takes no arguments. Never treat launchd as our panel.
+    let pid = unsafe { libc::getppid() };
+    if pid <= 1 {
+        return None;
+    }
+    let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let parent = std::path::Path::new(executable(pid, &mut buffer)?);
+    ax_policy::is_launcher(&std::env::current_exe().ok()?, parent).then_some(pid)
+}
+
+fn identify(pid: i32) -> Option<App> {
+    let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let path = executable(pid, &mut buffer)?;
     // An opted-in AX unit test admits only its own unreaped child.
     #[cfg(test)]
-    if let Some((child, expected)) = ax_fixture::TARGET.get() {
+    if let Some((child, expected)) = ax_fixture::TARGET.lock().unwrap().as_ref() {
         return (pid == *child && path == expected.as_str()).then_some(App::Editor);
     }
     // Modern macOS can mount Safari on the system's app cryptex.
@@ -78,7 +93,7 @@ fn identify(pid: i32) -> Option<App> {
 }
 
 struct WindowList {
-    foreground: Option<App>,
+    foreground: ax_policy::Foreground,
     supported: Vec<(App, i32)>,
 }
 
@@ -88,9 +103,8 @@ fn windows() -> Result<WindowList> {
         0,
     )
     .ok_or("No WindowServer session. Run from a logged-in Mac desktop")?;
-    let mut normal = false;
     let mut supported = Vec::new();
-    let mut foreground = None;
+    let mut foreground = ax_policy::Foreground::default();
     for entry in list.iter() {
         // SAFETY: CGWindowListCopyWindowInfo returns a CFArray of dictionaries
         // with CFString keys and CFType values. The array outlives the loop.
@@ -102,13 +116,11 @@ fn windows() -> Result<WindowList> {
             continue;
         }
         let Some(pid) = number(unsafe { kCGWindowOwnerPID }) else {
+            foreground.observe(0, None);
             continue;
         };
         let app = identify(pid);
-        if !normal {
-            foreground = app;
-            normal = true;
-        }
+        foreground.observe(pid, app);
         if let Some(app) = app {
             supported.push((app, pid));
         }
@@ -119,9 +131,32 @@ fn windows() -> Result<WindowList> {
     })
 }
 
+// AXFrontmost and Launch Services can acknowledge a request before the
+// window is in front. A queued action must not mistake that for success.
+fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<()> {
+    let cutoff = Instant::now() + Duration::from_millis(350);
+    let mut delay = Duration::from_millis(5);
+    while Instant::now() < cutoff {
+        guard.check()?;
+        if windows()?.foreground.matches(app, pid) {
+            return Ok(());
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_millis(25));
+    }
+    Err(format!(
+        "Could not verify {app:?} in front. Check the desktop before retrying"
+    ))
+}
+
 // Launch Services opens only a fixed .app path, with no user arguments.
-fn open(app: App, guard: &Guard) -> Result<String> {
+fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<String> {
     guard.check()?;
+    // Losing AX permission mid-test must never launch a real application.
+    #[cfg(test)]
+    if ax_fixture::TARGET.lock().unwrap().is_some() {
+        return Err("Launch Services disabled for AX fixtures".into());
+    }
     let mut child = Command::new("/usr/bin/open")
         .arg(bundle(app))
         .env_clear()
@@ -137,21 +172,8 @@ fn open(app: App, guard: &Guard) -> Result<String> {
             if !exit.success() {
                 return Err(format!("Launch Services could not open {app:?}"));
             }
-            // Launch Services can return before the first client window is
-            // mapped. Observe it before releasing an immediately queued snap.
-            let cutoff = Instant::now() + Duration::from_millis(350);
-            let mut delay = Duration::from_millis(5);
-            while Instant::now() < cutoff {
-                guard.check()?;
-                if windows()?.foreground == Some(app) {
-                    return Ok(format!("Opened {app:?}"));
-                }
-                thread::sleep(delay);
-                delay = (delay * 2).min(Duration::from_millis(25));
-            }
-            return Err(format!(
-                "{app:?} launch requested, no active window verified yet"
-            ));
+            wait_for_front(app, pid, guard)?;
+            return Ok(format!("Opened {app:?}"));
         }
         if Instant::now() >= deadline || guard.check().is_err() {
             let _ = child.kill();
@@ -172,10 +194,8 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let app = match *action {
         Action::InspectUi { .. } | Action::ActivateControl { .. } => unreachable!(),
         Action::DescribeDesktop => {
-            return Ok(describe(
-                list.supported.iter().map(|&(app, _)| app),
-                list.foreground,
-            ));
+            let apps = list.supported.iter().map(|&(app, _)| app);
+            return Ok(list.foreground.summary(apps, launcher_pid()));
         }
         Action::OpenApp { app }
         | Action::FocusApp { app }
@@ -185,24 +205,25 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let mut matching = list.supported.iter().filter(|&&(a, _)| a == app);
     let Some(&(_, pid)) = matching.next() else {
         if matches!(action, Action::OpenApp { .. }) {
-            return open(app, guard);
+            return open(app, None, guard);
         }
         return Err(format!("No visible {app:?} window on this Space"));
     };
 
     match action {
         Action::FocusApp { .. } | Action::OpenApp { .. } => {
-            if list.foreground == Some(app) {
+            if list.foreground.matches(app, Some(pid)) {
                 return Ok(format!("{app:?} is already in front"));
             }
             // Focus without another process when Accessibility is available.
             if !trusted() {
-                return open(app, guard);
+                return open(app, Some(pid), guard);
             }
             let target = Element::app(pid)?;
             guard.check()?;
             target.set("AXFrontmost", &CFBoolean::true_value())?;
-            Ok(format!("Requested focus for {app:?}"))
+            wait_for_front(app, Some(pid), guard)?;
+            Ok(format!("Focused {app:?}"))
         }
         Action::SnapWindow { layout, .. } => {
             let window = Element::app(pid)?.standard_window(pid)?;

@@ -9,7 +9,7 @@ default = []
 whisper = ["dep:whisper-rs"]
 
 [dependencies]
-whisper-rs = { version = "0.15", optional = true, default-features = false }
+whisper-rs = { version = "0.15", optional = true, default-features = false, features = ["raw-api"] }
 
 [[example]]
 name = "replay"

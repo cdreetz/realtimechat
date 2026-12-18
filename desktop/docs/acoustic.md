@@ -1,5 +1,18 @@
 # Scoring paced speech recordings
 
+## H200 recognition context
+
+The [paired CUDA sweep](remote-gpu-context.jsonl) ran Whisper small.en at five audio context settings on the same 48 synthetic clips. It used the Rust recognition code with the gateway’s prebuilt CUDA library, a fixed voice activity boundary and separate first and final decodes. Each voice had 19 complete recordings and five related prefixes. The offline test omits any interim text feedback to endpoint detection. A background service and compilation shared the host for parts of the run.
+
+| Input | Context margin | Exact transcripts | Word edits / 225 | Median final decode |
+| --- | ---: | ---: | ---: | ---: |
+| eSpeak | 136 | 17/24 | 9 | 200 ms |
+| eSpeak | 1,500 | 19/24 | 6 | 210 ms |
+| Piper | 136 | 21/24 | 6 | 193 ms |
+| Piper | 1,500 | 21/24 | 4 | 221 ms |
+
+The wider setting reaches Whisper’s full 1,500-frame window. It improved the eSpeak follow-up transcripts from 2/6 to 4/6, and Piper from 4/6 to 5/6. It also worsened one Piper clip. Exact text does not measure whether a model answers a question correctly or respects a spoken correction. Run `python3 tests/asr_sweep.py --cuda --model /absolute/path/ggml-small.en.bin --voice espeak piper` on a prepared CUDA host with the offline Rust dependencies cached and the Piper environment configured.
+
 ## Questions and spoken corrections
 
 `tests/heldout_voice.py` plays 21 synthetic turns at microphone speed in preview on a Linux model host. The test rejects exact normalized prompt overlaps with the checked command and conversation fixtures. These cases informed the parser changes below. They are now a regression set. The actions are ordered requests in preview. Only the separate [X11 checks](validation.md) demonstrate actual window changes.

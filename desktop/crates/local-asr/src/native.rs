@@ -1,4 +1,5 @@
 use super::{resample, Segment, MAX_SAMPLES};
+use std::sync::atomic::{AtomicBool, Ordering};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
@@ -12,6 +13,12 @@ pub struct Recognizer {
 
 impl Recognizer {
     pub fn load(path: &str) -> Result<Self, String> {
+        Self::load_with_gpu(path, false)
+    }
+
+    /// Require Whisper's first visible GPU to be an initializable CUDA device.
+    /// A CPU-only build cannot silently satisfy a CUDA deployment.
+    pub fn load_with_gpu(path: &str, cuda: bool) -> Result<Self, String> {
         if path.contains('\0') || !std::path::Path::new(path).is_file() {
             return Err("Expected a local whisper.cpp model file".into());
         }
@@ -20,7 +27,12 @@ impl Recognizer {
         // before creating any model. Neither logging backend is enabled.
         static SILENCE: std::sync::Once = std::sync::Once::new();
         SILENCE.call_once(whisper_rs::install_logging_hooks);
-        let context = WhisperContext::new_with_params(path, WhisperContextParameters::default())
+        let mut params = WhisperContextParameters::default();
+        if cuda {
+            check_cuda()?;
+        }
+        params.use_gpu(cuda).gpu_device(0);
+        let context = WhisperContext::new_with_params(path, params)
             .map_err(|e| format!("Loading speech model failed: {e}"))?;
         let state = context
             .create_state()
@@ -46,20 +58,36 @@ impl Recognizer {
         }
         let mut mono = Vec::new();
         resample(pcm24, &mut mono);
-        self.recognize(&mono, done)
+        self.recognize(&mono, done, None)
     }
 
     /// Process a cumulative segment without copying its PCM or repeating
     /// stable FIR work. A final drops all per-turn buffers even on error.
     pub fn decode_segment(&mut self, segment: &mut Segment, done: bool) -> Result<String, String> {
-        let result = self.recognize(segment.prepare(), done);
+        self.decode_with_cancel(segment, done, None)
+    }
+
+    /// A disconnect or deadline can abandon a running encoder or decoder.
+    /// The callback is synchronous and polled at Whisper's graph boundaries.
+    pub fn decode_with_cancel(
+        &mut self,
+        segment: &mut Segment,
+        done: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<String, String> {
+        let result = self.recognize(segment.prepare(), done, cancel);
         if done {
             *segment = Segment::default();
         }
         result
     }
 
-    fn recognize(&mut self, mono: &[f32], done: bool) -> Result<String, String> {
+    fn recognize(
+        &mut self,
+        mono: &[f32],
+        done: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<String, String> {
         if mono.is_empty() {
             return Ok(String::new());
         }
@@ -67,14 +95,15 @@ impl Recognizer {
         // stop. A 64-frame margin often generated a loop or dropped the last
         // noun. Use the same context for partial and final so a stable spoken
         // command can be committed without invalidating speculative work.
-        let text = self.decode(mono, if mono.len() <= 6 * 16_000 { 136 } else { 64 })?;
+        let mut decode = |padding| self.decode(mono, padding, cancel);
+        let text = decode(if mono.len() <= 6 * 16_000 { 136 } else { 64 })?;
         if mono.len() <= 6 * 16_000 {
             if let Some(stop) = super::repeated_stop(&text) {
                 return Ok(stop.to_owned());
             }
             if let Some(words) = super::repeated_phrase(&text) {
                 if done {
-                    let retry = self.decode(mono, 384)?;
+                    let retry = decode(384)?;
                     if super::confirms_phrase(&words, &retry) {
                         return Ok(retry);
                     }
@@ -87,7 +116,7 @@ impl Recognizer {
             // Widen only on evidence of a cut-off, and never promote a
             // substantially different hypothesis into a command.
             if done && mono.len() <= 6 * 16_000 && super::dangling(&text) {
-                let retry = self.decode(mono, 384)?;
+                let retry = decode(384)?;
                 if super::extends_fragment(&text, &retry) {
                     return Ok(retry);
                 }
@@ -97,7 +126,7 @@ impl Recognizer {
         // One wider pass, only on suspicious output. Never turn a loop into
         // a command by cutting off its repeated tail.
         if mono.len() < 28 * 16_000 {
-            let retry = self.decode(mono, 384)?;
+            let retry = decode(384)?;
             if !super::repeated_tail(&retry) && super::repeated_phrase(&retry).is_none() {
                 return Ok(retry);
             }
@@ -105,8 +134,25 @@ impl Recognizer {
         Ok(String::new())
     }
 
-    fn decode(&mut self, mono: &[f32], padding: usize) -> Result<String, String> {
+    fn decode(
+        &mut self,
+        mono: &[f32],
+        padding: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<String, String> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        if let Some(flag) = cancel {
+            if flag.load(Ordering::Relaxed) {
+                return Err("Speech inference cancelled".into());
+            }
+            // SAFETY: whisper_full_with_state polls the callback synchronously.
+            // The flag outlives full(), is read atomically and is never mutated
+            // via this raw pointer. Avoid allocating a boxed closure per pass.
+            unsafe {
+                params.set_abort_callback(Some(aborted));
+                params.set_abort_callback_user_data(std::ptr::from_ref(flag).cast_mut().cast());
+            }
+        }
         params.set_language(Some("en"));
         params.set_n_threads(self.threads);
         params.set_no_context(true);
@@ -139,4 +185,36 @@ impl Recognizer {
         }
         Ok(text.trim().to_owned())
     }
+}
+
+unsafe extern "C" fn aborted(data: *mut std::ffi::c_void) -> bool {
+    // SAFETY: the only caller is the synchronous callback set in decode().
+    unsafe { (*data.cast::<AtomicBool>()).load(Ordering::Relaxed) }
+}
+
+fn check_cuda() -> Result<(), String> {
+    use whisper_rs::whisper_rs_sys as sys;
+    // SAFETY: GGML owns its static device registry and C strings. Probe the
+    // same first GPU Whisper selects, free only our temporary backend handle.
+    unsafe {
+        let gpu =
+            sys::ggml_backend_dev_by_type(sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU);
+        if gpu.is_null() {
+            return Err("CUDA speech requires a visible NVIDIA GPU".into());
+        }
+        let name = sys::ggml_backend_dev_name(gpu);
+        if name.is_null()
+            || !std::ffi::CStr::from_ptr(name)
+                .to_bytes()
+                .starts_with(b"CUDA")
+        {
+            return Err("First visible speech device is not CUDA".into());
+        }
+        let probe = sys::ggml_backend_dev_init(gpu, std::ptr::null());
+        if probe.is_null() {
+            return Err("Could not initialize the CUDA speech device".into());
+        }
+        sys::ggml_backend_free(probe);
+    }
+    Ok(())
 }

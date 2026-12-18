@@ -13,18 +13,21 @@ The host commits a running marker before issuing a provider request. Each saved 
 | Last saved state | On restart |
 | --- | --- |
 | Running, including a draft under review | Marked interrupted. Verify the objective and use **Retry** to submit it again. |
-| Queued, worker endpoint and model unchanged | Eligible to start when a slot is available. |
-| Queued, worker endpoint or model changed | Held as interrupted until you explicitly retry. |
+| Queued in **Remote inference**, or switching into or out of that mode | Marked interrupted on every host restart. Verify the server and choose **Retry** to send that objective. |
+| Queued with other providers, worker endpoint and model unchanged | Eligible to start when a slot is available. |
+| Queued with other providers, worker endpoint or model changed | Held as interrupted until you explicitly retry. |
 | Done, failed or cancelled | Restored as saved, without a new request. |
 | Forgotten | Absent. Its numeric ID stays retired. |
 
 A host crash can occur after the provider accepts a request and before the result is saved. A retry runs the full task from the beginning and can repeat that charge. The host never infers success from the presence of a running marker. Cancelling an active job prevents late results from overwriting a subsequent retry.
 
+Applying Mac session settings restarts the host. Reconnecting the panel to the same running host leaves the queue alone. In **Remote inference** (`RT_REMOTE_*`), a forwarded port and model alias can stay the same when an SSH tunnel points to a different machine or the token changes. The host therefore requires **Retry** even when those settings look unchanged. Check the tunnel destination and use **Check server** in Session settings before retrying.
+
 ## Configuration and privacy
 
 A configured planner enables the worker service. To use a separate service set `RT_WORKER_BASE_URL` to its Chat Completions base URL, `RT_WORKER_MODEL` to the model, and `RT_WORKER_API_KEY` if needed. A separate URL uses its own credential. Without that URL the worker uses the planner's endpoint and credential. A model override alone is supported.
 
-The queue keeps a local fingerprint of the worker URL and model to catch configuration changes. Managed GGUF uses the resolved executable and model paths, device, inode, length and modification time instead of its temporary socket name. Replacing a file can require a manual retry even when the new file has the same name. The app checks this metadata again before a replacement process starts. It does not hash multi-gigabyte weights at launch.
+For **Remote inference**, the queue records only a mode marker for routing. It stores no server address, model alias, token or token fingerprint. Other providers use a local fingerprint of the worker URL and model to catch configuration changes. Managed GGUF uses the resolved executable and model paths, device, inode, length and modification time instead of its temporary socket name. Replacing a file can require a manual retry even when the new file has the same name. The app checks this metadata again before a replacement process starts. It does not hash multi-gigabyte weights at launch.
 
 Older stores with only an endpoint string and incompatible fingerprint versions require manual retry of unfinished work. The fingerprint is a change detector. It does not authenticate the provider or detect a different account, rotated credentials or a changed model served under the same name. Use separate state directories for distinct accounts or trust boundaries.
 
@@ -42,4 +45,4 @@ cargo build --locked --release -p realtime-desktop
 python3 tests/recovery.py
 ```
 
-The test uses a private temporary directory, a loopback HTTP fixture and a real authenticated WebSocket session. It kills only the host processes it starts. The fixture holds one draft and one review response mid-transfer, checks that foreground streaming continues, and counts every worker request across restarts. It also tests a partial temporary file, model and endpoint changes, cancellation, explicit retry, forgotten IDs and persistence of completed answers. It needs no external models, keys or desktop display.
+The Rust tests cover remote restarts, switching providers on the same forwarded URL and explicit retry against a loopback server. The Python test uses a private temporary directory, a loopback HTTP fixture and a real authenticated WebSocket session. It kills only the host processes it starts. The fixture holds one draft and one review response mid-transfer, checks that foreground streaming continues, and counts every worker request across restarts. It also tests a partial temporary file, model and endpoint changes, cancellation, explicit retry, forgotten IDs and persistence of completed answers. It needs no external models, keys or desktop display.

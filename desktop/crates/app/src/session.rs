@@ -277,7 +277,7 @@ pub async fn run(
     let mut s = Session::new(cfg, tx, outbound);
     s.emit(
         json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
-        "tasks":s.cfg.tasks.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
+        "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")}),
     );
     if let Some(rx) = &mut snapshots {
@@ -493,11 +493,16 @@ impl Session {
 
     fn handle(&mut self, event: Event) {
         match event {
+            // A hypothesis can already be queued when the local VAD
+            // seals the turn, before the remote worker sees its commit.
             Event::Transcript {
                 generation,
                 text,
                 done,
-            } if generation == self.asr_generation && self.turn.voice => {
+            } if generation == self.asr_generation
+                && self.turn.voice
+                && (done || !self.cfg.remote || self.turn.waiting.is_none()) =>
+            {
                 self.transcript(text, done)
             }
             Event::MicError { generation, error } if generation == self.asr_generation => {
@@ -562,13 +567,17 @@ impl Session {
         }
         self.turn.input.clone_from(&text);
         self.emit(json!({"type":"transcript","text":text,"final":done}));
+        let background = tasks::background(&text);
         if done {
             self.turn.typed = false;
-            self.turn.voice = false;
+            // A final-only spoken Stop must still reach Interrupted as a
+            // voice command. Silence and explicit background work also
+            // interrupt the foreground, but should leave the mic listening.
+            self.turn.voice &= !text.trim().is_empty() && background.is_none();
             self.turn.waiting = None;
             self.state("thinking");
         }
-        if let Some(objective) = tasks::background(&text) {
+        if let Some(objective) = background {
             if done {
                 self.drive(Input::Interrupt);
                 self.task(tasks::Request::Submit {
@@ -587,6 +596,9 @@ impl Session {
             text,
             is_final: done,
         });
+        if done {
+            self.turn.voice = false;
+        }
     }
 
     fn has_asr(&self) -> bool {
@@ -806,7 +818,7 @@ impl Session {
                     // exact JS integers, and exhaustion fails closed.
                     static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
                     let Ok(wire_id) =
-                        NEXT_WIRE_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        NEXT_WIRE_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                             (n < (1 << 53)).then_some(n + 1)
                         })
                     else {

@@ -1,16 +1,26 @@
 # Realtime Desktop
 
-Talk through a request and watch windows move as each instruction becomes clear. This Rust workspace lives alongside [the original project](../README.md). A browser or the native [Mac app](packaging/macos/README.md) hosts the microphone, audio player and control panel. The Rust process controls the **real desktop where it runs**.
+Talk through a request and watch windows move as each instruction becomes clear. The [native Mac app](packaging/macos/README.md) captures audio, plays replies and controls **the Mac where you launched it**. A private [Linux inference server](crates/gateway/README.md) runs the speech and planning models. The desktop remains usable for built-in keyboard commands without a server. This Rust workspace lives alongside [the original project](../README.md).
+
+## Mac client and Linux inference
+
+| Where | What runs there |
+| --- | --- |
+| Your Mac | Swift panel, microphone, audio playback, speech onset, short command matching, interruption, approvals and macOS Accessibility actions |
+| Linux GPU sandbox | Streaming Whisper, agent and tool planning, background model calls, and Piper speech synthesis |
+| Optional API provider | Speech and chat in the OpenAI session mode, or an API planner behind the Linux gateway |
+
+The Mac sends speech frames and provisional text as you speak. The planner can begin before your last word. The Mac checks proposed actions against your request and permissions. Stop clears playback and interrupts the turn locally. The inference server has no desktop access. The persistent task queue currently lives in the desktop helper. It cannot keep scheduling new jobs while the Mac is asleep.
 
 [Watch the 14-second Linux demo](docs/realtime-desktop.mp4). A synthetic voice asks for Calculator and Notes. Watch Calculator appear before the request ends. A typed follow-up proposes a text insertion and the test clicks **Allow once**.
 
 ## Current release status
 
-This branch has exercised real X11 applications, local voice recognition and playback, self-hosted planning, a hosted Qwen preview exchange and restartable workers. See the [measured results and remaining release checks](docs/validation.md) before enabling live control. The Mac build, OS permission flow and live OpenAI path require separate verification.
+An Apple Silicon development ZIP passed native preview, including the controller, silent audio processing and Stop. Its packaged helper exchanged synthetic speech, a preview action and background jobs with a separate Prime server. The Mac microphone, live Accessibility actions, OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
 
 For platform-specific setup, see [building and checking the Mac app](packaging/macos/README.md) or [Linux release packaging](packaging/linux/README.md). A Linux archive includes `USAGE.md`, a runtime manifest and third-party notices.
 
-## Try it
+## Try the desktop helper directly
 
 Use a recent stable Rust toolchain and a C compiler. Build on a host matching the target OS and architecture. On macOS use the Apple command line tools. On Linux use X11 with an EWMH window manager. See [host requirements and app mappings](docs/host.md).
 
@@ -63,6 +73,7 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 ## Which data leaves the device
 
 - The default command grammar needs no network service. The control panel and server communicate over loopback. The app has no session recorder. It retains up to six completed turns in server memory and up to 100 UI entries of each kind.
+- **Remote inference** sends microphone audio, provisional and final text, conversation context, background objectives, approved observations, action results and reply text to the configured gateway. A hosted planner behind that gateway receives planning requests. Use a trusted server. This mode never falls back to OpenAI or local model settings.
 - With `--api` and no local model, [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) receives gated 24 kHz microphone audio including pre-roll. The default `RT_ASR_MODEL` is `gpt-live-transcribe`. An ASR override must support delta events and client commits.
 - The [streamed tool planner](https://developers.openai.com/api/docs/guides/function-calling) defaults to `RT_CHAT_MODEL=gpt-5.4-mini` in API mode. It can receive provisional or final text, recent turns and action results including app names, dictation and failures. An incomplete sentence can cause a speculative request even if you later stop. Setting `RT_CHAT_BASE_URL` explicitly enables a Chat Completions planner **even without** `--api`. For example, use `http://127.0.0.1:8001/v1` and set `RT_CHAT_MODEL` to a served model with streamed tool support. Custom endpoints use only `RT_CHAT_API_KEY`, never the OpenAI key by default.
 - The [Realtime audio output](https://developers.openai.com/api/docs/guides/realtime-conversations) connection uses `RT_VOICE_MODEL=gpt-realtime-2.1-mini`. It receives committed phrases, never speculative replies. This generative voice can deviate from the visible text. Disable **AI voice** for silent operation.

@@ -1,7 +1,9 @@
-"""Paced prompt-held-out preview. Use the same local models as continuous_voice.py.
+"""Paced prompt-held-out preview. Use the same local models as continuous_voice.py,
+or pass --remote with RT_REMOTE_BASE_URL=http://127.0.0.1:PORT/v1,
+RT_REMOTE_MODEL and RT_REMOTE_API_KEY for a private gateway or SSH tunnel.
 No scoring targets are sent to the app. Run both binaries with the same voice
 environment. Compare corpus and per-turn audio hashes before comparing latency.
-Use --voice piper for a second input voice. The default input is eSpeak.
+The default fixture voice is eSpeak. --voice piper only changes input synthesis.
 """
 import argparse
 import ast
@@ -206,8 +208,8 @@ class Trial(cv.Turn):
 
 
 class Harness(cv.Probe):
-    def __init__(self, ws, pid, show_answers=False):
-        super().__init__(ws, pid, workers=False)
+    def __init__(self, ws, pid, show_answers=False, remote=False):
+        super().__init__(ws, pid, workers=False, remote=remote)
         self.show_answers = show_answers
         self.current = self.mic_failure = None
         self.counts = Counter(mic_starts=0, stops=0, mic_on=0, mic_off=0,
@@ -275,6 +277,9 @@ class Harness(cv.Probe):
             else:
                 # No approvals, state-changing controls or sensitive payloads.
                 require(status == "done" and ident in turn.pending, "unexpected action lifecycle")
+                if self.remote:
+                    require(event.get("detail") == "Preview only. No desktop changes.",
+                            "missing action preview confirmation")
                 turn.pending.remove(ident)
             return
         if turn and turn.prompt == "revision" and event.get("label") == "Model start":
@@ -388,7 +393,7 @@ class Harness(cv.Probe):
         require(len(self.rows) == turns, "missing trials")
 
 
-def summarize(rows, counts):
+def summarize(rows, counts, remote=False):
     dialog = [r for r in rows if r["kind"] in ("question", "follow")]
     eligible = [r for r in dialog if "plan_reused" in r]
     attempts = sum(r["planner_attempts"] for r in eligible)
@@ -403,13 +408,16 @@ def summarize(rows, counts):
            planner=dict(eligible=len(eligible), attempts=attempts, reused=reused,
                         discarded=attempts - len(eligible)),
            final_to_token_ms=cv.distribution(dialog, "final_to_token_ms"),
-           final_to_pcm_ms=cv.distribution(dialog, "final_to_pcm_ms"))
+           final_to_pcm_ms=cv.distribution(dialog, "final_to_pcm_ms"),
+           **({"remote": True} if remote else {}))
     require(not failures, "held-out quality miss")
 
 
-async def run(binary, fixtures, show_answers=False):
+async def run(binary, fixtures, show_answers=False, remote=False):
     with tempfile.TemporaryDirectory() as home:
-        env = cv.local_env(home, workers=False)
+        # The remote allowlist passes only the private route and fresh store.
+        # Even an offline Piper fixture must not select on-client inference.
+        env = cv.local_env(home, workers=False, remote=remote)
         app = await asyncio.create_subprocess_exec(
             str(Path(binary).resolve()), "--launcher", env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -420,12 +428,14 @@ async def run(binary, fixtures, show_answers=False):
             os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
             async with websockets.connect("ws" + origin[4:] + "/ws", origin=origin,
                                           open_timeout=5, close_timeout=2) as ws:
-                probe = Harness(ws, app.pid, show_answers)
+                probe = Harness(ws, app.pid, show_answers, remote=remote)
                 await probe.send(type="auth", token=token)
                 ready = json.loads(await asyncio.wait_for(ws.recv(), 5))
-                require(ready.get("type") == "ready" and ready["live"] is False and
-                        all(ready[k] for k in ("local_asr", "voice", "agent", "tts")),
-                        "missing local preview capabilities")
+                require(ready.get("type") == "ready" and ready.get("live") is False
+                        and ready.get("remote", False) is remote and ready.get("local_asr") is (not remote)
+                        and all(ready.get(k) is True for k in ("voice", "agent", "tts"))
+                        and (not remote or ready.get("model") == env["RT_REMOTE_MODEL"]),
+                        "missing private gateway preview capabilities" if remote else "missing local preview capabilities")
                 try:
                     await asyncio.wait_for(probe.run(fixtures, len(CASES)), 210)
                 except Exception:
@@ -440,28 +450,31 @@ async def run(binary, fixtures, show_answers=False):
                 await app.wait()
                 raise Check("launcher shutdown timeout") from None
         require(app.returncode == 0, "launcher exit error")
-        summarize(probe.rows, probe.counts)
+        summarize(probe.rows, probe.counts, remote=remote)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="target/release/realtime-desktop")
     parser.add_argument("--check", action="store_true", help="validate prompts and synthesize only")
+    parser.add_argument("--remote", action="store_true",
+                        help="use RT_REMOTE_* for all inference through a private loopback gateway")
     parser.add_argument("--voice", choices=("espeak", "piper"), default="espeak",
                         help="input speech synthesizer for the same held-out prompts")
     parser.add_argument("--show-synthetic-answers", action="store_true",
                         help="include bounded synthetic question and follow-up answers in JSONL")
     args = parser.parse_args()
+    route = {"remote": True} if args.remote else {}
     try:
         check_holdout()
         audio = piper_audio() if args.voice == "piper" else cv.audio
         fixtures = [synthesize(case, audio) for case in CASES]
         digest = sha256(b"".join(frame for frames, _ in fixtures for frame in frames)).hexdigest()
-        report(fixtures=len(fixtures), voice=args.voice, pcm_sha256=digest)
+        report(fixtures=len(fixtures), voice=args.voice, pcm_sha256=digest, **route)
         if not args.check:
-            asyncio.run(run(args.binary, fixtures, args.show_synthetic_answers))
+            asyncio.run(run(args.binary, fixtures, args.show_synthetic_answers, remote=args.remote))
     except Exception as exc:
-        report(status="failed", voice=args.voice,
+        report(status="failed", voice=args.voice, **route,
                reason=str(exc) if isinstance(exc, Check) else type(exc).__name__)
         raise SystemExit(1) from None
-    report(status="preflight" if args.check else "passed", voice=args.voice)
+    report(status="preflight" if args.check else "passed", voice=args.voice, **route)

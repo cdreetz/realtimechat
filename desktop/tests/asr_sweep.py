@@ -117,7 +117,7 @@ fn main() -> Result<(), String> {
 '''
 
 
-def build(directory):
+def build(directory, cuda=False):
     src = ROOT / "crates/local-asr"
     out = directory / "src"
     out.mkdir()
@@ -127,7 +127,11 @@ def build(directory):
     (directory / "Cargo.toml").write_text(manifest + "\n[workspace]\n[profile.release]" + release)
     shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
     shutil.copyfile(ROOT / "crates/engine/src/vad.rs", out / "vad.rs")
-    (out / "main.rs").write_text((src / "src/lib.rs").read_text() + RUNNER)
+    runner = RUNNER
+    if cuda:
+        runner = runner.replace("Recognizer::load(&model_path)?",
+                                "Recognizer::load_with_gpu(&model_path, true)?")
+    (out / "main.rs").write_text((src / "src/lib.rs").read_text() + runner)
     native = (src / "src/native.rs").read_text()
     initial = "if mono.len() <= 6 * 16_000 { 136 } else { 64 }"
     decode = "let mut params = FullParams::new("
@@ -137,9 +141,10 @@ def build(directory):
     native = native.replace(decode, "crate::CALLS.fetch_add(1, crate::Relaxed);\n        " + decode)
     (out / "native.rs").write_text(native)
     target = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-    subprocess.run(["cargo", "build", "--release", "--offline", "--features", "whisper",
+    features = "whisper,whisper-rs/cuda" if cuda else "whisper"
+    subprocess.run(["cargo", "build", "--release", "--offline", "--features", features,
                     "--manifest-path", str(directory / "Cargo.toml"), "--target-dir", str(target)],
-                   timeout=300, check=True)
+                   timeout=1200 if cuda else 300, check=True)
     return target / "release/rt-asr-sweep"
 
 
@@ -175,11 +180,14 @@ def errors(reference, hypothesis):
     return prev[-1]
 
 
-def measure(binary, model, cases, rounds):
+def measure(binary, model, cases, rounds, cuda=False):
     payload = b"".join(struct.pack("<I", len(c["raw"])) + c["raw"] for c in cases)
     command = [str(binary), str(model), str(rounds), *map(str, PADS)]
+    env = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+    if cuda:
+        env.update({k: os.environ[k] for k in ("CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH") if k in os.environ})
     proc = subprocess.run(command, input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=360, env={"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"})
+                          timeout=360, env=env)
     require(proc.returncode == 0, "ASR sweep failed to load, gate or decode")
     gated, results = {}, {}
     for line in proc.stdout.decode().split("\n"):
@@ -250,11 +258,11 @@ def main(args):
     require(all(p.is_absolute() and p.is_file() for p in models), "set absolute Whisper model paths")
     cases = list(fixtures(args.voice))
     with tempfile.TemporaryDirectory() as folder:
-        binary = build(Path(folder))
+        binary = build(Path(folder), args.cuda)
         for index, model in enumerate(models, 1):
-            report(offline=True, model_index=index, cases=len(cases), rounds=args.rounds,
+            report(offline=True, cuda=args.cuda, model_index=index, cases=len(cases), rounds=args.rounds,
                    padding_frames=PADS, short_policy_ms=SHORT_MS)
-            rows = measure(binary, model, cases, args.rounds)
+            rows = measure(binary, model, cases, args.rounds, args.cuda)
             groups = defaultdict(list)
             for row in rows:
                 report(model_index=index, **row)
@@ -269,8 +277,12 @@ if __name__ == "__main__":
     parser.add_argument("--voice", nargs="+", choices=("espeak", "piper"), default=["espeak"])
     parser.add_argument("--model", nargs="+", default=[os.getenv("RT_WHISPER_MODEL", "")])
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--cuda", action="store_true", help="Use CUDA and include wider contexts.")
     try:
-        main(parser.parse_args())
+        args = parser.parse_args()
+        if args.cuda:
+            PADS = (136, 256, 384, 768, 1500)
+        main(args)
     except Exception as exc:
         report(status="failed", reason=str(exc) if isinstance(exc, Check) else type(exc).__name__)
         raise SystemExit(1) from None
