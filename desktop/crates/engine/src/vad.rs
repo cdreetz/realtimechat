@@ -66,6 +66,11 @@ impl Vad {
         self.active_frames != 0
     }
 
+    // Duration in received PCM, never elapsed wall time while input stalls.
+    pub(super) fn quiet_ms(&self) -> usize {
+        self.quiet * FRAME_MS
+    }
+
     /// Discard all buffered microphone data and start fresh.
     pub fn reset(&mut self) {
         *self = Self::default();

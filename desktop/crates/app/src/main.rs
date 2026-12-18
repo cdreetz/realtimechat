@@ -185,6 +185,7 @@ impl Controller {
 struct Config {
     live: bool,
     remote: bool,
+    voice_quiet_gate: bool,
     #[cfg(feature = "local-asr")]
     recognizer: Option<Arc<tokio::sync::Mutex<rt_local_asr::Recognizer>>>,
     key: Option<String>,
@@ -235,6 +236,7 @@ impl Config {
         authority: String,
         live: bool,
         api: bool,
+        voice_quiet_gate: bool,
         lifetime: Arc<Lifetime>,
     ) -> Result<(Self, Option<managed::Runtime>), String> {
         if live {
@@ -276,6 +278,7 @@ impl Config {
         let config = Self {
             live,
             remote,
+            voice_quiet_gate,
             #[cfg(feature = "local-asr")]
             recognizer: env::var_os("RT_WHISPER_MODEL")
                 .map(|path| {
@@ -344,6 +347,7 @@ fn main() -> Result<(), String> {
 async fn serve() -> Result<(), String> {
     let (mut live, mut api, mut launcher) = (false, false, false);
     let mut warm = false;
+    let mut voice_quiet_gate = false;
     for option in env::args().skip(1) {
         match option.as_str() {
             "--check-host" => {
@@ -358,10 +362,12 @@ async fn serve() -> Result<(), String> {
             }
             "--live" => live = true,
             "--warm-planner" => warm = true,
+            "--voice-quiet-gate" => voice_quiet_gate = true,
             "--launcher" => launcher = true,
             "--api" => api = true,
             "-h" | "--help" => {
-                println!("realtime-desktop [--live] [--api] [--check-host]
+                println!("realtime-desktop [--live] [--api] [--check-host] [--voice-quiet-gate]
+--voice-quiet-gate tests waiting for 100 ms of quiet before the second speculative voice request.
 --warm-planner [--live] submits two short requests to RT_CHAT_BASE_URL and exits without accessing the desktop.
 Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planning and workers.
 --check-host checks accessibility. On macOS, --check-calculator opens and inspects Calculator.\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
@@ -371,7 +377,7 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
         }
     }
     if warm {
-        if launcher || api || managed::configured() || remote::configured() {
+        if launcher || api || voice_quiet_gate || managed::configured() || remote::configured() {
             return Err("Use --warm-planner separately with RT_CHAT_BASE_URL.".into());
         }
         let planner =
@@ -427,6 +433,7 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
         listener.local_addr().unwrap().to_string(),
         live,
         api,
+        voice_quiet_gate,
         lifetime.clone(),
     )?;
     let config = Arc::new(config);

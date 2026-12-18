@@ -86,6 +86,9 @@ const MAX_ACTIONS: usize = 12;
 const MAX_ROUNDS: usize = 5;
 const MAX_SPECULATIONS: usize = 2;
 
+/// Opt-in pause threshold for the last speculative voice request.
+pub const VOICE_QUIET_GATE_MS: usize = 100;
+
 /// Session counters contain no transcripts, window data or tool arguments.
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -175,6 +178,21 @@ impl Engine {
         if self.turn.phase == Phase::Listening {
             self.turn.voice = true;
         }
+    }
+
+    /// Opt-in replacement for Input::Tick only. While speech is active,
+    /// reserve the second attempt until a short pause, regardless of how
+    /// the recognizer punctuated the text. Recheck on each tick so resumed
+    /// speech closes the gate. After VAD End the normal timer still applies.
+    pub fn tick_with_quiet_gate(&mut self, now_ms: u64, vad: &vad::Vad) -> Vec<Effect> {
+        if self.turn.voice
+            && self.turn.speculations + 1 == MAX_SPECULATIONS
+            && vad.speaking()
+            && vad.quiet_ms() < VOICE_QUIET_GATE_MS
+        {
+            return Vec::new();
+        }
+        self.push(Input::Tick, now_ms)
     }
 
     /// Feed cumulative ASR snapshots, callbacks, or a periodic monotonic clock

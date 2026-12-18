@@ -424,11 +424,13 @@ pub async fn run(
             }
         }
     });
-    s.emit(
-        json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
+    let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
-        "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")}),
-    );
+        "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")});
+    if s.cfg.voice_quiet_gate {
+        ready["voice_quiet_gate_ms"] = json!(rt_engine::VOICE_QUIET_GATE_MS);
+    }
+    s.emit(ready);
     if let Some(rx) = &mut snapshots {
         s.emit(rx.event());
     }
@@ -1106,7 +1108,12 @@ impl Session {
         }
         let now = self.clock.elapsed().as_millis() as u64;
         let mut failed = false;
-        for effect in self.engine.push(input, now) {
+        let effects = if self.cfg.voice_quiet_gate && matches!(input, Input::Tick) {
+            self.engine.tick_with_quiet_gate(now, &self.vad)
+        } else {
+            self.engine.push(input, now)
+        };
+        for effect in effects {
             if !self.controller_live() {
                 return;
             }

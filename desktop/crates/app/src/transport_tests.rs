@@ -183,11 +183,16 @@ pub(super) async fn fixture_config() -> Arc<Config> {
 }
 
 pub(super) async fn fixture_with_speech(remote: bool) -> Arc<Config> {
+    fixture_with_options(remote, false).await
+}
+
+async fn fixture_with_options(remote: bool, voice_quiet_gate: bool) -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
         live: false,
         remote,
+        voice_quiet_gate,
         piper: None,
         tasks: None,
         stop: watch::channel(0).0,
@@ -210,6 +215,20 @@ pub(super) async fn fixture_with_speech(remote: bool) -> Arc<Config> {
         .route("/chat", post(fake_chat));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     cfg
+}
+
+#[tokio::test]
+async fn ready_announces_voice_quiet_gate_only_when_enabled() {
+    for enabled in [false, true] {
+        let cfg = fixture_with_options(true, enabled).await;
+        let mut tab = connect(&cfg.authority, "private").await;
+        let ready = read(&mut tab).await;
+        assert_eq!(ready["type"], "ready");
+        assert_eq!(
+            ready.get("voice_quiet_gate_ms").cloned(),
+            enabled.then(|| json!(100))
+        );
+    }
 }
 
 #[tokio::test]
