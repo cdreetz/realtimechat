@@ -7,7 +7,7 @@ import ApplicationServices
 import Security
 
 private enum Failure: String, Error {
-    case request, session, access, calculator, foreground, windows, attributes
+    case request, session, access, appMissing, multipleApps, invalidPID, foreground, windows, attributes
     case appVisibility, appPath, codeLookup, codeRequirement, codeIdentity
     case display, identity, geometry, positionWrite, focusWrite
     case noAXWindow, multipleAXWindows, minimized, nonstandard, offSpace, ambiguousSurface
@@ -36,6 +36,7 @@ private struct Reply: Encodable {
     var snapshot: Snapshot?
     var focused, placed, top_right, original, focus_safe: Bool?
     var position_restored, focus_restored: Bool?
+    var registration_read_retries: Int?
 }
 
 private func attribute(_ element: AXUIElement, _ key: String) throws -> CFTypeRef {
@@ -60,7 +61,9 @@ private func calculator() throws -> NSRunningApplication {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator")
     let base = "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
     let paths = [base, "/System/Cryptexes/App" + base, "/System/Volumes/Preboot/Cryptexes/App" + base]
-    guard apps.count == 1, let app = apps.first, app.processIdentifier > 1 else { throw Failure.calculator }
+    guard let app = apps.first else { throw Failure.appMissing }
+    guard apps.count == 1 else { throw Failure.multipleApps }
+    guard app.processIdentifier > 1 else { throw Failure.invalidPID }
     guard app.isFinishedLaunching, !app.isTerminated, !app.isHidden else { throw Failure.appVisibility }
     guard let path = app.executableURL?.path, paths.contains(path) else { throw Failure.appPath }
     let flags = SecCSFlags(rawValue: 0)
@@ -152,6 +155,7 @@ private final class Observer {
     let initial: Observation
     let display = CGMainDisplayID()
     var confirmed: Frame?
+    var registrationReadRetries = 0
 
     init() throws {
         guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier > 1,
@@ -167,6 +171,16 @@ private final class Observer {
     func current() throws -> Observation {
         let now: Observation
         do {
+            now = try read(app, prior)
+        } catch Failure.appMissing {
+            // A bundle lookup can briefly be empty while the separate
+            // WebKit panel exits. Only reread if the original process
+            // remains independently identifiable, never select a new one.
+            guard !app.isTerminated, NSRunningApplication(processIdentifier: app.processIdentifier) == app,
+                  !prior.isTerminated, NSRunningApplication(processIdentifier: prior.processIdentifier) == prior
+            else { throw Failure.identity }
+            registrationReadRetries += 1
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.04))
             now = try read(app, prior)
         } catch Failure.surfaceGeometry, Failure.foreground {
             // AX and WindowServer can expose the same transition a frame
@@ -193,7 +207,8 @@ private final class Observer {
         confirmed = !snapshot && (placed || right) && now.front == app ? frame : nil
         return Reply(ok: true, snapshot: snapshot ? first : nil, focused: now.front == app,
                      placed: placed, top_right: right, original: frame.agrees(first.frame),
-                     focus_safe: now.front == app || now.front == prior)
+                     focus_safe: now.front == app || now.front == prior,
+                     registration_read_retries: registrationReadRetries)
     }
 
     func restore() throws -> Reply {
@@ -220,7 +235,7 @@ private final class Observer {
             now = try current()
         }
         return Reply(ok: true, position_restored: now.snapshot.frame.agrees(first),
-                     focus_restored: now.front == prior)
+                     focus_restored: now.front == prior, registration_read_retries: registrationReadRetries)
     }
 }
 

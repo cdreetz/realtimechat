@@ -125,6 +125,10 @@ class Observer:
             if isinstance(code, str) and re.fullmatch("[a-zA-Z_]{1,48}", code):
                 self.row["observer_error"] = code
             raise Check("Window could not be independently verified.")
+        if "registration_read_retries" in data:
+            retries = data["registration_read_retries"]
+            require(type(retries) is int and 0 <= retries < 1024, "Invalid observer count.")
+            self.row["registration_read_retries"] = retries
         return data
 
     async def begin(self):
