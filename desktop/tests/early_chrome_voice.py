@@ -1,0 +1,262 @@
+"""Paced, unfiltered Chrome placement and question on a private gateway. Preview only.
+
+Linux generation uses the same RT_PIPER_PYTHON and RT_PIPER_MODEL as chrome_layout_voice.
+    python3 -IB tests/early_chrome_voice.py --write-clip /tmp/early.pcm
+Linux replay uses RT_GATEWAY_TOKEN_FILE and the managed private loopback endpoint.
+    python3 -IB tests/early_chrome_voice.py --clip /tmp/early.pcm --sha256 DIGEST --tts
+For Mac replay add --sandbox ID --binary /path/to/verified/realtime-desktop.
+Use --baseline only with the final-only Build 39 helper. Use only this synthetic
+recording and its generated digest. No microphone, playback or live desktop.
+
+All times in ms from the first scheduled frame except followup times (from
+typed submission). Audio-end leads compare with the completed WebSocket send
+of the last frame above the fixture's amplitude threshold. Also report the
+sample timestamp and last unpadded clip frame. Positive leads mean earlier.
+Panel partials measure literal growth, not private decoder progress counters.
+"""
+import argparse
+import asyncio
+import json
+import logging
+from pathlib import Path
+import re
+import sys
+from time import monotonic
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import chrome_layout_voice as layout
+from continuous_voice import Check, SILENCE, require
+from forecast_voice import ms
+from remote_action import PREVIEW, feed
+
+
+PROMPT = "Open a new Chrome window on the left and explain how gravity works on planet Earth."
+WORDS = PROMPT[:-1].lower().split()
+
+
+def masked(text):
+    return re.sub(r"[^ ,.!?]+", lambda m: m[0] if m[0].lower() in WORDS else "[?]", text[:256])
+
+
+def words(text):
+    return re.split(r"[ ,.!?]+", text.lower().strip(" ,.!?")) if text.isascii() else []
+
+
+def growing(previous, current):
+    # Two consecutive partials must both contain the complete command and
+    # the question introduction, with a real topic by the second one.
+    return (10 <= len(previous) < len(current) <= len(WORDS) and len(current) >= 12
+            and previous == current[:len(previous)] and current == WORDS[:len(current)])
+
+
+class Input:
+    def __init__(self, ws, pcm, row):
+        samples = memoryview(pcm).cast("h")
+        end = next((i for i in range(len(samples), 0, -1) if abs(samples[i - 1]) > 120), 0)
+        require(end and len(pcm) % 960 == 0, "Expected a framed synthetic speech clip.")
+        self.ws, self.row = ws, row
+        self.frames = len(pcm) // 960
+        self.audible = (end + 479) // 480
+        self.sent = 0
+        row.update(input_ms=self.frames * 20, last_audible_sample_ms=round(end / 24, 2),
+                   max_send_lag_ms=0)
+        self.start = monotonic()
+
+    async def send(self, frame):
+        await self.ws.send(frame)
+        at = ms(self.start)
+        self.row["max_send_lag_ms"] = max(self.row["max_send_lag_ms"], round(at - self.sent * 20, 2))
+        self.sent += 1
+        if self.sent == self.audible:
+            self.row["last_audible_sent_ms"] = at
+        if self.sent == self.frames:
+            self.row["last_input_sent_ms"] = at
+
+
+def timings(row):
+    for key in ("dispatch", "done", "model", "answer", "reply_done", "first_pcm", "audible_pcm"):
+        stamp = row.get(key + "_ms")
+        if stamp is None:
+            continue
+        if "final_ms" in row:
+            row["final_to_" + key + "_ms"] = round(stamp - row["final_ms"], 2)
+        if key in ("dispatch", "done"):
+            for name, end in (("final", "final_ms"), ("audio_end", "last_audible_sent_ms"),
+                              ("input_end", "last_input_sent_ms")):
+                if end in row:
+                    row[key + "_before_" + name + "_ms"] = round(row[end] - stamp, 2)
+
+
+def check_timing(row, baseline=False, *, require_early_receipt=True):
+    # Check only after measuring the whole route, including the follow-up.
+    if baseline:
+        require(not row["early"] and row["dispatch_ms"] >= row["final_ms"],
+                "Build 39 baseline must dispatch only after final.")
+        return
+    require(row["early"] and row["dispatch_before_final_ms"] > 0,
+            "No Chrome dispatch before final.")
+    require(row["growth_before_dispatch"], "Missing two growing question partials.")
+    require(row["dispatch_before_audio_end_ms"] > 0, "Dispatch missed the last audible input frame.")
+    require(not require_early_receipt or row["done_before_final_ms"] > 0,
+            "Chrome receipt arrived after final.")
+
+
+async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
+    """Return the action ID for layout.follow. Check timing separately, after cleanup."""
+    partials = row.setdefault("partials", [])
+    previous, growth = [], False
+    ident, reply = None, ""
+    listening = thinking = False
+    source = Input(ws, pcm, row)
+    start = source.start
+    sender = asyncio.create_task(feed(source, pcm + SILENCE * 60, start))
+    try:
+        await layout.expect(ws, "clear_audio")
+        await layout.expect(ws, "state", state="hearing")
+        row["hearing_ms"] = ms(start)
+        while not (listening and "done_ms" in row and (not tts or "audible_pcm_ms" in row)):
+            item = await layout.packet(ws)
+            at = ms(start)
+            if isinstance(item, bytes):
+                require(tts and "answer_ms" in row, "Unexpected reply audio.")
+                row.setdefault("first_pcm_ms", at)
+                if any(abs(x) > 120 for x in memoryview(item).cast("h")):
+                    row.setdefault("audible_pcm_ms", at)
+            elif item["type"] == "transcript":
+                require("final_ms" not in row, "Duplicate utterance.")
+                text = item["text"]
+                current = words(text)
+                if item["final"]:
+                    row.update(final_ms=at, transcript=masked(text), recognized=current == WORDS)
+                    sender.cancel()
+                    require(source.sent >= source.frames, "Premature speech boundary.")
+                    require(row["recognized"], "ASR missed the exact command or question.")
+                else:
+                    partials.append([at, masked(text)])
+                    if text.strip():
+                        row.setdefault("first_partial_ms", at)
+                    growth = growing(previous, current)
+                    if growth:
+                        row.setdefault("first_growth_ms", at)
+                    previous = current
+            elif item["type"] == "action":
+                require(item["action"] == layout.NEW and type(item["id"]) is int
+                        and 0 < item["id"] < 2**53, "Unexpected Chrome action.")
+                if item["status"] == "running":
+                    require(ident is None and item["early"] is ("final_ms" not in row)
+                            and item["detail"] == "", "Duplicate dispatch or bad early flag.")
+                    ident = item["id"]
+                    row.update(dispatch_ms=at, early=item["early"], partials_at_dispatch=len(partials),
+                               growth_before_dispatch=item["early"] and growth)
+                else:
+                    require(ident == item["id"] and item["status"] == "done" and "done_ms" not in row
+                            and item["early"] is row["early"] and item["detail"] == receipt,
+                            "Unexpected, failed or duplicate Chrome receipt.")
+                    row["done_ms"] = at
+                    if row.get("stop_after_action"):
+                        require(receipt == PREVIEW and row["early"] and row["growth_before_dispatch"]
+                                and "final_ms" not in row and source.sent < source.audible,
+                                "No verified action while still speaking.")
+                        stop = monotonic()
+                        await ws.send('{"type":"stop"}')
+                        await layout.expect(ws, "mic", enabled=False)
+                        await layout.expect(ws, "clear_audio")
+                        row["stop_clear_ms"] = ms(stop)
+                        await layout.expect(ws, "state", state="idle")
+                        # Deliver the rest of the input, including the normal
+                        # endpoint silence. No final, model, audio or new
+                        # action should arrive after the Stop barrier.
+                        await sender
+                        await layout.send(ws, type="heartbeat", id=1)
+                        await layout.expect(ws, "heartbeat", id=1)
+                        row["quiet_after_stop_ms"] = ms(stop)
+                        return ident
+            elif item["type"] == "metric":
+                # packet() exposes only Model start. No provider speculation
+                # or second call is permitted on this mixed local request.
+                require(thinking and "model_ms" not in row, "Unexpected planner request.")
+                row["model_ms"] = at
+            elif item["type"] == "reply":
+                text = item["text"]
+                require("model_ms" in row and "reply_done_ms" not in row
+                        and not item.get("interrupted") and text.startswith(reply), "Unexpected reply.")
+                reply = text
+                if item["final"]:
+                    row.update(reply_done_ms=at, on_topic=layout.on_topic(text), answer_chars=len(text))
+                    require("answer_ms" in row and row["on_topic"], "Missing streamed gravity explanation.")
+                elif text.strip():
+                    row.setdefault("answer_ms", at)
+            elif item["type"] == "state" and item["state"] == "thinking":
+                require("final_ms" in row and not thinking, "Unexpected command boundary.")
+                thinking = True
+            else:
+                require(item["type"] == "state" and item["state"] == "listening" and not listening
+                        and "reply_done_ms" in row, "Unexpected work during speech.")
+                listening = True
+        require("first_partial_ms" in row, "Missing partial recognition.")
+        return ident
+    finally:
+        sender.cancel()
+        result, = await asyncio.gather(sender, return_exceptions=True)
+        timings(row)
+        require(not isinstance(result, Exception), "Paced PCM feed failed.")
+
+
+async def trial(ws, pcm, row, tts, live):
+    require(not live, "Preview required.")
+    ident = await measure(ws, pcm, row, tts)
+    if row.get("stop_after_action"):
+        require("final_ms" not in row and row["done_before_audio_end_ms"] > 0,
+                "The voice turn ended before Stop.")
+        return
+    await layout.follow(ws, row, tts, ident)
+    check_timing(row, baseline=row["baseline"])
+
+
+def main():
+    logging.disable(logging.CRITICAL)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--binary", type=Path, default=Path("target/release/realtime-desktop"))
+    parser.add_argument("--tts", action="store_true")
+    parser.add_argument("--port", type=int, default=9041)
+    parser.add_argument("--sandbox")
+    parser.add_argument("--write-clip", type=Path)
+    parser.add_argument("--clip", type=Path)
+    parser.add_argument("--sha256")
+    parser.add_argument("--baseline", action="store_true", help="Require a final-only Build 39 result.")
+    parser.add_argument("--stop-after-action", action="store_true",
+                        help="Stop during speech, then keep sending the fixed audio to check for late work.")
+    args = parser.parse_args()
+    if not __debug__ or not 1 <= args.port <= 65535 or sys.platform not in ("linux", "darwin"):
+        parser.error("Use Linux or macOS with assertions and a loopback port.")
+    if (bool(args.clip) != (args.sha256 is not None)
+            or args.clip and not re.fullmatch("[a-f0-9]{64}", args.sha256)
+            or args.write_clip and (args.clip or args.tts or args.baseline or args.stop_after_action)
+            or args.stop_after_action and args.baseline):
+        parser.error("Export offline or replay with --clip and --sha256.")
+    if sys.platform == "darwin":
+        if not args.clip or not re.fullmatch("[a-z0-9]{16,48}", args.sandbox or "") or args.port != 9041:
+            parser.error("Mac preview requires --sandbox ID --clip PATH --sha256 DIGEST.")
+    elif args.sandbox is not None:
+        parser.error("Use Linux on the gateway itself.")
+    row = dict(reference=PROMPT, partials=[], tts=args.tts, baseline=args.baseline,
+               stop_after_action=args.stop_after_action)
+    try:
+        # Reuse the original seeded renderer, strict clip checks, SSH owner
+        # checks, managed-profile preflight and preview-only launcher.
+        with patch.object(layout, "PROMPT", PROMPT), patch.object(layout, "trial", trial):
+            layout.run(args, row)
+    except (Exception, KeyboardInterrupt) as exc:
+        row["reason"] = str(exc) if isinstance(exc, Check) else type(exc).__name__
+        frame = exc.__traceback__
+        while frame:
+            if frame.tb_frame.f_code.co_filename == __file__:
+                row["failed_line"] = frame.tb_lineno
+            frame = frame.tb_next
+    print(json.dumps(dict(row, passed="reason" not in row), separators=(",", ":")), flush=True)
+    return int("reason" in row)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
