@@ -4,6 +4,10 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+**Start on the Mac.** To open an app without granting window access, choose **Session settings → Launch only → Apply and restart** and type “Open Calculator.” To move windows, use [Use Tested Build.command](Use%20Tested%20Build.command). It reveals the selected Build 43 app in Finder. After enabling it in Settings, return to Terminal and press Return to check that exact app and its helper.
+
+[Build 48](docs/validation.md#build-48-on-macos) is an [optional development build](packaging/macos/README.md#choose-a-verified-development-build). Its private voice preview offers a shortcut to set up **Launch only**. Three recorded speech tests reached the Mac playback scheduler a median 567 ms after the final transcript. The tests simulated window actions and kept hardware audio off.
+
 **[Build 46](docs/validation.md#chrome-mail-and-weather-on-macos)** can bring Chrome forward as you ask it to find a sender and check the weather. Use [the optional Build 46 selection](packaging/macos/README.md#choose-a-verified-development-build) and **Launch only**. The forecast can finish while you decide whether to open the Gmail search. The app cannot pick out or read the newest message. **Use Tested Build** still selects the earlier Build 43 for window placement.
 
 **[Build 43](docs/validation.md#build-43-on-macos)** moved the same Chrome window 434 ms after a recorded “Move it right” ended, 151 ms before final recognition. This was one guarded Mac test. [Select the tested build](packaging/macos/README.md#choose-a-verified-development-build) to use that version in the voice shortcut. Grant window access to the exact app it reveals.

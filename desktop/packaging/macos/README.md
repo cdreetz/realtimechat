@@ -6,7 +6,7 @@ Use the Mac app with a private Linux inference server running on NVIDIA GPUs. Th
 
 1. Use a trusted build for your Mac’s architecture on macOS 13 or later. For distribution, use the Developer ID signed and notarized ZIP. Verify its SHA-256 checksum, extract **Realtime Desktop.app** and move it to `~/Applications`. Ad hoc builds are for development. See [build and install](#build-verify-and-install) for the source workflow.
 2. Open **Realtime Desktop**. A fresh launch with no provider settings starts in **Preview only** with keyboard commands. Type “Open Calculator” and check that the action appears in the panel while your windows stay unchanged. This works without an inference server, provider token, microphone or Accessibility access.
-3. Leave both control checkboxes unchecked while testing speech. **Preview only** simulates desktop actions. It still sends requests to a configured provider and can run real background jobs. API and remote speech sessions enable [public city forecasts](../../README.md#which-data-leaves-the-device) by default, including in preview. Launch with `RT_FORECASTS=0` to disable them.
+3. Keep **Preview only** selected while testing speech. This mode simulates desktop actions. It still sends requests to a configured provider and can run real background jobs. API and remote speech sessions enable [public city forecasts](../../README.md#which-data-leaves-the-device) by default, including in preview. Launch with `RT_FORECASTS=0` to disable them.
 
 Choose **Details** beside the planner name to see the configured transcription, planning, speech and background models. The Mac’s Rust engine handles supported commands directly. The planner can request additional tools. A gateway can report a bundled configuration during its authenticated check. A generic gateway alias alone cannot identify its models, so those entries can be unknown. This display does not test provider access.
 
@@ -57,6 +57,8 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 For the tested Chrome workflow, double-click **[Use Tested Build.command](../../Use%20Tested%20Build.command)**. It selects Build 43, checks window access and, if needed, reveals that exact app in Finder and opens the window permission pane. Drag the highlighted **Realtime Desktop.app** into **Device Control and Data Access** and switch it on. Earlier macOS versions call the pane **Accessibility**. Moving windows does not require Screen Recording.
 
+After turning on the switch, return to the shortcut’s Terminal window and press **Return**. It checks the same signed app and its helper once. Look for **Window control passed**. If it still says access is needed, click **+** in the permission pane, press **Shift-Command-G** and paste the full path printed in Terminal. Another copy with the same name may already have access. Leave it enabled.
+
 The two shortcuts share a selection. A new ZIP alone does not change it. From the `desktop` folder, use these commands to select the tested Build 43 and see its exact location and permissions.
 
 ```sh
@@ -64,7 +66,9 @@ The two shortcuts share a selection. A new ZIP alone does not change it. From th
 ./"Set Up Realtime Desktop.command" --compare-running
 ```
 
-The first command requires the original `dist/RealtimeDesktop-43-macOS.zip` and a numbered selection of 28, 42, 43 or 46. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection.
+The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46 and 48.
+
+To try [Build 48](../../docs/validation.md#build-48-on-macos), use `./"Set Up Realtime Desktop.command" --use-verified 48` with its original ZIP. From a verified private preview without window access, **Set up Launch only…** opens Session settings. Choose **Launch only → Apply and restart**. This leaves the microphone off. Select **Start mic** when ready. The three modes are exclusive. Selecting a different build can require a separate window grant.
 
 For the [combined Chrome, mail and forecast request](../../docs/validation.md#chrome-mail-and-weather-on-macos), use `./"Set Up Realtime Desktop.command" --use-verified 46` with the original Build 46 ZIP. **Launch only** can activate Chrome and offer the search without window control. The **Use Tested Build** shortcut selects Build 43 again.
 
@@ -112,7 +116,9 @@ If you see several entries named **Realtime Desktop**, choose the app selected i
 
 From the checkout’s `desktop` folder, run `./"Try Realtime Voice.command" --preflight` for a **free offline check**. It verifies the selected app and files, checks for other running builds and tests the bridge when present. Supported builds also report their Finder permissions. You can use Preview without screen and window access. No microphone opens and no screenshot is taken.
 
-If another copy is running, save your work and quit it with Command-Q. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**. The shortcut identifies local build numbers when the executable and bundle metadata agree and never quits an existing copy.
+If another copy is running, save your drafts. An ordinary interactive launch can offer **Quit and Continue** when it verifies every running copy and no other voice session holds the lock. This needs the Swift command line tools. Review the build numbers and paths first. **Cancel** is the default. Continuing requests normal quits and may start a billed GPU. If a copy refuses to quit, the shortcut stops before requesting a server. If an alert expires, reopen the shortcut. The preflight and server check commands never ask an app to quit.
+
+To quit manually, use Command-Q in each copy. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**.
 
 With the Prime CLI installed via uv and signed in, double-click **Try Realtime Voice.command** and keep Terminal open.
 
@@ -183,7 +189,7 @@ With **Save and run background tasks on this server** or `RT_REMOTE_TASKS=server
 
 ## Enable live control
 
-1. In Build 23 choose **Check setup → Window access… → Open Settings**. Build 22 calls the button **Accessibility…**. Finder selects the actual app. Drag that app into **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). If the switch is already on but access is denied, remove only the Realtime Desktop entry before adding this copy. Enable the switch. Return to the app and reopen if prompted. In **Session settings**, keep the intended provider tab selected, turn off **Launch only**, select **Enable live desktop control for this session** and apply. In **Check setup**, verify the app is allowed and the helper passed.
+1. Choose **Check setup → Window access…** and open Settings. Build 22 calls the button **Accessibility…**. Finder selects the actual app. Drag that app into **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). Enable its switch. Leave grants for other copies alone. Return to the app and reopen if prompted. In **Check setup**, verify the app is allowed and the helper passed. In Build 48, choose **Session settings → Live control → Apply and restart**. Older builds use two checkboxes. Clear **Launch only** and select **Enable live desktop control for this session** before applying.
 2. The launcher checks the bundled helper with `--check-host`. If the helper lacks access, the app falls back to preview. Confirm **Live control** in the panel before expecting real actions.
 3. Say “Open Calculator”. In live control, actions can begin while you speak. Review control labels and destinations before approving inspection, activation or dictation.
 4. Choose **Stop** in the toolbar or press Control+Command+period to stop the foreground turn, microphone, voice replies and pending approvals. If the toolbar reports a shortcut conflict, use the button. Close any older copy when safe. Build 23 retries the shortcut when you return or use **Check setup**. Escape works in the panel. Actions already handed to macOS may finish. Cancel independent background work from its own **Tasks** row.

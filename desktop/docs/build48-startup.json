@@ -1,0 +1,290 @@
+{
+  "date": "2026-12-18",
+  "status": "development",
+  "platform": "Apple Silicon Mac, private Prime H200 via SSH, separate Prime Linux CPU verification",
+  "mac": {
+    "source": "b6eeb52",
+    "helper_sha256": "cdcf0c6f946d76255f08049a799713e7e2c9fdc557bee15bd0d60241bc571be8",
+    "mac_build_s": 23.67,
+    "peak_resident_bytes": 335855616,
+    "audit": {
+      "architecture": "arm64",
+      "build": "48",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      },
+      "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+      "inventory": {
+        "dependencies": 139,
+        "files": 251,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "1a27f2a3e594f2eaf65c7e81274b371f36f52f6373835080e3f8331888b3e06b",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "isolated_development_selection": [
+      "43",
+      "48",
+      "48",
+      "43"
+    ],
+    "wrong_archive_rejected": true
+  },
+  "inference": {
+    "linux_sm90_sha256": "5ddace367e2685c76951c956c994a996f3767f8f57a9ef97d19448812add3a88",
+    "base_sha256": "fe531cda12df90f3f3f62423fa9fc88b374d9266efbe108e415eab5e784718cf",
+    "changed_payload": [
+      "packaging/prime/models.sh"
+    ],
+    "request_to_auth_ms": 105153,
+    "previous_run_ms": 126827,
+    "bootstrap_seconds": {
+      "voice_cuda": 41.83,
+      "models": 64.72,
+      "transfer": 62.76,
+      "verification_tail": 1.92
+    },
+    "files_verified_before_curl_exit": 5,
+    "files_total": 6
+  },
+  "mac_panel": {
+    "test": "tests/mac_voice_preview.py --via-bridge",
+    "input_sha256": "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12",
+    "clock": "From first synthetic 24 kHz PCM frame. Follow-up and Stop use their own start. PCM is nonsilent audio scheduled with the hardware sink blocked.",
+    "actions": "simulated",
+    "every_trial": {
+      "recognized": true,
+      "on_topic": true,
+      "interrupted": true,
+      "withheld": 0,
+      "chat_requests": 1,
+      "clean": true,
+      "closed": true
+    },
+    "runs": [
+      {
+        "transcript_ms": 850,
+        "open_ms": 1768,
+        "place_ms": 2796,
+        "final_ms": 4646,
+        "answer_ms": 4839,
+        "pcm_ms": 5244,
+        "followup_ms": 3,
+        "stop_ms": 1,
+        "final_to_text_ms": 193,
+        "final_to_pcm_ms": 598,
+        "lead_before_final_ms": 1850,
+        "asr_partials": 18,
+        "tts_bytes": 10560
+      },
+      {
+        "transcript_ms": 781,
+        "open_ms": 1745,
+        "place_ms": 2797,
+        "final_ms": 4664,
+        "answer_ms": 4821,
+        "pcm_ms": 5231,
+        "followup_ms": 2,
+        "stop_ms": 1,
+        "final_to_text_ms": 157,
+        "final_to_pcm_ms": 567,
+        "lead_before_final_ms": 1867,
+        "asr_partials": 18,
+        "tts_bytes": 48960
+      },
+      {
+        "transcript_ms": 781,
+        "open_ms": 1743,
+        "place_ms": 2801,
+        "final_ms": 4654,
+        "answer_ms": 4808,
+        "pcm_ms": 5094,
+        "followup_ms": 5,
+        "stop_ms": 1,
+        "final_to_text_ms": 154,
+        "final_to_pcm_ms": 440,
+        "lead_before_final_ms": 1853,
+        "asr_partials": 18,
+        "tts_bytes": 20160
+      }
+    ],
+    "median": {
+      "transcript_ms": 781,
+      "open_ms": 1745,
+      "place_ms": 2797,
+      "final_ms": 4654,
+      "answer_ms": 4821,
+      "pcm_ms": 5231,
+      "followup_ms": 3,
+      "stop_ms": 1,
+      "final_to_text_ms": 157,
+      "final_to_pcm_ms": 567,
+      "lead_before_final_ms": 1853
+    }
+  },
+  "mac_mail_preview": {
+    "stage": "complete",
+    "passed": true,
+    "mixed": true,
+    "extended": true,
+    "model_starts": 0,
+    "live": false,
+    "build": "48",
+    "profile": "prime-vision-small-en-v1",
+    "input_sha256": "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff",
+    "input_ms": 9320,
+    "timing": {
+      "input_frames": 466,
+      "padding_frames": 50,
+      "max_send_lag_ms": 2.39,
+      "asr_bytes": 462720,
+      "asr_partials": 26,
+      "asr_commits": 1,
+      "asr_finals": 1,
+      "last_input_scheduled_ms": 9300,
+      "asr_first_pcm_ms": 201.08,
+      "asr_partial_ms": 769.07,
+      "last_input_sent_ms": 9300.45,
+      "first_padding_sent_ms": 9322.27,
+      "asr_commit_ms": 9622.47,
+      "asr_final_ms": 10302.43,
+      "helper_final_ms": 10303.14,
+      "helper_text_ms": 10400.05,
+      "speak_ms": 10399.66,
+      "gateway_pcm_ms": 10746.17,
+      "helper_pcm_ms": 10746.59,
+      "helper_pcm_packets": 65,
+      "audible_chunk_ms": 10746.59
+    },
+    "hearing_ms": 41.97,
+    "partial_ms": 769.98,
+    "chrome_running_ms": 4064.14,
+    "chrome_early": true,
+    "chrome_done_ms": 4064.2,
+    "chrome_preview": true,
+    "final_ms": 10303.14,
+    "recognized": true,
+    "mail_recognized": true,
+    "mail_preview": true,
+    "final_to_mail_ms": 0.67,
+    "final_to_running_ms": 0.7,
+    "lookup_ms": 95,
+    "final_to_text_ms": 96.92,
+    "cities": 3,
+    "periods": 6,
+    "summary": true,
+    "final_to_pcm_ms": 443.46,
+    "final_to_last_pcm_ms": 1837.01,
+    "delivered_audio_ms": 11865.5,
+    "complete_phrases": 4,
+    "chrome_before_final_ms": 6239,
+    "chrome_done_before_final_ms": 6238.94,
+    "chrome_before_input_end_ms": 5236.31,
+    "stop_ms": 0.5,
+    "relay": {
+      "asr_connections": 1,
+      "asr_bytes": 462720,
+      "asr_partials": 26,
+      "asr_commits": 1,
+      "withheld": 0,
+      "asr_finals": 1,
+      "tts_connections": 1,
+      "tts_speaks": 4,
+      "tts_bytes": 569544,
+      "tts_done": 4,
+      "chat_requests": 0,
+      "rejected": 0
+    }
+  },
+  "server_tasks": {
+    "test": "tests/remote_tasks_preview.py --timings",
+    "clock": "Client observed. Completion includes network and polling delay. The fresh helper verified the full answer and Forget cleared the test queue.",
+    "runs": [
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 77.27,
+        "ack_to_done_ms": 859.85,
+        "reattach_ms": 224.82
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 76.81,
+        "ack_to_done_ms": 857.28,
+        "reattach_ms": 311.94
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 77.63,
+        "ack_to_done_ms": 950.53,
+        "reattach_ms": 313.98
+      }
+    ],
+    "median": {
+      "submit_to_ack_ms": 77.27,
+      "ack_to_done_ms": 859.85,
+      "reattach_ms": 311.94
+    }
+  },
+  "linux": {
+    "verification_s": 301.016,
+    "release_rust_passes": 470,
+    "gateway_timing_passes": 11,
+    "node_passes": 23,
+    "gtk_trials": 16,
+    "interruptions": 500,
+    "stale_actions": 0,
+    "voice_barge_in_to_clear_ms": 40.9,
+    "stop_to_clear_event_ms": {
+      "native": {
+        "n": 250,
+        "median": 0.148,
+        "p95": 0.457,
+        "max": 2.524
+      },
+      "panel": {
+        "n": 250,
+        "median": 0.062,
+        "p95": 0.159,
+        "max": 0.231
+      }
+    },
+    "separate_final_launcher_tests": {
+      "try_voice": 53,
+      "setup_access": 32,
+      "verified_build": 8,
+      "connect": 28,
+      "provision": 11
+    }
+  },
+  "limits": [
+    "No real window action in these previews.",
+    "Physical microphone and speaker, screen capture, interactive switch dialog and installed live session untested here.",
+    "Offline completion requires the same gateway and its storage to survive."
+  ]
+}

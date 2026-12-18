@@ -1,5 +1,38 @@
 # Desktop validation
 
+## Build 48 on macOS
+
+**Private voice preview passed three times on Apple Silicon.** The signed development app received recorded audio through its WebKit panel. A Prime H200 ran Whisper small.en, Qwen3-1.7B Q8_0 and Piper. The app simulated Calculator actions, answered the gravity question, interrupted playback, handled a typed follow-up and passed Stop. The preview blocked hardware audio and desktop writes. [Run data, checks and hashes](build48-startup.json) · [Mac setup](../packaging/macos/README.md#choose-a-verified-development-build)
+
+### Voice and concurrent work
+
+The [panel test](../tests/mac_voice_preview.py) used the signed Launch Services bridge. The clip asked to open Calculator, move it left and explain gravity. Each trial forwarded all partial transcripts and made one planner request. Times below are medians from the first synthetic microphone frame.
+
+| Observation | Time |
+| --- | ---: |
+| First partial transcript in panel | 781 ms |
+| Simulated Calculator launch | 1,745 ms |
+| Simulated left placement | 2,797 ms |
+| Final transcript | 4,654 ms |
+| First answer text | 4,821 ms |
+| First nonsilent audio scheduled | 5,231 ms |
+
+Measured within each run, placement preceded the final transcript by a median 1,853 ms. First text followed it by 157 ms and scheduled audio by 567 ms. From their own starts, the typed follow-up took 3 ms and Stop took 1 ms. The recording is available locally as `dist/voice-regressions/calculator-22f30b8f.pcm`. The [recording recipe](../tests/placement_voice.py) uses 24 kHz mono signed 16-bit little-endian PCM.
+
+A separate helper preview ran the 9.32-second Chrome, mail and weather request. The simulated Chrome action began 5,236 ms before the last input frame. The forecast used three cities and six periods. Text and audio arrived 97 and 443 ms after the final transcript. No inbox opened. See [the earlier guarded Chrome activation](#chrome-mail-and-weather-on-macos) for a real app action.
+
+The [background task test](../tests/remote_tasks_preview.py) terminated the submitting helper immediately after acceptance. In all three trials the gateway showed the task still running, then completed it offline. A fresh helper received the full matching answer and removed the test item. Median acknowledgement took 77 ms. Observed completion took another 860 ms including polling. Reattachment took 312 ms. This requires the same server and its storage to survive.
+
+### Startup and release checks
+
+One new private sandbox authenticated 105.15 seconds after the request. The previous run took 126.83 seconds. Placement and network conditions vary. With hashing overlapping downloads, five of six checks completed before the transfer process exited. The transfers took 62.76 seconds and the remaining verification took 1.92 seconds. All model files were ready in 64.72 seconds. Voice CUDA setup ran concurrently and took 41.83 seconds.
+
+The Prime Linux suite finished in 301.016 seconds with 470 release Rust passes, 11 separate gateway timing passes and 23 Node passes. No stale model or approval action was observed over 500 interruptions. Median Stop to clear-audio event took 0.148 ms for native input and 0.062 ms for panel input. Speech interruption took 40.9 ms. These measure software events. A separate final run passed 132 launcher, setup, selection, connection and provisioning tests.
+
+The Mac package passed local signing, launch, restart, streamed preview and helper checks. An isolated selector accepted 43 → 48 → 48 → 43 and rejected a mismatched ZIP. The actual selection stayed at 43. The recovery script identified two existing copies in read-only mode. Disposable processes exercised exit notification. The user-facing quit dialog was not accepted. Later source changes to the window access instructions passed native Swift tests and are outside the Build 48 ZIP.
+
+The Finder-launched Build 48 probe lacked window access. A complete installed session with real microphone, speakers, window control and reviewed screen capture still needs verification. The package is ad hoc signed. Developer ID signing and notarization remain open. These runs used the private server. The earlier OpenAI shell credential failure remains unresolved.
+
 ## Chrome, mail and weather on macOS
 
 **The Mac brought an existing Chrome window forward while the 9.32-second recording was still streaming into the helper.** The recording asked to open Chrome, find the last email from Jeff and check the Texas weekend weather. The agent requested permission to open a Gmail search and delivered the forecast while that decision was pending. The test declined the search after the reply audio arrived. No mailbox opened. [Timings, package checks and fixture digest](build46-mail-weather.json)
