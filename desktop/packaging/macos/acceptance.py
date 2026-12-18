@@ -37,11 +37,12 @@ HINTS = {
     "archive": "Use the original trusted ZIP from build.sh or release.sh and confirm its SHA-256.",
     "extract": "Verify free space and the ZIP. Extract the original archive with ditto.",
     "bundle": "Rebuild the app with build.sh. Check the bundle ID, versions, icon and microphone description.",
-    "signature": "Rebuild and sign both the launcher and helper. Keep the signed app intact when archiving.",
+    "signature": "Sign the launcher and its embedded executables. Keep the signed app intact when archiving.",
     "entitlements": "Sign the AppKit launcher with the audio-input entitlement from Entitlements.plist.",
     "notarization": "Use the final Developer ID release ZIP after notarization and stapling.",
     "architecture": "Build the Mac app and helper for the architecture of the test process.",
-    "deployment": "Rebuild both executables for macOS 13.0 and set LSMinimumSystemVersion to 13.0.",
+    "deployment": "Rebuild all executables for macOS 13.0 and set LSMinimumSystemVersion to 13.0.",
+    "launch_bridge": "Check that the signed Launch Services bridge can start and close this app in a logged-in session.",
     "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
     "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
@@ -186,8 +187,11 @@ def executable_path(pid):
 
 def stop_extracted(app, work):
     # Launch Services starts the app outside open's process group. Search
-    # only for users of these two files in this unique private extraction.
+    # only for users of these files in this unique private extraction.
     binaries = [app / "Contents/MacOS/RealtimeDesktop", app / "Contents/Helpers/realtime-desktop"]
+    bridge = app / "Contents/Helpers/LaunchBridge"
+    if bridge.is_file():
+        binaries.append(bridge)
     status, data = run(["/usr/sbin/lsof", "-nP", "-t", "--", *binaries],
                        work, timeout=4, capture="owners")
     require(status in (0, 1))  # lsof exits 1 when neither file is in use.
@@ -247,6 +251,7 @@ def audit(app, work, options, report, stage):
     contents = app / "Contents"
     helper = contents / "Helpers/realtime-desktop"
     launcher = contents / "MacOS/RealtimeDesktop"
+    bridge = contents / "Helpers/LaunchBridge"
     resources = contents / "Resources"
     stage("bundle")
     require(app.is_dir() and not app.is_symlink() and not any(p.is_symlink() for p in app.rglob("*")))
@@ -256,13 +261,21 @@ def audit(app, work, options, report, stage):
     require(info["CFBundleExecutable"] == launcher.name and info["CFBundlePackageType"] == "APPL")
     require(info["NSMicrophoneUsageDescription"].strip())
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["CFBundleShortVersionString"]))
-    require(re.fullmatch(r"[0-9]+", info["CFBundleVersion"]))
+    require(re.fullmatch(r"[0-9]{1,12}", info["CFBundleVersion"]))
     report.update(version=info["CFBundleShortVersionString"], build=info["CFBundleVersion"])
+    modern = "RTLaunchBridge" in info
+    if modern:
+        require(info["RTLaunchBridge"] is True and bridge.is_file() and os.access(bridge, os.X_OK))
+    else:
+        require(int(report["build"]) < 32 and not bridge.exists())
+    executables = [launcher, helper] + ([bridge] if modern else [])
 
     stage("signature")
     verify = ["/usr/bin/codesign", "--verify", "--strict"]
     check([*verify, helper], work)
     check([*verify, "--deep", app], work)
+    if modern:
+        require(signing.verify(app))
     stage("entitlements")
     # The launcher owns WKWebView capture. Inspect its actual signature, since
     # a valid signature and a usage description can both exist without audio.
@@ -273,23 +286,30 @@ def audit(app, work, options, report, stage):
     require(isinstance(signed, dict) and signed.get("com.apple.security.device.audio-input") is True)
     if options.require_notarized:
         stage("notarization")
-        require(signing.verify(app, release=True))
+        require(modern and signing.verify(app, release=True))
         check(["/usr/bin/xcrun", "stapler", "validate", app], work, timeout=60)
         check(["/usr/sbin/spctl", "--assess", "--type", "execute", app], work, timeout=60)
 
     stage("architecture")
     arch = platform.machine()
     require(arch in ("arm64", "x86_64"))
-    for item in [launcher, helper]:
+    for item in executables:
         check(["/usr/bin/lipo", item, "-verify_arch", arch], work)
     report["architecture"] = arch
 
     stage("deployment")
     minimum = info.get("LSMinimumSystemVersion")
     require(minimum == "13.0")
-    for item in [launcher, helper]:
+    for item in executables:
         check_deployment(item, minimum, work)
     report["minimum_macos"] = minimum
+
+    if modern:
+        stage("launch_bridge")
+        try:
+            check([bridge, "--probe", app], work, timeout=15)
+        finally:
+            stop_extracted(app, work)
 
     stage("recognition")
     local = info.get("RTLocalASR", False)
@@ -307,7 +327,7 @@ def audit(app, work, options, report, stage):
     stage("restart")
     require(RESTART in markers)
     stage("streamed_preview")
-    if options.allow_legacy_smoke and markers == [SMOKE, RESTART]:
+    if not modern and options.allow_legacy_smoke and markers == [SMOKE, RESTART]:
         report["checks"]["streamed_preview"] = "legacy_not_exercised"
     else:
         require(markers == [SMOKE, RESTART, STREAMED])

@@ -26,6 +26,7 @@ app="$temp/$name"
 contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Resources,Helpers} "$temp/Realtime.iconset"
 cp "$src/Info.plist" "$contents/Info.plist"
+plutil -insert RTLaunchBridge -bool YES "$contents/Info.plist"
 args=(build --locked --release --target "$triple" --message-format=json-render-diagnostics -p realtime-desktop)
 case ${RT_LOCAL_ASR:-0} in
     1)
@@ -68,12 +69,14 @@ swift=(xcrun --sdk macosx swiftc -target "$target" -swift-version 5 -O)
 "$temp/icon" "$temp/Realtime.iconset"
 iconutil -c icns "$temp/Realtime.iconset" -o "$contents/Resources/Realtime.icns"
 xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
+"${swift[@]}" -parse-as-library "$src/LaunchBridge.swift" -framework AppKit -framework Security \
+    -o "$contents/Helpers/LaunchBridge"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
-    "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/Mail.swift" "$temp/HotKey.o" \
+    "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/VoicePreview.swift" "$src/Mail.swift" "$temp/HotKey.o" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"
-for executable in "$contents/MacOS/RealtimeDesktop" "$contents/Helpers/realtime-desktop"; do
+for executable in "$contents/MacOS/RealtimeDesktop" "$contents/Helpers/realtime-desktop" "$contents/Helpers/LaunchBridge"; do
     minimum=$(/usr/bin/vtool -show-build "$executable" | awk '$1 == "minos" { print $2 }')
     if [[ "$minimum" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
         echo "Unexpected minimum macOS version in ${executable##*/}: $minimum" >&2
@@ -86,6 +89,7 @@ if [[ "$identity" != - ]]; then sign+=(--timestamp); fi
 # A loose Mach-O can otherwise acquire a new hash-suffixed signing identifier
 # on each build. The launcher continues to take its identifier from Info.plist.
 "${sign[@]}" --identifier com.cdreetz.RealtimeDesktop.helper "$contents/Helpers/realtime-desktop"
+"${sign[@]}" --identifier com.cdreetz.RealtimeDesktop.bridge "$contents/Helpers/LaunchBridge"
 "${sign[@]}" --entitlements "$src/Entitlements.plist" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 python3 "$src/signing.py" "$app"

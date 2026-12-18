@@ -9,12 +9,13 @@ import signing
 
 APP = Path("/offline/Mac build/Realtime Desktop.app")
 HELPER = APP / "Contents/Helpers/realtime-desktop"
+BRIDGE = APP / "Contents/Helpers/LaunchBridge"
 TEAM = b"TeamIdentifier=A1B2C3D4E5\n"
 
 
 class Signing(unittest.TestCase):
     def setUp(self):
-        self.metadata = {APP: TEAM, HELPER: TEAM}
+        self.metadata = {APP: TEAM, HELPER: TEAM, BRIDGE: TEAM}
         self.requirements = {}
         self.reject = None
         mock = patch.object(signing.subprocess, "run", side_effect=self.codesign)
@@ -44,6 +45,7 @@ class Signing(unittest.TestCase):
         self.assertEqual(self.requirements, {
             APP: '=identifier "com.cdreetz.RealtimeDesktop"',
             HELPER: '=identifier "com.cdreetz.RealtimeDesktop.helper"',
+            BRIDGE: '=identifier "com.cdreetz.RealtimeDesktop.bridge"',
         })
 
     def test_release_binds_both_identifiers_and_both_leaf_certificates(self):
@@ -54,21 +56,22 @@ class Signing(unittest.TestCase):
         self.assertEqual(self.requirements, {
             APP: '=identifier "com.cdreetz.RealtimeDesktop"' + suffix,
             HELPER: '=identifier "com.cdreetz.RealtimeDesktop.helper"' + suffix,
+            BRIDGE: '=identifier "com.cdreetz.RealtimeDesktop.bridge"' + suffix,
         })
 
     def test_mixed_missing_ad_hoc_duplicate_or_unsafe_team_fails_closed(self):
-        for item in (APP, HELPER):
+        for item in (APP, HELPER, BRIDGE):
             for output in (b"TeamIdentifier=FFFFFFFFFF\n", b"", b"TeamIdentifier=not set\n",
                            TEAM + TEAM, TEAM + b"TeamIdentifier=\n", b"TeamIdentifier=ABCDE\n",
                            b'TeamIdentifier=AAAAAAAAAA" or always\n'):
                 with self.subTest(item=item, output=output):
-                    self.metadata = {APP: TEAM, HELPER: TEAM}
+                    self.metadata = {APP: TEAM, HELPER: TEAM, BRIDGE: TEAM}
                     self.metadata[item] = output
                     self.assertFalse(signing.verify(APP, release=True))
                     self.assertFalse(self.requirements)
 
     def test_failure_of_either_code_requirement_blocks_both_modes(self):
-        for self.reject in (APP, HELPER):
+        for self.reject in (APP, HELPER, BRIDGE):
             for release in (True, False):
                 self.assertFalse(signing.verify(APP, release=release))
 
@@ -84,6 +87,7 @@ class Signing(unittest.TestCase):
         app = build.index('--entitlements "$src/Entitlements.plist" "$app"')
         check = build.index('python3 "$src/signing.py" "$app"')
         self.assertLess(helper, app)
+        self.assertLess(build.index('--identifier com.cdreetz.RealtimeDesktop.bridge'), app)
         self.assertLess(app, check)
         self.assertLess(check, build.index("ditto -c"))
         release = (root / "release.sh").read_text()

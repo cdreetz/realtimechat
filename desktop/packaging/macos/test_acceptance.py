@@ -29,6 +29,10 @@ class Acceptance(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
+        # signing.verify has its own subprocess boundary outside app.run.
+        signing = patch.object(app.signing, "_codesign", return_value=b"")
+        self.sign_tool = signing.start()
+        self.addCleanup(signing.stop)
         self.zip = Path(work.name) / "private-user-supplied-path.zip"
         self.cmds = []
         self.info = {
@@ -49,20 +53,29 @@ class Acceptance(unittest.TestCase):
         self.owners = b""
         self.entitlements = plistlib.dumps({"com.apple.security.device.audio-input": True})
         self.builds = {"RealtimeDesktop": BUILD, "realtime-desktop": BUILD}
+        self.bridge_status = 0
         self.host = (0, b"")
         self.fail = None
 
-    def package(self, bad_entry=None):
+    def package(self, bad_entry=None, *, bridge=False):
         root = app.NAME + "/Contents/"
         with zipfile.ZipFile(self.zip, "w") as out:
             out.writestr(root + "Info.plist", plistlib.dumps(self.info))
             out.writestr(root + "MacOS/RealtimeDesktop", b"stub")
             out.writestr(root + "Helpers/realtime-desktop", b"stub")
+            if bridge:
+                out.writestr(root + "Helpers/LaunchBridge", b"stub")
             out.writestr(root + "Resources/Realtime.icns", b"icon")
             out.writestr(root + "Resources/third-party.json", json.dumps(self.rows))
             out.writestr(root + "Resources/notices/" + self.rows[0]["crate"] + "/LICENSE", b"notice")
             if bad_entry:
                 out.writestr(bad_entry, b"forbidden")
+
+    def modern_package(self):
+        self.info.update(CFBundleVersion="32", RTLaunchBridge=True)
+        self.access_output = b"Build 32 | Accessibility allowed | Helper passed\n"
+        self.builds["LaunchBridge"] = BUILD
+        self.package(bridge=True)
 
     def simulate(self, command, work, **options):
         self.cmds.append(command)
@@ -71,6 +84,18 @@ class Acceptance(unittest.TestCase):
         if command[0] == "/usr/bin/ditto":
             with zipfile.ZipFile(command[-2]) as package:
                 package.extractall(command[-1])
+            # zipfile.extractall, unlike ditto, drops the executable mode.
+            bridge = work / "extracted" / app.NAME / "Contents/Helpers/LaunchBridge"
+            if bridge.is_file() and self.fail != "bridge_mode":
+                bridge.chmod(0o755)
+        if command[0] == "/usr/bin/lipo" and command[1].name == self.fail:
+            return 1, None
+        if "--probe" in command:
+            bundle = work / "extracted" / app.NAME
+            self.assertEqual(command, [bundle / "Contents/Helpers/LaunchBridge", "--probe", bundle])
+            if self.launch_timeout:
+                raise app.subprocess.TimeoutExpired(command, options["timeout"])
+            return self.bridge_status, None
         if "--entitlements" in command:
             self.assertEqual(command, ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml",
                                        work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop"])
@@ -103,8 +128,10 @@ class Acceptance(unittest.TestCase):
             return self.launch_status, None
         if command[0] == "/usr/sbin/lsof":
             contents = work / "extracted" / app.NAME / "Contents"
+            bridge = contents / "Helpers/LaunchBridge"
             self.assertEqual(command, ["/usr/sbin/lsof", "-nP", "-t", "--",
-                                       contents / "MacOS/RealtimeDesktop", contents / "Helpers/realtime-desktop"])
+                                       contents / "MacOS/RealtimeDesktop", contents / "Helpers/realtime-desktop"]
+                             + ([bridge] if bridge.is_file() else []))
             self.assertEqual(options, {"timeout": 4, "capture": "owners"})
             return (0 if self.owners else 1), self.owners
         if "--smoke-test" in command:
@@ -173,6 +200,101 @@ class Acceptance(unittest.TestCase):
                 self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
                 self.builds[executable] = BUILD
 
+    def test_modern_bridge_is_signed_checked_and_probed_before_preview(self):
+        self.modern_package()
+        report = self.probe()
+        self.assertEqual(report["checks"]["launch_bridge"], "passed")
+        bundle = self.cmds[0][-1] / app.NAME
+        bridge = bundle / "Contents/Helpers/LaunchBridge"
+        self.sign_tool.assert_any_call("--verify", "--strict", "-R",
+                                       '=identifier "com.cdreetz.RealtimeDesktop.bridge"', bridge)
+        probe = [bridge, "--probe", bundle]
+        self.assertEqual([command for command in self.cmds if command[0] == bridge], [probe])
+        for command in (["/usr/bin/lipo", bridge, "-verify_arch", "arm64"],
+                        ["/usr/bin/vtool", "-show-build", bridge]):
+            self.assertLess(self.cmds.index(command), self.cmds.index(probe))
+        self.assertLess(self.cmds.index(probe), self.cmds.index([bundle / "Contents/MacOS/RealtimeDesktop",
+                                                                "--smoke-test"]))
+        # The bridge cannot attest the app's access status or smoke markers.
+        self.assertEqual(sum("--smoke-test" in cmd for cmd in self.cmds), 2)
+        self.assertTrue(any("--check-access" in cmd for cmd in self.cmds))
+
+    def test_build_and_marker_cannot_hide_a_missing_or_unexpected_bridge(self):
+        for build, flag, present in (
+                ("32", None, False), ("33", False, False), ("32", True, False),
+                ("32", "true", True), ("32", 1, True), ("31", False, False),
+                ("31", None, True), ("31", True, False)):
+            with self.subTest(build=build, flag=flag, present=present):
+                self.info["CFBundleVersion"] = build
+                self.info.pop("RTLaunchBridge", None)
+                if flag is not None:
+                    self.info["RTLaunchBridge"] = flag
+                self.package(bridge=present)
+                self.probe("--allow-legacy-smoke", failure="bundle")
+                self.assertEqual(len(self.cmds), 1)
+        self.info.pop("RTLaunchBridge")
+        self.package(app.NAME + "/Contents/Helpers/LaunchBridge/")
+        self.probe(failure="bundle")
+        self.modern_package()
+        self.fail = "bridge_mode"
+        self.probe(failure="bundle")
+        self.sign_tool.assert_not_called()
+
+    def test_bad_bridge_fails_before_any_app_launch(self):
+        self.modern_package()
+
+        def check(*args):
+            if args[-1].name == "LaunchBridge":
+                raise app.subprocess.CalledProcessError(1, args, output=b"raw diagnostic")
+
+        for failure in ("signature", "architecture", "deployment"):
+            with self.subTest(failure=failure):
+                self.sign_tool.side_effect = check if failure == "signature" else None
+                self.fail = "LaunchBridge" if failure == "architecture" else None
+                self.builds["LaunchBridge"] = BUILD.replace(b"13.0", b"14.0") if failure == "deployment" else BUILD
+                self.probe("--live-calculator", failure=failure)
+                self.assertFalse(any("--probe" in cmd or "--smoke-test" in cmd or "--check-host" in cmd
+                                     for cmd in self.cmds))
+
+    def test_failed_probe_never_falls_back_to_launching_the_app_directly(self):
+        self.modern_package()
+        self.bridge_status = 4
+        self.probe("--allow-legacy-smoke", "--live-calculator", failure="launch_bridge")
+        self.assertEqual(sum("--probe" in cmd for cmd in self.cmds), 1)
+        self.assertFalse(any("--smoke-test" in cmd or "--check-calculator" in cmd for cmd in self.cmds))
+
+    def test_probe_timeout_cleanup_recognizes_the_extracted_bridge_only(self):
+        self.modern_package()
+        self.launch_timeout = True
+        self.owners = b"70000001\n70000002\n"
+
+        def executable(pid):
+            root = self.cmds[0][-1] if pid == 70000001 else Path("/Applications")
+            return root / app.NAME / "Contents/Helpers/LaunchBridge"
+
+        with patch.object(app, "select") as events, patch.object(app.os, "kill") as kill, \
+                patch.object(app, "executable_path", side_effect=executable):
+            events.kqueue.return_value.control.side_effect = [[], [object()]]
+            self.probe(failure="launch_bridge")
+        kill.assert_called_once_with(70000001, app.signal.SIGTERM)
+
+    def test_legacy_preview_is_only_for_an_unmarked_older_archive(self):
+        self.info["CFBundleVersion"] = "31"
+        self.access_output = b"Build 31 | Accessibility allowed | Helper passed\n"
+        self.package()
+        self.assertEqual(self.probe()["status"], "preview_passed")
+        self.sign_tool.assert_not_called()
+        self.assertFalse(any("--probe" in cmd for cmd in self.cmds))
+        self.assertEqual(sum("-show-build" in cmd for cmd in self.cmds), 2)
+        with patch.object(app.signing, "verify", return_value=True):
+            self.probe("--require-notarized", failure="notarization")
+        self.assertFalse(any("--smoke-test" in cmd or "stapler" in cmd for cmd in self.cmds))
+
+        self.modern_package()
+        self.smoke = self.launch_output = b"\n".join([app.SMOKE, app.RESTART])
+        self.probe("--allow-legacy-smoke", failure="streamed_preview")
+        self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+
     def test_minimum_must_be_explicit_and_match_release_baseline(self):
         self.info.pop("LSMinimumSystemVersion")
         self.package()
@@ -196,23 +318,24 @@ class Acceptance(unittest.TestCase):
         self.probe(failure="deployment")
 
     def test_explicit_calculator_follows_smoke_and_preflight(self):
-        self.package()
+        self.modern_package()
         with patch.object(app.signing, "verify", return_value=True) as verify:
             report = self.probe("--live-calculator", "--require-notarized")
         self.assertEqual(report["status"], "calculator_passed")
         self.assertEqual(report["checks"]["notarization"], "passed")
         bundle = self.cmds[0][-1] / app.NAME
-        verify.assert_called_once_with(bundle, release=True)
+        self.assertEqual(verify.call_args_list, [call(bundle), call(bundle, release=True)])
         self.assertEqual([cmd[-1] for cmd in self.cmds[-4:]],
                          ["--smoke-test", "--check-access", "--check-host", "--check-calculator"])
         self.fail = "--check-calculator"
-        self.probe("--live-calculator", failure="calculator")
+        with patch.object(app.signing, "verify", return_value=True):
+            self.probe("--live-calculator", failure="calculator")
 
     def test_mismatched_signers_block_release_before_any_launch(self):
-        self.package()
-        with patch.object(app.signing, "verify", return_value=False):
+        self.modern_package()
+        with patch.object(app.signing, "verify", side_effect=[True, False]):
             self.probe("--require-notarized", failure="notarization")
-        self.assertFalse(any("--smoke-test" in cmd or "stapler" in cmd for cmd in self.cmds))
+        self.assertFalse(any("--smoke-test" in cmd or "--probe" in cmd or "stapler" in cmd for cmd in self.cmds))
 
     def test_shell_access_cannot_certify_finder_launch(self):
         self.package()
@@ -329,22 +452,27 @@ class Acceptance(unittest.TestCase):
         self.assertIn(70000002, seen)
         self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
 
-    def test_smoke_process_receives_no_model_paths_or_credentials(self):
+    def test_smoke_and_bridge_probe_receive_no_model_paths_or_credentials(self):
         # Exercise run() itself. The archive tests mock that entire boundary.
         work = self.zip.parent
         inherited = {key: "private-value" for key in (
             "RT_LLAMA_SERVER", "RT_GGUF_MODEL", "RT_CHAT_API_KEY", "RT_WORKER_API_KEY",
             "OPENAI_API_KEY", "RT_WHISPER_MODEL", "RT_PIPER_MODEL", "DYLD_INSERT_LIBRARIES",
-            "RT_REMOTE_BASE_URL", "RT_REMOTE_MODEL", "RT_REMOTE_API_KEY",
+            "RT_REMOTE_BASE_URL", "RT_REMOTE_MODEL", "RT_REMOTE_API_KEY", "RT_REMOTE_PROFILE",
+            "RT_REMOTE_TASKS", "RT_STATE_DIR",
         )}
         with patch.dict(app.os.environ, inherited), patch.object(app.subprocess, "Popen") as spawn:
             process = spawn.return_value.__enter__.return_value
             process.communicate.return_value = (app.SMOKE, b"")
             process.returncode = 0
             self.assertEqual(app.run(["launcher", "--smoke-test"], work, capture="smoke"), (0, app.SMOKE))
-        self.assertEqual(spawn.call_args.kwargs["env"], {
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work),
-        })
+            app.run(["LaunchBridge", "--probe", work / app.NAME], work)
+        self.assertEqual(spawn.call_count, 2)
+        for invocation in spawn.call_args_list:
+            self.assertEqual(invocation.kwargs["env"], {
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work),
+            })
+            self.assertEqual(invocation.kwargs["stdin"], app.subprocess.DEVNULL)
 
     def test_launcher_requires_a_signed_boolean_audio_entitlement(self):
         self.package()

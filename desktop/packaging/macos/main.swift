@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import CryptoKit
 import WebKit
 
 /// Use the same executable and environment as the live preflight. This
@@ -227,7 +228,38 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         smokeTest: CommandLine.arguments.contains("--smoke-test"),
         supportsWhisper: Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true
     )
-    private var test: Bool { helperConfig.smokeTest }
+    // The synthetic speech test uses the ordinary private preview configuration.
+    // Keep all UI that can request a grant or enable host control unavailable.
+    private var voiceTest: Bool { CommandLine.arguments.contains("--voice-preview") }
+    private var test: Bool { helperConfig.smokeTest || voiceTest }
+    private var trialPCM: Data?
+    private var trialReport: Data?
+    private var trialFailure = "setup"
+
+    private func configureTrial() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        guard Array(CommandLine.arguments.dropFirst()) == ["--voice-preview"],
+              !live, !launchOnly, !helperConfig.smokeTest, helperConfig.issue == nil,
+              let server = helperConfig.initialRemote,
+              server.model == "qwen", !server.serverTasks,
+              server.base.hasPrefix("http://127.0.0.1:"),
+              server.environment["RT_REMOTE_PROFILE"] == GatewayProfile.visionSmall.rawValue,
+              let key = server.environment["RT_REMOTE_API_KEY"],
+              key.utf8.count == 64, key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              env["RT_FORECASTS"] == "0", let home = env["HOME"], home.hasPrefix("/"),
+              let tasks = env["RT_STATE_DIR"], tasks == home + "/tasks",
+              !FileManager.default.fileExists(atPath: tasks),
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: tasks)) == nil
+        else { return false }
+        // Accept exactly one published synthetic recording. Neither arbitrary
+        // audio nor script, file or URL inputs can be supplied by a caller.
+        let pcm = FileHandle.standardInput.readData(ofLength: 208023)
+        guard pcm.count == 208022, SHA256.hash(data: pcm).map({ String(format: "%02x", $0) }).joined()
+            == "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12"
+        else { return false }
+        trialPCM = pcm
+        return true
+    }
     private enum SmokePhase { case first, stoppingFirst, retiring, restarting(String), stoppingSecond }
     private var smokePhase = SmokePhase.first
     private let state = NSTextField(labelWithString: "Starting preview…")
@@ -275,7 +307,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var lastFailure: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installMenus()
+        if voiceTest {
+            guard configureTrial() else { return exitTest(false) }
+        } else {
+            installMenus()
+        }
         let root = NSView()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 830),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -311,13 +347,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         ])
         observeWorkspace()
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if voiceTest {
+            window.ignoresMouseEvents = true
+            for button in [setup, restart, check, stopButton] { button.isEnabled = false }
+            window.orderFrontRegardless()
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         localModel = helperConfig.supportsWhisper ? helperConfig.initialWhisper : nil
         remote = helperConfig.initialRemote
         start()
         if test {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 35) { self.exitTest(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 35) {
+                self.trialFailure = "timeout"
+                self.exitTest(false)
+            }
         }
     }
 
@@ -898,7 +943,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func preview() {
-        guard !exiting, lifecycle.restartPreview() else { return }
+        guard !voiceTest, !exiting, lifecycle.restartPreview() else { return }
         setup.isEnabled = true
         live = false
         start()
@@ -976,6 +1021,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         let child = Process()
         let panel = launch.panel
+        if voiceTest {
+            guard !panel.live, !panel.launchOnly, panel.remote, panel.voice, launch.arguments == ["--launcher"],
+                  trialPCM != nil else { return exitTest(false) }
+            trialFailure = "child"
+        }
         let out = Pipe()
         let control = Pipe()
         let errors = Pipe()
@@ -1050,6 +1100,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func present(_ link: Session, id: Int) {
         let config = WKWebViewConfiguration()
+        if voiceTest {
+            trialFailure = "navigation"
+            VoicePreview.install(in: config)
+        }
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, contentWorld: .defaultClient, name: "connection")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -1260,6 +1314,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         shutDown()
         lifetime.retiring.notify(queue: .main) {
             let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
+            if self.voiceTest {
+                if ok, let data = self.trialReport {
+                    print("VOICE_PREVIEW " + String(decoding: data, as: UTF8.self))
+                    exit(0)
+                }
+                print("VOICE_PREVIEW_ERROR " + self.trialFailure)
+                exit(1)
+            }
             print(ok ? "Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
             if ok {
                 print("Workspace suspension and explicit preview restart passed")
@@ -1348,7 +1410,23 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         switch next {
         case .ready:
             refreshStatus()
-            if test {
+            if voiceTest {
+                guard let pcm = trialPCM, !live, !panel.live, panel.voice, panel.remote,
+                      !exiting, service?.isRunning == true else { return exitTest(false) }
+                trialPCM = nil
+                trialFailure = "web"
+                VoicePreview.run(in: web, pcm: pcm) { [weak self, weak web] result in
+                    guard let self, !self.exiting else { return }
+                    guard let web, self.web === web, self.connection == .ready, !self.live,
+                          self.service?.isRunning == true, let result, result["clean"] as? Bool == true,
+                          JSONSerialization.isValidJSONObject(result),
+                          let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys),
+                          data.count <= 1024 else { return self.exitTest(false) }
+                    self.trialReport = data
+                    self.trialFailure = "child"
+                    self.exitTest(true)
+                }
+            } else if test {
                 switch smokePhase {
                 case .first:
                     checkPreview(web, restarted: false)
@@ -1552,7 +1630,42 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
 @main
 struct DesktopApplication {
+    // A Launch Services child does not share the bridge's process group.
+    // Observe the exact bridge process even if its own launch times out
+    // or the connecting terminal goes away before READY.
+    @MainActor private static func monitorBridge() -> DispatchSourceProcess? {
+        let args = Array(CommandLine.arguments.dropFirst())
+        let raw = ProcessInfo.processInfo.environment["RT_BRIDGE_PID"]
+        guard raw != nil || args.contains("--bridge-probe") || args.contains("--bridge-session")
+        else { return nil }
+        guard args == ["--bridge-probe"] || args == ["--bridge-session"],
+              let raw, let pid = pid_t(raw), pid > 1, pid != getpid() else { exit(2) }
+        let expected = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LaunchBridge")
+        let watcher = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        watcher.setEventHandler { NSApplication.shared.terminate(nil) }
+        watcher.activate()
+        var actual = [CChar](repeating: 0, count: 4096)
+        guard let path = realpath(expected.path, nil) else { exit(2) }
+        defer { free(path) }
+        guard proc_pidpath(pid, &actual, UInt32(actual.count)) > 0,
+              let ownerPath = String(validatingUTF8: actual),
+              String(validatingUTF8: path) == ownerPath else { exit(2) }
+        return watcher
+    }
+
     @MainActor static func main() {
+        let owner = monitorBridge()
+        defer { owner?.cancel() }
+        if Array(CommandLine.arguments.dropFirst()) == ["--bridge-probe"] {
+            // No window, menu, helper, permissions, saved key or device access.
+            let application = NSApplication.shared
+            _ = application.setActivationPolicy(.prohibited)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(5) }
+            application.run()
+            return
+        }
+        if CommandLine.arguments.contains("--voice-preview") &&
+           Array(CommandLine.arguments.dropFirst()) != ["--voice-preview"] { exit(2) }
         if Array(CommandLine.arguments.dropFirst()) == ["--check-access"] { accessReport() }
         if Array(CommandLine.arguments.dropFirst()) == ["--check-screen-access"] {
             // Launch Services can attribute access differently from a shell.
@@ -1571,7 +1684,7 @@ struct DesktopApplication {
         if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-button-frame"] { VisionFrame.run(button: true) }
         let application = NSApplication.shared
         let desktop = Desktop()
-        _ = application.setActivationPolicy(.regular)
+        _ = application.setActivationPolicy(CommandLine.arguments.contains("--voice-preview") ? .accessory : .regular)
         application.delegate = desktop
         withExtendedLifetime(desktop) { application.run() }
     }

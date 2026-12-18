@@ -1,4 +1,4 @@
-"""Check the two sealed code identities without running either executable."""
+"""Check the sealed app, desktop helper and Launch Services bridge."""
 import argparse
 from pathlib import Path
 import re
@@ -8,6 +8,7 @@ import sys
 
 APP_ID = "com.cdreetz.RealtimeDesktop"
 HELPER_ID = APP_ID + ".helper"
+BRIDGE_ID = APP_ID + ".bridge"
 DEVELOPER_ID = (
     "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
     "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
@@ -32,15 +33,16 @@ def _team(item):
 
 def verify(app: Path, *, release=False) -> bool:
     """Check immutable IDs. Distribution also requires one Developer ID team."""
-    helper = app / "Contents/Helpers/realtime-desktop"
+    items = ((app, APP_ID), (app / "Contents/Helpers/realtime-desktop", HELPER_ID),
+             (app / "Contents/Helpers/LaunchBridge", BRIDGE_ID))
     try:
         if release:
             team = _team(app)
-            if not team or _team(helper) != team:
+            if not team or any(_team(item) != team for item, _ in items[1:]):
                 return False
-        for item, identifier in ((app, APP_ID), (helper, HELPER_ID)):
+        for item, identifier in items:
             # A leading '=' makes -R an inline requirement. Bind the team to
-            # both certificates as well as checking both CodeDirectory values.
+            # each certificate as well as checking the CodeDirectory values.
             requirement = f'=identifier "{identifier}"'
             if release:
                 requirement += f' and {DEVELOPER_ID} and certificate leaf[subject.OU] = "{team}"'
@@ -56,6 +58,6 @@ if __name__ == "__main__":
     parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
     if not verify(args.app, release=args.release):
-        print("Signing identity check failed. Verify both identifiers and, for release, "
+        print("Signing identity check failed. Verify all identifiers and, for release, "
               "use one Developer ID Application team.", file=sys.stderr)
         sys.exit(1)
