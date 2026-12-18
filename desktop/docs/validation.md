@@ -1,5 +1,20 @@
 # Desktop validation
 
+## Build 2 on macOS 27.2.1
+
+**December 18 UTC.** Build 1 declared macOS 13.0 in its plist but its Swift executable required 28.0. Running the executable directly passed the smoke test and missed the Launch Services failure. Treat all earlier Mac preview results as direct executable checks only.
+
+Build 2 explicitly targets macOS 13.0 in Swift and Clang. The build and archive checks verify the actual load commands of both executables. The revised archive test rejected the old ZIP beginning `e506ebbb` and accepted the rebuilt ZIP with SHA-256 `6f2dbb7f277a430e8e372a889f3788d1ecf75bb9d15679f4a263c3497059e256`. The new ZIP was extracted into an empty folder. Both executables reported platform MACOS and minos 13.0. On Apple Silicon, Launch Services opened the extracted bundle with `open -n -W` and the smoke argument. It completed the native preview, silent audio, authenticated Stop, shutdown, simulated suspension and restart checks. The app remains signed ad hoc. Earlier macOS versions, live Accessibility presses, physical microphone and speaker operation, and actual sleep remain unverified.
+
+The [development voice shortcut](../packaging/macos/README.md#try-voice-on-this-development-mac) passed its connection-only check on a temporary Prime H200 using the ordinary Linux archive. The test exercised the authenticated SSH tunnel and model match. Fresh sandbox ownership and cleanup were tested with stand-ins. The earlier direct provider key returned HTTP 401 again. The Mac settings now include an explicit model-list check.
+
+### Speech timing and accuracy
+
+- The [client](partial-client-h200.jsonl) completed 30 preview actions on ten synthetic trials with the earlier Mac helper beginning `1f430bb1` and a separate instrumented [gateway](partial-gateway-h200.jsonl). Trials 1, 3, 6, 8 and 9 had one fewer visible partial than the server sent. The client suppresses late partials after a local endpoint, but these traces do not prove which partial was missing. Use `--report-unpaired` with the [comparison script](../crates/gateway/tests/asr_timing.py) to show the counts and omit those trials from interval measurements.
+- In trial 7 the target-to-conjunction gap was 1,164 ms. The gateway received a 330 ms input gap, spent up to 514 ms decoding a partial, and withheld one result after 520 ms of newer speech accumulated. Peak wait for the model was 0.04 ms during this interval.
+- A separate [fixed-window comparison](partial-window-h200.jsonl) replayed five synthetic clips, each with 46 matched cuts and three padding settings. A single CUDA decoder handled the five clips after one warmup. On the action clip, increasing the padding from 136 to 384 reduced the 95th percentile from 530 to 149 ms and eliminated all 12 passes above 300 ms. One correction case still had zero correct histories across all settings. Changes to the production schedule require paced validation.
+- In the [initial 84 windows](stop-confidence-h200.jsonl), the lowest minimum token probability on genuine triggers was 0.237 and the highest false one was 0.197. A proposed cutoff of 0.22 failed on [152 new windows from 76 recordings](stop-holdout-h200.jsonl). It retained 11 of 13 false triggers. These first-window measurements do not predict whole-utterance accuracy. No confidence cutoff was enabled.
+
 ## Speech boundaries and connection reuse
 
 **December 18 UTC, Apple Silicon development ZIP `4b440013`.** The [test results and hashes](segment-validation.json) cover the app through `a7cb6dd` and a timing extension in `241c939`. The Mac helper ran in preview over SSH to a fresh Prime H200 with Qwen3 1.7B Q8, Whisper small.en and Piper. All speech inputs were synthetic. The Linux desktop tests ran separately.
