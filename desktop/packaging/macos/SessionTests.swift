@@ -4,6 +4,50 @@ import FoundationNetworking
 #endif
 
 @main struct SessionTests {
+    static func checkWorkspaceLifecycle() {
+        var state = SessionLifecycle()
+        let pendingLaunch = state.generation
+        precondition(state.accepts(pendingLaunch))
+        precondition(!state.receive(.sessionDidBecomeActive))
+        precondition(!state.receive(.screensDidWake))
+        precondition(state.receive(.screensDidSleep))
+        let suspended = state.generation
+        precondition(!state.accepts(pendingLaunch) && !state.accepts(suspended))
+        precondition(!state.receive(.screensDidSleep))
+        precondition(!state.receive(.willSleep))
+        precondition(!state.receive(.sessionDidResignActive))
+        precondition(!state.restartPreview())
+        precondition(!state.receive(.didWake))
+        precondition(!state.receive(.screensDidWake))
+        precondition(!state.canRestart && !state.restartPreview())
+        precondition(!state.receive(.sessionDidBecomeActive))
+        precondition(!state.receive(.didWake))
+        precondition(state.generation == suspended && state.requiresPreview && state.canRestart)
+        precondition(!state.accepts(pendingLaunch) && !state.accepts(suspended))
+
+        precondition(state.restartPreview())
+        state.invalidate() // normal preview launch retires the previous generation
+        let fresh = state.generation
+        precondition(state.accepts(fresh) && !state.accepts(pendingLaunch))
+        precondition(!state.accepts(suspended))
+        // A missed sleep still invalidates the dialog, launch and controller.
+        precondition(state.receive(.didWake))
+        precondition(!state.accepts(fresh) && state.requiresPreview && state.canRestart)
+        precondition(state.restartPreview() && !state.accepts(fresh))
+
+        for (loss, restore) in [
+            (SessionLifecycle.Event.willSleep, SessionLifecycle.Event.didWake),
+            (.sessionDidResignActive, .sessionDidBecomeActive),
+            (.screensDidSleep, .screensDidWake)
+        ] {
+            let old = state.generation
+            precondition(state.receive(loss) && !state.receive(loss))
+            precondition(!state.restartPreview() && !state.accepts(old))
+            precondition(!state.receive(restore) && state.requiresPreview)
+            precondition(state.restartPreview() && !state.accepts(old))
+        }
+    }
+
     static func checkHealth() throws {
         let key = "fixture-key-only"
         let server = try RemoteInference(base: "https://gpu.example.test:9443/v1/", token: key, model: "chat")
@@ -323,6 +367,7 @@ import FoundationNetworking
     }
 
     static func main() throws {
+        checkWorkspaceLifecycle()
         checkHelperConfiguration()
         try checkRemote()
         try checkHealth()

@@ -77,6 +77,15 @@ async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
             let tools = body["tools"].as_array().unwrap();
             assert_eq!(tools.len(), 1);
             assert_eq!(tools[0]["function"]["name"], "describe_desktop");
+        } else if user == "Use the open_app tool to launch the calculator." {
+            let tools = body["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            let tool = &tools[0]["function"];
+            assert_eq!(tool["name"], "open_app");
+            assert_eq!(
+                tool["parameters"]["properties"]["app"]["enum"],
+                json!(["calculator"])
+            );
         } else {
             assert!(body.get("tools").is_none());
         }
@@ -145,6 +154,10 @@ async fn unrequested_provider_actions_never_reach_the_host() {
         "Is my browser the active window?",
         "I heard someone say ‘open Notes’.",
         "Open the editor and do not open the terminal.",
+        "Write a short poem about winter.",
+        "Please write a three sentence reply.",
+        "Insert a metaphor into that answer.",
+        "Use the open_app tool to launch the calculator.",
     ] {
         command(&mut tab, json!({"type":"text","text":text,"final":true})).await;
         loop {
@@ -185,7 +198,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
         token: "private".into(),
         authority: authority.clone(),
         controller: Mutex::default(),
-        host: Arc::new(Semaphore::new(1)),
+        lifetime: Arc::new(Lifetime::new()),
     };
     let cfg = Arc::new(cfg);
     let app = router(cfg.clone())
@@ -272,6 +285,142 @@ async fn only_authenticated_origin_and_one_controller() {
     assert_eq!(read(&mut tab).await["type"], "ready");
     let mut other = connect(&host, "private").await;
     assert_eq!(read(&mut other).await["type"], "error");
+}
+
+#[tokio::test]
+async fn heartbeat_echo_is_never_a_native_stop_receipt() {
+    let cfg = fixture_config().await;
+    let mut panel = connect(&cfg.authority, "private").await;
+    let ready = read(&mut panel).await;
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(ready["heartbeat"], true);
+    command(&mut panel, json!({"type":"heartbeat","id":"wrong"})).await;
+    assert_eq!(read(&mut panel).await["type"], "error");
+    let ping = json!({"type":"heartbeat","id":1});
+    command(&mut panel, ping.clone()).await;
+    assert_eq!(read(&mut panel).await, ping);
+
+    let stop = reqwest::Client::new()
+        .post(format!("http://{}/stop", cfg.authority))
+        .bearer_auth("private");
+    let pending = tokio::spawn(stop.send());
+    let barrier = read(&mut panel).await;
+    assert_eq!(barrier["type"], "native_stop");
+    command(
+        &mut panel,
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    )
+    .await;
+    let second = json!({"type":"heartbeat","id":2});
+    command(&mut panel, second.clone()).await;
+    loop {
+        let event = read(&mut panel).await;
+        if event["type"] == "heartbeat" {
+            assert_eq!(event, second);
+            break;
+        }
+        assert!(matches!(
+            event["type"].as_str(),
+            Some("state" | "mic" | "clear_audio")
+        ));
+    }
+    assert!(cfg.controller.lock().unwrap().awaiting_receipt());
+    assert!(!pending.is_finished());
+    command(&mut panel, json!({"type":"ack_stop","id":barrier["id"]})).await;
+    assert_eq!(pending.await.unwrap().unwrap().status(), 204);
+}
+
+#[tokio::test]
+async fn shutdown_closes_controller_and_idle_upgrade_and_refuses_reentry() {
+    let cfg = fixture_config().await;
+    let host = &cfg.authority;
+    let mut pending = open_socket(host).await;
+    let mut panel = connect(host, "private").await;
+    assert_eq!(read(&mut panel).await["type"], "ready");
+    command(
+        &mut panel,
+        json!({"type":"text","text":"type into notes: hello","final":true}),
+    )
+    .await;
+    loop {
+        let event = read(&mut panel).await;
+        if event["status"] == "approval" {
+            break;
+        }
+        assert_ne!(event["type"], "error");
+    }
+    let flag = cfg.lifetime.active.lock().unwrap().upgrade().unwrap();
+    assert!(!flag.load(Ordering::Acquire));
+    // Only revoke the fixture. The process-wide host latch would also
+    // disable unrelated tests that happen to share this Rust process.
+    cfg.lifetime.revoke();
+    assert!(flag.load(Ordering::Acquire));
+    assert!(cfg.lifetime.host.is_closed());
+    assert!(cfg.lifetime.operation_flag().load(Ordering::Acquire));
+    cfg.lifetime.revoke();
+    for socket in [&mut panel, &mut pending] {
+        let frame = timeout(Duration::from_secs(1), socket.next())
+            .await
+            .expect("waiting on an auth timeout or a client receipt");
+        assert!(matches!(
+            frame,
+            None | Some(Err(_) | Ok(ClientFrame::Close(_)))
+        ));
+    }
+    assert!(cfg.controller.lock().unwrap().receipt.is_none());
+    assert!(Controller::claim(&cfg.controller, &cfg.lifetime).is_err());
+    // The fixture HTTP listener deliberately stays up to exercise both
+    // future upgrades and callbacks first polled after the terminal signal.
+    let mut request = format!("ws://{host}/ws").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{host}").parse().unwrap());
+    let err = connect_async(request).await.unwrap_err();
+    assert!(err.to_string().contains("503"));
+    cfg.lifetime
+        .while_live(async { panic!("late upgrade was admitted") })
+        .await;
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_or_accept_a_native_stop_receipt() {
+    let cfg = fixture_config().await;
+    let mut panel = connect(&cfg.authority, "private").await;
+    assert_eq!(read(&mut panel).await["type"], "ready");
+    let stop = reqwest::Client::new()
+        .post(format!("http://{}/stop", cfg.authority))
+        .bearer_auth("private");
+    let pending = tokio::spawn(stop.send());
+    let barrier = read(&mut panel).await;
+    assert_eq!(barrier["type"], "native_stop");
+    cfg.lifetime.revoke();
+    // Already queued browser messages can arrive together or hit the
+    // closed socket. Neither outcome may complete the outstanding Stop.
+    for event in [
+        json!({"type":"ack_stop","id":barrier["id"]}),
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    ] {
+        let _ = panel
+            .send(ClientFrame::Text(event.to_string().into()))
+            .await;
+    }
+    let response = timeout(Duration::from_millis(500), pending)
+        .await
+        .expect("shutdown waited for the Stop deadline")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    timeout(Duration::from_secs(1), async {
+        while let Some(Ok(ClientFrame::Text(raw))) = panel.next().await {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            assert!(!matches!(
+                event["type"].as_str(),
+                Some("action" | "transcript")
+            ));
+        }
+    })
+    .await
+    .expect("controller remained connected after shutdown");
 }
 
 #[tokio::test]

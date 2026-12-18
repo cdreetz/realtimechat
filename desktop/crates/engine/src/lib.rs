@@ -1,7 +1,8 @@
 //! Clock-injected, nonblocking turn scheduler. Drive one engine per conversation.
 //! The driver owns transport, host authorization, execution and audio playback.
 
-use rt_protocol::Action;
+pub use intent::blocks_command;
+use rt_protocol::{Action, App};
 
 /// Transcript updates replace the entire current hypothesis. All IDs are
 /// engine-generated and unique for the lifetime of this session.
@@ -102,6 +103,7 @@ enum Phase {
 
 struct Plan {
     id: u64,
+    expected_launch: Option<App>,
     held: String,
     // Some(empty) means the speculative response finished without tools.
     completed: Option<Vec<Action>>,
@@ -149,6 +151,14 @@ impl Engine {
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// Bind a model request to a single named launch. Only the host can
+    /// report its outcome. A revision drops the bound plan with its ID.
+    pub fn bind_launch(&mut self, id: u64, app: App) {
+        if let Some(plan) = self.turn.plan.as_mut().filter(|p| p.id == id) {
+            plan.expected_launch = Some(app);
+        }
     }
 
     /// Enable acoustic confusion handling for this microphone utterance only.
@@ -204,6 +214,10 @@ impl Engine {
                 self.advance(&mut out);
             }
             Input::ModelText { id, text } if self.accepts(id) => {
+                if self.turn.plan.as_ref().unwrap().expected_launch.is_some() {
+                    // A provider's narration is never evidence that a launch succeeded.
+                    return out;
+                }
                 if text.len() > MAX_OUTPUT_BYTES - self.turn.output_bytes {
                     self.model_error("Reply exceeded the output limit.".into(), &mut out);
                 } else if !text.is_empty() {
@@ -218,7 +232,10 @@ impl Engine {
                 }
             }
             Input::ModelDone { id, calls } if self.accepts(id) => {
-                if calls.len() > MAX_ACTIONS || calls.iter().any(|action|
+                let expected = self.turn.plan.as_ref().unwrap().expected_launch;
+                if expected.is_some_and(|app| calls != [Action::OpenApp { app }]) {
+                    self.model_error("Rejected a tool call outside the requested scope.".into(), &mut out);
+                } else if calls.len() > MAX_ACTIONS || calls.iter().any(|action|
                     matches!(action, Action::TypeText { text, .. } if text.len() > 4096)
                 ) {
                     self.model_error("Model exceeded the action limit.".into(), &mut out);
@@ -413,6 +430,7 @@ impl Engine {
         }
         self.turn.plan = Some(Plan {
             id: self.next_id,
+            expected_launch: None,
             held: String::new(),
             bytes: 0,
             completed: None,
@@ -426,6 +444,11 @@ impl Engine {
 
     fn complete_plan(&mut self, calls: Vec<Action>, out: &mut Vec<Effect>) {
         let plan = self.turn.plan.take().unwrap();
+        // No follow-up inference is necessary for one validated launch.
+        // The action still runs through normal host checks and cancellation.
+        if plan.expected_launch.is_some() {
+            self.turn.intent.complete = true;
+        }
         self.turn.phrases.flush(out);
         if calls.is_empty() {
             if plan.bytes == 0 {

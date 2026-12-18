@@ -16,7 +16,9 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 ## Current release status
 
-An Apple Silicon development ZIP passed native preview, including the controller, silent audio processing and Stop. Its packaged helper exchanged synthetic speech, a preview action and background jobs with a separate Prime server. The Mac microphone, live Accessibility actions, OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
+The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and a simulated suspend and restart. An earlier Mac helper exchanged synthetic speech, preview actions and background jobs with a separate Prime H200. Physical sleep, the Mac microphone and speakers, live Accessibility actions, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
+
+The Mac app ends its session when the computer or displays sleep, or when your login session becomes inactive. After returning, choose **Restart preview**. Check the provider connection and explicitly re-enable the microphone or live control when ready. Accepted server tasks continue on the gateway while it remains running.
 
 To use the prepared Linux binary, follow [Start from the H200 archive](crates/gateway/README.md#start-from-the-h200-archive). After the server is ready, `python3 packaging/macos/connect.py "$SANDBOX_ID"` opens the development Mac app in preview through a private tunnel. Add `--server-tasks` to opt into saving and running tasks on Prime. The sandbox is billed independently of the Mac session. Its default disk can disappear on expiry.
 

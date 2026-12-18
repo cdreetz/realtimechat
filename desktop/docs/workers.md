@@ -28,7 +28,7 @@ For a direct helper launch, use `RT_REMOTE_TASKS=server` alongside `RT_REMOTE_BA
 
 ### After sleep or a network interruption
 
-The helper retries reads automatically. Treat disconnected results as stale. Restore a manual tunnel or rerun the private launcher if SSH dropped. If the gateway restarted or changed, verify the destination and restart the helper.
+While the helper remains open it retries reads automatically. Treat disconnected results as stale. Mac sleep, display sleep and fast user switching end the local session. On return, choose **Restart preview** or relaunch the private connection if SSH dropped. This creates a fresh client. Accepted server jobs continue independently. Jobs owned by the retired helper follow the recovery rules below. If the gateway restarted or changed, verify the destination before reconnecting.
 
 Changes require a current list revision. **If a receipt is missing, check the refreshed list before resubmitting.** The gateway may already have saved the request. The helper never automatically replays writes.
 

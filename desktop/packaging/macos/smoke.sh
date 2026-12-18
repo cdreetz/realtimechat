@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("packaging/macos").resolve()))
-from acceptance import SMOKE, run
+from acceptance import RESTART, SMOKE, run
 
 launcher = Path(sys.argv[1]).resolve() / "Contents/MacOS/RealtimeDesktop"
 try:
@@ -28,5 +28,8 @@ except subprocess.TimeoutExpired:
     raise SystemExit("Native smoke test timed out.")
 if status or SMOKE not in output.splitlines():
     raise SystemExit("Native smoke test failed or did not confirm graceful shutdown.")
+if RESTART not in output.splitlines():
+    raise SystemExit("Native smoke test did not confirm workspace suspension and restart.")
 print(SMOKE.decode())
+print(RESTART.decode())
 PY

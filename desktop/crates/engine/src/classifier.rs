@@ -3,7 +3,7 @@
 //! Its output space contains only final, reversible window operations and
 //! desktop description. Strict slot checks still apply after classification.
 
-use super::intent::app;
+use super::intent::{app, blocks_command};
 use rt_protocol::{Action, Layout};
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -117,10 +117,12 @@ pub(super) fn predict(text: &str) -> Option<Action> {
     let mut scores = [0.0; LABELS.len()];
     let mut target = None;
     for &word in words {
+        if blocks_command(word) {
+            return None;
+        }
         let feature = match word {
             "a" | "an" | "the" | "my" => continue,
-            "not" | "don't" | "never" | "how" | "later" | "when" | "if" | "maybe" | "wait"
-            | "before" | "cancel" | "about" | "should" => return None,
+            "about" | "should" => return None,
             _ => match app(word) {
                 Some(value) => {
                     if target.replace(value).is_some() {

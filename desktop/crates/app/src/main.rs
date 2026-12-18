@@ -26,7 +26,11 @@ use rand::Rng;
 use serde_json::Value;
 use std::{
     env,
-    sync::{Arc, Mutex},
+    future::{Future, IntoFuture},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Duration,
 };
 use tokio::{
@@ -36,6 +40,81 @@ use tokio::{
 };
 
 const STOP_TIMEOUT: Duration = Duration::from_millis(900);
+
+// The process lifetime is terminal. A controller receipt can resume normal
+// Stop, but it can never restore authority after the launcher disappears.
+struct Lifetime {
+    revoked: AtomicBool,
+    wake: watch::Sender<()>,
+    host: Arc<Semaphore>,
+    active: Mutex<Weak<AtomicBool>>,
+}
+
+impl Lifetime {
+    fn new() -> Self {
+        Self {
+            revoked: AtomicBool::new(false),
+            wake: watch::channel(()).0,
+            host: Arc::new(Semaphore::new(1)),
+            active: Mutex::default(),
+        }
+    }
+
+    fn revoked(&self) -> bool {
+        self.revoked.load(Ordering::Acquire)
+    }
+
+    fn operation_flag(&self) -> Arc<AtomicBool> {
+        // Register under the same lock that cancels the active operation.
+        // A racing registration either observes revocation or is cancelled.
+        let mut active = self.active.lock().unwrap();
+        let flag = Arc::new(AtomicBool::new(self.revoked()));
+        *active = Arc::downgrade(&flag);
+        flag
+    }
+
+    fn revoke(&self) {
+        if self.revoked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.host.close();
+        if let Some(flag) = self.active.lock().unwrap().upgrade() {
+            flag.store(true, Ordering::Release);
+        }
+        self.wake.send_replace(());
+    }
+
+    // Only real process termination may set the host's irreversible latch.
+    // In-process test servers revoke their own lifetime independently.
+    fn shutdown_process(&self) {
+        rt_host::revoke_process();
+        self.revoke();
+    }
+
+    async fn ended(&self) {
+        // Subscribe before checking so an EOF during admission cannot be lost.
+        let mut wake = self.wake.subscribe();
+        if !self.revoked() {
+            let _ = wake.changed().await;
+        }
+    }
+
+    async fn while_live(&self, work: impl Future<Output = ()>) {
+        tokio::select! {
+            biased;
+            _ = self.ended() => (),
+            _ = work => (),
+        }
+    }
+
+    fn spawn(
+        self: &Arc<Self>,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let lifetime = self.clone();
+        tokio::spawn(async move { lifetime.while_live(work).await })
+    }
+}
 
 // Serialize controller admission, native Stop and disconnect. The mutex is
 // never held across I/O or awaits. Each connection owns a separate receipt
@@ -62,8 +141,14 @@ impl Controller {
             .is_some_and(|(_, deadline)| deadline > Instant::now())
     }
 
-    fn claim(slot: &Mutex<Self>) -> Result<ControllerLease<'_>, &'static str> {
+    fn claim<'a>(
+        slot: &'a Mutex<Self>,
+        lifetime: &Lifetime,
+    ) -> Result<ControllerLease<'a>, &'static str> {
         let mut state = slot.lock().unwrap();
+        if lifetime.revoked() {
+            return Err("Session closed.");
+        }
         if state.receipt.is_some() {
             return Err("Another tab is already controlling the desktop.");
         }
@@ -110,7 +195,7 @@ struct Config {
     token: String,
     authority: String,
     controller: Mutex<Controller>,
-    host: Arc<Semaphore>,
+    lifetime: Arc<Lifetime>,
 }
 
 fn setting(name: &str, fallback: &str) -> String {
@@ -136,6 +221,7 @@ impl Config {
         authority: String,
         live: bool,
         api: bool,
+        lifetime: Arc<Lifetime>,
     ) -> Result<(Self, Option<managed::Runtime>), String> {
         if live {
             #[cfg(target_os = "macos")]
@@ -187,7 +273,9 @@ impl Config {
             // Validate the voice configuration before resuming persisted
             // work. A failed startup must not dispatch an old request.
             piper: piper::Piper::configured()?,
-            tasks: if server_tasks {
+            tasks: if lifetime.revoked() {
+                None
+            } else if server_tasks {
                 Some(tasks::Tasks::Server(remote_tasks::RemoteTasks::start(
                     server
                         .clone()
@@ -218,7 +306,7 @@ impl Config {
                 .map(char::from)
                 .collect(),
             controller: Mutex::default(),
-            host: Arc::new(Semaphore::new(1)),
+            lifetime,
         };
         Ok((config, runtime))
     }
@@ -228,10 +316,17 @@ fn main() -> Result<(), String> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--local-model-child")) {
         return managed::child();
     }
-    serve()
+    // A running spawn_blocking call cannot be aborted by dropping its async
+    // handle. Allow a bounded drain after revocation even if a host API hangs.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot initialize desktop runtime.")?;
+    let result = runtime.block_on(serve());
+    runtime.shutdown_timeout(Duration::from_millis(500));
+    result
 }
 
-#[tokio::main]
 async fn serve() -> Result<(), String> {
     let (mut live, mut api, mut launcher) = (false, false, false);
     let mut warm = false;
@@ -277,31 +372,69 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
         }
         return Ok(());
     }
+    let lifetime = Arc::new(Lifetime::new());
+    #[cfg(target_os = "macos")]
+    {
+        // Establish a baseline before any startup work. The host repeats
+        // this check immediately before a native operation as well.
+        if rt_host::process_revoked() {
+            lifetime.shutdown_process();
+            return Ok(());
+        }
+        let monitor = lifetime.clone();
+        lifetime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if rt_host::process_revoked() {
+                    monitor.shutdown_process();
+                    return;
+                }
+            }
+        });
+    }
+    if launcher {
+        let parent = lifetime.clone();
+        std::thread::spawn(move || {
+            // EOF and pipe read failures have the same meaning. Revoke
+            // here, even if the async runtime is busy with model startup.
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            parent.shutdown_process();
+        });
+    }
+    let signal = lifetime.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        signal.shutdown_process();
+    });
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
-    let (config, runtime) = Config::new(listener.local_addr().unwrap().to_string(), live, api)?;
+    let (config, runtime) = Config::new(
+        listener.local_addr().unwrap().to_string(),
+        live,
+        api,
+        lifetime.clone(),
+    )?;
     let config = Arc::new(config);
     if setting("RT_WARM_PLANNER", "0") == "1" {
         if let Some(chat) = config.chat.clone() {
-            tokio::spawn(async move {
+            lifetime.spawn(async move {
                 if let Err(error) = chat.warm(live, true).await {
                     eprintln!("{error}");
                 }
             });
         }
     }
-    let (closed, eof) = tokio::sync::oneshot::channel();
     if launcher {
         use std::io::Write;
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            let _ = closed.send(());
-        });
-        println!("http://{}/#token={}", config.authority, config.token);
-        std::io::stdout()
-            .flush()
-            .map_err(|_| "Launcher disconnected.")?;
+        let mut pipe = std::io::stdout().lock();
+        if !lifetime.revoked()
+            && writeln!(pipe, "http://{}/#token={}", config.authority, config.token)
+                .and_then(|_| pipe.flush())
+                .is_err()
+        {
+            lifetime.shutdown_process();
+        }
     } else {
         println!("{} · {} · Ctrl+C to exit\nOpen this private session link in your browser\nhttp://{}/#token={}",
         if live { "LIVE desktop control" } else { "Preview only" },
@@ -315,21 +448,26 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
             eprintln!("Could not set TCP_NODELAY: {error}");
         }
     });
-    let emergency = config.stop.clone();
-    let result = axum::serve(listener, router(config))
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => (),
-                _ = eof, if launcher => (),
-            }
-            emergency.send_modify(|n| *n = n.wrapping_add(1));
-        })
-        .await
-        .map_err(|e| e.to_string());
+    let shutdown = lifetime.clone();
+    let server = axum::serve(listener, router(config))
+        .with_graceful_shutdown(async move { shutdown.ended().await })
+        .into_future();
+    tokio::pin!(server);
+    // Upgraded sockets observe the latch directly. A half-open HTTP request
+    // must not hold the process or its managed model children indefinitely.
+    // Give ready HTTP responses one controller tick to flush. No operation
+    // or approval depends on receiving a response during terminal shutdown.
+    let result = tokio::select! {
+        result = &mut server => result,
+        _ = lifetime.ended() => timeout(Duration::from_millis(16), &mut server)
+            .await
+            .unwrap_or(Ok(())),
+    };
+    lifetime.shutdown_process();
     if let Some(runtime) = runtime {
         runtime.shutdown().await;
     }
-    result
+    result.map_err(|e| e.to_string())
 }
 
 fn router(config: Arc<Config>) -> Router {
@@ -396,7 +534,11 @@ async fn protect(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut res = next.run(req).await;
+    let mut res = tokio::select! {
+        biased;
+        _ = config.lifetime.ended() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = next.run(req) => response,
+    };
     let headers = res.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -441,9 +583,16 @@ async fn upgrade(
         // even that late client to discard input queued during the Stop.
         emergency.mark_changed();
     }
+    let lifetime = config.lifetime.clone();
     ws.max_message_size(32 * 1024)
         .max_frame_size(32 * 1024)
-        .on_upgrade(move |socket| authenticate(socket, config, emergency))
+        .on_upgrade(move |socket| async move {
+            // Covers idle sockets awaiting authentication, delayed upgrade
+            // callbacks, and active sessions even with a blocked writer.
+            lifetime
+                .while_live(authenticate(socket, config, emergency))
+                .await;
+        })
 }
 
 async fn authenticate(mut socket: WebSocket, config: Arc<Config>, emergency: watch::Receiver<u64>) {
@@ -457,7 +606,7 @@ async fn authenticate(mut socket: WebSocket, config: Arc<Config>, emergency: wat
     if auth["type"] != "auth" || auth["token"].as_str() != Some(&config.token) {
         return;
     }
-    let _lease = match Controller::claim(&config.controller) {
+    let _lease = match Controller::claim(&config.controller, &config.lifetime) {
         Ok(lease) => lease,
         Err(message) => {
             let error = serde_json::json!({"type":"error","message":message});

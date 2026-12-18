@@ -48,6 +48,8 @@ An app that reuses the same objects and metadata can hide a content change. The 
 
 Native requests check cancellation before side effects, with a three-second cooperative worker deadline. A blocked system call may outlast it. A cancelled task retains the session's host execution permit until the underlying worker actually exits.
 
+Launcher pipe closure and Ctrl+C permanently revoke the helper's desktop authority. On Mac the helper also compares elapsed continuous time with awake time at startup, every 250 ms and at native operation guards. A difference of at least 50 ms or a failed clock sample revokes the process even if AppKit has yet to handle wake. Severe preemption across a clock sample can trigger the same conservative shutdown. Start a fresh preview to recover. Already issued OS operations cannot be recalled.
+
 ## Dictation
 
 1. Open one editable document in Editor or Notes. On X11 use gedit or Mousepad with the AT-SPI accessibility service and session D-Bus. xedit supports window actions only.

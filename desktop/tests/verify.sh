@@ -43,6 +43,9 @@ sh tests/desktop.sh
 sh tests/controls.sh
 sh tests/insert.sh
 python3 tests/interruptions.py
+python3 tests/launcher_exit.py
+python3 tests/controller_timeout.py
+python3 tests/launch_scope.py
 python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/remote.py

@@ -18,7 +18,7 @@ use std::{
     collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -47,6 +47,9 @@ enum Client {
         allow: bool,
     },
     Task(TaskCommand),
+    Heartbeat {
+        id: u64,
+    },
     AckStop {
         id: String,
     },
@@ -137,6 +140,34 @@ impl<T> Drop for Worker<T> {
 const VOICE_BACKLOG_BYTES: usize = 24 * 1024;
 const VOICE_BATCH_BYTES: usize = 384;
 const VOICE_SLOTS: usize = 8;
+
+// This lease belongs to one authenticated socket. Older controllers never
+// send a heartbeat and therefore never arm it. Only the session writes the
+// deadline. A delayed writer or blocking host job also checks it before use.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Default)]
+struct Heartbeat {
+    deadline: RwLock<Option<Instant>>,
+}
+
+impl Heartbeat {
+    fn expired(&self) -> bool {
+        self.deadline
+            .read()
+            .unwrap()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn renew(&self, now: Instant) -> bool {
+        let mut deadline = self.deadline.write().unwrap();
+        if deadline.is_some_and(|until| now >= until) {
+            return false;
+        }
+        *deadline = Some(now + HEARTBEAT_TIMEOUT);
+        true
+    }
+}
 
 struct SpeechWorker {
     worker: Worker<String>,
@@ -247,6 +278,7 @@ struct Session {
     tx: Sender<Event>,
     outbound: Sender<Message>,
     disconnected: bool,
+    heartbeat: Arc<Heartbeat>,
     // Internal HTTP sequence and the receipt for this one delivery.
     awaiting_stop: Option<(u64, String)>,
     clock: Instant,
@@ -278,6 +310,7 @@ impl Session {
             tx,
             outbound,
             disconnected: false,
+            heartbeat: Arc::default(),
             awaiting_stop: None,
             clock: Instant::now(),
             started: Instant::now(),
@@ -303,19 +336,21 @@ pub async fn run(
     let (mut sink, mut stream) = socket.split();
     let (tx, mut events) = mpsc::channel(64);
     let (outbound, mut output) = mpsc::channel(96);
-    let mut writer = tokio::spawn(async move {
-        while let Some(frame) = output.recv().await {
-            if sink.send(frame).await.is_err() {
-                return;
-            }
-        }
-    });
+    let lifetime = cfg.lifetime.clone();
     let mut snapshots = cfg.tasks.as_ref().map(tasks::Tasks::snapshots);
     let mut task_status = cfg.tasks.as_ref().and_then(tasks::Tasks::status);
     let mut inference = cfg.inference.clone();
     let mut s = Session::new(cfg, tx, outbound);
+    let heartbeat = s.heartbeat.clone();
+    let mut writer = s.cfg.lifetime.spawn(async move {
+        while let Some(frame) = output.recv().await {
+            if lifetime.revoked() || heartbeat.expired() || sink.send(frame).await.is_err() {
+                return;
+            }
+        }
+    });
     s.emit(
-        json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
+        json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")}),
     );
@@ -330,7 +365,7 @@ pub async fn run(
     }
     let mut time = tokio::time::interval(Duration::from_millis(16));
     time.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    while !s.disconnected {
+    while s.controller_live() {
         tokio::select! {
             biased;
             _ = emergency.changed() => {
@@ -384,9 +419,28 @@ pub async fn run(
 }
 
 impl Session {
+    fn controller_live(&mut self) -> bool {
+        if self.disconnected || self.cfg.lifetime.revoked() {
+            return false;
+        }
+        if self.heartbeat.expired() {
+            self.disconnect();
+            return false;
+        }
+        true
+    }
+
+    fn disconnect(&mut self) {
+        self.disconnected = true;
+        self.active.take();
+        self.cancel_plan();
+        self.mic = None;
+        self.speech = None;
+    }
+
     fn send(&mut self, frame: Message) {
-        if self.outbound.try_send(frame).is_err() {
-            self.disconnected = true;
+        if self.controller_live() && self.outbound.try_send(frame).is_err() {
+            self.disconnect();
         }
     }
 
@@ -410,6 +464,9 @@ impl Session {
         self.emit(json!({"type":"metric","label":label,"ms":self.started.elapsed().as_millis()}));
     }
     fn tick(&mut self) {
+        if !self.controller_live() {
+            return;
+        }
         // Model completion does not imply speech completion. Continue
         // draining until cancellation or the last queued phrase.
         if let Some(worker) = &mut self.speech {
@@ -438,6 +495,9 @@ impl Session {
     }
 
     fn task(&mut self, command: TaskCommand) {
+        if !self.controller_live() {
+            return;
+        }
         let (request, revision) = command.into_request();
         let Some(tasks) = &self.cfg.tasks else {
             self.error("Background tasks require a configured planner.");
@@ -446,7 +506,7 @@ impl Session {
         match tasks.request(request, revision) {
             Ok(reply) => {
                 let tx = self.tx.clone();
-                tokio::spawn(async move {
+                self.cfg.lifetime.spawn(async move {
                     if let Err(e) = reply
                         .await
                         .unwrap_or_else(|_| Err("Task service stopped.".into()))
@@ -460,6 +520,9 @@ impl Session {
     }
 
     fn native_stop(&mut self, sequence: u64) {
+        if !self.controller_live() {
+            return;
+        }
         // A delayed login can observe the same Stop as an earlier controller.
         // Require a fresh receipt before admitting input on this connection.
         let id = format!("{:032x}", rand::random::<u128>());
@@ -474,7 +537,21 @@ impl Session {
     }
 
     fn client(&mut self, command: Client) {
+        // A receipt or approval may already be in the socket's read buffer
+        // when the launcher closes. Unlike Stop, shutdown is irreversible.
+        if !self.controller_live() {
+            return;
+        }
         match command {
+            // Keep the connection alive across native Stop. Only AckStop
+            // can release its input barrier or acknowledge the HTTP request.
+            Client::Heartbeat { id } => {
+                if self.heartbeat.renew(Instant::now()) {
+                    self.emit(json!({"type":"heartbeat","id":id}));
+                } else {
+                    self.disconnect();
+                }
+            }
             Client::AckStop { id } => {
                 if let Some((sequence, receipt)) = &self.awaiting_stop {
                     if receipt == &id && self.cfg.controller.lock().unwrap().acknowledge(*sequence)
@@ -543,6 +620,9 @@ impl Session {
     }
 
     fn handle(&mut self, event: Event) {
+        if !self.controller_live() {
+            return;
+        }
         match event {
             // A hypothesis can already be queued when the local VAD
             // seals the turn, before the remote worker sees its commit.
@@ -670,7 +750,7 @@ impl Session {
         let (sender, frames) = mpsc::channel(if self.cfg.local_asr() { 96 } else { 410 });
         let tx = self.tx.clone();
         let cfg = self.cfg.clone();
-        let task = tokio::spawn(async move {
+        let task = self.cfg.lifetime.spawn(async move {
             if let Err(error) = realtime::transcribe(cfg, generation, frames, tx.clone()).await {
                 let _ = tx.send(Event::MicError { generation, error }).await;
             }
@@ -695,6 +775,9 @@ impl Session {
     }
 
     fn feed_mic(&mut self, audio: Audio) {
+        if !self.controller_live() {
+            return;
+        }
         if self
             .mic
             .as_ref()
@@ -705,7 +788,7 @@ impl Session {
     }
 
     fn frame(&mut self, bytes: &[u8]) {
-        if self.mic.is_none() {
+        if self.mic.is_none() || !self.controller_live() {
             return;
         }
         if bytes.len() != FRAME_SAMPLES * 2 {
@@ -766,7 +849,7 @@ impl Session {
             let (sender, phrases) = mpsc::channel(VOICE_SLOTS);
             let tx = self.tx.clone();
             let cfg = self.cfg.clone();
-            let task = tokio::spawn(async move {
+            let task = self.cfg.lifetime.spawn(async move {
                 if let Err(error) = realtime::synthesize(cfg, generation, phrases, tx.clone()).await
                 {
                     let _ = tx.send(Event::SpeechError { generation, error }).await;
@@ -812,10 +895,13 @@ impl Session {
     }
 
     fn drive(&mut self, input: Input) {
+        if !self.controller_live() {
+            return;
+        }
         let now = self.clock.elapsed().as_millis() as u64;
         let mut failed = false;
         for effect in self.engine.push(input, now) {
-            if self.disconnected {
+            if !self.controller_live() {
                 return;
             }
             match effect {
@@ -847,6 +933,9 @@ impl Session {
                         continue;
                     };
                     let access = model::access(&text);
+                    if let model::Access::Launch(app) = access {
+                        self.engine.bind_launch(id, app);
+                    }
                     let messages = if access != model::Access::Conversation {
                         model::messages(&self.history, &text, &self.turn.results, self.cfg.live)
                     } else {
@@ -856,7 +945,7 @@ impl Session {
                     self.metric("Model start");
                     self.plan = Some((
                         id,
-                        tokio::spawn(async move {
+                        self.cfg.lifetime.spawn(async move {
                             let input = match model.generate(id, messages, access, &tx).await {
                                 Ok(calls) => Input::ModelDone { id, calls },
                                 Err(error) => Input::ModelError { id, error },
@@ -891,7 +980,7 @@ impl Session {
                         early,
                         start: Instant::now(),
                         work: None,
-                        cancelled: Arc::new(AtomicBool::new(false)),
+                        cancelled: self.cfg.lifetime.operation_flag(),
                         destination: None,
                     };
                     let reserve = if let Action::TypeText { app, .. } = &op.action {
@@ -965,12 +1054,16 @@ impl Session {
     /// for the serialized host never blocks mic or Stop. A late result is
     /// fenced by its operation ID, even across immediate barge-in.
     fn prepare_insertion(&mut self, app: rt_protocol::App) {
+        if !self.controller_live() {
+            return;
+        }
+        let heartbeat = self.heartbeat.clone();
         let op = self.active.as_mut().unwrap();
         let id = op.id;
         let cancel = op.cancelled.clone();
-        let gate = self.cfg.host.clone();
+        let gate = self.cfg.lifetime.host.clone();
         let tx = self.tx.clone();
-        op.work = Some(tokio::spawn(async move {
+        op.work = Some(self.cfg.lifetime.spawn(async move {
             let flag = cancel.clone();
             let work = async move {
                 let permit = gate
@@ -979,6 +1072,9 @@ impl Session {
                     .map_err(|_| "Host unavailable.")?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    if flag.load(Ordering::Acquire) || heartbeat.expired() {
+                        return Err("Operation cancelled.".into());
+                    }
                     rt_host::prepare_insertion(app, &flag).map(Box::new)
                 })
                 .await
@@ -996,7 +1092,7 @@ impl Session {
     }
 
     fn dispatch(&mut self) {
-        if self.disconnected {
+        if !self.controller_live() {
             return;
         }
         let Some(op) = &mut self.active else { return };
@@ -1011,13 +1107,14 @@ impl Session {
             self.turn.first_action = true;
             self.metric("First action");
         }
-        if self.disconnected {
+        if !self.controller_live() {
             return;
         }
-        let gate = self.cfg.host.clone();
+        let heartbeat = self.heartbeat.clone();
+        let gate = self.cfg.lifetime.host.clone();
         let tx = self.tx.clone();
         let live = self.cfg.live;
-        let task = tokio::spawn(async move {
+        let task = self.cfg.lifetime.spawn(async move {
             let result = if live {
                 // Acquire before spawn_blocking. Move the permit into the actual
                 // call so cancellation never lets two host mutations overlap.
@@ -1035,6 +1132,9 @@ impl Session {
                     };
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;
+                        if flag.load(Ordering::Acquire) || heartbeat.expired() {
+                            return Err("Operation cancelled.".into());
+                        }
                         if matches!(action, Action::TypeText { .. }) {
                             let target = target.ok_or("Insertion point was not verified.")?;
                             rt_host::insert_approved(&action, *target, &flag)
@@ -1063,6 +1163,9 @@ impl Session {
     }
 
     fn finish_action(&mut self, result: Result<String, String>, cancelled: bool) {
+        if !self.controller_live() {
+            return;
+        }
         let Some(op) = self.active.take() else { return };
         let ok = result.is_ok();
         let raw = result.unwrap_or_else(|e| e);
@@ -1125,6 +1228,88 @@ mod tests {
         (Session::new(cfg, tx, outbound), output)
     }
 
+    #[test]
+    fn heartbeat_deadline_starts_on_opt_in_and_cannot_be_revived() {
+        let lease = Heartbeat::default();
+        assert!(!lease.expired());
+        assert!(lease.deadline.read().unwrap().is_none());
+        let start = Instant::now();
+        assert!(lease.renew(start));
+        assert!(lease.renew(start + Duration::from_secs(5)));
+        assert!(!lease.renew(start + Duration::from_secs(11)));
+        assert!(!lease.renew(start + Duration::from_secs(12)));
+        assert_eq!(
+            *lease.deadline.read().unwrap(),
+            Some(start + Duration::from_secs(11))
+        );
+    }
+
+    #[tokio::test]
+    async fn heartbeat_expiry_precedes_tick_approval_and_host_completion() {
+        for event in ["tick", "heartbeat", "approve", "completion", "publish"] {
+            let (mut s, mut output) = session().await;
+            s.client(Client::Heartbeat { id: 1 });
+            s.client(Client::Text {
+                text: "type into notes: hello".into(),
+                done: true,
+            });
+            let op = s.active.as_ref().expect("expected pending approval");
+            let (id, wire_id) = (op.id, op.wire_id);
+            let flag = op.cancelled.clone();
+            while output.try_recv().is_ok() {}
+            *s.heartbeat.deadline.write().unwrap() = Some(Instant::now());
+            match event {
+                "tick" => s.tick(),
+                "heartbeat" => s.client(Client::Heartbeat { id: 2 }),
+                "approve" => s.client(Client::Approve {
+                    id: wire_id,
+                    allow: true,
+                }),
+                "completion" => s.handle(Event::Host {
+                    id,
+                    result: Ok("late".into()),
+                }),
+                "publish" => s.finish_action(Ok("late".into()), false),
+                _ => unreachable!(),
+            }
+            assert!(s.disconnected, "{event}");
+            assert!(flag.load(Ordering::Acquire), "{event}");
+            assert!(s.active.is_none() && s.turn.results.is_empty(), "{event}");
+            assert!(output.try_recv().is_err(), "{event}");
+            assert!(!s.cfg.lifetime.revoked(), "{event}");
+        }
+    }
+
+    #[tokio::test]
+    async fn heartbeat_does_not_change_or_restart_the_active_plan() {
+        let (mut s, mut output) = session().await;
+        s.client(Client::Text {
+            text: "What is a comet?".into(),
+            done: true,
+        });
+        let id = s.plan.as_ref().unwrap().0;
+        while output.try_recv().is_ok() {}
+        s.client(Client::Heartbeat { id: 42 });
+        assert_eq!(s.plan.as_ref().unwrap().0, id);
+        assert_eq!(s.turn.input, "What is a comet?");
+        let Message::Text(raw) = output.try_recv().unwrap() else {
+            panic!("expected a heartbeat echo")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"type":"heartbeat","id":42})
+        );
+        assert!(output.try_recv().is_err());
+        *s.heartbeat.deadline.write().unwrap() = Some(Instant::now());
+        s.handle(Event::Model(Input::ModelText {
+            id,
+            text: "late".into(),
+        }));
+        assert!(s.disconnected && s.plan.is_none());
+        assert!(s.turn.output.is_empty());
+        assert!(output.try_recv().is_err());
+    }
+
     // Hold the receiver idle to deterministically simulate a slow synthesizer.
     fn start_speech(s: &mut Session) -> mpsc::Receiver<String> {
         s.client(Client::Tts { enabled: false });
@@ -1134,6 +1319,43 @@ mod tests {
         let task = tokio::spawn(std::future::pending());
         s.speech = Some(SpeechWorker::new(Worker { sender, task }));
         receiver
+    }
+
+    #[tokio::test]
+    async fn revoked_session_discards_queued_model_and_controller_input() {
+        let (mut s, mut output) = session().await;
+        s.client(Client::Tts { enabled: false });
+        s.client(Client::Text {
+            text: "Use the open_app tool to launch the calculator.".into(),
+            done: true,
+        });
+        let id = s.plan.as_ref().expect("expected a planner request").0;
+        while output.try_recv().is_ok() {}
+        // Simulate revocation between the socket or model becoming ready and
+        // processing the selected event. The worker has not been polled yet.
+        s.cfg.lifetime.revoke();
+        s.handle(Event::Model(Input::ModelDone {
+            id,
+            calls: vec![Action::OpenApp {
+                app: App::Calculator,
+            }],
+        }));
+        s.awaiting_stop = Some((5, "receipt".into()));
+        s.client(Client::AckStop {
+            id: "receipt".into(),
+        });
+        assert!(s.awaiting_stop.is_some());
+        s.awaiting_stop = None;
+        s.client(Client::Mic { enabled: true });
+        s.client(Client::Text {
+            text: "Open Terminal".into(),
+            done: true,
+        });
+        assert!(s.mic.is_none());
+        assert!(s.active.is_none());
+        assert!(!s.disconnected);
+        assert!(output.try_recv().is_err());
+        s.plan.take().unwrap().1.await.unwrap();
     }
 
     #[tokio::test]

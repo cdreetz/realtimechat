@@ -55,8 +55,8 @@ async function test() {
       };
     });
 
-    let wire, acknowledgeStop;
-    const commands = [];
+    let wire, acknowledgeStop, heartbeatMode;
+    const commands = [], voices = [], pulses = [];
     const send = message => wire.send(JSON.stringify(message));
     const ack = enabled => send({ type: "mic", enabled });
     async function nativeStop(id) {
@@ -81,12 +81,29 @@ async function test() {
     }
     await page.routeWebSocket("**/ws", route => {
       wire = route;
+      const settings = [];
+      const mode = heartbeatMode;
+      let count = 0;
+      voices.push(settings);
       route.onMessage(raw => {
         if (typeof raw !== "string") return;
         const message = JSON.parse(raw);
-        if (message.type === "auth") send({ type: "ready", live: false, voice: true, local_asr: true,
-          tts: true, tasks: false, agent: false, model: "fixture", platform: "linux" });
-        if (["mic", "stop", "ack_stop", "text", "approve"].includes(message.type)) commands.push(message);
+        if (message.type === "auth") route.send(JSON.stringify({ type: "ready", live: false, voice: true,
+          heartbeat: mode && true, local_asr: true, tts: true, tasks: true, agent: false,
+          model: "fixture", platform: "linux" }));
+        if (message.type === "heartbeat") {
+          pulses.push(message.id);
+          if (mode === "healthy") route.send(raw);
+          if (mode === "stale") {
+            // Duplicate from a previous session, wrong type, and unsent ID.
+            for (const id of [pulses[0], String(message.id), message.id + 1000]) {
+              route.send(JSON.stringify({ type: "heartbeat", id }));
+            }
+          }
+          route.send(JSON.stringify({ type: "metric", label: mode + " pulse " + ++count, ms: 1 }));
+        }
+        if (message.type === "tts") settings.push(message.enabled);
+        if (["mic", "stop", "ack_stop", "text", "approve", "task"].includes(message.type)) commands.push(message);
         if (message.type === "ack_stop") acknowledgeStop?.(message);
       });
     });
@@ -150,6 +167,39 @@ async function test() {
     await wire.close();
     await page.locator("#reconnect").waitFor();
     assert.deepEqual(await tracks(), Array(4).fill("ended"));
+    // Retain callbacks independently of DOM handlers, as if the browser
+    // had already queued their delivery when the document was frozen.
+    await page.evaluate(() => {
+      window.sockets = [];
+      window.WebSocket = new Proxy(window.WebSocket, {
+        construct(target, args) {
+          const socket = Reflect.construct(target, args);
+          window.sockets.push(socket);
+          return socket;
+        }
+      });
+      window.saveCallbacks = () => {
+        const old = window.sockets.at(-1);
+        const { onopen, onmessage, onerror, onclose } = old;
+        const send = old.send.bind(old);
+        window.staleAuth = 0;
+        old.send = data => {
+          if (typeof data === "string" && JSON.parse(data).type === "auth") ++window.staleAuth;
+          return send(data);
+        };
+        window.replayStale = () => {
+          onopen.call(old);
+          onmessage.call(old, { data: new ArrayBuffer(48000) });
+          for (const update of [
+            { type: "ready", voice: true, tts: true, live: true, platform: "late" },
+            { type: "tasks", items: [{ id: 123, status: "running", objective: "Stale job", output: "" }] },
+            { type: "native_stop", id: 999 }
+          ]) onmessage.call(old, { data: JSON.stringify(update) });
+          onerror.call(old);
+          onclose.call(old);
+        };
+      };
+    });
     await page.locator("#reconnect").click();
     await page.locator("#connection.online").waitFor();
     await start();
@@ -210,8 +260,250 @@ async function test() {
     assert.deepEqual(commands.slice(typing), [
       { type: "ack_stop", id: 73 }, { type: "ack_stop", id: 74 }
     ]);
+    await page.clock.resume();
+
+    // Standalone freeze/resume during permission. A late grant after
+    // restoration must stop its own track, without touching fresh capture.
+    await page.evaluate(() => {
+      window.grantPermission = null;
+      window.delayPermission = true;
+      window.saveCallbacks();
+    });
+    await mic.click();
+    await page.waitForFunction(() => !!window.grantPermission);
+    const sessions = voices.length;
+    const suspended = commands.length;
+    assert.deepEqual(await page.evaluate(() => {
+      document.dispatchEvent(new Event("freeze"));
+      window.replayStale();
+      document.querySelector("#reconnect").click();
+      return [window.staleAuth, document.querySelector("#mic").disabled,
+        document.querySelector("#connection").classList.contains("online"),
+        document.querySelector("#task-list").childElementCount, window.sockets.length];
+    }), [0, true, false, 0, 1]);
+    await page.evaluate(() => document.dispatchEvent(new Event("resume")));
+    await page.locator("#connection.online").waitFor();
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#speaker").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#stream").isChecked(), false);
+    await start();
+    ack(true);
+    await page.evaluate(() => window.grantPermission());
+    await page.waitForFunction(() => window.tracks.at(-2).readyState === "ended");
+    assert.equal((await tracks()).at(-1), "live");
+    assert.equal(voices.length, sessions + 1);
+    assert.deepEqual(voices.at(-1), [false]);
+    assert.deepEqual(commands.slice(suspended), [{ type: "stop" }, { type: "mic", enabled: true }]);
+
+    await page.locator("#speaker").click();
+    speak("Active after resume");
+    await page.getByText("Active after resume", { exact: true }).waitFor();
+    await page.evaluate(() => { window.longSourceStopped = false; });
+    wire.send(Buffer.alloc(240000, 32));
+    send({ type: "tasks", items: [{ id: 8, status: "running", objective: "First profile", output: "" }] });
+    send({ type: "action", id: 42, status: "approval", ms: 0,
+      action: { kind: "type_text", app: "editor", text: "Review before leaving" } });
+    await page.locator("#approval").waitFor();
+    assert.deepEqual(await page.evaluate(() => {
+      const count = window.sourceStarts;
+      window.replayStale();
+      window.dispatchEvent(new Event("blur"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      return [window.staleAuth, window.sourceStarts - count, window.tracks.at(-1).readyState,
+        document.querySelector("#approval").hidden, window.longSourceStopped];
+    }), [0, 0, "live", false, false]);
+
+    // Full history-cache sequence. Capture, playback, timers and all old
+    // controls must be revoked synchronously, before a close callback runs.
+    const leaving = commands.length;
+    assert.deepEqual(await page.evaluate(() => {
+      window.saveCallbacks();
+      window.oldApprove = document.querySelector("#approval button:last-child");
+      window.oldCancel = document.querySelector("#task-list button");
+      document.querySelector("#objective").value = "Unsent task";
+      document.querySelector("#stream").click();
+      const input = document.querySelector("#text");
+      input.value = "Unsent keyboard command";
+      input.dispatchEvent(new Event("input"));
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      document.dispatchEvent(new Event("freeze"));
+      document.dispatchEvent(new Event("resume"));
+      window.replayStale();
+      return [window.sockets.length, window.staleAuth, window.tracks.at(-1).readyState,
+        window.longSourceStopped, document.querySelector("#approval").hidden,
+        document.querySelector("#task-list").childElementCount, document.querySelector("#objective").disabled,
+        input.disabled, input.value, document.querySelector("#stream").checked];
+    }), [2, 0, "ended", true, true, 0, true, true, "", false]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      document.dispatchEvent(new Event("resume"));
+    });
+    await page.locator("#connection.online").waitFor();
+    send({ type: "tasks", items: [{ id: 8, status: "running", objective: "Second profile", output: "" }] });
+    await page.locator("#task-toggle").filter({ hasText: "Tasks (1)" }).waitFor();
+    await page.evaluate(() => {
+      window.replayStale();
+      window.oldApprove.click();
+      window.oldCancel.click();
+    });
+    await nativeStop(75);
+    assert.deepEqual(commands.slice(leaving), [{ type: "stop" }, { type: "ack_stop", id: 75 }]);
+    assert.equal(voices.length, sessions + 2);
+    assert.deepEqual(voices.at(-1), [false]);
+    assert.equal(await page.locator("#objective").inputValue(), "");
+    assert.equal(await page.locator("#stream").isChecked(), false);
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#speaker").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#task-list").getByText("Stale job").count(), 0);
+    assert.ok((await tracks()).every(state => state === "ended"));
+    stopped();
+
+    // Close the routed socket, retaining the browser callback until after
+    // reconnect. Seeing the transport leave OPEN must be enough on its own.
+    async function holdClose() {
+      await page.evaluate(() => {
+        const socket = window.sockets.at(-1);
+        const closed = socket.onclose;
+        window.releaseClose = () => closed.call(socket);
+        socket.onclose = socket.onerror = null;
+      });
+      await wire.close();
+      await page.locator("#reconnect").waitFor();
+      assert.equal(await page.locator("#connection.online").count(), 0);
+    }
+    async function reconnect() {
+      await page.locator("#reconnect").click();
+      await page.locator("#connection.online").waitFor();
+      await page.evaluate(() => window.releaseClose());
+      assert.equal(await page.locator("#connection.online").count(), 1);
+      assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    }
+    await page.locator("#speaker").click();
+    await start();
+    ack(true);
+    speak("Before transport loss");
+    await page.getByText("Before transport loss", { exact: true }).waitFor();
+    await page.evaluate(() => { window.longSourceStopped = false; });
+    wire.send(Buffer.alloc(240000, 32));
+    send({ type: "action", id: 67, status: "approval", ms: 0,
+      action: { kind: "type_text", app: "editor", text: "Disconnected review" } });
+    await page.locator("#approval").waitFor();
+    await holdClose();
+    assert.equal((await tracks()).at(-1), "ended");
+    assert.equal(await page.evaluate(() => window.longSourceStopped), true);
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    await reconnect();
+
+    // No packets or user input to expose this disconnect. Invalidate the
+    // outstanding permission before a replacement controller comes online.
+    await page.evaluate(() => {
+      window.grantPermission = null;
+      window.delayPermission = true;
+    });
+    await mic.click();
+    await page.waitForFunction(() => !!window.grantPermission);
+    await holdClose();
+    await reconnect();
+    await page.evaluate(() => window.grantPermission());
+    await page.waitForFunction(() => window.tracks.at(-1).readyState === "ended");
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+
+    // A failed Stop write must not abort local capture cleanup.
+    await start();
+    ack(true);
+    await page.evaluate(() => {
+      const socket = window.sockets.at(-1);
+      const send = socket.send.bind(socket);
+      socket.send = data => {
+        if (typeof data === "string" && JSON.parse(data).type === "stop") {
+          throw new DOMException("Transport lost", "InvalidStateError");
+        }
+        return send(data);
+      };
+      document.querySelector("#stop").click();
+    });
+    assert.equal((await tracks()).at(-1), "ended");
+    assert.equal(await page.locator("#reconnect").isVisible(), true);
+    assert.deepEqual(pulses, [], "Legacy helpers must not receive heartbeat messages");
+
+    // Hold one-second timers well beyond the deadline, as can happen
+    // while another application is in front. Real worklet frames must
+    // maintain a healthy connection without sending a ping per packet.
+    heartbeatMode = "healthy";
+    await page.evaluate(() => {
+      window.timer = window.setTimeout;
+      window.throttled = 0;
+      window.setTimeout = (fn, delay, ...args) => {
+        if (delay >= 950 && delay <= 1000) {
+          ++window.throttled;
+          delay = 30000;
+        }
+        return window.timer(fn, delay, ...args);
+      };
+    });
+    await page.locator("#reconnect").click();
+    await page.getByText("healthy pulse 1", { exact: true }).waitFor({ timeout: 1500 });
+    await start();
+    ack(true);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.getByText("healthy pulse 6", { exact: true }).waitFor({ timeout: 7500 });
+    assert.equal((await tracks()).at(-1), "live");
+    assert.equal(pulses.length, 6);
+    assert.ok(await page.evaluate(() => {
+      window.setTimeout = window.timer;
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      const old = window.sockets.at(-1);
+      const stale = old.onmessage;
+      window.echoFromOld = id => stale.call(old, { data: JSON.stringify({ type: "heartbeat", id }) });
+      return window.throttled > 0;
+    }));
+    await wire.close();
+    await page.locator("#reconnect").waitFor();
+
+    // The socket remains OPEN and delivers traffic but no valid echo.
+    // Foreground commands need not wait. Lose the connection during a
+    // pending permission and deliver a correct ID on the obsolete socket.
+    heartbeatMode = "stale";
+    const mark = commands.length;
+    await page.locator("#reconnect").click();
+    await page.getByText("stale pulse 1", { exact: true }).waitFor();
+    await page.locator("#text").fill("Immediate command");
+    await page.locator("#text").press("Enter");
+    await nativeStop(76);
+    stopped();
+    assert.deepEqual(commands.slice(mark), [
+      { type: "text", text: "Immediate command", final: true }, { type: "ack_stop", id: 76 }
+    ]);
+    await page.evaluate(() => {
+      window.grantPermission = null;
+      window.delayPermission = true;
+    });
+    await mic.click();
+    await page.waitForFunction(() => !!window.grantPermission);
+    await page.getByText("stale pulse 3", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(id => {
+      window.echoFromOld(id);
+      return window.sockets.at(-1).readyState;
+    }, pulses.at(-1)), 1);
+    await page.locator("#reconnect").waitFor({ timeout: 3200 });
+    await page.locator("#notice").filter({ hasText: "stopped responding" }).waitFor();
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    assert.ok(pulses.every((id, i) => Number.isSafeInteger(id) && (!i || id > pulses[i - 1])));
+    assert.equal(voices.at(-1).length, 1);
+    heartbeatMode = "healthy";
+    await page.locator("#reconnect").click();
+    await page.getByText("healthy pulse 1", { exact: true }).waitFor();
+    await page.evaluate(() => window.grantPermission());
+    await page.waitForFunction(() => window.tracks.every(track => track.readyState === "ended"));
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    await nativeStop(77);
+    assert.deepEqual(commands.slice(mark + 2), [{ type: "stop" }, { type: "ack_stop", id: 77 }]);
     assert.deepEqual(errors, []);
-    console.log("Microphone restart, capture shutdown, reconnect and native Stop during permission, review, playback and typing passed.");
+    console.log("Mic restart, native Stop, permission, freeze, history cache, delayed close and heartbeat passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();

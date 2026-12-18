@@ -65,6 +65,61 @@ fn dictation(text: &str, voice: bool) -> Option<(App, &str)> {
     (!payload.is_empty()).then_some((app, payload))
 }
 
+/// Veto desktop commands on reported speech, negation or ambiguity.
+/// Check every lowercase token after stripping polite request prefixes.
+/// Explicitly reviewed dictation payloads are literal and bypass this test.
+pub fn blocks_command(token: &str) -> bool {
+    token
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’'))
+        .any(|word| {
+            word.starts_with(['\'', '’'])
+                || word.ends_with("n't")
+                || word.ends_with("n’t")
+                || matches!(
+                    word,
+                    "no" | "not"
+                        | "dont"
+                        | "cannot"
+                        | "cant"
+                        | "never"
+                        | "stop"
+                        | "cancel"
+                        | "avoid"
+                        | "wait"
+                        | "until"
+                        | "hold"
+                        | "unless"
+                        | "if"
+                        | "maybe"
+                        | "perhaps"
+                        | "would"
+                        | "might"
+                        | "example"
+                        | "quote"
+                        | "quoted"
+                        | "say"
+                        | "said"
+                        | "says"
+                        | "hypothetically"
+                        | "pretend"
+                        | "imagine"
+                        | "how"
+                        | "tutorial"
+                        | "explain"
+                        | "instead"
+                        | "except"
+                        | "or"
+                        | "but"
+                        | "later"
+                        | "before"
+                        | "after"
+                        | "when"
+                        | "without"
+                        | "only"
+                )
+        })
+}
+
 pub(crate) fn parse(text: &str, is_final: bool, voice: bool) -> Intent {
     let mut intent = grammar(text, is_final, voice);
     // Statistical inference has no authority during speech. Keep the
@@ -137,41 +192,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         result.actions.push(Action::DescribeDesktop);
         return result;
     }
-    // Hold even the leading clause if the revisable tail gives reasons for
-    // doubt. Unknown language falls through to the final model request.
-    if words.iter().any(|w| {
-        matches!(
-            *w,
-            "no" | "not"
-                | "don't"
-                | "don’t"
-                | "dont"
-                | "never"
-                | "stop"
-                | "cancel"
-                | "wait"
-                | "until"
-                | "hold"
-                | "unless"
-                | "if"
-                | "maybe"
-                | "would"
-                | "might"
-                | "example"
-                | "quote"
-                | "say"
-                | "instead"
-                | "except"
-                | "or"
-                | "but"
-                | "later"
-                | "before"
-                | "after"
-                | "when"
-                | "without"
-                | "only"
-        )
-    }) {
+    if words.iter().copied().any(blocks_command) {
         return result;
     }
 

@@ -7,8 +7,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import connect
 
@@ -50,8 +51,58 @@ class TokenFile(unittest.TestCase):
             check()
 
 
+class Transport(unittest.TestCase):
+    def setUp(self):
+        self.cleanup = contextlib.ExitStack()
+        self.addCleanup(self.cleanup.close)
+        self.process = Mock(pid=101)
+        self.process.stdout.fileno.return_value = 11
+        self.lookup = self.cleanup.enter_context(patch.object(subprocess, "run"))
+        self.lookup.return_value = Mock(returncode=0, stdout=b"201\n")
+        self.events = self.cleanup.enter_context(patch.object(connect, "select"))
+        self.events.KQ_FILTER_PROC = -5
+        self.events.KQ_FILTER_READ = -1
+        self.events.KQ_NOTE_EXIT = 0x80000000
+        self.events.kevent.side_effect = lambda ident, **opts: SimpleNamespace(ident=ident, **opts)
+
+    def test_ssh_exit_detected_while_wrapper_and_pipe_stay_open(self):
+        monitor = connect.watch_ssh(self.process, 12, self.cleanup)
+        self.assertEqual(self.lookup.call_count, 2)
+        for args, _ in self.lookup.call_args_list:
+            self.assertEqual(args[0], ["/usr/bin/pgrep", "-P", "101", "-g", "101", "-x", "ssh"])
+        queue = self.events.kqueue.return_value
+        registered, count, timeout = queue.control.call_args.args
+        self.assertEqual((count, timeout), (0, 0))
+        self.assertEqual([(e.ident, e.filter) for e in registered], [(201, -5), (11, -1), (12, -1)])
+        self.assertEqual(registered[0].fflags, self.events.KQ_NOTE_EXIT)
+        queue.control.return_value = [registered[0]]
+        with self.assertRaisesRegex(connect.Failure, "tunnel closed"):
+            monitor(block=True)
+        queue.control.assert_called_with(None, 3, None)
+
+    def test_missing_ambiguous_or_changed_child_fails_closed(self):
+        for second in (b"", b"201\n202\n", b"202\n"):
+            self.lookup.side_effect = [Mock(returncode=0, stdout=b"201\n"),
+                                       Mock(returncode=0, stdout=second)]
+            with self.assertRaisesRegex(connect.Failure, "Prime CLI version"):
+                connect.watch_ssh(self.process, 12, self.cleanup)
+
+    def test_ssh_cleanup_is_bounded(self):
+        self.process.poll.return_value = None
+        timeout = subprocess.TimeoutExpired("test", 1)
+        self.process.wait.side_effect = [timeout, timeout, -9]
+        with patch.object(os, "killpg") as kill:
+            connect.close(self.process)
+        self.process.stdin.close.assert_called_once()
+        self.process.stdout.close.assert_called_once()
+        self.assertEqual(self.process.wait.call_args_list,
+                         [call(timeout=8), call(timeout=3), call(timeout=2)])
+        self.assertEqual(kill.call_args_list, [call(101, signal.SIGTERM), call(101, signal.SIGKILL)])
+
+
 class Launcher(unittest.TestCase):
-    def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None):
+    def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
+                platform="darwin", monitor_error=False):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -79,6 +130,15 @@ class Launcher(unittest.TestCase):
                 return real_select(read, write, errors, timeout)
 
             stack.enter_context(patch.object(connect.select, "select", side_effect=simulate))
+            def mock_watch(process, events, _cleanup):
+                def check(block=False):
+                    if monitor_error:
+                        raise connect.Failure(connect.CLOSED)
+                    if block:
+                        connect.wait_for_event(process, events)
+                return check
+
+            self.watch = stack.enter_context(patch.object(connect, "watch_ssh", side_effect=mock_watch))
             self.spawn = stack.enter_context(patch.object(subprocess, "Popen", side_effect=[self.ssh, self.app]))
             self.kill = stack.enter_context(patch.object(os, "killpg"))
             sock = stack.enter_context(patch.object(connect.socket, "socket"))
@@ -87,7 +147,7 @@ class Launcher(unittest.TestCase):
             self.client = http.return_value
             self.client.getresponse.return_value.status = status
             self.client.getresponse.return_value.read.return_value = body
-            stack.enter_context(patch.object(sys, "platform", "darwin"))
+            stack.enter_context(patch.object(sys, "platform", platform))
             stack.enter_context(patch.object(Path, "is_file", return_value=True))
             stack.enter_context(patch.object(Path, "is_symlink", return_value=False))
             stack.enter_context(patch.object(os, "access", return_value=True))
@@ -109,6 +169,8 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.spawn.call_count, 1)
         (args,), opts = self.spawn.call_args
         self.assertEqual(args[:7], ["prime", "--plain", "sandbox", "ssh", "box", "--", "-T"])
+        self.assertEqual(args[args.index("-F") + 1], "none")
+        self.assertIn("BatchMode=yes", args)
         self.assertIn("ExitOnForwardFailure=yes", args)
         self.assertEqual(args[args.index("-L") + 1], "127.0.0.1:43210:127.0.0.1:9041")
         self.assertTrue(opts["start_new_session"])
@@ -117,6 +179,16 @@ class Launcher(unittest.TestCase):
         self.client.request.assert_called_once_with("GET", "/v1/health",
                                                    headers={"Authorization": "Bearer " + KEY})
         self.client.close.assert_called_once()
+        self.watch.assert_called_once()
+
+    def test_linux_check_only_has_no_kqueue_dependency(self):
+        self.assertEqual(self.run_cli("box", "--check-only", platform="linux"), 0)
+        self.watch.assert_not_called()
+
+    def test_dropped_transport_before_health_withholds_credentials(self):
+        self.assertEqual(self.run_cli("box", monitor_error=True), 1)
+        self.client.request.assert_not_called()
+        self.assertEqual(self.spawn.call_count, 1)
 
     def test_preview_only(self):
         self.assertEqual(self.run_cli("box", "--model", "custom",

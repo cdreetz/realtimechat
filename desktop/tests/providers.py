@@ -1,4 +1,8 @@
-"""Opt-in billable real model test with synthetic data only. Defaults to preview."""
+"""Opt-in billable real model test with synthetic data only. Defaults to preview.
+
+The typed launch uses one planner request. The helper reports the host result
+locally, with no planner follow-up. The isolated X11 harness checks the window.
+"""
 import argparse
 import asyncio
 import json
@@ -88,8 +92,9 @@ class Probe:
         await self.wait(lambda x: x.get("type") == "clear_audio")
         await self.send(type="tts", enabled=False)
         self.pcm = 0
-        # Starting with "Use" bypasses the native English grammar, requiring
-        # actual model inference, tool decoding and then a result round trip.
+        # Starting with "Use" bypasses the native grammar. Require one model
+        # request, even when it starts speculatively on a matching partial.
+        marker = len(self.events)
         request = "Use the open_app tool to launch the calculator."
         if overlap_ms:
             await self.send(type="text", text=request, final=False)
@@ -102,32 +107,66 @@ class Probe:
             except asyncio.TimeoutError:
                 pass
         await self.send(type="text", text=request, final=True)
-        summary = await self.wait(lambda x: x.get("type") == "reply" and x["final"])
+        expected = {"kind": "open_app", "app": "calculator"}
+        running = completed = summary = detail = None
+        committed = False
+        while True:
+            event = await self.receive()
+            kind = event.get("type")
+            if kind == "transcript" and event["final"]:
+                assert not committed and event["text"] == request
+                committed = True
+            elif kind == "action":
+                assert committed and not event["early"] and completed is None, "Unexpected launch timing or extra action"
+                assert event["action"] == expected, "Unexpected launch target or operation"
+                if running is None:
+                    assert event["status"] == "running" and type(event["id"]) is int
+                    running = event["id"]
+                else:
+                    assert event["status"] == "done" and event["id"] == running
+                    completed = self.events[-1][0]
+                    detail = event["detail"]
+                    if live:
+                        assert detail in ("Opened Calculator", "Focused Calculator")
+                    else:
+                        assert detail == "Preview only. No desktop changes."
+            elif kind == "reply":
+                assert completed is not None and summary is None and event["text"] == detail, "Untrusted launch narration"
+                if event["final"]:
+                    summary = self.events[-1][0]
+            elif kind == "state" and event["state"] == "idle" and summary is not None:
+                break
         if live:
             # Verify the new X11 window independently of both the model and Rust host.
             windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
             assert "xcalc" in windows.lower()
-        else:
-            assert summary["text"] == "Preview only. No desktop changes.", summary
-        calls = [e["action"] for _, e in self.events if e.get("status") == "done"]
-        assert calls == [{"kind": "open_app", "app": "calculator"}], calls
-        assert not self.pcm, "late speech crossed a stop"
         while not all(i["status"] == "done" for i in self.items):
-            await self.receive()
+            event = await self.receive()
+            assert event.get("type") not in ("reply", "action"), "Unexpected output after launch summary"
+        calls = [e["action"] for _, e in self.events if e.get("status") == "done"]
+        assert calls == [expected], "Expected exactly one completed launch"
+        assert not self.pcm, "late speech crossed a stop"
         assert all(i["output"].strip() for i in self.items)
+        plans = [when for when, item in self.events[marker:] if item.get("label") == "Model start"]
+        assert len(plans) == 1, "Expected one planner request for a single launch"
         stamps = {item["label"]: when for when, item in self.events if item.get("type") == "metric"
                   and item["label"] in ("First audio", "First action")}
         final, tool_start = [when for when, item in self.events if item["type"] == "transcript"
                               and item["final"] and not item["text"].startswith("Work in the background")]
         assert stamps["First action"] >= tool_start, "uncommitted model action"
         if overlap_ms:
-            assert any(final < when < tool_start and item.get("label") == "Model start"
-                       for when, item in self.events), "no speculative model request"
+            assert final < plans[0] < tool_start, "no speculative model request"
+        else:
+            assert tool_start <= plans[0] <= stamps["First action"]
         token = next(when for when, item in self.events if item.get("label") == "First token")
         spoken = next(when for when, item in self.events if item["type"] == "reply" and item["final"])
-        return {"final_to_token_ms": (token-final)*1000, "final_to_pcm_ms": (self.first_pcm-final)*1000,
-                "final_to_reply_ms": (spoken-final)*1000,
-                "model_to_action_ms": (stamps["First action"]-tool_start)*1000}
+        # Retain the historical model_to_action_ms field. Its origin is
+        # the final typed transcript, even when planning began earlier.
+        metrics = {"final_to_token_ms": (token-final)*1000, "final_to_pcm_ms": (self.first_pcm-final)*1000,
+                   "final_to_reply_ms": (spoken-final)*1000,
+                   "model_to_action_ms": (stamps["First action"]-tool_start)*1000}
+        metrics["host_done_to_summary_ms" if live else "preview_done_to_summary_ms"] = (summary-completed)*1000
+        return metrics
 
 
 async def run_app(args, state, restore):

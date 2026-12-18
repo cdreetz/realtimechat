@@ -327,6 +327,80 @@ fn guard_untrusted_clauses_and_negations() {
 }
 
 #[test]
+fn reported_or_negated_tail_vetoes_the_entire_native_prefix() {
+    let prefix = "Open Notes and launch Calculator";
+    for voice in [false, true] {
+        for suffix in [
+            " is what she said.",
+            ", the article says.",
+            "—she SAID:",
+            " is a quoted command.",
+            ", I can't allow that.",
+            "? I wouldn’t do that.",
+            ", I cannot agree.",
+            ", perhaps another day.",
+            " is how the tutorial begins.",
+            " and 'move it left'.",
+        ] {
+            let text = format!("{prefix}{suffix}");
+            // Direct final, clean preview followed by a different final, and
+            // a revised partial that could otherwise confirm the first app.
+            for partials in 0..=2 {
+                let mut e = listening(false);
+                if voice {
+                    e.mark_voice();
+                }
+                for part in [prefix, text.as_str()].into_iter().take(partials) {
+                    no_effects_except_preview(&e.push(partial(part), 100));
+                }
+                e.push(commit(&text), 200);
+                assert_eq!(e.stats().actions, 0, "voice={voice} {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn polite_commands_still_overlap_and_reported_dictation_remains_literal() {
+    for voice in [false, true] {
+        let mut e = listening(true);
+        if voice {
+            e.mark_voice();
+        }
+        let text = "Would you please open Notes and launch Calculator?";
+        no_effects_except_preview(&e.push(partial("Would you please open Notes"), 100));
+        let first = dispatch(&e.push(partial(text), 200), NOTES, true);
+        assert!(e.push(result(first), 210).is_empty());
+        dispatch(
+            &e.push(commit(text), 300),
+            Action::OpenApp {
+                app: App::Calculator,
+            },
+            false,
+        );
+
+        let mut e = listening(true);
+        if voice {
+            e.mark_voice();
+        }
+        let payload = "“Open Notes and launch Calculator,” she said.  I wouldn’t.";
+        let text = format!("Type in Notes: {payload}");
+        assert!(e.push(partial(&text), 100).is_empty());
+        assert!(e.push(Input::Tick, 500).is_empty());
+        let id = dispatch(
+            &e.push(commit(&text), 600),
+            Action::TypeText {
+                app: App::Notes,
+                text: payload.into(),
+            },
+            false,
+        );
+        assert!(matches!(e.push(result(id), 610).last(), Some(Effect::Done)));
+        assert_eq!(e.stats().actions, 1);
+    }
+}
+
+#[test]
 fn offline_dictation_is_final_only_and_preserves_payload() {
     let mut e = listening(false);
     let text = "Type into Notes: Open a Browser and “Mark”  3.14€";
@@ -350,6 +424,70 @@ fn offline_dictation_is_final_only_and_preserves_payload() {
     );
     assert!(matches!(rejected.last(), Some(Effect::Done)));
     assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
+fn bounded_launch_uses_the_host_result_without_a_second_model_round() {
+    let text = "Use a tool to launch the calculator.";
+    for speculative in [false, true] {
+        let mut e = listening(true);
+        let id = if speculative {
+            e.push(partial(text), 150);
+            plan(&e.push(Input::Tick, 300), true)
+        } else {
+            plan(&e.push(commit(text), 300), false)
+        };
+        e.bind_launch(id, App::Calculator);
+        assert!(e.push(token(id, "I already opened it."), 310).is_empty());
+        let call = Action::OpenApp {
+            app: App::Calculator,
+        };
+        let mut next = e.push(
+            Input::ModelDone {
+                id,
+                calls: vec![call.clone()],
+            },
+            350,
+        );
+        if speculative {
+            assert!(next.is_empty());
+            next = e.push(commit(text), 500);
+        }
+        let host = dispatch(&next, call, false);
+        let effects = e.push(result(host), 515);
+        assert!(
+            matches!(&effects[..], [Effect::Reply { text }, Effect::Speak { .. }, Effect::Done] if text == "Success.")
+        );
+        assert_eq!(e.stats().rounds, 1);
+    }
+}
+
+#[test]
+fn a_stale_launch_binding_cannot_affect_a_later_turn() {
+    let mut e = listening(true);
+    let id = plan(
+        &e.push(commit("Use a tool to launch the calculator."), 30),
+        false,
+    );
+    e.bind_launch(id, App::Calculator);
+    let denied = e.push(
+        Input::ModelDone {
+            id,
+            calls: vec![OPEN],
+        },
+        50,
+    );
+    assert!(denied
+        .iter()
+        .any(|item| matches!(item, Effect::Error { .. })));
+    assert_eq!(e.stats().actions, 0);
+    e.push(Input::SpeechStart, 60);
+    let next = plan(&e.push(commit("What is snow?"), 70), false);
+    e.bind_launch(id, App::Calculator);
+    assert!(matches!(
+        e.push(token(next, "Ice."), 80).first(),
+        Some(Effect::Reply { .. })
+    ));
 }
 
 #[test]

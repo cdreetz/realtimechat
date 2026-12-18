@@ -19,9 +19,15 @@ Use **Stop** or Escape in this tab to cut playback, stop microphone capture and 
 
 On disconnection the mic shuts down and the panel does not replay past input. **Reconnect** preserves an explicit voice mute on this page. A full page reload starts a fresh session with voice replies enabled if available. Check **AI voice** before asking a private question.
 
+When a browser freezes the page or puts it in its history cache, the panel drops the connection and pending approvals. It reconnects on restoration with microphone, keyboard streaming and voice replies off. Switching apps or tabs alone does not trigger this behavior. The native Mac app separately retires the helper on workspace suspension and requires **Restart preview** after return.
+
 In the Mac app, the toolbar **Stop** and Control+Command+period use the authenticated native stop endpoint. The server interrupts the foreground turn and sends a `native_stop` event with a fresh 128-bit receipt to the panel. The panel cancels microphone startup, active capture, scheduled keyboard submissions, pending reviews and queued playback before returning `ack_stop` with the same receipt. It sends no second Stop. The server ignores stale foreground commands until that acknowledgement. A late or replayed receipt cannot resume input. A permission prompt can outlive the request. If access is granted afterward, the panel releases that stream immediately and waits for a fresh **Start mic**.
 
 ## Timing and transport
+
+The browser sends a numbered heartbeat about once a second to the local helper when the helper advertises support. A matching reply renews the browser's four-second deadline. Audio frames can trigger the next heartbeat if timers are throttled. On timeout the panel releases capture, stops playback and requires a manual reconnect. A delayed close callback or a stale reply cannot restore an old session.
+
+Once a client sends its first heartbeat, the helper ends that controller after six seconds without another one. A renewal buffered during a stall cannot revive an expired controller. Heartbeats carry no model data and cannot acknowledge Stop. Clients that never opt in still rely on connection closure. The browser and helper check liveness independently of the remote model server.
 
 The previous browser client buffered about 128 ms of mono Float32 audio before encoding it as base64 JSON. This client uses an AudioWorklet and transfers 20 ms of mono signed little-endian 24 kHz PCM per binary frame (480 samples, 960 bytes). Fractional input sample positions carry between render quanta. These are packet sizes. End-to-end latency also includes capture, inference, network and host time. The browser stops capture if worklet messages or outgoing audio fall behind by about 250 ms.
 

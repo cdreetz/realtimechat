@@ -1,8 +1,9 @@
-"""Live planner smoke. Uses two billable Chat Completions and synthetic text only.
+"""Live planner smoke. Uses one billable Chat Completion and synthetic text only.
 
 Set RT_CHAT_BASE_URL, RT_CHAT_MODEL and optionally RT_CHAT_API_KEY. This test
 requires no desktop permissions or voice providers. The process uses an empty
-disposable history and task store. Unexpected actions fail even in preview.
+disposable history and task store. An exact launch must end with the host's
+local preview result. Unexpected actions or follow-up requests fail.
 """
 import argparse
 import asyncio
@@ -14,6 +15,7 @@ import tempfile
 import websockets
 
 COMMAND = "Use the open_app tool to launch the calculator."
+PREVIEW = "Preview only. No desktop changes."
 
 
 async def probe(binary, home):
@@ -35,19 +37,31 @@ async def probe(binary, home):
             assert info["agent"] and not info["live"] and not info["voice"]
             await ws.send(json.dumps(dict(type="text", text=COMMAND, final=True)))
             requests, events = 0, []
+            final = False
+            running = None
             while True:
                 message = json.loads(await asyncio.wait_for(ws.recv(), 30))
                 assert message["type"] != "error", message.get("message")
                 if message.get("label") == "Model start":
                     requests += 1
+                    assert requests == 1, "Unexpected follow-up for a single launch"
                 if message["type"] == "action":
+                    assert requests == 1 and len(events) < 2
                     assert message["action"] == {"kind":"open_app","app":"calculator"}
                     assert not message["early"]
+                    if not events:
+                        assert message["status"] == "running" and type(message["id"]) is int
+                        running = message["id"]
+                    else:
+                        assert message["status"] == "done" and message["id"] == running
+                        assert message["detail"] == PREVIEW
                     events.append(message["status"])
-                if message["type"] == "reply" and message["final"]:
-                    assert message["text"].strip()
+                if message["type"] == "reply":
+                    assert not final and events == ["running", "done"] and message["text"] == PREVIEW
+                    final = message["final"]
+                if message["type"] == "state" and message["state"] == "idle" and final:
                     break
-            assert events == ["running", "done"] and requests == 2, (events, requests)
+            assert events == ["running", "done"] and requests == 1, (events, requests)
             print(json.dumps({"model": info["model"], "requests": requests,
                               "preview": True, "open_app": "calculator", "final_reply": True}))
     finally:

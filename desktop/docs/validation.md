@@ -1,8 +1,49 @@
 # Desktop validation
 
+## Session recovery and single-app launches
+
+The current Apple Silicon development ZIP has SHA-256 `8951aa0de1d42a5a02336c6069653e96d1219d6b13c75f025f42450a4db4403d`. The Mac tests used preview with synthetic input. The package is signed ad hoc. [Measurements from December 18 UTC](session-validation.json) include the earlier slow run and individual hosted requests.
+
+### Mac client and speech overlap
+
+The two-job, low-priority incremental build took 21.57 s and left a 299 MiB build directory. ZIP acceptance took 2.02 s. It verified signatures, entitlements, 138 dependencies, 249 notice files, two authenticated WebKit sessions and clean helper exits. The app ran a silent AudioWorklet and simulated overlapping sleep, display and login-session notifications on a private notification center. Only an explicit restart created the second helper.
+
+Three [paced speech replays](../tests/remote_action.py) connected the packaged Mac helper to Whisper tiny.en on a separate 12-vCPU Prime sandbox over SSH. Each completed three ordered preview actions. The Mac grammar handled these commands. The server used fixtures for planner readiness and voice output. This check measures neither neural planning nor speaker latency.
+
+| Measured from the first synthetic frame, after connection | Median |
+| --- | ---: |
+| First partial transcript | 757 ms |
+| First preview action complete | 1,781 ms |
+| Final transcript | 3,966 ms |
+| First action's lead over final transcript, paired by run | 2,210 ms |
+
+An earlier run during a release rebuild took 2,409 ms to the first partial. Two repeats took 982 and 1,020 ms. The slow result warrants measuring server load and transport stalls separately. These trials do not isolate the cause. The Mac tunnel monitor detected the actual OpenSSH exit 144 ms after closing input while the Prime wrapper was still alive.
+
+### Constraining a launch and avoiding another model request
+
+One earlier GPT-OSS trial failed the preview action check. The diagnostic did not distinguish early dispatch, an additional action or a mismatched target. Three immediate retries passed. Inspection found that a request for a single launch could give the planner all desktop tools. The client now limits both the offered schema and the accepted response to that launch, discards unverified narration and summarizes the host's result locally.
+
+The [loopback fixture](../tests/launch_scope.py) on both the Mac helper and Linux release rejected eight invalid requests and verified eleven trusted launch results with zero follow-up requests. Two [hosted checks](../tests/hosted_preview.py) per model passed through Prime Inference, including arithmetic, speculative planning and a background draft and review. The probe supplied a matching partial 477–483 ms before the final text. These measurements exclude actual OS actions.
+
+| Hosted model | Final text to preview dispatch, two runs | Preview done to summary, before | Preview done to summary, after |
+| --- | --- | ---: | --- |
+| GPT-OSS 20B | 108.45 and 0.35 ms | 528 ms | 0.01 and 0.01 ms |
+| Qwen3 30B A3B Instruct | 524.07 and 323.72 ms | 2,555 ms | 0.01 and 0.03 ms |
+
+The last two columns measure delivery of loopback messages to the probe. They exclude playback and UI rendering. The earlier column represents one request per provider. Broader tool requests can still need multiple rounds.
+
+### Interruption and restart
+
+- After a [6.2-second pause](../tests/controller_timeout.py) of the preview helper alone, a buffered heartbeat, approval and launch could not revive the old session. The socket closed 0.293 ms after resume on Mac and 0.493 ms on Linux. A new preview worked on both.
+- On Prime Linux, [24 forced exits](../tests/launcher_exit.py) left zero duplicate draft calls. Median process exit under a held HTTP request dropped from about 202 ms to 18 ms after shortening the terminal drain. Both authenticated and unauthenticated sockets closed within 0.21 ms at the median.
+- The Linux release suite passed 156 Rust tests. Two opt-in X11 tests and one real Whisper test passed separately. Chromium exercised capture with fake devices, delayed socket closure, silent open connections and stale heartbeat replies. All 19 Node audio tests passed. The [500-interruption check](../tests/interruptions.py) saw no stale actions or approvals. Native Stop to clear-audio was 0.162 ms median and 0.245 ms p95.
+- A [10,000-turn soak](session-soak.json) with simulated providers took 8.49 s. It completed 6,000 turns, cancelled 3,000 and disconnected during 1,000. Cancellation measured 0.078 ms median and 0.298 ms p95. Peak idle memory growth was 1,396 KiB with no increase in descriptors or threads.
+
+Accessibility was unavailable. A physical sleep cycle, real Mac controls, microphone and speaker latency, direct OpenAI access, broader conversational accuracy and Apple distribution signing and notarization remain open. See the [Mac release checks](../packaging/macos/README.md#test-the-exact-zip).
+
 ## Apple Silicon and private Prime inference
 
-The latest development artifacts were checked together over SSH. Keep the two files on their intended platforms.
+The following earlier Mac build and H200 server archive were checked together over SSH. The new client checks above used the CPU gateway. Keep the files on their intended platforms.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -27,7 +27,7 @@ class Acceptance(unittest.TestCase):
             "NSMicrophoneUsageDescription": "Microphone",
         }
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
-        self.smoke = app.SMOKE
+        self.smoke = app.SMOKE + b"\n" + app.RESTART
         self.entitlements = plistlib.dumps({"com.apple.security.device.audio-input": True})
         self.host = (0, b"")
         self.fail = None
@@ -87,6 +87,7 @@ class Acceptance(unittest.TestCase):
         self.host = 1, b"Accessibility denied."
         report = self.probe("--expect-local-asr")
         self.assertEqual(report["status"], "preview_passed")
+        self.assertEqual(report["checks"]["restart"], "passed")
         self.assertEqual(report["checks"]["entitlements"], "passed")
         self.assertEqual(report["checks"]["host"], "unavailable")
         self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
@@ -126,6 +127,13 @@ class Acceptance(unittest.TestCase):
         self.smoke = app.SMOKE
         self.fail = "--smoke-test"
         self.probe(failure="smoke")
+
+    def test_original_preview_marker_alone_cannot_pass_restart_gate(self):
+        self.package()
+        for output in (app.SMOKE, app.SMOKE + b"\n" + app.RESTART + b"?"):
+            self.smoke = output
+            self.probe("--live-calculator", failure="restart")
+            self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
 
     def test_smoke_process_receives_no_model_paths_or_credentials(self):
         # Exercise run() itself. The archive tests mock that entire boundary.

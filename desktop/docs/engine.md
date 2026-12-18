@@ -21,6 +21,17 @@ The parser understands open, launch, focus, switch to, snap, move, maximize and 
 
 Negation, quotation, hypotheticals and delay words block the local early path. This is a conservative English grammar and cannot anticipate a later change of mind or every transcription error. Revision replaces queued work. An already-started host call may finish. A later layout correction can move the same app again, but an app already opened stays open. There is no implicit undo. The action ledger lasts one turn, so repeating a command in a later turn is allowed.
 
+## Which tools a planner can request
+
+The grammar, local classifier and planner share a check for reported speech and negation across the current hypothesis. For example, “Open Notes and launch Calculator is what she said” should leave both apps alone when the helper receives that full sentence. In reviewed dictation the words after the destination are literal text.
+
+- A request like “Write a poem about winter” goes to conversation without desktop tools. Writing or inserting into a recognized destination is a separate path with mandatory review.
+- A simple desktop status question can request a summary. It cannot request a launch or a window change.
+- For an explicit single-app launch that reaches the model, the planner receives just the launch schema and one permitted target. The helper validates the entire response before dispatch. A missing call, a second call or a different operation invalidates the batch. The scheduler discards model narration and replies from the host result. This removes the network round trip for a summary and prevents a premature success claim.
+- Compound desktop requests and explicit tool delegation still have broader permissions. The checks are an English-language filter with a bounded set of operations. They do not guarantee that every model interpretation will match the user's intent. Use preview to check unfamiliar requests.
+
+The [scope regression](../tests/launch_scope.py) runs a real preview helper against a local model fixture. It tests invalid responses before and after the final transcript and checks that a subsequent valid request succeeds in the same session.
+
 ## Local action model
 
 When a final transcript misses the grammar and has no queued clause, the Rust classifier can still handle phrases such as “Please fire up my editor” and “Bring the browser to the front”. It learns multinomial naïve Bayes weights once per process from [108 labeled examples](../crates/engine/data/intent-train.tsv). Each example uses a placeholder for exactly one app or omits the target for desktop queries. Training uses uniform class priors and additive smoothing of 0.12. A decision needs a 4-to-1 likelihood margin over the runner-up. The margin is a rejection threshold, not a probability of correctness.

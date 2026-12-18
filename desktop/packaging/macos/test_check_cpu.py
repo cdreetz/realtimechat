@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from acceptance import SMOKE
+from acceptance import RESTART, SMOKE
 from check_cpu import select_helper
 
 
@@ -107,9 +107,10 @@ class Packaging(unittest.TestCase):
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
         launcher = contents / "MacOS/RealtimeDesktop"
-        marker = SMOKE.decode()
+        marker = (SMOKE + b"\n" + RESTART).decode()
         env = dict(os.environ, PATH=str(self.root) + ":" + os.environ["PATH"], RT_GGUF_MODEL="private")
         for message, status, success in ((marker, 0, True), ("", 0, False),
+                                         (SMOKE.decode(), 0, False), (RESTART.decode(), 0, False),
                                          ("partial " + marker, 0, False), (marker, 1, False)):
             launcher.write_text('#!/bin/sh\n[ "$1" = --smoke-test ] && [ -z "$RT_GGUF_MODEL" ] || exit 2\n'
                                 f"echo '{message}'\nexit {status}\n")

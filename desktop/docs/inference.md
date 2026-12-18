@@ -93,4 +93,4 @@ For a billable OpenAI-only preview check, use a fresh environment with the key a
 
 ## Hosted planner smoke test
 
-With a trusted Chat Completions endpoint, set `RT_CHAT_BASE_URL` and `RT_CHAT_MODEL`. Supply `RT_CHAT_API_KEY` through a private runtime environment if needed. Run `python3 tests/cloud_planner.py` on an isolated test host. This sends a synthetic Calculator instruction with tool schemas and returns the simulated result to the model. Expect two billable requests. It uses a temporary task store, requires preview mode and checks the exact action and final reply. It does not test speech or a real window.
+With a trusted Chat Completions endpoint, set `RT_CHAT_BASE_URL` and `RT_CHAT_MODEL`. Supply `RT_CHAT_API_KEY` through a private runtime environment if needed. Run `python3 tests/cloud_planner.py` on an isolated test host. The helper sends a synthetic Calculator instruction with a single permitted launch target and summarizes the simulated result locally. Expect one billable request. The check uses a temporary task store, requires preview mode and verifies the exact action, final reply and request count. It does not test speech or a real window.

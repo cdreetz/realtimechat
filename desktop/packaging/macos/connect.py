@@ -1,6 +1,6 @@
 """Keep a private Prime tunnel open for one Mac preview session."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import http.client
 import json
 import os
@@ -16,6 +16,8 @@ import time
 
 APP = Path(__file__).resolve().parents[2] / "dist/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
 HOST = "127.0.0.1"
+CLOSED = "The private tunnel closed. Restart the connection."
+NO_MONITOR = "Cannot verify the private SSH process. Check the Prime CLI version and retry on macOS."
 
 # Fixed command for the Linux host. Check the same descriptor we read and
 # never follow a token symlink or block opening a FIFO. No secret in argv.
@@ -41,7 +43,7 @@ class Failure(Exception):
 
 class Options(argparse.ArgumentParser):
     def error(self, message):
-        raise Failure("Use connect.py SANDBOX_ID [--model qwen] [--check-only].")
+        raise Failure("Use connect.py SANDBOX_ID [--model qwen] [--server-tasks] [--check-only].")
 
 
 def tunnel(sandbox):
@@ -50,7 +52,9 @@ def tunnel(sandbox):
         port = sock.getsockname()[1]
     # The remote command starts only after SSH successfully binds the forward.
     command = "python3 -I -c " + shlex.quote(READ_TOKEN) + " && cat >/dev/null"
+    # Ignore ambient forwards, multiplexed connections and backgrounding.
     args = ["prime", "--plain", "sandbox", "ssh", sandbox, "--", "-T",
+            "-F", "none", "-o", "BatchMode=yes",
             "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=2", "-L", f"{HOST}:{port}:{HOST}:9041", command]
     process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -102,17 +106,59 @@ def read_token(process, interrupted, events):
     raise Failure("Check Prime SSH access and the gateway token file on the sandbox.")
 
 
-def require_tunnel(process):
+def ssh_pid(process):
+    # pgrep returns only PIDs. Require one direct ssh child in the private
+    # process group created by start_new_session, without inspecting argv.
+    leader = str(process.pid)
+    result = subprocess.run(["/usr/bin/pgrep", "-P", leader, "-g", leader, "-x", "ssh"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=3)
+    if result.returncode or not re.fullmatch(rb"[1-9][0-9]{0,9}\n?", result.stdout):
+        raise Failure(NO_MONITOR)
+    return int(result.stdout)
+
+
+def watch_ssh(process, events, cleanup):
+    # Prime can keep stdout open while revoking its session after SSH exits.
+    # Watch OpenSSH itself so we don't trust the old loopback port meanwhile.
+    try:
+        pid = ssh_pid(process)
+        queue = select.kqueue()
+        cleanup.callback(queue.close)
+        queue.control([
+            select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                          fflags=select.KQ_NOTE_EXIT),
+            select.kevent(process.stdout.fileno(), filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+            select.kevent(events, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD),
+        ], 0, 0)
+        if ssh_pid(process) != pid:
+            raise Failure(NO_MONITOR)
+    except (AttributeError, OSError, subprocess.SubprocessError):
+        raise Failure(NO_MONITOR) from None
+
+    def check(block=False):
+        for event in queue.control(None, 3, None if block else 0):
+            if event.filter != select.KQ_FILTER_READ or event.ident != events:
+                raise Failure(CLOSED)
+            # Keep signals pending until the loop is ready to handle them.
+            if block:
+                os.read(events, 4096)
+    return check
+
+
+def require_tunnel(process, monitor):
     # EOF or unexpected output means the SSH channel can no longer be trusted.
     if process.poll() is not None or select.select([process.stdout], [], [], 0)[0]:
-        raise Failure("The private tunnel closed. Restart the connection.")
+        raise Failure(CLOSED)
+    if monitor:
+        monitor()
 
 
-def health(process, port, key, model, server_tasks=False):
+def health(process, monitor, port, key, model, server_tasks=False):
     client = http.client.HTTPConnection(HOST, port, timeout=5)
     try:
         client.connect()
-        require_tunnel(process)
+        require_tunnel(process, monitor)
         client.request("GET", "/v1/health", headers={"Authorization": "Bearer " + key})
         response = client.getresponse()
         if response.status == 200:
@@ -144,26 +190,27 @@ def close(process):
     if process is None:
         return
     if process.stdin:
-        process.stdin.close()  # EOF releases the remote cat and its forward.
+        with suppress(BrokenPipeError):
+            process.stdin.close()  # EOF releases the remote cat and its forward.
         try:
-            process.wait(timeout=0.5)
+            # Allow Prime to revoke its ephemeral session and remove its key.
+            process.wait(timeout=8)
             return
         except subprocess.TimeoutExpired:
             pass
         finally:
             process.stdout.close()
-    if process.poll() is None:
+    if process.poll() is not None:
+        return
+    for sig, limit in ((signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
         try:
-            os.killpg(process.pid, signal.SIGTERM)
-            process.wait(timeout=3)
-        except ProcessLookupError:
-            process.wait()
+            process.wait(timeout=limit)
+            return
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            continue
+    print("Session shutdown timed out. Check the app and SSH session.", file=sys.stderr)
 
 
 def main(argv):
@@ -198,9 +245,10 @@ def main(argv):
         events = signal_pipe(cleanup, stop)
         ssh, port = tunnel(args.sandbox)
         key = read_token(ssh, interrupted, events)
+        monitor = watch_ssh(ssh, events, cleanup) if sys.platform == "darwin" else None
         interrupted()
-        health(ssh, port, key, args.model, args.server_tasks)
-        require_tunnel(ssh)
+        health(ssh, monitor, port, key, args.model, args.server_tasks)
+        require_tunnel(ssh, monitor)
         interrupted()
         if args.check_only:
             print("Private gateway ready. Model matched.")
@@ -212,8 +260,8 @@ def main(argv):
             interrupted()
             if app.poll() is not None:
                 break
-            require_tunnel(ssh)
-            wait_for_event(ssh, events)
+            require_tunnel(ssh, monitor)
+            monitor(block=True)
         if app.returncode:
             raise Failure("The Mac application exited unexpectedly.")
         return 0

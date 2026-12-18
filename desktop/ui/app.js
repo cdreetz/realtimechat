@@ -18,6 +18,9 @@ try {
 } catch { /* A fresh URL still works with storage disabled. */ }
 
 let socket, capabilities, mic = "off", phase = "idle", micRequest = 0;
+let suspended, handshake, socketCheck;
+const PULSE_MS = 1000, ECHO_TIMEOUT_MS = 4000;
+let heartbeat, nextHeartbeat = 0;
 // Remember an explicit mute across reconnects on this page. A fresh page
 // uses the normal default, and a missing provider never changes the choice.
 let preferVoice = true;
@@ -37,9 +40,68 @@ const timings = new Map();
 const dispatched = new Set();
 let proposals = [];
 
+function lostTransport() {
+  if (capabilities || $("notice").hidden) notice("Can’t reach the desktop server. Reconnect or restart preview in the app.");
+  endSession();
+}
+
+function connected(attempt) {
+  if (!attempt || socket !== attempt) return false;
+  if (attempt.readyState === WebSocket.OPEN) {
+    // Check on I/O too, so a delayed timer can't admit old commands or
+    // revive an expired session when callbacks resume.
+    if (!heartbeat || performance.now() < heartbeat.deadline) return true;
+    notice("Desktop server stopped responding. Reconnect or restart preview in the app.");
+    endSession(true);
+    return false;
+  }
+  // A closing handshake can outlive the page's ability to send Stop.
+  // Don't keep devices or approvals live until the close event is delivered.
+  lostTransport();
+  return false;
+}
+
+function write(data) {
+  if (!connected(socket)) return false;
+  try { socket.send(data); }
+  catch { lostTransport(); return false; }
+  return true;
+}
+
 function send(message) {
-  if (!capabilities || socket.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+  return !!capabilities && write(JSON.stringify(message));
+}
+
+function pulse(now) {
+  if (now < heartbeat.next) return true;
+  const id = ++nextHeartbeat;
+  heartbeat.next = now + PULSE_MS;
+  heartbeat.pending.set(id, now);
+  return send({ type: "heartbeat", id });
+}
+
+function echo(id) {
+  if (!heartbeat?.pending.has(id)) return;
+  const now = performance.now();
+  const sent = heartbeat.pending.get(id);
+  // One echo retires that request and all older ones. A delayed duplicate
+  // or unrelated activity on a stalled socket cannot renew the deadline.
+  for (const pending of heartbeat.pending.keys()) {
+    if (pending > id) break;
+    heartbeat.pending.delete(pending);
+  }
+  if (now - sent < ECHO_TIMEOUT_MS) heartbeat.deadline = now + ECHO_TIMEOUT_MS;
+}
+
+function monitor(attempt) {
+  if (!connected(attempt)) return false;
+  let delay = PULSE_MS;
+  if (heartbeat) {
+    if (!pulse(performance.now())) return false;
+    delay = Math.ceil(Math.min(heartbeat.next, heartbeat.deadline) - performance.now());
+  }
+  // Older helpers still get a local readyState check without network traffic.
+  socketCheck = setTimeout(() => monitor(attempt), Math.max(1, delay));
   return true;
 }
 
@@ -88,7 +150,7 @@ function status() {
   $("speaker").disabled = !capabilities?.tts;
   $("task-toggle").hidden = !capabilities?.tasks;
   $("task-toggle").disabled = approvals.size > 0;
-  $("reconnect").hidden = on || !token;
+  $("reconnect").hidden = on || !token || !!suspended;
   $("speaker").setAttribute("aria-pressed", String(tts));
   $("speaker").title = capabilities?.tts ? "Toggle AI voice replies" : "AI voice unavailable";
   $("speaker").querySelector("span").textContent = tts ? "AI voice on" : "AI voice off";
@@ -121,14 +183,16 @@ function status() {
 
 const audio = new SessionAudio({
   frame({ pcm, rms }) {
-    if (!capabilities || mic !== "active" || socket.readyState !== WebSocket.OPEN) return;
+    if (!capabilities || mic !== "active") return;
     // Don't send an old command after a network stall. 12 KiB is ~250 ms.
     if (socket.bufferedAmount > 12288) {
       failMic("Microphone stopped because the connection fell behind.");
       return;
     }
-    socket.send(pcm);
-    scope(rms);
+    // A background WebKit view may throttle timers during hands-free use.
+    // Live worklet frames share the same cadence, never one ping per frame.
+    if (heartbeat && !pulse(performance.now())) return;
+    if (write(pcm)) scope(rms);
   },
   micError: failMic,
   playing(active) { playing = active; status(); }
@@ -262,6 +326,7 @@ function sendDraft(final) {
 
 function changed(event) {
   clearTimeout(timer);
+  if (!capabilities) return;
   draft.rows = Math.min(4, draft.value.split("\n").length);
   $("send").disabled = !draft.value.trim();
   if (event.isComposing || !$("stream").checked) return;
@@ -270,7 +335,10 @@ function changed(event) {
     return;
   }
   // Sample sustained typing too. A trailing-only debounce misses fast speech.
-  timer = setTimeout(() => sendDraft(false), Math.max(0, 75 - (performance.now() - lastPartial)));
+  const session = socket;
+  timer = setTimeout(() => {
+    if (session === socket && $("stream").checked) sendDraft(false);
+  }, Math.max(0, 75 - (performance.now() - lastPartial)));
 }
 draft.oninput = changed;
 draft.oncompositionend = changed;
@@ -519,9 +587,10 @@ function taskAccess(state) {
     ? "Disconnected. Task status may be out of date. Reconnecting…"
     : state === "disabled" ? "Server tasks unavailable. Check the server and restart the session."
     : "Connecting to the task list…";
-  $("objective").disabled = !!waiting;
-  $("task-form").querySelector("button").disabled = !!waiting;
-  for (const button of $("task-list").querySelectorAll("button")) button.disabled = !!waiting;
+  const disabled = !capabilities?.tasks || !!waiting;
+  $("objective").disabled = disabled;
+  $("task-form").querySelector("button").disabled = disabled;
+  for (const button of $("task-list").querySelectorAll("button")) button.disabled = disabled;
 }
 function toggleTasks(open) {
   $("tasks").hidden = !open;
@@ -536,12 +605,13 @@ $("task-toggle").onclick = () => toggleTasks($("tasks").hidden);
 $("close-tasks").onclick = () => toggleTasks(false);
 $("task-form").onsubmit = event => {
   event.preventDefault();
+  if (!capabilities?.tasks || $("objective").disabled) return;
   const objective = $("objective").value.trim();
   if (new TextEncoder().encode(objective).length > 2048) {
     notice("Task too long. Use up to 2,048 UTF-8 bytes.");
     return;
   }
-  if (objective && !$("objective").disabled && send({ type: "task", op: "submit", objective, revision: taskRevision })) $("objective").value = "";
+  if (objective && send({ type: "task", op: "submit", objective, revision: taskRevision })) $("objective").value = "";
 };
 function tasks(items, revision) {
   taskRevision = revision;
@@ -576,6 +646,7 @@ function tasks(items, revision) {
     for (const op of ops) {
       const button = element("button", op[0].toUpperCase() + op.slice(1));
       button.onclick = () => {
+        if (!button.isConnected || button.disabled || revision !== taskRevision) return;
         if (op === "forget" && button.textContent === "Forget") {
           button.textContent = "Confirm removal";
           return;
@@ -602,8 +673,14 @@ function receive(event) {
   const m = JSON.parse(event.data);
   switch (m.type) {
     case "ready":
+      if (capabilities) throw new Error("Duplicate session handshake.");
+      clearTimeout(handshake);
       clearModelStatus();
       capabilities = m;
+      if (m.heartbeat === true) {
+        heartbeat = { next: 0, deadline: performance.now() + ECHO_TIMEOUT_MS, pending: new Map() };
+      }
+      if (!monitor(socket)) return;
       taskRevision = undefined;
       if (m.tasks) taskAccess(m.server_tasks ? "connecting" : "ready");
       notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "");
@@ -612,6 +689,7 @@ function receive(event) {
       $("platform").textContent = m.platform;
       setVoice(!!m.tts && preferVoice);
       break;
+    case "heartbeat": echo(m.id); break;
     case "inference": inference(m); break;
     case "state":
       phase = m.state;
@@ -659,18 +737,38 @@ function receive(event) {
   }
 }
 
-function endSession() {
+function endSession(notify = false) {
+  // Unpublish first. The browser can deliver queued socket events after
+  // close(), including when restoring a frozen document.
+  const old = socket;
+  socket = null;
+  heartbeat = null;
+  clearTimeout(handshake);
+  clearTimeout(socketCheck);
+  if (old) {
+    old.onopen = old.onmessage = old.onerror = old.onclose = null;
+    if (notify && capabilities && old.readyState === WebSocket.OPEN) {
+      try { old.send(JSON.stringify({ type: "stop" })); } catch { /* Transport lost. */ }
+    }
+    if (old.readyState < WebSocket.CLOSING) old.close();
+  }
   capabilities = null;
   clearModelStatus();
   micTransitions.length = 0;
   toggleTasks(false);
+  taskRevision = undefined;
+  workerStates = null;
+  $("task-list").replaceChildren();
+  $("task-toggle").textContent = "Tasks";
+  $("worker-result").hidden = true;
+  taskAccess(undefined);
   tts = false;
   invalidateApprovals("Review closed");
   for (const row of $("steps").querySelectorAll(".running, .approval")) {
     row.className = "cancelled";
     row.querySelector("small").textContent = "Connection lost · Check the desktop";
   }
-  stopAll();
+  stopAll(false);
   audio.close();
   $("stream").checked = false;
   status();
@@ -725,7 +823,7 @@ const resize = new ResizeObserver(() => scope(0, true));
 for (const node of [canvas, copy, controls]) resize.observe(node);
 
 function connect() {
-  if (!token || (socket && socket.readyState < WebSocket.CLOSING)) return;
+  if (!token || suspended || socket) return;
   clearModelStatus();
   $("connection").textContent = "Connecting";
   $("reconnect").hidden = true;
@@ -735,50 +833,64 @@ function connect() {
   timings.clear();
   $("metrics").querySelector("dl").replaceChildren();
   $("metrics").hidden = true;
-  $("task-list").replaceChildren();
-  $("task-toggle").textContent = "Tasks";
-  workerStates = null;
-  $("worker-result").hidden = true;
   const url = new URL("/ws", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   socket = new WebSocket(url);
   socket.binaryType = "arraybuffer";
   const attempt = socket;
-  const timeout = setTimeout(() => {
+  handshake = setTimeout(() => {
     if (socket === attempt && !capabilities) {
       notice("No response from the desktop server. Check the app and reconnect.");
-      attempt.close();
+      endSession();
     }
   }, 6000);
-  socket.onopen = () => attempt.send(JSON.stringify({ type: "auth", token }));
+  socket.onopen = () => {
+    if (socket === attempt) write(JSON.stringify({ type: "auth", token }));
+  };
   socket.onmessage = event => {
-    if (socket !== attempt) return;
+    if (!connected(attempt)) return;
     try { receive(event); }
     catch {
-      stopAll();
       notice("The server sent an unreadable update. Reconnect to start a new session.");
-      attempt.close();
+      endSession(true);
     }
   };
   socket.onerror = () => {
-    if (socket !== attempt) return;
-    if (capabilities || $("notice").hidden) notice("Can’t reach the desktop server. Reconnect or restart preview in the app.");
-    endSession();
-    attempt.close();
+    if (socket === attempt) lostTransport();
   };
   socket.onclose = () => {
-    clearTimeout(timeout);
     if (socket === attempt) endSession();
   };
 }
+
+function suspend({ type }) {
+  // pagehide can be followed by freeze, resume, then pageshow. Keep the
+  // page disconnected until it actually returns from the history cache.
+  if (suspended === "pagehide") return;
+  suspended = type;
+  preferVoice = false;
+  endSession(true);
+  draft.value = $("objective").value = "";
+  draft.rows = 1;
+}
+
+function restore() {
+  if (!suspended) return;
+  suspended = null;
+  $("stream").checked = false;
+  connect();
+}
+
 $("reconnect").onclick = connect;
 if (token) {
   connect();
-  window.addEventListener("pagehide", () => {
-    stopAll();
-    socket.close();
+  // Ordinary backgrounding must leave hands-free desktop use working.
+  window.addEventListener("pagehide", suspend);
+  document.addEventListener("freeze", suspend);
+  document.addEventListener("resume", () => {
+    if (suspended === "freeze") restore();
   });
   window.addEventListener("pageshow", event => {
-    if (event.persisted) connect();
+    if (event.persisted) restore();
   });
 } else endSession();

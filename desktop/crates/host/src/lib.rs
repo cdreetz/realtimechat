@@ -5,8 +5,10 @@
 mod ax_policy;
 mod controls;
 mod insertion;
+mod lifetime;
 pub use controls::{clear_controls, describe_control, summarize_inspection};
 pub use insertion::{insert_approved, prepare_insertion, Insertion};
+pub use lifetime::{process_revoked, revoke_process};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -19,7 +21,7 @@ struct Guard<'a> {
 
 impl Guard<'_> {
     fn check(&self) -> Result<(), String> {
-        if self.cancelled.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire) || process_revoked() {
             return Err("Desktop request cancelled".into());
         }
         if Instant::now() >= self.deadline {

@@ -18,6 +18,7 @@ import zipfile
 
 NAME = "Realtime Desktop.app"
 SMOKE = b"Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed"
+RESTART = b"Workspace suspension and explicit preview restart passed"
 DEVELOPER = ("anchor apple generic and certificate leaf"
              "[field.1.2.840.113635.100.6.1.13] exists")
 ACCESS_HINT = ("Use a logged-in test desktop. Verify Accessibility for the test launcher "
@@ -35,6 +36,7 @@ HINTS = {
     "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
     "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
+    "restart": "Rebuild the launcher and helper together. Verify that preview can restart after suspension.",
     "host": ACCESS_HINT,
     "calculator": "Use the basic Calculator layout on the test desktop. Check Accessibility and retry.",
     "cleanup": "Remove the temporary test copy after closing any remaining test processes.",
@@ -202,6 +204,8 @@ def audit(app, work, options, report, stage):
     stage("smoke")
     output = check([launcher, "--smoke-test"], work, capture="smoke", timeout=45)
     require(SMOKE in output.splitlines())
+    stage("restart")
+    require(RESTART in output.splitlines())
 
     stage("host")
     result, reason = run([helper, "--check-host"], work, capture="host")

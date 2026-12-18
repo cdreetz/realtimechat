@@ -1,0 +1,48 @@
+{
+  "date_utc": "2026-12-18",
+  "mac": {
+    "architecture": "arm64",
+    "sha256": "8951aa0de1d42a5a02336c6069653e96d1219d6b13c75f025f42450a4db4403d",
+    "package": "ad hoc preview without local ASR",
+    "build": {"seconds": 21.57, "nice": 15, "cargo_jobs": 2, "opt_level": 1, "lto": false, "codegen_units": 8, "target_mib": 299, "time_l_maximum_resident_set_bytes": 468418560},
+    "acceptance": {"seconds": 2.02, "status": "preview_passed", "smoke": "passed", "restart": "passed", "host": "unavailable", "notarization": "not_requested", "calculator": "not_requested", "dependencies": 138, "notice_files": 249},
+    "controller_timeout": {"pause_seconds": 6.2, "old_socket_closed_after_resume_ms": 0.293, "fresh_preview": "passed"},
+    "scope_fixture": {"rejected_requests": 8, "verified_launches": 11, "followup_calls": 0}
+  },
+  "speech": {
+    "test": "tests/remote_action.py",
+    "source": "Paced synthetic en-us speech, three preview actions. No microphone, speakers or live windows.",
+    "server": "Prime Debian 12 CPU, 12 vCPUs, 16 GB. Whisper tiny.en through the private Rust gateway over SSH. Planner health and voice endpoints used test fixtures. Commands executed by the Mac grammar.",
+    "timing_origin": "First PCM frame sent, after authentication",
+    "pre_optimization_runs_during_release_testing": [
+      {"first_partial_ms":2409.0, "first_preview_done_ms":2466.18, "final_ms":4092.98, "before_final_ms":1626.79, "actions":3},
+      {"first_partial_ms":982.13, "first_preview_done_ms":1763.64, "final_ms":3966.03, "before_final_ms":2202.39, "actions":3},
+      {"first_partial_ms":1020.37, "first_preview_done_ms":1841.53, "final_ms":3964.20, "before_final_ms":2122.68, "actions":3}
+    ],
+    "final_zip_runs": [
+      {"first_partial_ms":756.62, "first_preview_done_ms":1811.30, "final_ms":3942.37, "before_final_ms":2131.07, "actions":3},
+      {"first_partial_ms":771.78, "first_preview_done_ms":1781.31, "final_ms":3990.91, "before_final_ms":2209.60, "actions":3},
+      {"first_partial_ms":754.06, "first_preview_done_ms":1754.34, "final_ms":3966.81, "before_final_ms":2212.47, "actions":3}
+    ]
+  },
+  "hosted_text": {
+    "test": "tests/hosted_preview.py",
+    "provider": "Prime Inference over HTTPS from the arm64 Mac helper, one launch request initiated on a partial, with arithmetic first and a two-pass worker afterward",
+    "before_local_summary": [
+      {"model":"openai/gpt-oss-20b", "final_to_preview_done_ms":7.28, "final_to_preview_summary_ms":535.08},
+      {"model":"qwen/qwen3-30b-a3b-instruct-2507", "final_to_preview_done_ms":521.93, "final_to_preview_summary_ms":3077.29}
+    ],
+    "final_zip_runs": [
+      {"model":"openai/gpt-oss-20b", "arithmetic_first_token_ms":495.33, "partial_to_final_ms":482.99, "final_to_action_ms":108.45, "final_to_preview_done_ms":108.47, "preview_done_to_summary_ms":0.01, "worker_draft_review_ms":951.12},
+      {"model":"openai/gpt-oss-20b", "arithmetic_first_token_ms":626.49, "partial_to_final_ms":481.40, "final_to_action_ms":0.35, "final_to_preview_done_ms":0.36, "preview_done_to_summary_ms":0.01, "worker_draft_review_ms":997.07},
+      {"model":"qwen/qwen3-30b-a3b-instruct-2507", "arithmetic_first_token_ms":757.16, "partial_to_final_ms":476.58, "final_to_action_ms":524.07, "final_to_preview_done_ms":524.09, "preview_done_to_summary_ms":0.01, "worker_draft_review_ms":948.72},
+      {"model":"qwen/qwen3-30b-a3b-instruct-2507", "arithmetic_first_token_ms":634.91, "partial_to_final_ms":477.51, "final_to_action_ms":323.72, "final_to_preview_done_ms":323.76, "preview_done_to_summary_ms":0.03, "worker_draft_review_ms":981.32}
+    ]
+  },
+  "linux": {
+    "stop": {"test":"tests/interruptions.py", "interruptions":500, "stale_actions":0, "native_clear_median_ms":0.162, "native_clear_p95_ms":0.245, "native_receipt_median_ms":0.189, "native_receipt_p95_ms":0.270, "panel_clear_median_ms":0.072, "panel_clear_p95_ms":0.091},
+    "shutdown": {"test":"tests/launcher_exit.py", "launcher_eof":{"count":12, "socket_close_median_ms":0.208, "exit_median_ms":17.997, "exit_max_ms":18.179}, "sigint":{"count":12, "socket_close_median_ms":0.187, "exit_median_ms":17.973, "exit_max_ms":18.575}, "duplicate_worker_calls":0},
+    "controller_timeout": {"pause_seconds":6.2, "old_socket_closed_after_resume_ms":0.493, "fresh_preview":"passed"},
+    "in_process_scheduling": {"test":"cargo bench -p rt-engine --bench dispatch", "samples_per_path":25000, "two_partials_dispatch_p95_ns":831, "held_plan_dispatch_p95_ns":1071, "vad_frame_p95_ns":1071}
+  }
+}

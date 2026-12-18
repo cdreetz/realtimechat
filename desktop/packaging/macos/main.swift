@@ -17,6 +17,7 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
     private var draft = RemoteTokenDraft()
     private var check: URLSessionTask?
     private var revision = 0
+    private var invalidated = false
 
     init(current: RemoteInference?) {
         self.current = current
@@ -60,10 +61,17 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
         check = nil
         status.stringValue = ""
         status.toolTip = nil
-        button.isEnabled = true
+        button.isEnabled = !invalidated
+    }
+
+    func invalidate() {
+        invalidated = true
+        reset()
+        token.stringValue = ""
     }
 
     @objc private func test() {
+        guard !invalidated else { return }
         reset()
         let server: RemoteInference
         do {
@@ -97,7 +105,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         supportsWhisper: Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true
     )
     private var test: Bool { helperConfig.smokeTest }
+    private enum SmokePhase { case first, stoppingFirst, retiring, restarting(String), stoppingSecond }
+    private var smokePhase = SmokePhase.first
     private let state = NSTextField(labelWithString: "Starting preview…")
+    private lazy var setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
+    private lazy var restart = NSButton(title: "Restart preview", target: self, action: #selector(preview))
+    private lazy var workspace = test ? NotificationCenter() : NSWorkspace.shared.notificationCenter
+    private var observers = [NSObjectProtocol]()
+    private var cancelSettings: (() -> Void)?
+    private var stopRequests: [UUID: URLSessionTask] = [:]
     private let area = NSView()
     private var window: NSWindow!
     private var web: WKWebView?
@@ -111,7 +127,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var localModel: String?
     private weak var modelField: NSTextField?
     private var live = false
-    private var generation = 0
+    private var lifecycle = SessionLifecycle()
+    private var generation: Int { lifecycle.generation }
     private let lifetime = ChildLifetime()
     private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
     private var exiting = false
@@ -136,10 +153,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window.isRestorable = false
         window.delegate = self
         window.contentView = root
-        let setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
         let stop = NSButton(title: shortcut ? "Stop  ⌃⌘." : "Stop", target: self, action: #selector(self.stop))
         stop.contentTintColor = .systemRed
-        let restart = NSButton(title: "Restart preview", target: self, action: #selector(preview))
         let check = NSButton(title: "Check setup…", target: self, action: #selector(diagnostics))
         state.lineBreakMode = .byTruncatingTail
         state.font = NSFont.systemFont(ofSize: 12)
@@ -162,15 +177,52 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             area.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             area.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
+        observeWorkspace()
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         localModel = helperConfig.supportsWhisper ? helperConfig.initialWhisper : nil
         remote = helperConfig.initialRemote
-        preview()
+        start()
         if test {
             DispatchQueue.main.asyncAfter(deadline: .now() + 35) { self.exitTest(false) }
         }
+    }
+
+    private func observeWorkspace() {
+        let events: [(Notification.Name, SessionLifecycle.Event)] = [
+            (NSWorkspace.willSleepNotification, .willSleep),
+            (NSWorkspace.didWakeNotification, .didWake),
+            (NSWorkspace.screensDidSleepNotification, .screensDidSleep),
+            (NSWorkspace.screensDidWakeNotification, .screensDidWake),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionDidResignActive),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionDidBecomeActive)
+        ]
+        for (name, event) in events {
+            // Deliver synchronously on the main queue, including while a modal
+            // dialog is open. Never leave a launch queued ahead of suspension.
+            let observer = workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.workspaceChanged(event) }
+            }
+            observers.append(observer)
+        }
+    }
+
+    private func workspaceChanged(_ event: SessionLifecycle.Event) {
+        guard !exiting else { return }
+        if lifecycle.receive(event) {
+            live = false
+            helperTrusted = nil
+            retireController()
+            cancelSettings?()
+        }
+        guard lifecycle.requiresPreview else { return }
+        setup.isEnabled = false
+        restart.isEnabled = lifecycle.canRestart
+        state.stringValue = lifecycle.canRestart
+            ? "Session paused. Choose Restart preview to reconnect."
+            : "Session paused while this Mac is inactive."
+        state.toolTip = state.stringValue
     }
 
     private func installMenus() {
@@ -279,14 +331,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func chooseModel() {
+        let id = generation
+        guard lifecycle.accepts(id), !exiting else { return }
         let panel = NSOpenPanel()
         panel.prompt = "Use model"
         panel.message = "Select a trusted GGML Whisper model for local speech recognition."
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
+        if panel.runModal() == .OK, lifecycle.accepts(id), let url = panel.url {
             modelField?.stringValue = url.path
         }
+        if lifecycle.requiresPreview { cancelSettings?() }
     }
 
     private func alert(_ title: String, _ body: String) {
@@ -294,18 +349,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         dialog.messageText = title
         dialog.informativeText = body
         dialog.runModal()
+        if lifecycle.requiresPreview { cancelSettings?() }
     }
 
     @objc private func forgetKey() {
+        let id = generation
+        guard !test, !exiting, lifecycle.accepts(id) else { return }
         do {
             try Credentials.write(nil)
             apiKey = nil
-            if remote == nil { preview() }
+            if remote == nil && lifecycle.accepts(id) {
+                live = false
+                start()
+            }
         } catch { alert("Couldn’t remove the key", error.localizedDescription) }
     }
 
     @objc private func settings() {
-        guard !test else { return }
+        let id = generation
+        func current() -> Bool { !exiting && lifecycle.accepts(id) }
+        guard !test, current(), cancelSettings == nil else { return }
         stop()
         let dialog = NSAlert()
         dialog.messageText = "Session settings"
@@ -347,7 +410,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         fields.append(note(disclosure))
         let server = RemoteFields(current: remote)
-        defer { server.reset() }
+        cancelSettings = { [weak dialog, weak server, weak host, weak key] in
+            server?.invalidate()
+            key?.stringValue = ""
+            host?.state = .off
+            dialog?.buttons.first?.isEnabled = false
+            if let dialog, NSApp.modalWindow === dialog.window {
+                NSApp.stopModal(withCode: .cancel)
+            }
+        }
+        defer {
+            server.reset()
+            cancelSettings = nil
+            modelField = nil
+        }
         let tabs = NSTabView()
         var contentHeight: CGFloat = 0
         func provider(_ title: String, _ views: [NSView]) -> NSTabViewItem {
@@ -388,15 +464,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         dialog.addButton(withTitle: "Apply and restart")
         dialog.addButton(withTitle: "Cancel")
         while true {
-            guard dialog.runModal() == .alertFirstButtonReturn else { return }
+            guard current(), dialog.runModal() == .alertFirstButtonReturn, current() else { return }
             if host.state == .on && !AXIsProcessTrusted() {
                 alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
-                accessibilitySettings()
+                if current() { accessibilitySettings() }
                 return
             }
             guard tabs.selectedTabViewItem === privateServer else { break }
             do {
-                remote = try server.value()
+                let selected = try server.value()
+                guard current() else { return }
+                remote = selected
                 apiKey = nil
                 localModel = nil
                 live = host.state == .on
@@ -418,15 +496,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 if !entered.isEmpty { newKey = entered }
                 else if let current = apiKey { newKey = current }
                 else { newKey = try Credentials.read() ?? ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
+                guard current() else { return }
                 guard let value = newKey, !value.isEmpty else {
                     alert("API key required", "Enter a key or disable OpenAI.")
                     return
                 }
                 if save.state == .on && !entered.isEmpty { try Credentials.write(entered) }
             }
+            guard current() else { return }
             apiKey = newKey
         } catch {
-            alert("Keychain unavailable", error.localizedDescription)
+            if current() { alert("Keychain unavailable", error.localizedDescription) }
             return
         }
         live = host.state == .on
@@ -436,12 +516,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func preview() {
+        guard !exiting, lifecycle.restartPreview() else { return }
+        setup.isEnabled = true
         live = false
         start()
     }
 
     private func start() {
-        guard !exiting else { return }
+        guard !exiting, !lifecycle.requiresPreview else { return }
         shutDown()
         let id = generation
         state.stringValue = "Starting " + (live ? "live control…" : "preview…")
@@ -455,7 +537,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         // Even rapid restarts wait for the old task-store owner to exit.
         lifetime.retiring.notify(queue: .main) {
-            guard id == self.generation else { return }
+            guard !self.exiting, self.lifecycle.accepts(id) else { return }
             if self.live { self.checkHost(id) }
             else { self.launch(id) }
         }
@@ -489,7 +571,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         do { try check.run() }
         catch {
-            failed("Couldn’t run the bundled permission check. Reinstall the app.")
+            if lifecycle.accepts(id) { failed("Couldn’t run the bundled permission check. Reinstall the app.") }
+            return
+        }
+        guard lifecycle.accepts(id) else {
+            lifetime.finish(check, input: nil)
             return
         }
         service = check
@@ -501,6 +587,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func launch(_ id: Int) {
+        guard !exiting, lifecycle.accepts(id) else { return }
         guard let launch = helperConfig.launch(live: live, apiKey: apiKey, whisper: localModel, remote: remote) else {
             failed(helperConfig.issue ?? StartupIssue.managed.rawValue)
             return
@@ -530,7 +617,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             try child.run()
         } catch {
             diagnostics.leave()
-            failed("Couldn’t launch the bundled desktop server. Reinstall the app.")
+            if lifecycle.accepts(id) { failed("Couldn’t launch the bundled desktop server. Reinstall the app.") }
+            return
+        }
+        guard lifecycle.accepts(id) else {
+            lifetime.finish(child, input: control)
+            diagnostics.leave()
             return
         }
         service = child
@@ -560,7 +652,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                     self.failed("No valid session link. Check your session settings and restart preview.")
                     return
                 }
-                self.present(link)
+                self.present(link, id: id)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
@@ -570,20 +662,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
     }
 
-    private func present(_ link: Session) {
-        session = link
+    private func present(_ link: Session, id: Int) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, contentWorld: .defaultClient, name: "connection")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: area.bounds, configuration: config)
+        guard lifecycle.accepts(id) else { return }
+        session = link
         view.autoresizingMask = [.width, .height]
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = false
-        area.addSubview(view)
         web = view
+        area.addSubview(view)
+        guard lifecycle.accepts(id) else { return }
         state.stringValue = "Connecting to the control panel…"
         guard view.load(URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData)) != nil else {
             failed("Unable to start the control panel. Restart preview.")
@@ -640,36 +734,49 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         // The request timeout alone measures inactivity between bytes.
         config.timeoutIntervalForResource = 2
         let transport = URLSession(configuration: config, delegate: DirectRequest(), delegateQueue: nil)
-        transport.dataTask(with: req) { _, response, error in
+        let requestID = UUID()
+        let task = transport.dataTask(with: req) { _, response, error in
             let ok = error == nil && (response as? HTTPURLResponse).map {
                 link.acknowledgesStop(status: $0.statusCode, at: $0.url)
             } == true
             DispatchQueue.main.async {
+                self.stopRequests.removeValue(forKey: requestID)
                 guard id == self.generation else { return }
-                if self.test { return self.exitTest(ok) }
+                if self.test { return self.smokeStopped(ok) }
                 if !ok { self.failed("Stop was not acknowledged. The server was closed.") }
             }
-        }.resume()
+        }
+        stopRequests[requestID] = task
+        task.resume()
         transport.finishTasksAndInvalidate()
     }
 
     private func shutDown() {
-        generation += 1
-        session = nil
-        connection = .starting
-        web?.configuration.userContentController.removeScriptMessageHandler(forName: "connection", contentWorld: .defaultClient)
-        // A pending WebKit callback can retain a detached page. Stop its
-        // devices even on controller timeout, before replacing the web view.
-        web?.setMicrophoneCaptureState(.none, completionHandler: nil)
-        web?.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-        web?.navigationDelegate = nil
-        web?.uiDelegate = nil
-        web?.stopLoading()
-        web?.removeFromSuperview()
+        lifecycle.invalidate()
+        retireController()
+    }
+
+    private func retireController() {
+        let child = service
+        let control = input
+        let view = web
         web = nil
-        if let child = service { lifetime.finish(child, input: input) }
         input = nil
         service = nil
+        session = nil
+        connection = .starting
+        if let child { lifetime.finish(child, input: control) }
+        for task in stopRequests.values { task.cancel() }
+        stopRequests.removeAll()
+        view?.configuration.userContentController.removeScriptMessageHandler(forName: "connection", contentWorld: .defaultClient)
+        // A pending WebKit callback can retain a detached page. Stop its
+        // devices even on controller timeout, before replacing the web view.
+        view?.setMicrophoneCaptureState(.none, completionHandler: nil)
+        view?.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        view?.navigationDelegate = nil
+        view?.uiDelegate = nil
+        view?.stopLoading()
+        view?.removeFromSuperview()
     }
 
     private func failed(_ message: String) {
@@ -681,6 +788,45 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         state.toolTip = message
     }
 
+    private func smokeStopped(_ acknowledged: Bool) {
+        guard test, acknowledged, connection == .ready, !live else { return exitTest(false) }
+        switch smokePhase {
+        case .stoppingFirst: checkWorkspaceSuspension()
+        case .stoppingSecond: exitTest(true)
+        default: exitTest(false)
+        }
+    }
+
+    // Only --smoke-test uses this private notification center. No system
+    // power setting, user session, provider or capture device is changed.
+    private func checkWorkspaceSuspension() {
+        guard test, let child = service, child.isRunning, input != nil,
+              let token = session?.token, let view = web else { return exitTest(false) }
+        smokePhase = .retiring
+        let old = generation
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        let paused = generation
+        guard old != paused, lifecycle.requiresPreview, !live, !setup.isEnabled,
+              !restart.isEnabled, service == nil, input == nil, session == nil,
+              web == nil, view.superview == nil, view.navigationDelegate == nil,
+              view.uiDelegate == nil, connection == .starting else { return exitTest(false) }
+        workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        guard !restart.isEnabled else { return exitTest(false) }
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        lifetime.retiring.notify(queue: .main) {
+            guard !self.exiting else { return }
+            guard !child.isRunning, child.terminationReason == .exit, child.terminationStatus == 0,
+                  self.generation == paused, self.lifecycle.requiresPreview, !self.live,
+                  self.service == nil, self.session == nil, self.web == nil,
+                  self.restart.isEnabled, !self.setup.isEnabled else { return self.exitTest(false) }
+            self.smokePhase = .restarting(token)
+            self.restart.performClick(nil)
+        }
+    }
+
     private func exitTest(_ passed: Bool) {
         guard !exiting else { return }
         exiting = true
@@ -689,6 +835,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         lifetime.retiring.notify(queue: .main) {
             let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
             print(ok ? "Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
+            if ok { print("Workspace suspension and explicit preview restart passed") }
             exit(ok ? 0 : 1)
         }
     }
@@ -772,7 +919,19 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         switch next {
         case .ready:
             refreshStatus()
-            if test { checkAudio(web) }
+            if test {
+                switch smokePhase {
+                case .first:
+                    checkAudio(web)
+                case .restarting(let previous):
+                    guard let active = session, active.token != previous, !active.panel.live,
+                          !active.panel.voice, !lifecycle.requiresPreview, setup.isEnabled,
+                          service?.isRunning == true else { return exitTest(false) }
+                    smokePhase = .stoppingSecond
+                    stop()
+                default: exitTest(false)
+                }
+            }
         case .disconnected:
             if test { return exitTest(false) }
             state.stringValue = "Disconnected. Choose Reconnect or restart preview."
@@ -845,6 +1004,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         webView.callAsyncJavaScript(check, arguments: [:], in: nil, in: .page) { [weak self, weak webView] result in
             guard let self, let webView, webView === self.web else { return }
             guard case .success(let ready) = result, ready as? Bool == true else { return self.exitTest(false) }
+            self.smokePhase = .stoppingFirst
             self.stop()
         }
     }
@@ -859,7 +1019,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         return .terminateLater
     }
-    func applicationWillTerminate(_ notification: Notification) { shutDown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        for observer in observers { workspace.removeObserver(observer) }
+        observers.removeAll()
+        shutDown()
+    }
 }
 
 @main

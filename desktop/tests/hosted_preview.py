@@ -2,7 +2,9 @@
 
 Set RT_CHAT_BASE_URL (HTTPS), RT_CHAT_MODEL and RT_CHAT_API_KEY explicitly.
 Run python3 tests/hosted_preview.py --binary PATH with websockets installed.
-Expect five Chat Completions in a successful run. Only timings go to stdout.
+Expect four Chat Completions in a successful run. The exact launch uses
+one planner request and a local host summary. Only timing and an incremental
+delivery flag go to stdout.
 """
 import argparse
 import asyncio
@@ -35,12 +37,14 @@ async def send(ws, **data):
     await ws.send(json.dumps(data))
 
 
-async def next_event(ws):
+async def next_event(ws, *, include_idle=False):
     while True:
         packet = await ws.recv()
         require(isinstance(packet, str), "Unexpected playback audio.")
         event = json.loads(packet)
         kind = event["type"]
+        if include_idle and kind == "state" and event["state"] == "idle":
+            return event
         if kind in ("state", "clear_audio"):
             continue
         if kind == "metric" and event["label"] != "Model start":
@@ -110,15 +114,23 @@ async def calculator(ws, timings):
     # The final transcript is an ordered barrier, including any events buffered
     # while the synthetic user paused. Replanning before dispatch also fails.
     await typed(ws, command, True)
-    running = None
-    complete = reviewed = False
+    running = completed = None
+    preview = "Preview only. No desktop changes."
     while True:
         event = await next_event(ws)
         kind = event["type"]
         if kind == "action":
-            require(event["early"] is False and not complete
-                    and event["action"] == {"kind": "open_app", "app": "calculator"},
-                    "Unexpected preview action.")
+            require(event["early"] is False, "Model dispatched before final input.")
+            # Only describe the failed invariant. Never print the action's
+            # arguments, labels, text or the model response.
+            action = event["action"]
+            if completed is not None:
+                if action["kind"] == "describe_desktop":
+                    raise Check("Unrequested desktop summary after launch.")
+                raise Check("Unrequested extra action after launch.")
+            require(action["kind"] == "open_app", "First tool was not an app launch.")
+            require(action == {"kind": "open_app", "app": "calculator"},
+                    "Launch targeted the wrong app.")
             if running is None:
                 require(event["status"] == "running" and type(event["id"]) is int,
                         "Missing preview dispatch.")
@@ -126,18 +138,23 @@ async def calculator(ws, timings):
                 timings["final_to_action_ms"] = elapsed(final)
             else:
                 require(event["status"] == "done" and event["id"] == running
-                        and event["detail"] == "Preview only. No desktop changes.",
+                        and event["detail"] == preview,
                         "Preview operation did not complete.")
-                complete = True
-                timings["final_to_preview_done_ms"] = elapsed(final)
+                completed = monotonic()
+                timings["final_to_preview_done_ms"] = round((completed - final) * 1000, 2)
         elif kind == "metric":
-            require(complete and not reviewed, "Unexpected planner restart.")
-            reviewed = True
+            raise Check("Unexpected second planner request for an exact launch.")
         elif kind == "reply":
+            # Never trust a preamble or an invented success from the provider.
+            require(completed is not None and event["text"] == preview,
+                    "Expected only the local summary after the preview result.")
             if event["final"]:
-                require(reviewed and event["text"] == "Preview only. No desktop changes.",
-                        "Missing preview summary after tool follow-up.")
-                timings["final_to_preview_summary_ms"] = elapsed(final)
+                summary = monotonic()
+                timings["final_to_preview_summary_ms"] = round((summary - final) * 1000, 2)
+                timings["preview_done_to_summary_ms"] = round((summary - completed) * 1000, 2)
+                # Drain through the turn boundary, including any queued restart.
+                require((await next_event(ws, include_idle=True))["type"] == "state",
+                        "Unexpected activity after local preview summary.")
                 return
         else:
             raise Check("Unexpected event during tool preview.")

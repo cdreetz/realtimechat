@@ -18,6 +18,7 @@ class Provider:
         self.store = state / "tasks.json"
         self.calls = Counter()
         self.holds = {}
+        self.foreground_gate = None
         self.failure = None
 
     def persisted(self):
@@ -42,6 +43,10 @@ class Provider:
                 assert path == "/chat/chat/completions"
                 assert fields["authorization"] == "bearer chat-key"
                 assert "foreground-only" in str(body) and "draft-only" not in str(body)
+                if self.foreground_gate:
+                    started, release = self.foreground_gate
+                    started.set()
+                    await release.wait()
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
                 for content, reason in [("Still ", None), ("responsive.", "stop")]:
                     chunk = {"choices": [{"delta": {"content": content}, "finish_reason": reason}]}
@@ -85,8 +90,9 @@ class Provider:
 
 
 class Panel:
-    def __init__(self, ws, proc, provider):
+    def __init__(self, ws, proc, provider, origin=None, token=None):
         self.ws, self.proc, self.provider = ws, proc, provider
+        self.origin, self.token = origin, token
         self.items = {}
 
     async def send(self, **event):
@@ -133,9 +139,10 @@ async def host(binary, provider, model="alpha", route="primary"):
         origin, _, token = link.partition("/#token=")
         assert origin.startswith("http://127.0.0.1:") and token
         async with websockets.connect(origin.replace("http:", "ws:") + "/ws", origin=origin) as ws:
-            panel = Panel(ws, proc, provider)
+            panel = Panel(ws, proc, provider, origin, token)
             await panel.send(type="auth", token=token)
-            assert (await panel.receive())["tasks"]
+            ready = await panel.receive()
+            assert ready["tasks"] and ready["live"] is False
             assert (await panel.receive())["type"] == "tasks"
             yield panel
         if proc.returncode is None:

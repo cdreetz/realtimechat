@@ -8,6 +8,55 @@ import Darwin
 import Glibc
 #endif
 
+/// System power, displays and fast user switching have independent, often
+/// overlapping notifications. A return only enables the Restart preview
+/// button. Never resume the previous helper or accept its pending callbacks.
+struct SessionLifecycle {
+    enum Event: Sendable {
+        case willSleep, didWake, screensDidSleep, screensDidWake
+        case sessionDidResignActive, sessionDidBecomeActive
+    }
+    private var asleep = false
+    private var displaysOff = false
+    private var away = false
+    private(set) var requiresPreview = false
+    private(set) var generation = 0
+
+    var canRestart: Bool { !asleep && !displaysOff && !away }
+    func accepts(_ id: Int) -> Bool { !requiresPreview && generation == id }
+    mutating func invalidate() { generation += 1 }
+
+    /// True once per suspension, when the caller must retire the controller.
+    mutating func receive(_ event: Event) -> Bool {
+        switch event {
+        case .willSleep: asleep = true
+        case .didWake:
+            // Even if the system slept before we saw willSleep, the old
+            // session and every outstanding permission are now stale.
+            asleep = false
+        case .screensDidSleep: displaysOff = true
+        case .screensDidWake:
+            guard displaysOff else { return false }
+            displaysOff = false
+        case .sessionDidResignActive: away = true
+        case .sessionDidBecomeActive:
+            guard away else { return false }
+            away = false
+        }
+        guard !requiresPreview else { return false }
+        requiresPreview = true
+        invalidate()
+        return true
+    }
+
+    /// Called only by an explicit user action, never by a wake notification.
+    mutating func restartPreview() -> Bool {
+        guard canRestart else { return false }
+        requiresPreview = false
+        return true
+    }
+}
+
 /// Bind a newly typed token to its destination without storing another copy
 /// of the secret. Check and Apply both validate this binding, even if the
 /// URL changed programmatically without an AppKit edit notification.
