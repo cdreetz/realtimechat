@@ -273,7 +273,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                     alert("API key required", "Enter a key or disable OpenAI.")
                     return
                 }
-                if save.state == .on { try Credentials.write(value) }
+                if save.state == .on && !entered.isEmpty { try Credentials.write(entered) }
             }
             apiKey = newKey
         } catch {

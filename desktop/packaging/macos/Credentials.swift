@@ -28,7 +28,8 @@ enum Credentials {
             if updated == errSecItemNotFound {
                 var record = query
                 record[kSecValueData as String] = Data(key.utf8)
-                record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                // Use the same default macOS keychain as read/update/delete.
+                // kSecAttrAccessible requires Data Protection or sync on Mac.
                 code = SecItemAdd(record as CFDictionary, nil)
             } else {
                 code = updated

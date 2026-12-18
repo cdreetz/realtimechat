@@ -90,7 +90,9 @@ The launcher sends Stop directly to the authenticated Rust endpoint. The helper 
 
 The launcher requires HTTP 204 from its own endpoint and closes the helper and panel on failure. The helper also monitors its input pipe for launcher exit. Already submitted OS actions may still finish.
 
-An API key stays in the native session and child environment unless you choose to save it. The launcher never inserts the API key into JavaScript, process arguments, preferences or the session link. **Remove saved API key** deletes the app’s Keychain item and returns to preview. It does not revoke the service key. A key supplied separately in the launch environment is still available to that environment.
+An API key stays in the native session and child environment unless you choose to save it. Saving requires a newly entered value. Leaving the field blank does not copy a key from the environment into Keychain. The launcher uses the [default macOS keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) for all four operations. It makes no device-only storage guarantee. Verify creation, readback, replacement and deletion with a disposable test account before release.
+
+The launcher never inserts the API key into JavaScript, process arguments, preferences or the session link. **Remove saved API key** deletes the app’s Keychain item and returns to preview. It does not revoke the service key. A key supplied separately in the launch environment is still available to that environment.
 
 Outside managed GGUF mode, the seven chat, worker and warm-up variables in the example above pass through to the helper. A custom chat endpoint enables planning independently of the OpenAI checkbox. Both modes pass through `RT_STATE_DIR`, `RT_ASR_MODEL`, `RT_VOICE_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL`. A local Piper voice requires a trusted Python executable, the voice model and its adjacent JSON configuration.
 
