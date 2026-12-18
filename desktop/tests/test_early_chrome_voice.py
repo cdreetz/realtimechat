@@ -111,6 +111,68 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row["final_to_answer_ms"], 100)
         self.assertEqual(self.row["final_to_first_pcm_ms"], 180)
         self.assertEqual(self.row["final_to_audible_pcm_ms"], 190)
+        trace = self.row["opening_trace"]
+        self.assertEqual([p["elapsed_ms"] for p in trace], [710, 2800, 3070])
+        self.assertEqual([p["gap_ms"] for p in trace], [None, 2090, 270])
+        self.assertEqual([p["relation"] for p in trace], ["first", "revision", "extends"])
+        dispatch = trace[self.row["partials_at_dispatch"] - 1]
+        self.assertTrue(dispatch["growth"])
+        self.assertEqual(dispatch["prefix"], 12)
+        self.assertFalse(dispatch["literal"])  # comma at join
+        for token in ("chrome", "sensitive", "gravity", "open ", "explain"):
+            self.assertNotIn(token, json.dumps(trace).lower())
+
+    def test_only_structural_alignment_identifiers(self):
+        for phrase, count, kind in [
+            ("", 0, "empty"),
+            ("...", 0, "empty"),
+            ("Open a new", 3, "prefix"),
+            ("Open a new Chro", 3, "truncated_word"),
+            ("Open a new other Chrome window", 3, "extra"),
+            ("Open a new other unrelated Chrome window", 3, "extra"),
+            ("Open Chrome window", 1, "missing"),
+            ("Open a new Chrome window the on left", 5, "swapped"),
+            ("Open a new other window", 3, "substitution"),
+            ("Open a new other", 3, "different_tail"),
+            ("Open a new other unknown", 3, "mixed"),
+            ("Open 中文", 0, "non_ascii"),
+            (e.PROMPT, 16, "full"),
+            (e.PROMPT + " Extra.", 16, "extra_tail"),
+        ]:
+            self.assertEqual(e.shape(phrase, e.words(phrase)), (count, kind))
+        self.assertTrue(e.opening_observation([], e.words(TOPIC), TOPIC.replace(",", ""),
+                                              10, None, False)["literal"])
+
+    async def test_extra_word_can_extend_but_must_fail_fixture_growth(self):
+        events = stream()
+        for _, item in events:
+            if isinstance(item, dict) and item["type"] == "transcript" and not item["final"]:
+                item["text"] = item["text"].replace("Chrome", "Google Chrome")
+        with self.assertRaisesRegex(e.Check, "growing"):
+            await self.exercise(events)
+        trace = self.row["opening_trace"]
+        dispatch = trace[self.row["partials_at_dispatch"] - 1]
+        self.assertTrue(self.row["recognized"])
+        self.assertEqual(dispatch["relation"], "extends")
+        self.assertEqual(dispatch["shape"], "extra")
+        self.assertEqual(dispatch["prefix"], 3)
+        self.assertFalse(dispatch["growth"])
+        self.assertNotIn("google", json.dumps(trace).lower())
+        self.assertNotIn("first_growth_ms", self.row)
+
+    async def test_repetition_shortening_and_later_growth_stay_distinct(self):
+        events = stream() + [
+            (3080, dict(type="transcript", text=TOPIC, final=False)),
+            (3090, dict(type="transcript", text=LEAD, final=False)),
+            (3500, dict(type="transcript", text=TOPIC, final=False)),
+        ]
+        with self.assertRaisesRegex(e.Check, "growing"):
+            await self.exercise(sorted(events, key=lambda pair: pair[0]))
+        trace = self.row["opening_trace"]
+        self.assertEqual([p["relation"] for p in trace[-3:]], ["same", "shorter", "extends"])
+        self.assertEqual([p["growth"] for p in trace[-3:]], [False, False, True])
+        self.assertEqual(self.row["partials_at_dispatch"], 5)
+        self.assertFalse(self.row["growth_before_dispatch"])
 
     async def test_stop_keeps_feeding_and_rejects_late_work(self):
         for late in (False, True):

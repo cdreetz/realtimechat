@@ -13,6 +13,10 @@ typed submission). Audio-end leads compare with the completed WebSocket send
 of the last frame above the fixture's amplitude threshold. Also report the
 sample timestamp and last unpadded clip frame. Positive leads mean earlier.
 Panel partials measure literal growth, not private decoder progress counters.
+opening_trace contains up to 64 ordered panel observations. prefix is the
+count of matching initial fixture words. shape describes alignment against
+the fixture, relation compares adjacent hypotheses. Neither is authority.
+Use partials_at_dispatch as a one-based index into this trace.
 """
 import argparse
 import asyncio
@@ -48,6 +52,60 @@ def growing(previous, current):
     # the question introduction, with a real topic by the second one.
     return (10 <= len(previous) < len(current) <= len(WORDS) and len(current) >= 12
             and previous == current[:len(previous)] and current == WORDS[:len(current)])
+
+
+def shape(text, current):
+    """Describe simple differences from a prefix without serializing any tokens."""
+    if not text.isascii():
+        return 0, "non_ascii"
+    if not current or current == [""]:
+        return 0, "empty"
+    n = len(current)
+    k = next((i for i, (a, b) in enumerate(zip(current, WORDS)) if a != b),
+             min(n, len(WORDS)))
+    if k == n:
+        return k, "full" if k == len(WORDS) else "prefix"
+    if k == len(WORDS):
+        return k, "extra_tail"
+    if k == n - 1 and WORDS[k].startswith(current[k]):
+        return k, "truncated_word"
+    if n > 2 * len(WORDS):
+        return k, "long"
+    if (k + 1 < n <= len(WORDS) and current[k:k+2] == WORDS[k:k+2][::-1]
+            and current[k+2:] == WORDS[k+2:n]):
+        return k, "swapped"
+    # Require an aligned suffix to distinguish an insertion or omission.
+    # A single unrecognized last token alone can't settle what happened.
+    if any(current[j:] == WORDS[k:k+n-j] for j in range(k+1, n)):
+        return k, "extra"
+    if any(current[k:] == WORDS[j:j+n-k] for j in range(k+1, len(WORDS))):
+        return k, "missing"
+    if k == n - 1:
+        return k, "different_tail"
+    if current[k+1:] == WORDS[k+1:n]:
+        return k, "substitution"
+    return k, "mixed"
+
+
+def opening_observation(previous, current, text, at, last_at, growth):
+    prefix, alignment = shape(text, current)
+    if last_at is None:
+        relation = "first"
+    elif current == previous:
+        relation = "same"
+    elif current[:len(previous)] == previous:
+        relation = "extends"
+    elif previous[:len(current)] == current:
+        relation = "shorter"
+    else:
+        relation = "revision"
+    # This describes only the spelling accepted by the live fixture. It
+    # doesn't check its sequence, audio progress, or observer requirements.
+    literal = (10 <= prefix == len(current)
+               and text.removesuffix(".").lower() == " ".join(WORDS[:prefix]))
+    return dict(elapsed_ms=at, gap_ms=None if last_at is None else round(at - last_at, 2),
+                tokens=0 if current == [""] else min(len(current), 33), prefix=prefix,
+                shape=alignment, relation=relation, literal=literal, growth=growth)
 
 
 class Input:
@@ -105,6 +163,7 @@ def check_timing(row, baseline=False, *, require_early_receipt=True):
 async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
     """Return the action ID for layout.follow. Check timing separately, after cleanup."""
     partials = row.setdefault("partials", [])
+    trace = row["opening_trace"] = []
     previous, growth = [], False
     ident, reply = None, ""
     listening = thinking = False
@@ -137,6 +196,11 @@ async def measure(ws, pcm, row, tts, *, receipt=PREVIEW):
                     if text.strip():
                         row.setdefault("first_partial_ms", at)
                     growth = growing(previous, current)
+                    if len(trace) < 64:
+                        last_at = trace[-1]["elapsed_ms"] if trace else None
+                        trace.append(opening_observation(previous, current, text, at, last_at, growth))
+                    else:
+                        row["opening_trace_truncated"] = True
                     if growth:
                         row.setdefault("first_growth_ms", at)
                     previous = current
