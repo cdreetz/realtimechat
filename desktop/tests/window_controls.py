@@ -122,17 +122,17 @@ async def accessible_button(env):
     probe = f"""
 import pyatspi as a
 def showing(x):
-    if x.getRoleName() not in ("push button", "toggle button", "check box"):
+    if x.getRole() not in (a.ROLE_PUSH_BUTTON, a.ROLE_TOGGLE_BUTTON, a.ROLE_CHECK_BOX):
         return False
     state = x.getState()
     return (all(state.contains(flag) for flag in (a.STATE_SHOWING, a.STATE_ENABLED, a.STATE_SENSITIVE))
             and x.queryAction().getName(0) in ("click", "press", "activate", "toggle"))
 buttons = [x for app in a.Registry.getDesktop(0) for x in a.findAllDescendants(app, showing)]
 def count(role, name, checked=False):
-    return sum(x.getRoleName() == role and x.name == name and
+    return sum(x.getRole() == role and x.name == name and
                (not checked or x.getState().contains(a.STATE_CHECKED)) for x in buttons)
-print(count("push button", {LABEL!r}), count("push button", {DUPLICATE!r}),
-      count("toggle button", {TOGGLE!r}, True), count("check box", {CHECKBOX!r}, True))
+print(count(a.ROLE_PUSH_BUTTON, {LABEL!r}), count(a.ROLE_PUSH_BUTTON, {DUPLICATE!r}),
+      count(a.ROLE_TOGGLE_BUTTON, {TOGGLE!r}, True), count(a.ROLE_CHECK_BOX, {CHECKBOX!r}, True))
 """
     await wait_for(lambda: query(env, "/usr/bin/python3", "-c", probe) == "1 2 1 1",
                    "Expected one unique button, two duplicates and two checked controls")

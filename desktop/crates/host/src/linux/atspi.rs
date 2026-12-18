@@ -328,13 +328,15 @@ fn button(
     if bits & REQUIRED != REQUIRED {
         return Ok(None);
     }
-    let (role,): (String,) = node.method_call(ACCESSIBLE, "GetRoleName", ())?;
-    let role = match role.as_str() {
-        "push button" => "button",
-        "toggle button" => "toggle",
-        "check box" => "checkbox",
-        "radio button" => "radio",
-        "menu" => "menu",
+    // Use the stable AtspiRole values. The same GTK push button returns
+    // "push button" on some desktops and "button" on newer AT-SPI stacks.
+    let (role,): (u32,) = node.method_call(ACCESSIBLE, "GetRole", ())?;
+    let role = match role {
+        43 => "button",
+        62 => "toggle",
+        7 => "checkbox",
+        44 => "radio",
+        33 => "menu",
         _ => return Ok(None),
     };
     let Some(name): Option<String> = optional(node.get(ACCESSIBLE, "Name"))? else {
