@@ -1,5 +1,50 @@
 # Scoring paced speech recordings
 
+## Questions and spoken corrections
+
+`tests/heldout_voice.py` plays 21 synthetic turns at microphone speed in preview on a Linux model host. The test rejects exact normalized prompt overlaps with the checked command and conversation fixtures. These cases informed the parser changes below. They are now a regression set. The actions are ordered requests in preview. Only the separate [X11 checks](validation.md) demonstrate actual window changes.
+
+| Input and parser | Initial answers | Follow-ups | Restarts | Unrelated speech stayed quiet | Corrected layouts | Median final to first PCM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [eSpeak, original](held-control.jsonl) | 6/6 | 1/6 | 2/2 | 2/2 | 3/5 | 340 ms |
+| [eSpeak, first fix](held-current.jsonl) | 6/6 | 1/6 | 2/2 | 2/2 | 5/5 | 297 ms |
+| [Piper, first fix](held-piper.jsonl) | 6/6 | 2/6 | 2/2 | 2/2 | 4/5 | 335 ms |
+| [Piper, both fixes](held-final-piper.jsonl) | 6/6 | 5/6 | 2/2 | 2/2 | 5/5 | 150 ms |
+| [eSpeak, both fixes](held-final-espeak.jsonl) | 6/6 | 0/6 | 2/2 | 2/2 | 5/5 | 370 ms |
+
+Each row uses Whisper base.en, a separately hosted local Qwen3 1.7B model and Piper output. Each latency median covers 12 questions and follow-ups, including misses. The fixture digest matches within each voice. Model replies, host cache state and transcript timing vary between runs. No prompt contains the scoring key. The parser changes address provisional layouts only. A partial ending in punctuation and a fragment like “Ack” can still be the start of “actually”. A detached “And…” also proved unreliable. The parser waits for more evidence before committing that layout and keeps an independent launch eligible.
+
+The lexical answer check requires the expected name and no competing name from its category. “The day after Friday is Saturday” fails even though the meaning is correct. Recognition also changed “What country is it in?” to “Blocked country, does it hint?” in the final Piper run. Five of six eSpeak follow-ups in the last run had transcription changes. These errors remain in the scores. An earlier [tiny.en attempt](held-tiny.jsonl) ended on turn 18 when “Snap” was heard as “Stop!”. The system honored Stop. The test did not resume microphone capture after that unexpected interruption.
+
+Use the manual HTTP server setup in the [inference guide](inference.md). Supply the same local Whisper and Piper settings for both voices. The default report excludes answer prose. Only use the optional answer flag for these fixed, synthetic fixtures.
+
+```sh
+python3 tests/heldout_voice.py --check
+python3 tests/heldout_voice.py --voice espeak --show-synthetic-answers
+python3 tests/heldout_voice.py --voice piper --show-synthetic-answers
+```
+
+### Offline decoder experiment
+
+The [padding comparison](asr-sweep.jsonl) uses the same local decoder and voice activity code in a temporary Cargo build. It approximates pre-roll and excludes live feedback into endpointing. Each voice supplies 19 full utterances plus five related prefixes. Model indices 1 and 2 denote base.en and tiny.en. Each of the 48 clips ran with five right margins on both models. The experiment scores the first 600 ms and the final decode separately. It also projects the effect of changing only final segments up to 2.6 seconds.
+
+With base.en and eSpeak, increasing the margin from 136 to 384 frames raised exact follow-up transcripts from 1/6 to 2/6. Median final decoding took 176 ms versus 93 ms. With Piper, exact follow-ups stayed at 3/6 and median decoding rose from 99 to 176 ms. With tiny.en, the widest margin avoided two false initial stops in the eSpeak set, including a related prefix. These are offline observations. The app keeps its short-input margin and existing selective retry rules.
+
+```sh
+python3 tests/asr_sweep.py --voice espeak piper --model /models/base.en.bin /models/tiny.en.bin --rounds 1
+```
+
+### Would waiting on revised two-word fragments help?
+
+The [scheduler replay](two-word-replay.jsonl) exercised the real Rust scheduler across 16 timer offsets. The test-only candidate waited for the estimated transcript interval plus 32 ms on revised two-word speech fragments before the first speculative request. At offset zero the eSpeak planner subset went from 34 to 27 requests and Piper from 33 to 32. Each gained one reused result. The three older conversation recordings showed no change in request counts at that offset. The deliberately short controls lost one reuse and delayed another. Dispatch timing of native actions was unchanged throughout. This simulation cannot establish effects on provider caches or first audio. The candidate remains test-only.
+
+```sh
+RT_TWO_WORD_TRACES="$PWD/docs/conversation-traces.jsonl:$PWD/docs/conversations-0.jsonl:$PWD/docs/conversations-18.jsonl:$PWD/docs/held-final-espeak.jsonl:$PWD/docs/held-final-piper.jsonl" \
+  cargo test --locked --release -p rt-engine --lib recorded::two_word -- --nocapture --test-threads=1
+```
+
+## Scoring command profiles
+
 Run from `desktop/` on the build host. Scoring uses the Python standard library and saved JSONL. It makes no provider, microphone or desktop calls.
 
 ```sh

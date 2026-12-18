@@ -8,6 +8,8 @@ const MAX_DELAY_MS: u64 = 380;
 pub(super) struct Timing {
     #[cfg(test)]
     pub(super) fixed: bool,
+    #[cfg(test)]
+    pub(super) gate_two_words: bool,
     changed: Option<u64>,
     cadence_ms: Option<u64>,
     wait_ms: Option<u64>,
@@ -49,6 +51,13 @@ impl Timing {
             self.wait_ms = Some(if unreliable { 232 } else { FAST_MS });
             return;
         };
+        // Offline replay only. Keep the first snapshot, repeat handling,
+        // and the second speculative attempt on the shipped schedule.
+        #[cfg(test)]
+        if self.gate_two_words && voice && !reserved && text.split_whitespace().count() == 2 {
+            self.wait_ms = Some((cadence + 32).clamp(FAST_MS, MAX_DELAY_MS));
+            return;
+        }
         let delay = if reserved {
             // Spend the remaining request only after missing the next likely
             // update. Adapt quickly if a longer utterance has slowed the ASR.

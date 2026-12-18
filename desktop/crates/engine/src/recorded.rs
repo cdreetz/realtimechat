@@ -5,6 +5,8 @@ use super::*;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 
+mod two_word;
+
 #[derive(Debug)]
 struct Recording<'a> {
     updates: Vec<(u64, &'a str)>,
@@ -12,16 +14,23 @@ struct Recording<'a> {
     final_ms: u64,
 }
 
+fn relative_ms(value: &Value) -> u64 {
+    // Voice harnesses report fractional milliseconds. Use the session's
+    // integer clock and break ties in favor of transcript updates.
+    let time = value.as_f64().expect("relative timestamp in ms");
+    assert!((0.0..=300_000.0).contains(&time), "invalid timestamp");
+    time as u64
+}
+
 fn read(row: &Value) -> Option<Recording<'_>> {
     let [heard] = row.get("heard")?.as_array()?.as_slice() else {
         return None;
     };
     let heard = heard.as_str()?;
-    let final_ms = row.get("final_ms")?.as_u64()?;
-    assert!(final_ms <= 300_000, "expected relative milliseconds");
+    let final_ms = relative_ms(row.get("final_ms")?);
     let mut updates = Vec::new();
     for pair in row.get("partials")?.as_array()? {
-        let ms = pair[0].as_u64().expect("relative partial time in ms");
+        let ms = relative_ms(&pair[0]);
         assert!(
             ms <= final_ms && updates.last().is_none_or(|&(previous, _)| previous <= ms),
             "partials must be ordered, before or at final_ms"
@@ -38,7 +47,7 @@ fn read(row: &Value) -> Option<Recording<'_>> {
 #[derive(Default, Debug)]
 struct Observation {
     started_at: Option<u64>,
-    actions: Vec<(Action, bool)>,
+    actions: Vec<(Action, bool, u64)>,
     stats: Stats,
 }
 
@@ -51,7 +60,7 @@ impl Observation {
                     speculative: true, ..
                 } => self.started_at = Some(time),
                 Effect::Execute { id, action, early } => {
-                    self.actions.push((action, early));
+                    self.actions.push((action, early, time));
                     // Complete the native branch immediately so dependent
                     // actions and planner continuations are counted too.
                     effects.extend(e.push(
@@ -69,12 +78,16 @@ impl Observation {
     }
 
     fn run(trace: &Recording<'_>, fixed: bool) -> Self {
+        Self::simulate(trace, fixed, false, 0)
+    }
+
+    fn simulate(trace: &Recording<'_>, fixed: bool, gate: bool, mut tick: u64) -> Self {
         let mut obs = Self::default();
         let mut e = Engine::new(true);
         obs.feed(&mut e, Input::SpeechStart, 0);
         e.mark_voice();
         e.turn.timing.fixed = fixed;
-        let mut tick = 0;
+        e.turn.timing.gate_two_words = gate;
         let events = trace
             .updates
             .iter()
