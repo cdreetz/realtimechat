@@ -79,7 +79,7 @@
         <div id="thread" class="scroll">
           <div id="examples">
             <p>Try a command</p>
-            <button disabled><svg aria-hidden="true"><use href="#monitor"/></svg>What’s open?<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            <button disabled><svg aria-hidden="true"><use href="#monitor"/></svg>Open Calculator and move it to the top right<svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button disabled><svg aria-hidden="true"><use href="#panes"/></svg>Open the editor on the left and open Calculator<svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button disabled><svg aria-hidden="true"><use href="#keyboard"/></svg>Type in editor Hello from Realtime<svg aria-hidden="true"><use href="#arrow"/></svg></button>
           </div>
@@ -100,7 +100,9 @@
         </form>
       </section>
       <section class="activity">
-        <h2><svg aria-hidden="true"><use href="#monitor"/></svg>Desktop actions <span id="platform"></span></h2>
+        <h2><svg aria-hidden="true"><use href="#monitor"/></svg>Desktop actions <span id="platform"></span>
+          <button type="button" id="list-windows" hidden>List my windows</button>
+        </h2>
         <section id="tasks" hidden>
           <h3>Background tasks <button id="close-tasks" aria-label="Close task list">×</button></h3>
           <p id="task-location">Tasks are saved on this computer.</p>

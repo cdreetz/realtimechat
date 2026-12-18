@@ -233,6 +233,9 @@ function status() {
   connected.classList.toggle("online", on);
   $("mode").textContent = !on ? "Offline" : capabilities.live ? "Live control" : "Preview only";
   $("mode").parentElement.classList.toggle("live", !!capabilities?.live);
+  $("list-windows").hidden = !capabilities?.live || mic !== "off";
+  $("list-windows").disabled = approvals.size > 0;
+  $("platform").hidden = !$("list-windows").hidden;
   $("status").textContent =
     !on ? "Session ended" :
     approvals.size ? "Review action" :
@@ -245,7 +248,7 @@ function status() {
     speechLink === "stopped" ? "Microphone off" :
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
-    (capabilities.live ? "I can find and move windows. I don’t see screen contents." : "Your desktop won’t change.") +
+    (capabilities.live ? "I can move windows and check supported controls. No screenshots." : "Your desktop won’t change.") +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
       voice ? " Mic audio goes to the speech API." : " Speech API is off.");
@@ -367,6 +370,7 @@ function interruptMessages() {
 function stopAll(notify = true) {
   clearTimeout(timer);
   expireWindowList();
+  expireControls();
   typedPartial = turnActive = false;
   latestDraft = null;
   ++voiceGeneration;
@@ -506,6 +510,8 @@ function describe(action) {
   const app = action.app ? action.app[0].toUpperCase() + action.app.slice(1) : "";
   const target = action.target === "it" ? "the last window" : action.target;
   switch (action.kind) {
+    case "inspect_window": return action.goal ? "Find a control in " + target : "Inspect " + target;
+    case "press_control": return "Press control " + action.number;
     case "list_windows": return "List visible windows";
     case "focus_window": return "Focus " + target;
     case "place_window": return action.layout === "maximize" ? "Maximize " + target : "Move " + target + " to the " + action.layout.replace("_", " ");
@@ -550,7 +556,8 @@ function showApproval() {
   panel.hidden = !pending;
   if (!pending) return;
   const body = element("div");
-  body.append(element("strong", describe(pending.action) + "?"));
+  const sharing = pending.action.kind === "inspect_window" && pending.action.goal;
+  body.append(element("strong", sharing ? "Share labels with the planner?" : describe(pending.action) + "?"));
   const expiry = element("small");
   body.append(expiry);
   const valid = () => {
@@ -570,14 +577,21 @@ function showApproval() {
   if (!panel.isConnected || panel.hidden) return;
   // Render the exact payload, including whitespace, without injecting HTML.
   const action = pending.action;
-  if (action.kind === "inspect_ui") {
+  if (sharing) {
+    const rows = pending.controls.map(c => c.number + ". " + c.label + " · " + c.role);
+    body.append(element("p", pending.detail));
+    const payload = element("pre", [action.goal, "", ...rows].join("\n"));
+    payload.tabIndex = 0;
+    payload.setAttribute("aria-label", "Goal and control labels to share");
+    body.append(payload);
+  } else if (action.kind === "inspect_ui") {
     body.append(element("p", "Visible control names and roles may be sent to the planner. Check for private information first."));
-  } else if (action.kind === "activate_control") {
+  } else if (action.kind === "activate_control" || action.kind === "press_control") {
     body.append(element("p", "Activating this control can change the app. Check the destination and effect."));
   } else if (action.kind === "type_text") {
     body.append(element("p", "Check the destination and insertion point. The app may save or sync this text."));
   }
-  if (pending.detail && pending.detail !== action.text) body.append(element("p", pending.detail));
+  if (!sharing && pending.detail && pending.detail !== action.text) body.append(element("p", pending.detail));
   if (action.text != null) body.append(element("pre", action.text));
   panel.append(body);
   if (action.kind === "type_text") {
@@ -598,7 +612,8 @@ function showApproval() {
     panel.append(edit);
   }
   for (const allow of [false, true]) {
-    const button = element("button", allow ? "Allow once" : "Decline");
+    const accept = sharing ? "Share once" : action.kind === "press_control" ? "Press once" : "Allow once";
+    const button = element("button", allow ? accept : "Decline");
     button.type = "button";
     button.onclick = () => {
       if (!valid()) return;
@@ -611,10 +626,62 @@ function showApproval() {
   }
 }
 
-let currentList;
+function panelCommand(text) {
+  if (!capabilities?.live || approvals.size || typedPartial || draft.value.trim() ||
+      mic !== "off" || phase === "thinking" || phase === "hearing") {
+    notice("Finish your current request or say “" + text + "”.");
+    return;
+  }
+  draft.value = text;
+  sendDraft(true);
+}
+$("list-windows").onclick = () => panelCommand("List my windows");
+
+let currentList, currentControls;
+function expireControls() {
+  if (!currentControls) return;
+  clearTimeout(currentControls.timer);
+  currentControls.buttons.forEach(button => button.remove());
+  currentControls.hint.textContent = "Control numbers retired. Inspect the window again to refresh.";
+  currentControls = undefined;
+}
+
+function listCommand(row, title, command, list) {
+  const button = element("button", title);
+  button.type = "button";
+  button.setAttribute("aria-label", command);
+  button.onclick = () => {
+    if (list !== currentList && list !== currentControls) return;
+    if (Date.now() >= list.deadline) {
+      if (list === currentList) expireWindowList();
+      else expireControls();
+      return;
+    }
+    panelCommand(command);
+  };
+  row.append(button);
+  list.buttons.push(button);
+}
+
+function controlList(row, event) {
+  const list = element("ol");
+  list.className = "window-list control-list";
+  const hint = element("p", "Say “Click control one” to review it. Numbers last 45 seconds.");
+  currentControls = { hint, buttons: [], deadline: Date.now() + 45000, timer: setTimeout(expireControls, 45000) };
+  for (const item of event.controls) {
+    const entry = element("li");
+    entry.value = item.number;
+    entry.append(element("span", item.label), element("span", item.role));
+    listCommand(entry, "Review", "Click control " + item.number, currentControls);
+    list.append(entry);
+  }
+  row.append(element("p", event.detail), list, hint);
+}
+
 function expireWindowList() {
   if (!currentList) return;
   clearTimeout(currentList.timer);
+  currentList.buttons.forEach(button => button.remove());
   currentList.hint.textContent = "Numbers expired. Say “List my windows” to refresh.";
   currentList = undefined;
 }
@@ -622,20 +689,22 @@ function expireWindowList() {
 function windowList(row, event) {
   const list = element("ol");
   list.className = "window-list";
+  const hint = element("p", "Say “Inspect window one” or “Move window one to the left” within 30 seconds.");
+  currentList = { hint, buttons: [], deadline: Date.now() + 30000, timer: setTimeout(expireWindowList, 30000) };
   for (const item of event.windows) {
     const entry = element("li");
     entry.value = item.number;
     entry.append(element("span", item.owner));
     if (item.focused) entry.append(element("span", "Focused"));
+    listCommand(entry, "Inspect", "Inspect window " + item.number, currentList);
     list.append(entry);
   }
-  const hint = element("p", "Say “Move window one to the left” within 30 seconds.");
   row.append(list);
   if (event.detail?.endsWith("More windows available by app name.")) {
     row.append(element("p", "Only the first windows are numbered."));
   }
   row.append(hint);
-  currentList = { hint, timer: setTimeout(expireWindowList, 30000) };
+  if (capabilities.agent) row.append(element("p", "For a suggestion, try “In window one, find the undo button.”"));
 }
 
 function step(event) {
@@ -665,15 +734,19 @@ function step(event) {
     if (early) meta.push("Early");
     if (Number.isFinite(ms)) meta.push(Math.round(ms) + " ms");
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", describe(action)));
+    expireControls();
     if (action.kind === "list_windows") expireWindowList();
     if (action.kind === "list_windows" && event.status === "done" && capabilities.live &&
         Array.isArray(event.windows) && event.windows.length) windowList(row, event);
+    else if (action.kind === "inspect_window" && event.status === "done" && capabilities.live &&
+             Array.isArray(event.controls) && event.controls.length) controlList(row, event);
     else if (detail) row.append(element("p", detail));
   });
   if (event.status === "approval") {
     // The server expires unanswered operations after 45 seconds. A tab that
     // was frozen must also recheck time at the instant the user clicks.
-    event.deadline = approvals.get(id)?.deadline ?? Date.now() + Math.max(0, 45000 - (ms || 0));
+    const remaining = Number.isFinite(event.remaining_ms) ? event.remaining_ms : 45000 - (ms || 0);
+    event.deadline = approvals.get(id)?.deadline ?? Date.now() + Math.max(0, Math.min(remaining, 45000));
     approvals.set(id, event);
   }
   else approvals.delete(id);

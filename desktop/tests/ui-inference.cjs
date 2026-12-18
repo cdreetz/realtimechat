@@ -31,6 +31,15 @@ async function testInference(browser, url) {
 
   let wire, model = "local", settings = {}, stops = 0;
   const send = message => wire.send(JSON.stringify(message));
+  const decisions = [];
+  const scan = { kind: "inspect_window", target: "window 1" };
+  const controls = [{ number: 1, role: "button", label: "<i>Undo</i>" }];
+  const found = { type: "action", id: 11, status: "done", action: scan, controls,
+    detail: "Found one control.", owner: "Example" };
+  const press = { type: "action", id: 12, status: "approval", action: { kind: "press_control", number: 1 },
+    detail: "Example · button “<i>Undo</i>”", remaining_ms: 30000 };
+  const disclose = { ...found, id: 13, status: "approval", action: { ...scan, goal: "find undo." },
+    detail: "Share with Test Planner?", remaining_ms: 25000 };
   await page.routeWebSocket("**/*", socket => {
     wire = socket;
     socket.onMessage(raw => {
@@ -41,7 +50,19 @@ async function testInference(browser, url) {
           platform: "linux", voice: false, local_asr: false, tts: false, ...settings });
       } else if (m.type === "text") {
         requests.push(m);
-        send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
+        send({ ...m, type: "transcript" });
+        if (m.text === "List my windows") send(listing);
+        else if (m.text === "Inspect window 1") send(found);
+        else if (m.text === "Click control 1") send(press);
+        else if (m.text === "In window 1, find undo.") send(disclose);
+        else send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
+      } else if (m.type === "approve") {
+        decisions.push(m);
+        if (m.id === disclose.id && m.allow) {
+          send({ type: "action", id: m.id, status: "running", action: disclose.action });
+          send({ type: "action", id: m.id, status: "done", action: disclose.action });
+          send({ ...press, id: 14 });
+        } else send({ ...press, id: m.id, status: m.allow ? "done" : "cancelled" });
       } else if (m.type === "stop" && settings.remote) {
         stops++;
         send({ type: "tasks", items: [] });
@@ -50,6 +71,8 @@ async function testInference(browser, url) {
   });
 
   const bar = page.locator("#inference");
+  const listing = { type: "action", status: "done", id: 9, action: {kind: "list_windows"},
+    windows: [{number: 1, owner: "<i>Slack</i>", focused: true}, {number: 2, owner: "Notes", focused: false}] };
   const badge = page.locator("#model-toggle");
   const details = page.locator("#pipeline");
   const labels = { loading: "loading", warming: "warming up", restarting: "restarting",
@@ -191,21 +214,60 @@ async function testInference(browser, url) {
     assert.deepEqual(await details.locator("dd[id]").allTextContents(), Array(4).fill("Not configured"));
     await reconnect("local", {live: true, remote: true});
     assert.match(await page.locator("#waiting").innerText(), /List my windows/);
-    const listing = { type: "action", status: "done", id: 9, action: {kind: "list_windows"},
-      windows: [{number: 1, owner: "<i>Slack</i>", focused: true}, {number: 2, owner: "Notes", focused: false}] };
-    send(listing);
-    const list = page.locator(".window-list");
+    send({ type: "action", status: "failed", id: 8, action: {kind: "open_app", app: "calculator"},
+      detail: "Could not verify focus." });
+    await page.getByText("Could not verify focus.").waitFor();
+    await page.locator("#list-windows").click();
+    const list = page.locator(".window-list:not(.control-list)");
     await list.waitFor();
     assert.equal(await list.locator("i").count(), 0);
-    assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>Focused", "Notes"]);
+    assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>FocusedInspect", "NotesInspect"]);
+    await list.getByRole("button", { name: "Inspect window 1" }).click();
+    const buttons = page.locator(".control-list");
+    await buttons.waitFor();
+    assert.equal(await buttons.locator("i").count(), 0);
+    assert.match(await buttons.innerText(), /<i>Undo<\/i>/);
+    await buttons.getByRole("button", { name: "Click control 1" }).click();
+    const approval = page.locator("#approval");
+    await approval.getByText("Press once").waitFor();
+    assert.equal(await page.locator("#list-windows").isDisabled(), true);
+    assert.equal(await buttons.locator("button").count(), 0);
+    assert.deepEqual(decisions, []);
+    await approval.getByText("Decline").click();
+    await page.locator("#steps .cancelled").last().waitFor();
+    assert.deepEqual(decisions, [{type: "approve", id: 12, allow: false}]);
+    await page.locator("#text").fill("In window 1, find undo.");
+    await page.locator("#text").press("Enter");
+    await approval.getByText("Share once").waitFor();
+    assert.equal(await approval.locator("i").count(), 0);
+    assert.equal(await approval.locator("pre").textContent(), "find undo.\n\n1. <i>Undo</i> · button");
+    assert.equal(await approval.evaluate(el => el.scrollWidth <= el.clientWidth &&
+      document.documentElement.scrollWidth <= innerWidth), true);
+    await approval.getByText("Share once").click();
+    await approval.getByText("Press once").waitFor();
+    assert.deepEqual(decisions.slice(1), [{type: "approve", id: 13, allow: true}]);
+    assert.match(await approval.innerText(), /Example · button “<i>Undo<\/i>”/);
+    await approval.getByText("Press once").click();
+    await page.locator("#steps .done").filter({hasText: "Press control 1"}).waitFor();
+    assert.deepEqual(decisions.slice(2), [{type: "approve", id: 14, allow: true}]);
+    send({ ...disclose, id: 15 });
+    await approval.getByText("Share once").waitFor();
     send({ type: "action", id: 10, status: "done", action: {kind: "place_window", target: "window 2", layout: "top_right"} });
     await page.getByText("Move window 2 to the top right").waitFor();
     await page.keyboard.press("Escape");
     await page.getByText(/Numbers expired/).waitFor();
+    send({ ...press, id: 16 });
+    send({ type: "tasks", items: [] });
+    assert.equal(await approval.isVisible(), false);
+    assert.equal(await list.locator("button").count(), 0);
     await reconnect("local");
+    assert.equal(await page.locator("#list-windows").isVisible(), false);
     send(listing);
+    send(found);
     await page.getByText("List visible windows").waitFor();
     assert.equal(await list.count(), 0);
+    assert.equal(await buttons.count(), 0);
+    assert.equal(decisions.length, 3);
     assert.equal(await page.evaluate(() => window.captureAttempts), 0);
     assert.deepEqual(errors, []);
     console.log("Chromium model details, planner and worker status, narrow layout, keyboard fallback and reconnect passed.");

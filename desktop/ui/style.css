@@ -310,6 +310,10 @@ h2 > span, #model {
 
 #waiting { margin: auto; padding: 16px; display: grid; justify-items: center; gap: 4px; text-align: center; font-size: 14px; }
 #waiting p { font-size: 13px; color: var(--quiet); }
+#list-windows, #steps .window-list button { background: #e8f7f0; color: var(--jade); font-size: 13px; padding: 5px 10px; border-radius: 7px; }
+#list-windows { margin-left: auto; margin-block: -5px; min-width: 0; white-space: normal; }
+#steps .window-list button { margin-left: 9px; font-size: 12px; }
+#list-windows:hover, #steps .window-list button:hover { background: #cff0e2; }
 #waiting svg { width: 88px; height: 64px; margin-bottom: 12px; color: #7e9990; stroke-width: 2; }
 .pointer { fill: #bcf2dc; stroke: var(--jade); }
 #tentative { font-size: 14px; padding: 10px 22px; background: #f2faf6; }
