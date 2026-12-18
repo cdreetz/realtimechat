@@ -52,6 +52,23 @@ class VoiceGate(unittest.IsolatedAsyncioTestCase):
             await r._asr(transcript(1, " ".join(m.REFERENCE)), False)
         self.check.assert_not_awaited()
 
+    async def test_changed_desktop_vetoes_dispatchable_partial_and_final_fallback(self):
+        for final in (False, True):
+            self.check.reset_mock()
+            self.check.side_effect = [None, False]
+            relay = await self.gate(True)
+            await relay._asr(transcript(1, "Hey can you open Chrome.", 960), False)
+            if final:
+                await relay._asr(audio(self.clip[9600:]), True)
+                await relay._asr(text(m.base.COMMIT), True)
+                packet = transcript(1, " ".join(m.REFERENCE))
+            else:
+                packet = transcript(1, " ".join(m.REFERENCE[:m.FIRST_ELIGIBLE]), 1920)
+            with self.assertRaises(m.base.Rejected):
+                await relay._asr(packet, False)
+            self.assertEqual(self.check.await_count, 2)
+            self.assertEqual(relay.metrics["asr_finals"], 0)
+
     async def test_forecast_only_after_matching_final_and_no_mail_in_speech(self):
         r = await self.gate(False)
         phrase = text(dict(type="speak", text="Dallas, Austin and Houston weekend highs in Fahrenheit."))
@@ -71,7 +88,7 @@ class VoiceGate(unittest.IsolatedAsyncioTestCase):
 
     async def test_feed_cannot_send_review_or_other_controller_commands(self):
         ws = SimpleNamespace(send=AsyncMock())
-        review = m.Review(ws, None, {})
+        review = m.Review(ws, None, {}, None)
         for item in ('{"type":"approve","id":1,"allow":true}', '{"type":"text","text":"Open Chrome."}'):
             with self.assertRaises(m.Check):
                 await review.send(item)

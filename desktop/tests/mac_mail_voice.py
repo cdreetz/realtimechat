@@ -30,6 +30,7 @@ from continuous_voice import Check, SILENCE, require
 
 DIGEST = "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff"
 REFERENCE = speech.LONG.lower().replace("|", " ").rstrip("?").split()
+FIRST_ELIGIBLE = REFERENCE.index("last") + 1
 FORECAST_WORDS = set(("forecasts for three texas cities this weekend in fahrenheit dallas austin "
                       "and houston highs saturday sunday to storms rain wintry weather fog possible "
                       "parts unavailable forecast mostly sunny clear partly cloudy high of tonight's low").split())
@@ -64,9 +65,17 @@ class Gate(base.Relay):
         self._end = len(pcm)
         self._guard = preflight
         self._armed = False
+        self.dispatched = False
         self._decoded = 0
         self.trace = []
         self.voices = [speech.Voice()]
+
+    async def _preflight(self):
+        allowed = await asyncio.wait_for(self._guard(), 1)
+        base.require(allowed is None or allowed is True, "observer")
+        tunnel = self._verify()
+        base.require(tunnel is None or tunnel is True, "tunnel")
+        base.require(not self.failed.is_set(), "late")
 
     async def _asr(self, frame, sending):
         m = self.metrics
@@ -88,6 +97,8 @@ class Gate(base.Relay):
         if item["final"]:
             base.require(m["asr_commits"] and length == len(REFERENCE)
                          and (self._preview or self._armed), "final")
+            if not self._preview and not self.dispatched:
+                await self._preflight()
             m["asr_finals"] += 1
         else:
             count = item.get("decoded_samples")
@@ -99,12 +110,12 @@ class Gate(base.Relay):
                 if length == 0 or m["asr_commits"]:
                     m["withheld"] += 1
                     return False
-                if length >= 5 and not self._armed:
-                    allowed = await asyncio.wait_for(self._guard(), 1)
-                    base.require(allowed is None or allowed is True, "observer")
-                    tunnel = self._verify()
-                    base.require(tunnel is None or tunnel is True, "tunnel")
-                    base.require(not self.failed.is_set() and not m["asr_commits"], "late")
+                # The browser can change between "Chrome" and "last".
+                # Recheck before every dispatchable update until the helper
+                # reports a launch. A focus change is expected after that.
+                if not self.dispatched and (length >= FIRST_ELIGIBLE or (length >= 5 and not self._armed)):
+                    await self._preflight()
+                    base.require(not m["asr_commits"], "late")
                     self._armed = True
             m["asr_partials"] += 1
         self.timing.asr(item, False, now)
@@ -125,8 +136,9 @@ class Gate(base.Relay):
 
 
 class Review:
-    def __init__(self, ws, proc, row):
+    def __init__(self, ws, proc, row, relay):
         self.ws, self.proc, self.row = ws, proc, row
+        self.relay = relay
 
     async def send(self, frame):
         require(isinstance(frame, bytes), "The recording feed can send only PCM.")
@@ -136,6 +148,9 @@ class Review:
         raw = await self.ws.recv()
         if isinstance(raw, str) and self.proc:
             item = json.loads(raw)
+            if (item["type"] == "action" and item["action"] == chrome.ACTION
+                    and item["status"] == "running"):
+                self.relay.dispatched = True
             if (item["type"] == "action" and item["action"] == chrome.ACTION
                     and item["status"] == "done"):
                 require(item["detail"] in chrome.LAUNCHES["chrome"][2]
@@ -168,7 +183,7 @@ async def check(helper, root, env, row, port, token, verify, pcm):
                     proc = await stack.enter_async_context(host.child([root / "observer"], root, env))
                     await observer.verify(proc)
                 row["stage"] = "speech"
-                panel = Review(ws, proc, row)
+                panel = Review(ws, proc, row, relay)
                 panel.start = monotonic()
                 pending = await speech.spoken_forecast(panel, relay, row, pcm, 0, live=live)
                 if live:
