@@ -1,7 +1,9 @@
 //! Clock-injected, nonblocking turn scheduler. Drive one engine per conversation.
 //! The driver owns transport, host authorization, execution and audio playback.
 
-pub use intent::{blocks_command, point_color, point_label_matches, stop_phrase, visual_request};
+pub use intent::{
+    blocks_command, launch_placement, point_color, point_label_matches, stop_phrase, visual_request,
+};
 use rt_protocol::{Action, App};
 pub use veto::retracts_or_reports;
 
@@ -17,6 +19,11 @@ pub enum Input {
     /// A final question routed by the controller. The planner receives
     /// neither its text nor its response.
     LocalQuestion,
+    /// A fully separated, final conversation prompt. The driver has adopted
+    /// any valid early native operation. Its result cannot control this answer.
+    IndependentQuestion {
+        text: String,
+    },
     LocalAnswer {
         id: u64,
         text: String,
@@ -232,6 +239,7 @@ struct Turn {
     speculative_failure: bool,
     plan: Option<Plan>,
     local_question: Option<u64>,
+    independent: bool,
     rounds: usize,
     pending: VecDeque<Action>,
     active: Option<u64>,
@@ -324,6 +332,23 @@ impl Engine {
         intent::dictation(text.trim(), self.turn.voice).is_some()
     }
 
+    /// Count only verified, successful early steps in their original order.
+    /// The in-flight operation, if any, must be adopted under its original ID.
+    /// No continuation is allowed after a failure, withdrawal or revision.
+    pub fn confirmed_prefix(&self, sequence: &[Action]) -> Option<usize> {
+        let t = &self.turn;
+        if t.phase != Phase::Listening
+            || t.failed
+            || t.withdrawn.is_some()
+            || !sequence.starts_with(&t.attempted)
+        {
+            return None;
+        }
+        t.attempted
+            .len()
+            .checked_sub(usize::from(t.active.is_some()))
+    }
+
     /// Bind a model request to a single named launch. Only the host can
     /// report its outcome. A revision drops the bound plan with its ID.
     pub fn bind_launch(&mut self, id: u64, app: App) {
@@ -395,6 +420,33 @@ impl Engine {
             }
             Input::Transcript { text, is_final } if self.turn.phase == Phase::Listening => {
                 self.transcript(text, is_final, now_ms, &mut out);
+            }
+            Input::IndependentQuestion { text }
+                if self.turn.phase == Phase::Listening && self.online =>
+            {
+                if text.trim().is_empty()
+                    || text.len() > MAX_INPUT_BYTES
+                    || stop_phrase(&text).is_some()
+                {
+                    self.interrupt(&mut out);
+                    return out;
+                }
+                self.cancel_plan(&mut out);
+                if let Some(id) = self.turn.active {
+                    out.push(Effect::CancelAction { id });
+                }
+                if !self.turn.intent.actions.is_empty() {
+                    out.push(Effect::Preview { actions: vec![] });
+                }
+                self.private_input = false;
+                self.recent_window = None;
+                self.turn = Turn {
+                    phase: Phase::Committed,
+                    independent: true,
+                    text,
+                    ..Turn::default()
+                };
+                self.start_plan(false, &mut out);
             }
             Input::LocalQuestion if self.turn.phase == Phase::Listening => {
                 self.cancel_plan(&mut out);
@@ -479,7 +531,8 @@ impl Engine {
             }
             Input::ModelDone { id, calls } if self.accepts(id) => {
                 let expected = self.turn.plan.as_ref().unwrap().expected_launch;
-                if expected.is_some_and(|app| calls != [Action::OpenApp { app }])
+                if (self.turn.independent && !calls.is_empty())
+                    || expected.is_some_and(|app| calls != [Action::OpenApp { app }])
                     || calls.iter().any(Action::local_only)
                 {
                     self.model_error("Rejected a tool call outside the requested scope.".into(), &mut out);

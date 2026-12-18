@@ -70,6 +70,90 @@ fn no_effects_except_preview(effects: &[Effect]) {
 }
 
 #[test]
+fn dependent_window_requires_one_exact_app_and_layout() {
+    use rt_engine::launch_placement;
+    for (input, app, layout) in [
+        (
+            "Open Calculator and move it left",
+            App::Calculator,
+            Layout::Left,
+        ),
+        (
+            "Could you please launch the editor, then put that window on the right",
+            App::Editor,
+            Layout::Right,
+        ),
+        (
+            "Open TextEdit, and then move editor to the top right",
+            App::Editor,
+            Layout::TopRight,
+        ),
+        ("Open Notes maximized", App::Notes, Layout::Maximize),
+        (
+            "Open Calculator and maximize it",
+            App::Calculator,
+            Layout::Maximize,
+        ),
+    ] {
+        assert_eq!(launch_placement(input), Some((app, layout)), "{input}");
+    }
+    for input in [
+        "If you open Calculator, move it left",
+        "Open Calculator, don't move it left",
+        "Open Calculator and move Notes left",
+        "Open Calculator and move it left and launch Terminal",
+        "Open Calculator and move it left\n",
+        "Open Calculator and move it left?",
+        "Open the last app and move it right",
+        "Open Calculator then type left",
+        "Open Calculator or move it left",
+    ] {
+        assert_eq!(launch_placement(input), None, "{input}");
+    }
+}
+
+#[test]
+fn isolated_question_cannot_dispatch_tools_or_replay_failed_launch() {
+    for ok in [false, true] {
+        let mut e = listening(true);
+        e.mark_voice();
+        let seq = [OPEN, LEFT];
+        e.push(partial("Open editor"), 1);
+        let launch = dispatch(&e.push(partial("Open editor and"), 2), OPEN, true);
+        assert_eq!(e.confirmed_prefix(&seq), Some(0));
+        assert_eq!(e.confirmed_prefix(&[NOTES]), None);
+        e.push(
+            Input::ActionResult {
+                id: launch,
+                ok,
+                detail: "local only".into(),
+            },
+            3,
+        );
+        assert_eq!(e.confirmed_prefix(&seq), ok.then_some(1));
+        let fx = e.push(
+            Input::IndependentQuestion {
+                text: "explain gravity".into(),
+            },
+            4,
+        );
+        let id = plan(&fx, false);
+        assert_eq!(e.confirmed_prefix(&seq), None);
+        assert!(e.push(result(launch), 5).is_empty());
+        let fx = e.push(
+            Input::ModelDone {
+                id,
+                calls: vec![NOTES],
+            },
+            6,
+        );
+        assert!(fx.iter().any(|f| matches!(f, Effect::Error { .. })));
+        assert!(!fx.iter().any(|f| matches!(f, Effect::Execute { .. })));
+        assert_eq!(e.stats().actions, 1);
+    }
+}
+
+#[test]
 fn named_controls_never_speculate_or_dispatch_from_partials() {
     for (text, app, label, role) in [
         (

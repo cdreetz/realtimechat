@@ -1028,6 +1028,79 @@ pub(super) fn target(action: &Action) -> Option<App> {
     }
 }
 
+/// A standalone clause which can run beside a conversation. Bind exactly
+/// one launch and one placement of that same app, without the classifier,
+/// correction folding or any window reference from a previous turn.
+pub fn launch_placement(text: &str) -> Option<(App, Layout)> {
+    if text.len() > 192
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b" ,-".contains(&b))
+    {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase().replace(',', " , ");
+    let words: Vec<_> = lower.split_whitespace().collect();
+    let request = match words.as_slice() {
+        ["can" | "could" | "would", "you", rest @ ..] => rest,
+        rest => rest,
+    };
+    let request = request.strip_prefix(&["please"]).unwrap_or(request);
+    if veto(request) {
+        return None;
+    }
+    let ["open" | "launch", rest @ ..] = request else {
+        return None;
+    };
+    fn named<'a, 'b>(words: &'a [&'b str]) -> Option<(App, &'a [&'b str])> {
+        let words = words.strip_prefix(&["the"]).unwrap_or(words);
+        let words = match words {
+            ["text", "editor", ..] | ["web", "browser", ..] => &words[1..],
+            _ => words,
+        };
+        let (name, tail) = words.split_first()?;
+        Some((app(name)?, tail))
+    }
+    let (target, tail) = named(rest)?;
+    let layout = if let Some((layout, [])) = placement(tail) {
+        layout
+    } else if tail == ["maximized"] {
+        Layout::Maximize
+    } else {
+        let joined = match tail {
+            [",", "and", "then", rest @ ..]
+            | ["and", "then", rest @ ..]
+            | [",", "then" | "and", rest @ ..]
+            | ["then" | "and" | ",", rest @ ..] => rest,
+            _ => return None,
+        };
+        let [verb @ ("put" | "snap" | "move" | "maximize"), object @ ..] = joined else {
+            return None;
+        };
+        let position = match object {
+            ["it", rest @ ..] | ["that", "window", rest @ ..] => rest,
+            words => {
+                let (other, rest) = named(words)?;
+                if other != target {
+                    return None;
+                }
+                rest
+            }
+        };
+        match (*verb, position) {
+            ("maximize", []) => Layout::Maximize,
+            ("maximize", _) => return None,
+            _ => {
+                let (layout, []) = placement(position)? else {
+                    return None;
+                };
+                layout
+            }
+        }
+    };
+    Some((target, layout))
+}
+
 fn placement<'a, 'b>(words: &'a [&'b str]) -> Option<(Layout, &'a [&'b str])> {
     let words = match words {
         ["on" | "to", "the", rest @ ..] | ["on" | "to", rest @ ..] => rest,
