@@ -182,7 +182,7 @@ h2 {
   white-space: nowrap;
 }
 h2 svg { color: var(--quiet); }
-h2 span {
+h2 > span, #model {
   margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -191,6 +191,47 @@ h2 span {
   letter-spacing: 0;
 }
 .scroll { min-height: 0; flex: 1; overflow: auto; scrollbar-width: thin; scrollbar-color: #ced8d2 transparent; }
+#model-toggle { min-width: 0; margin-left: auto; white-space: nowrap; font-size: 12px; }
+#model-toggle:enabled {
+  margin-block: -6px;
+  padding: 6px 10px;
+  color: var(--jade);
+  background: #eef8f2;
+  border: 1px solid #d4e6db;
+  border-radius: 9px;
+}
+#model-toggle:disabled { opacity: 1; }
+#model-toggle:disabled span:last-child { display: none; }
+#model-toggle:enabled::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#model-toggle:enabled:hover, #model-toggle[aria-expanded=true] { background: #dbf2e5; }
+#model-toggle[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); }
+#pipeline {
+  flex: 2 1 0;
+  max-height: 220px;
+  padding: 12px 22px;
+  background: #f6faf7;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#pipeline:focus-visible { outline-offset: -3px; }
+#pipeline dl {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  white-space: normal;
+  margin-top: 8px;
+  gap: 4px 12px;
+}
+#pipeline dd { text-align: left; font: inherit; }
+#pipeline p { margin-top: 8px; color: var(--quiet); font-size: 12px; }
 #thread, #actions { display: flex; flex-direction: column; overflow-wrap: anywhere; }
 #examples { padding: 22px 24px; margin: auto 0; }
 #examples p { margin-bottom: 14px; }
@@ -332,7 +373,9 @@ dd { text-align: right; font: 12px var(--mono); }
   main { gap: 10px; }
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 1.9fr) minmax(140px, 1fr); min-height: 410px; }
   h2 { padding: 11px 16px; font-size: 14px; }
-  h2 span { font-size: 11px; }
+  h2 > span, #model { font-size: 11px; }
+  #model-toggle:enabled { padding-inline: 7px; gap: 6px; }
+  #pipeline { padding: 10px 16px; }
   #examples, #compose { padding: 10px 14px; }
   #examples p { margin-bottom: 5px; }
   #examples button { font-size: 13px; padding: 8px; gap: 8px; }

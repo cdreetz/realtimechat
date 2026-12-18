@@ -59,7 +59,23 @@
     <div id="approval" role="region" aria-label="Review desktop action" hidden></div>
     <div class="workspace">
       <section class="conversation">
-        <h2><svg aria-hidden="true"><use href="#chat"/></svg>Conversation <span id="model"></span></h2>
+        <h2><svg aria-hidden="true"><use href="#chat"/></svg>Conversation
+          <button type="button" id="model-toggle" aria-expanded="false" aria-controls="pipeline" hidden>
+            <span id="model"></span><span>Details</span>
+          </button>
+        </h2>
+        <div id="pipeline" class="scroll" role="region" aria-labelledby="pipeline-heading" tabindex="0" hidden>
+          <h3 id="pipeline-heading">Configured models</h3>
+          <dl>
+            <dt>Transcription</dt><dd id="model-transcription"></dd>
+            <dt>Planner</dt><dd id="model-planner"></dd>
+            <dt>Desktop actions</dt><dd>Local Rust rules and intent classifier</dd>
+            <dt>Voice replies</dt><dd id="model-voice"></dd>
+            <dt>Background tasks</dt><dd id="model-background"></dd>
+          </dl>
+          <p>Local window commands can start as you speak. <span id="planner-tools">The planner can request tools for other actions.</span></p>
+          <p>Remote names may be aliases. This list doesn’t test connections.</p>
+        </div>
         <div id="thread" class="scroll">
           <div id="examples">
             <p>Try a command</p>

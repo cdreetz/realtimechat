@@ -200,6 +200,7 @@ async fn fixture_with_options(remote: bool, voice_quiet_gate: bool) -> Arc<Confi
         #[cfg(feature = "local-asr")]
         recognizer: None,
         chat: Some(model::Planner::fixture(format!("http://{authority}/chat"))),
+        worker_label: None,
         inference: None,
         realtime_url: format!("ws://{authority}/speech"),
         asr_model: "fixture".into(),

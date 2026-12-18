@@ -61,6 +61,18 @@ fn planner_client(team: Option<HeaderValue>) -> Result<reqwest::Client, String> 
 }
 
 impl Planner {
+    pub(crate) fn display_label(&self) -> String {
+        if self.gate.is_some() {
+            return "Local GGUF".into();
+        }
+        let provider = if self.endpoint == "https://api.openai.com/v1/chat/completions" {
+            "OpenAI"
+        } else {
+            "Custom endpoint"
+        };
+        format!("{provider} · {}", crate::pipeline::identifier(&self.model))
+    }
+
     pub fn remote(server: &crate::remote::Server) -> Result<Self, String> {
         Ok(Self {
             gate: None,
@@ -473,7 +485,9 @@ fn window_reference(request: &[&str]) -> bool {
             };
             matches!(
                 location,
-                ["left" | "right" | "maximized", ..] | ["full", "screen", ..]
+                ["left" | "right" | "maximized", ..]
+                    | ["full", "screen", ..]
+                    | ["top" | "bottom", "left" | "right", ..]
             )
         }
         _ => false,
@@ -616,7 +630,7 @@ fn conversational_context<'a>(history: &'a [Value], text: &str) -> &'a [Value] {
 
 pub fn conversation(history: &[Value], text: &str) -> Vec<Value> {
     let mut out = vec![
-        json!({"role":"system","content":"Use the speaker's latest correction. Resolve follow-ups from the most recent exchange unless asked about earlier context. Answer directly without restating the question. Give just the answer for a simple fact, otherwise one or two short spoken sentences. You cannot take any actions."}),
+        json!({"role":"system","content":"Use the speaker's latest correction. Resolve follow-ups from the most recent exchange unless asked about earlier context. Answer directly without restating the question. Give just the answer for a simple fact, otherwise one or two short spoken sentences. This reply has no tools. Realtime Desktop can check supported windows and arrange apps in live control. Preview simulates actions. Never invent screen contents or claim you took an action."}),
     ];
     out.extend_from_slice(conversational_context(history, text));
     out.push(json!({"role":"user","content":text}));
@@ -684,8 +698,8 @@ fn tools(access: Access) -> Vec<Value> {
         ),
         function(
             "snap_window",
-            "Place an existing window.",
-            json!({"app":app,"layout":{"type":"string","enum":["left","right","maximize"]}}),
+            "Place an existing window in a half, a corner or the full work area.",
+            json!({"app":app,"layout":{"type":"string","enum":["left","right","maximize","top_left","top_right","bottom_left","bottom_right"]}}),
         ),
         summary(),
         function(

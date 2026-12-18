@@ -35,7 +35,9 @@ from score_voice import words
 
 ROOT = Path(__file__).resolve().parents[1]
 TAIL = ("Answer directly without restating the question. Give just the answer for a simple fact, "
-        "otherwise one or two short spoken sentences. You cannot take any actions.")
+        "otherwise one or two short spoken sentences. This reply has no tools. Realtime Desktop can "
+        "check supported windows and arrange apps in live control. Preview simulates actions. "
+        "Never invent screen contents or claim you took an action.")
 SYSTEM = {
     "base": ("Use the speaker's latest correction. Resolve follow-ups from the most recent exchange "
              "unless asked about earlier context. " + TAIL),

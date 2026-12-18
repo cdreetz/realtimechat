@@ -116,7 +116,38 @@ const modelStates = new Map([
   ["restarting", "restarting"], ["failed", "failed"], ["standby", "on standby"]
 ]);
 
+function expandPipeline(open) {
+  $("model-toggle").setAttribute("aria-expanded", String(open));
+  $("pipeline").hidden = !open;
+  if (open) $("pipeline").scrollTop = 0;
+}
+
+$("model-toggle").onclick = () => {
+  const toggle = () => expandPipeline($("pipeline").hidden);
+  if ($("examples").hidden) follow($("thread"), toggle);
+  else toggle();
+};
+
+const pipelineFields = ["transcription", "planner", "voice", "background"];
+
+function showPipeline() {
+  const config = capabilities?.pipeline;
+  // Older helpers have a badge but no per-stage configuration.
+  $("model-toggle").hidden = !capabilities;
+  $("model-toggle").disabled = !config;
+  if (!config) return;
+  for (const field of pipelineFields) {
+    const name = typeof config[field] === "string" ? config[field].trim() : "";
+    const state = field === "voice" && name ? (tts ? " · On" : " · Off") : "";
+    $("model-" + field).textContent = name ? name + state : "Not configured";
+  }
+  $("planner-tools").hidden = !config.planner;
+}
+
 function clearModelStatus() {
+  expandPipeline(false);
+  $("model-toggle").hidden = true;
+  for (const field of pipelineFields) $("model-" + field).textContent = "";
   for (const id of ["foreground", "background", "command-hint", "model", "platform"]) {
     $(id).textContent = "";
     delete $(id).dataset.state;
@@ -303,6 +334,7 @@ function setVoice(enabled) {
   tts = enabled;
   send({ type: "tts", enabled });
   if (!tts) cutSpeech();
+  showPipeline();
   status();
 }
 
@@ -474,7 +506,7 @@ function describe(action) {
   switch (action.kind) {
     case "open_app": return "Open " + app;
     case "focus_app": return "Focus " + app;
-    case "snap_window": return action.layout === "maximize" ? "Maximize " + app : "Move " + app + " to the " + action.layout;
+    case "snap_window": return action.layout === "maximize" ? "Maximize " + app : "Move " + app + " to the " + action.layout.replace("_", " ");
     case "type_text": return "Type in " + app;
     case "inspect_ui": return "Inspect " + app + " controls";
     case "activate_control": return "Activate a control in " + app;

@@ -29,7 +29,7 @@ async function testInference(browser, url) {
     return route.fulfill({ path: join(__dirname, "../ui", file) });
   });
 
-  let wire, model = "local";
+  let wire, model = "local", settings = {}, stops = 0;
   const send = message => wire.send(JSON.stringify(message));
   await page.routeWebSocket("**/*", socket => {
     wire = socket;
@@ -38,15 +38,20 @@ async function testInference(browser, url) {
       const m = JSON.parse(raw);
       if (m.type === "auth") {
         send({ type: "ready", live: false, agent: true, tasks: true, model,
-          platform: "linux", voice: false, local_asr: false, tts: false });
+          platform: "linux", voice: false, local_asr: false, tts: false, ...settings });
       } else if (m.type === "text") {
         requests.push(m);
         send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
-      } else if (m.type !== "tts" || m.enabled) errors.push("Unexpected command " + m.type);
+      } else if (m.type === "stop" && settings.remote) {
+        stops++;
+        send({ type: "tasks", items: [] });
+      } else if (m.type !== "tts" || (m.enabled && !settings.tts)) errors.push("Unexpected command " + m.type);
     });
   });
 
   const bar = page.locator("#inference");
+  const badge = page.locator("#model-toggle");
+  const details = page.locator("#pipeline");
   const labels = { loading: "loading", warming: "warming up", restarting: "restarting",
     ready: "ready", failed: "failed", standby: "on standby" };
   async function update(foreground, background) {
@@ -66,16 +71,21 @@ async function testInference(browser, url) {
     assert.equal(await bar.locator("[data-state]").count(), 0);
     assert.equal(await bar.isVisible(), false);
   }
-  async function reconnect(nextModel) {
+  async function reconnect(nextModel, nextSettings = {}) {
     await wire.close();
     await page.locator("#reconnect").waitFor();
     await empty();
     assert.equal(await page.locator("#model").textContent(), "");
+    assert.equal(await badge.isVisible(), false);
+    assert.equal(await badge.getAttribute("aria-expanded"), "false");
+    assert.equal(await details.isVisible(), false);
+    assert.deepEqual(await details.locator("dd[id]").allTextContents(), ["", "", "", ""]);
     model = nextModel;
+    settings = nextSettings;
     await page.locator("#reconnect").click();
     await page.locator("#connection.online").waitFor();
     await empty();
-    assert.equal(await page.locator("#model").textContent(), nextModel);
+    assert.equal(await page.locator("#model").textContent(), settings.agent === false ? "Local commands" : nextModel);
     assert.equal(await page.locator("#task-toggle").textContent(), "Tasks");
   }
 
@@ -84,6 +94,9 @@ async function testInference(browser, url) {
     await page.locator("#connection.online").waitFor();
     // A custom endpoint can also use the model name "local".
     await empty();
+    // A legacy helper supplies only the original plain badge.
+    assert.equal(await badge.isDisabled(), true);
+    assert.equal(await badge.innerText(), "local");
     assert.equal(await bar.getAttribute("role"), "status");
     assert.equal(await bar.getAttribute("aria-live"), "polite");
     assert.equal(await bar.getAttribute("aria-atomic"), "true");
@@ -124,17 +137,61 @@ async function testInference(browser, url) {
     send(running);
     await page.locator("#task-toggle").filter({ hasText: "Tasks (1)" }).waitFor();
     assert.equal(await page.locator("#foreground").textContent(), "Planner failed");
-    await reconnect("local");
+    await reconnect("local", { pipeline: {
+      transcription: null, planner: "Local GGUF", voice: null, background: "Local worker"
+    } });
     await update("ready", "ready");
-    await reconnect("remote");
+    assert.equal(await badge.getAttribute("aria-controls"), "pipeline");
+    await badge.getByText("Details").click();
+    assert.equal(await badge.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(await details.locator("dd").allTextContents(), [
+      "Not configured", "Local GGUF", "Local Rust rules and intent classifier", "Not configured", "Local worker"
+    ]);
+    const pipeline = {
+      transcription: "Speech alias", planner: "<b>Alias</b>" + "x".repeat(100),
+      voice: "Voice alias", background: "Independent worker"
+    };
+    await reconnect("remote", { pipeline, remote: true, voice: true, tts: true });
     send({ type: "inference", foreground: "ready", background: "ready" });
     send(running);
     await page.locator("#task-toggle").filter({ hasText: "Tasks (1)" }).waitFor();
     await empty();
     assert.equal(await page.locator("#model").textContent(), "remote");
+    await page.setViewportSize({ width: 375, height: 667 });
+    await badge.press("Enter");
+    await page.getByRole("region", { name: "Configured models" }).waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await details.evaluate(el => el === document.activeElement), true);
+    assert.equal(await details.locator("b").count(), 0);
+    assert.deepEqual(await details.locator("dd[id]").allTextContents(), [
+      pipeline.transcription, pipeline.planner, "Voice alias · On", pipeline.background
+    ]);
+    assert.match(await details.innerText(), /aliases/);
+    assert.match(await details.innerText(), /doesn’t test connections/);
+    assert.equal(await details.evaluate(el => el.scrollWidth <= el.clientWidth &&
+      document.documentElement.scrollWidth <= innerWidth), true);
+    for (const id of ["stop", "text", "model-toggle"]) {
+      assert.equal(await page.locator("#" + id).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }), true, id);
+    }
+    await page.keyboard.press("Escape");
+    await page.locator("#task-toggle").filter({ hasText: /^Tasks$/ }).waitFor();
+    assert.equal(stops, 1);
+    await page.locator("#speaker").click();
+    assert.equal(await page.locator("#model-voice").textContent(), "Voice alias · Off");
+    await badge.press("Space");
+    assert.equal(await details.isVisible(), false);
+    await reconnect(null, { agent: false, tasks: false, pipeline: {
+      transcription: null, planner: null, voice: null, background: null
+    } });
+    await badge.click();
+    assert.equal(await page.locator("#planner-tools").isVisible(), false);
+    assert.deepEqual(await details.locator("dd[id]").allTextContents(), Array(4).fill("Not configured"));
     assert.equal(await page.evaluate(() => window.captureAttempts), 0);
     assert.deepEqual(errors, []);
-    console.log("Chromium managed planner and worker status, narrow layout, keyboard fallback and reconnect passed.");
+    console.log("Chromium model details, planner and worker status, narrow layout, keyboard fallback and reconnect passed.");
   } finally {
     await page.close();
   }

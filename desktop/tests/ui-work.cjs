@@ -88,6 +88,13 @@ async function test() {
     page.setDefaultTimeout(6000);
     await page.goto(url);
     await page.locator("#connection.online").waitFor();
+    await page.locator("#model-toggle").click();
+    await page.getByRole("region", { name: "Configured models" }).waitFor();
+    assert.deepEqual(await page.locator("#pipeline dd[id]").allTextContents(), [
+      "Not configured", "Custom endpoint · fixture", "Not configured", "Custom endpoint · fixture"
+    ]);
+    await page.locator("#model-toggle").click();
+    assert.equal(modelCalls, 0, "Checking model settings must not issue a model request");
     const other = await browser.newPage();
     other.setDefaultTimeout(6000);
     await other.goto(url);

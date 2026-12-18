@@ -1,6 +1,7 @@
 //! One process, one loopback controller, one serialized desktop.
 mod managed;
 mod model;
+mod pipeline;
 mod piper;
 mod realtime;
 mod remote;
@@ -190,6 +191,7 @@ struct Config {
     recognizer: Option<Arc<tokio::sync::Mutex<rt_local_asr::Recognizer>>>,
     key: Option<String>,
     chat: Option<model::Planner>,
+    worker_label: Option<String>,
     inference: Option<watch::Receiver<managed::Status>>,
     tasks: Option<tasks::Tasks>,
     stop: watch::Sender<u64>,
@@ -277,6 +279,7 @@ impl Config {
         let config = Self {
             live,
             remote,
+            worker_label: worker.as_ref().map(model::Planner::display_label),
             voice_quiet_gate,
             #[cfg(feature = "local-asr")]
             recognizer: env::var_os("RT_WHISPER_MODEL")

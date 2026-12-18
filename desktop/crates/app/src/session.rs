@@ -400,7 +400,7 @@ impl Drop for Session {
 impl Session {
     fn new(cfg: Arc<Config>, tx: Sender<Event>, outbound: Sender<Message>) -> Self {
         Self {
-            engine: Engine::new(cfg.chat.is_some()),
+            engine: Engine::new(cfg.chat.is_some()).with_live_guidance(cfg.live),
             cfg,
             tx,
             outbound,
@@ -449,7 +449,8 @@ pub async fn run(
     });
     let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
-        "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")});
+        "model":s.cfg.chat.as_ref().map(|m|crate::pipeline::identifier(&m.model)).unwrap_or("Local commands"),
+        "pipeline":s.cfg.pipeline()});
     if s.cfg.remote {
         ready["mic_prepare"] = json!(true);
     }
