@@ -17,6 +17,22 @@ Try “Open the calculator.” followed by “Move it to the top right.” The s
 
 **Live mode changes real windows.** The app may bring a personal browser profile or unsaved work into view. A terminal can be opened and positioned. The native action protocol has no shell commands, keyboard shortcuts, file paths, URLs or pixel clicks. Launchers discard provider credentials and pass only a small environment allowlist. Desktop summaries return supported app names and a foreground app hint. They omit document text, URLs, window titles and screenshots.
 
+## Other visible windows
+
+“Can you see my desktop?” and “List my windows” ask the local helper for a numbered list of eligible windows. “What’s open?” still gives the short summary of the six built-in app categories above. The list is a snapshot. A window can be partly or fully covered by another window.
+
+| Request | Local behavior |
+| --- | --- |
+| “Focus Slack” | Require exactly one visible window matching the app name, ignoring case and extra spaces. Never launch an unknown app. |
+| “Move window two to the top right” | Find the same window recorded beside number 2, even if focus or stacking order changed. |
+| “Move it left” | Use the most recent successful window target from the preceding turn. An unsuccessful move never authorizes another action. |
+
+Numbers are valid for 30 seconds, until the next list, Stop or a session change. Up to 16 windows fit in the response. Long names can reduce the count. Use numbers for duplicate names, names with punctuation or names that conflict with the built-in commands. A changed process, missing target or ambiguous native match stops the request. The app checks identity again before making changes. The operating system can still change between the check and a write.
+
+These commands wait for the final transcript. Only the local controller can issue them. The helper excludes the recognized commands and results from planner history. The panel shows app names, numbers and any verified focus. Synthesized speech uses fixed status phrases. With remote recognition, audio still reaches that service. Other wording, misrecognitions and unrecognized partials can reach a configured planner.
+
+On macOS, the helper considers regular applications on the current Space. It excludes its own panel. A move requires a unique match between a WindowServer entry and a standard Accessibility window of the same process. Overlapping windows with identical bounds can be listed but refused for control. On X11, the wider list uses visible clients on the current desktop, WM_CLASS and the X-Resource owner PID where available. X11 metadata can be supplied by clients. This feature grants no access to typing, button activation or shell commands.
+
 ## macOS
 
 Use a logged-in graphical session. Opening apps and listing windows use Launch Services and WindowServer. For positioning, reading controls, activating buttons and dictation, grant the launching app or executable permission in **System Settings → Privacy & Security → Accessibility**. The host never invokes a permission dialog. The app uses direct Accessibility messages, with a 100 ms timeout per request. It does not run AppleScript or synthesize keyboard events.

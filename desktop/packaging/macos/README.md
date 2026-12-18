@@ -10,7 +10,9 @@ Use the Mac app with a private Linux inference server running on NVIDIA GPUs. Th
 
 Choose **Details** beside the planner name to see the configured transcription, planning, speech and background models. The Mac’s Rust engine handles supported commands directly. The planner can request additional tools. A gateway can report a bundled configuration during its authenticated check. A generic gateway alias alone cannot identify its models, so those entries can be unknown. This display does not test provider access.
 
-“What can you help me with?” explains the current mode. “Can you see my desktop?” requests the supported window list and foreground information in live control. Preview never reads your desktop. Neither mode sends a screenshot. After “Open the calculator.” try “Move it to the top right.” Calculator retains its size and moves against the usable top and right edges of the primary display.
+“What can you help me with?” explains the current mode. “Can you see my desktop?” requests a fresh numbered window list in live control. Preview never reads your desktop. Neither mode sends a screenshot. After a successful “Open the calculator.” try “Move it to the top right.” Calculator should keep its size and move against the usable top and right edges of the primary display.
+
+**Check setup** identifies the build, mode and Accessibility status. To isolate desktop control from speech and planning, use typed commands with live control enabled. Try “List my windows” and pick a number, for example “Move window two to the left.” Numbers expire after 30 seconds. If the app cannot confirm focus, the receipt distinguishes a missing app window from an app that is still behind another window. [Window identification and limits](../../docs/host.md#other-visible-windows)
 
 ### Returning to the Mac
 

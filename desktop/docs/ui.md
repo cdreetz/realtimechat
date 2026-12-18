@@ -10,6 +10,7 @@ Use the session link printed by the Rust app. The token is in the URL fragment a
 2. Type “Open the editor on the left”. Then continue with “ and open Calculator”. Keep the input open. A step marked **Early** has been dispatched before the final transcript. Press Enter to finish.
 3. Turn off streaming. Send “Type in editor Hello from Realtime”. Check the exact text and target in the review strip. Choose **Decline** or **Allow once**.
 4. Send “What’s open?” to check which supported windows the host can see. The action log shows the result. The normal command path works without a microphone.
+5. In **Live control**, send “List my windows.” Choose a window in **Desktop actions** and say “Move window one to the left” or type “Focus window 2” with the number you want. Use the latest list. Numbers expire after 30 seconds. These commands wait for a final transcript. In preview, the panel shows the proposed operation without a real list.
 
 **Start mic** asks the browser for permission. The panel identifies where your audio goes. With private remote inference, the Mac captures and plays audio and performs desktop actions in **Live control**. The private server receives speech audio, text and action results. With local speech recognition, the Rust host processes microphone audio on that machine. With API recognition, the Rust host forwards audio to the speech service. Local recognition applies to microphone audio only. If an API planner or AI voice is enabled, transcript or reply text may still go to that service.
 

@@ -1,5 +1,36 @@
 # Desktop validation
 
+## Build 5 on macOS 27.2.1
+
+**The Apple Silicon app launched in preview. Live Mac window control is still unverified.** The bundled helper reported Accessibility denied under the test launcher. That result cannot establish the permission state of another copy of the app. The test did not capture microphone input, inspect personal windows or move Apple Calculator.
+
+- The two-job incremental build took 29.09 seconds with 814,989,312 bytes maximum resident memory. The ad hoc signed ZIP has SHA-256 `72ef646607313e15a46b66ef3f3afe994f027c264a0d8664026e1ad1e5c866b0`. Its fresh extraction passed Launch Services, preview, silent audio, authenticated Stop, restart, macOS 13.0 deployment target, signature and notice checks. Notarization remains outstanding.
+- The [packaged helper replay](../tests/desktop_awareness.py) checked desktop questions, a withdrawn speculative answer, five simulated Calculator steps and three simulated window commands. Its API model check uses a dummy credential to verify configuration. It cannot establish that an API account works.
+- The [private X11 tests](../tests/visible_windows.py) checked the actual helper against Xmessage and XEyes, including two windows of the same app. Reordering preserved the numbered target. Duplicate names, stale references, a replaced process, another workspace and a reference after Stop were rejected. A loopback planner captured the following request and found no private app inventory in conversation history. Median times from sending a typed final to success were 0.31 ms for eight lists, 5.59 ms for two focus requests and 5.59 ms for three placements.
+
+### Replaying the reported commands
+
+Three separate runs of [the paced speech test](../tests/window_voice.py) on a Prime Linux CPU sandbox used the same eSpeak NG voice, Whisper tiny.en, Xvfb, Openbox and XCalc. All 12 commands produced the expected actions. Each trial independently checked focus, window identity and position. The top-right frame was (720, 0) at 720 × 450 and the left frame was (0, 0) at 720 × 900. Apple Calculator has different sizing behavior.
+
+| Spoken request | Median from audio start to final transcript | Median from final to successful action receipt |
+| --- | ---: | ---: |
+| Open the calculator. | 1,882.25 ms | 36.03 ms |
+| Move it to the top right. | 2,046.89 ms | 5.34 ms |
+| Can you see my desktop? | 1,970.52 ms | 0.28 ms |
+| Move window one to the left. | 2,242.83 ms | 6.25 ms |
+
+All four requests waited for a final transcript. The first timing includes speaking the command. The second excludes audio playback and the separate geometry check. The fixtures do not measure human speech accuracy or early dispatch during a compound request.
+
+Exploratory trials found two misses with the same small recognizer. “Move window one left” became “Move window on left.” “Focus window one” became “Focus Wind or Wind.” Neither moved a window. The panel suggests the longer wording from the table. The parser does not guess numbers from ambiguous words.
+
+### Recovery and interruption
+
+Replacing a Linux helper during a restart test left the running supervisor with an invalid executable path. Reproducing the replacement in a temporary directory produced one failed restart and a normal control run. The [new regression](../tests/managed.py) now replaces the on-disk copy with a non-executable file. The monitor restarts from the running image, and the replacement and stalled-health tests passed. A separate Mousepad inspection timed out after replacing the test editor. The cause is unknown. Twelve isolated reruns passed. The test now reports unexpected terminal action results immediately.
+
+The interruption test saw zero late actions in 500 interruptions. Median time to clear audio was 0.067 ms from the panel and 0.151 ms from native Stop on the Prime CPU runner. These measurements cover controller messages, excluding physical speaker latency.
+
+The final [Linux verification run](../tests/verify.sh) completed in 203.8 seconds. It passed 245 release Rust tests plus nine gateway tests in a second timing configuration, including repeats. The separate Node audio suite passed 23 tests. The checks included a 200-turn run and Chromium tests of voice recovery, approvals, task persistence and the numbered list. The revised example wording was also checked against the UI source in Chromium. None of these checks certifies a live macOS Accessibility operation.
+
 ## Build 4 on macOS 27.2.1
 
 **Mac preview passed. Physical Calculator positioning remains unverified.** The Apple Silicon ZIP has SHA-256 `ab0d551e38cd567771b2fd3c7117f62a350a9cd93f5e45f33d1019ba0670770c`. The two-job native build took 30.92 seconds and reported 841,203,712 bytes maximum resident memory. The new Launch Services test passed on a fresh extraction, along with restart, deployment target 13.0, signature and notice checks. The package is signed ad hoc. The test runner reported Accessibility denied. No microphone capture, clicks or live window changes were performed on this Mac.
