@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asr_onset_compare as probe
+import asr_onset_preview as preview
 
 
 def prefix(n):
@@ -83,6 +84,34 @@ class Assessment(unittest.TestCase):
             p.write_bytes(bytes(len(data)))
             with self.assertRaises(ValueError):
                 probe.fixture("stop", p)
+
+
+class Controller(unittest.TestCase):
+    def test_identical_clips_and_balanced_first_arms(self):
+        cases = list(preview.schedule())
+        self.assertEqual(len(cases), 6)
+        self.assertEqual({(n, offset) for n, offset, _ in cases},
+                         {(n, offset) for n in ("single", "pair") for offset in (0, 40, 80)})
+        for arm in probe.ARMS:
+            self.assertEqual(sum(arms[0] == arm for _, _, arms in cases), 3)
+        original = bytes(278400)
+        with patch.object(probe, "fixture", return_value=(original + bytes(960), 200)):
+            self.assertEqual(preview.clip("pair", None), original)
+
+    def test_missed_growth_does_not_erase_action_or_leak_text(self):
+        class Process:
+            pid = 1
+
+            def poll(self):
+                return None
+
+        async def fail(args, audio, row, token, port, verify):
+            row.update(early=True, transcript="secret", pair_operations=1)
+            raise preview.early.Check("No verified action while still speaking.")
+
+        with patch.object(preview.early.layout, "preview", fail), patch.object(probe.wire, "listener", return_value=9):
+            result = preview.preview_trial(None, (Process(), 9042, 9, "private", None), b"")
+        self.assertEqual(result, dict(early=True, passed=False, failure="no_confirmed_growth", pair_operations=1))
 
 
 if __name__ == "__main__":
