@@ -131,6 +131,14 @@ mod platform {
     pub(super) fn execute(_: &super::Action, _: &super::Guard) -> Result<String, String> {
         available().map(|_| String::new())
     }
+    pub(super) struct WindowPin;
+    pub(super) fn execute_tracked(
+        _: &super::Action,
+        _: Option<WindowPin>,
+        _: &super::Guard,
+    ) -> Result<(String, Option<WindowPin>), String> {
+        available().map(|_| (String::new(), None))
+    }
 }
 
 /// Check for a desktop session without prompting for permissions or launching apps.
@@ -167,6 +175,57 @@ pub fn calculator_smoke() -> Result<String, String> {
 /// Synchronous by design. The caller owns turn cancellation and approval.
 pub fn execute(action: &Action) -> Result<String, String> {
     execute_cancellable(action, &AtomicBool::new(false))
+}
+
+pub const WINDOW_CHANGED_MESSAGE: &str =
+    "I couldn’t verify the same window. Say “List my windows” and choose a window number.";
+
+/// Native identity kept only by the local controller. Neither the planner
+/// nor a client can mint, inspect or duplicate these single-use receipts.
+pub struct WindowPin {
+    app: App,
+    issued: Instant,
+    target: Box<platform::WindowPin>,
+}
+
+impl WindowPin {
+    pub fn expired(&self) -> bool {
+        self.issued.elapsed() > Duration::from_secs(30)
+    }
+}
+
+/// Track a named window command under the same guard as its native action.
+/// A successful launch with no identifiable window remains a successful
+/// launch. Callers must require a receipt for every dependent placement.
+pub fn execute_tracked(
+    action: &Action,
+    prior: Option<WindowPin>,
+    cancelled: &AtomicBool,
+) -> Result<(String, Option<WindowPin>), String> {
+    let guard = Guard {
+        cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    guard.check()?;
+    let app = match *action {
+        Action::OpenApp { app } | Action::FocusApp { app } if prior.is_none() => app,
+        Action::SnapWindow { app, .. } => app,
+        _ => return Err(WINDOW_CHANGED_MESSAGE.into()),
+    };
+    clear_controls();
+    if prior.as_ref().is_some_and(|p| p.app != app || p.expired()) {
+        return Err(WINDOW_CHANGED_MESSAGE.into());
+    }
+    let (detail, next) = platform::execute_tracked(action, prior.map(|p| *p.target), &guard)?;
+    guard.check()?;
+    Ok((
+        detail,
+        next.map(|target| WindowPin {
+            app,
+            issued: Instant::now(),
+            target: Box::new(target),
+        }),
+    ))
 }
 
 pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<String, String> {

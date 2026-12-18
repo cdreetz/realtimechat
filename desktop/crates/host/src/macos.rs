@@ -40,6 +40,10 @@ mod ax_fixture;
 #[path = "macos/chrome.rs"]
 mod chrome;
 
+#[path = "macos/tracked.rs"]
+mod tracked;
+pub(super) use tracked::{execute_tracked, WindowPin};
+
 #[path = "macos/visual.rs"]
 pub(crate) mod visual;
 
@@ -149,15 +153,15 @@ fn windows() -> Result<WindowList> {
 
 // AXFrontmost and Launch Services can acknowledge a request before the
 // window is in front. A queued action must not mistake that for success.
-fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<()> {
+fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<i32> {
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
     let mut delay = Duration::from_millis(5);
     loop {
         guard.check()?;
         let list = windows()?;
         guard.check()?;
-        if list.foreground.matches(app, pid) {
-            return Ok(());
+        if let Some(verified) = list.foreground.matched_pid(app, pid) {
+            return Ok(verified);
         }
         if Instant::now() >= cutoff {
             return Err(list.foreground.focus_error(app, pid, &list.supported));
@@ -168,7 +172,7 @@ fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<()> {
 }
 
 // Launch Services opens only a fixed .app path, with no user arguments.
-fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<String> {
+fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
     guard.check()?;
     // Losing AX permission mid-test must never launch a real application.
     #[cfg(test)]
@@ -190,8 +194,8 @@ fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<String> {
             if !exit.success() {
                 return Err(format!("Launch Services could not open {app:?}"));
             }
-            wait_for_front(app, pid, guard)?;
-            return Ok(format!("Opened {app:?}"));
+            let verified = wait_for_front(app, pid, guard)?;
+            return Ok((format!("Opened {app:?}"), verified));
         }
         if Instant::now() >= deadline || guard.check().is_err() {
             let _ = child.kill();
@@ -235,8 +239,38 @@ pub fn available() -> Result<()> {
     windows().map(|_| ())
 }
 
+// Keep the exact PID from the successful focus observation. Never look
+// up a new process by app name to bind the dependent placement.
+fn activate(app: App, may_open: bool, guard: &Guard) -> Result<(String, i32)> {
+    let list = windows()?;
+    let Some(&(_, pid)) = list.supported.iter().find(|&&(a, _)| a == app) else {
+        if may_open {
+            return open(app, None, guard);
+        }
+        return Err(format!("No visible {app:?} window on this Space"));
+    };
+    if list.foreground.matches(app, Some(pid)) {
+        guard.check()?;
+        return Ok((format!("{app:?} is already in front"), pid));
+    }
+    #[cfg(test)]
+    if ax_fixture::owned_windows_active() {
+        return Err("Owned window fixture lost focus".into());
+    }
+    if !trusted() {
+        return open(app, Some(pid), guard);
+    }
+    let target = Element::app(pid)?;
+    guard.check()?;
+    let verified = VerifiedWrite::Frontmost.apply(
+        |key| target.set_status(key, &CFBoolean::true_value()),
+        || wait_for_front(app, Some(pid), guard),
+    )?;
+    Ok((format!("Focused {app:?}"), verified))
+}
+
 pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
-    let app = match *action {
+    let (app, layout) = match *action {
         Action::Chrome { mode } => return chrome(mode, guard),
         Action::Look { .. }
         | Action::Point { .. }
@@ -248,57 +282,40 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         | Action::PressControl { .. }
         | Action::InspectUi { .. }
         | Action::PressNamedControl { .. }
-        | Action::ActivateControl { .. } => unreachable!(),
+        | Action::ActivateControl { .. }
+        | Action::TypeText { .. } => unreachable!(),
         Action::DescribeDesktop => {
             let list = windows()?;
             let apps = list.supported.iter().map(|&(app, _)| app);
             return Ok(list.foreground.summary(apps, launcher_pid()));
         }
-        Action::OpenApp { app }
-        | Action::FocusApp { app }
-        | Action::SnapWindow { app, .. }
-        | Action::TypeText { app, .. } => app,
+        Action::OpenApp { app } | Action::FocusApp { app } => {
+            return activate(app, matches!(action, Action::OpenApp { .. }), guard)
+                .map(|(message, _)| message);
+        }
+        Action::SnapWindow { app, layout } => (app, layout),
     };
     let list = windows()?;
     let mut matching = list.supported.iter().filter(|&&(a, _)| a == app);
     let Some(&(_, pid)) = matching.next() else {
-        if matches!(action, Action::OpenApp { .. }) {
-            return open(app, None, guard);
-        }
         return Err(format!("No visible {app:?} window on this Space"));
     };
 
-    match action {
-        Action::FocusApp { .. } | Action::OpenApp { .. } => {
-            if list.foreground.matches(app, Some(pid)) {
-                guard.check()?;
-                return Ok(format!("{app:?} is already in front"));
-            }
-            // Focus without another process when Accessibility is available.
-            if !trusted() {
-                return open(app, Some(pid), guard);
-            }
-            let target = Element::app(pid)?;
-            guard.check()?;
-            VerifiedWrite::Frontmost.apply(
-                |key| target.set_status(key, &CFBoolean::true_value()),
-                || wait_for_front(app, Some(pid), guard),
-            )?;
-            Ok(format!("Focused {app:?}"))
+    let owner = Element::app(pid)?;
+    if app == App::Calculator {
+        if matching.any(|&(_, other)| other != pid) {
+            return Err(WINDOW_CHANGED.into());
         }
-        Action::SnapWindow { layout, .. } => {
-            let owner = Element::app(pid)?;
-            if app == App::Calculator {
-                if matching.any(|&(_, other)| other != pid) {
-                    return Err(WINDOW_CHANGED.into());
-                }
-                return place_calculator(&owner, pid, *layout, guard);
+        let (target, window) = calculator_window(&owner, pid, None, guard)?;
+        return place_checked(&window, layout, guard, true, "Calculator", &|after_write| {
+            if identify(pid) != Some(App::Calculator) {
+                return Err(WINDOW_CHANGED.into());
             }
-            let window = owner.standard_window(pid)?;
-            place(&window, app, pid, *layout, guard)
-        }
-        _ => unreachable!(),
+            verify_visible(&window, &target, guard, after_write)
+        });
     }
+    let window = owner.standard_window(pid)?;
+    place(&window, app, pid, layout, guard)
 }
 
 type Id = *const c_void;
@@ -588,6 +605,16 @@ fn verify_visible(
     guard: &Guard,
     after_write: Option<Frame>,
 ) -> Result<()> {
+    verify_mapping(window, target, guard, after_write, &|_| Ok(()))
+}
+
+fn verify_mapping(
+    window: &Element,
+    target: &VisibleWindow,
+    guard: &Guard,
+    after_write: Option<Frame>,
+    verify_selection: &dyn Fn(&[Snapshot]) -> Result<()>,
+) -> Result<()> {
     let cutoff = (Instant::now() + Duration::from_millis(100)).min(guard.deadline);
     loop {
         guard.check()?;
@@ -602,6 +629,7 @@ fn verify_visible(
             if matching_number(&entries, target.pid, frame) != Some(target.id) {
                 return Err(WINDOW_CHANGED.into());
             }
+            verify_selection(&entries)?;
             return guard.check();
         }
         // The compositor may publish our resize or move a frame after AX.
@@ -717,18 +745,22 @@ fn work_area() -> Result<Frame> {
 /// A cold Calculator launch may have an on-Space window before AX exports
 /// it. Pin its WindowServer number first. Never switch to a new PID,
 /// another window or a different AX object while waiting for readiness.
-fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
+fn calculator_window(
+    owner: &Element,
+    pid: i32,
+    mut pinned: Option<u32>,
+    guard: &Guard,
+) -> Result<(VisibleWindow, Element)> {
     let cutoff = (Instant::now() + Duration::from_millis(850)).min(guard.deadline);
     const NOT_READY: &str = "Calculator is visible but its window is not ready. Try again.";
     // The launch receipt proves executable and focus, not that AppKit
     // already publishes the name. Pin a single native ID before asking.
-    let mut pinned = None;
+    let mut warming = false;
     let (id, mut observed, name) = loop {
-        if pinned.is_some() && Instant::now() >= cutoff {
+        if warming && Instant::now() >= cutoff {
             return Err(NOT_READY.into());
         }
         let rows = native_rows(guard, Some(pid as u32), None)?;
-        let warming = pinned.is_some();
         match ax_policy::placement_registration(&mut pinned, pid, &rows, || application_name(pid)) {
             Read::Value(_) if warming && foreground_pid() != Some(pid) => {
                 return Err(WINDOW_CHANGED.into());
@@ -736,6 +768,7 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
             Read::Value(row) => break row,
             Read::Absent => return Err(WINDOW_CHANGED.into()),
             Read::Pending => {
+                warming = true;
                 guard.check()?;
                 if identify(pid) != Some(App::Calculator)
                     || owner.pid()? != pid
@@ -752,7 +785,7 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
     if !ax_policy::eligible_owner(pid, std::process::id(), launcher_pid(), &name) {
         return Err(WINDOW_CHANGED.into());
     }
-    let target = &VisibleWindow {
+    let target = VisibleWindow {
         id,
         pid: pid as u32,
         owner: name,
@@ -785,13 +818,7 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
                         return Err(WINDOW_CHANGED.into());
                     }
                 } else {
-                    let verify = |after_write| {
-                        if identify(pid) != Some(App::Calculator) {
-                            return Err(WINDOW_CHANGED.into());
-                        }
-                        verify_visible(window, target, guard, after_write)
-                    };
-                    return place_checked(window, layout, guard, true, "Calculator", &verify);
+                    return Ok((target, window.clone()));
                 }
             }
         }
@@ -803,7 +830,7 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
         if current.len() != 1 {
             return Err(WINDOW_CHANGED.into());
         }
-        observed = selected_frame(&current, target)?;
+        observed = selected_frame(&current, &target)?;
     }
 }
 

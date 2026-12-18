@@ -232,7 +232,7 @@ pub(super) struct Hit {
     button: Frame,
 }
 
-fn controller() -> Result<i32> {
+pub(super) fn controller() -> Result<i32> {
     #[cfg(test)]
     if let Some(pid) = super::ax_fixture::overlay_pid() {
         return Ok(pid);

@@ -1,11 +1,11 @@
-//! EWMH desktop control. One X11 connection per action, with pipelined window lookup.
+//! EWMH desktop control. Only a tracked follow-up retains its original X11 connection.
 mod atspi;
 
 use super::{
     controls::{safe_label, Control, Scan},
     Guard,
 };
-use super::{describe, span, Action, App, Layout, VisibleWindow, APPS};
+use super::{describe, span, Action, App, Layout, VisibleWindow, APPS, WINDOW_CHANGED_MESSAGE};
 pub(super) use atspi::{Destination, Identity};
 use std::{
     env,
@@ -20,8 +20,8 @@ use x11rb::{
     errors::ConnectionError,
     protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _},
     protocol::xproto::{
-        Atom, AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, GetPropertyReply, MapState,
-        Window, WindowClass,
+        Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask,
+        GetPropertyReply, MapState, Window, WindowClass,
     },
     rust_connection::RustConnection,
 };
@@ -67,13 +67,23 @@ fn programs(app: App) -> &'static [&'static str] {
 
 fn classify(class: &[u8]) -> Option<App> {
     // X11 WM_CLASS is instance\0class\0. Never match titles or partial names.
-    let class = class.split(|&byte| byte == 0).nth(1)?;
+    classify_owner(class.split(|&byte| byte == 0).nth(1)?)
+}
+
+fn classify_owner(class: &[u8]) -> Option<App> {
     APPS.into_iter().find(|&app| {
         programs(app).iter().any(|path| {
             let name = path.rsplit('/').next().unwrap_or_default().as_bytes();
             class.eq_ignore_ascii_case(name)
         })
     })
+}
+
+fn known_executable(app: App, pid: u32) -> Result<bool> {
+    let executable = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    Ok(programs(app)
+        .iter()
+        .any(|p| std::fs::canonicalize(p).is_ok_and(|exe| exe == executable)))
 }
 
 // WM_CLASS is an instance string followed by the application class. The
@@ -102,7 +112,7 @@ fn one_value(reply: &GetPropertyReply) -> Option<u32> {
     (reply.bytes_after == 0 && values.next().is_none()).then_some(value)
 }
 
-fn launch(app: App) -> Result<()> {
+fn launch(app: App) -> Result<u32> {
     let options = programs(app);
     let bin = options
         .iter()
@@ -139,17 +149,50 @@ fn launch(app: App) -> Result<()> {
         }
     }
     let mut child = command.spawn()?;
+    let pid = child.id();
     // Wait independently so long-lived GUI processes never occupy the action lane.
     thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
+    Ok(pid)
 }
 
 struct Display {
     conn: RustConnection,
     root: Window,
     atoms: Atoms,
+}
+
+// A connection's event selection is attached to one X window's lifetime.
+// Destroying and recreating the same XID, even in the same process, loses
+// this marker. Nothing is published as a property or shared with the model.
+// Only the retained client socket is needed. Drop performs no round trip.
+pub(super) struct WindowPin {
+    display: Display,
+    app: App,
+    target: VisibleWindow,
+}
+
+impl WindowPin {
+    fn verify(&self, guard: &Guard) -> Result<()> {
+        let current = self.display.identity(self.app, self.target.id, guard);
+        guard.check()?;
+        if !current.is_ok_and(|w| w.pid == self.target.pid && w.owner == self.target.owner) {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        Ok(())
+    }
+
+    fn place(self, layout: Layout, guard: &Guard) -> Result<(String, Option<Self>)> {
+        let moved = self
+            .display
+            .snap(self.target.id, layout, guard, || self.verify(guard));
+        // Also check after an error. A vanished window can interrupt a
+        // geometry read and should return the same stale-reference result.
+        self.verify(guard)?;
+        moved?;
+        Ok((format!("Placed {:?} {layout:?}", self.app), Some(self)))
+    }
 }
 
 impl Display {
@@ -351,6 +394,72 @@ impl Display {
         Ok(())
     }
 
+    fn watch(&self, id: Window, guard: &Guard) -> Result<()> {
+        guard.check()?;
+        let events = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+        self.conn.change_window_attributes(id, &events)?.check()?;
+        Ok(())
+    }
+
+    fn identity(&self, app: App, id: Window, guard: &Guard) -> Result<VisibleWindow> {
+        // Require the local X-Resource owner. A client-provided PID hint
+        // cannot establish identity for a later command.
+        let mut windows = self.visible_clients(Some(id), guard, true)?;
+        let window = windows.pop().ok_or(WINDOW_CHANGED_MESSAGE)?;
+        if !windows.is_empty() || classify_owner(window.owner.as_bytes()) != Some(app) {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        if !known_executable(app, window.pid)? {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        // This mask belongs to this connection alone. Never reselect it
+        // while using a pin, even when a recreated window has the same ID.
+        let attributes = self.conn.get_window_attributes(id)?.reply()?;
+        if attributes.map_state != MapState::VIEWABLE
+            || attributes.your_event_mask != EventMask::STRUCTURE_NOTIFY
+        {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        // Drain structure notifications on the blocking host lane so a
+        // receipt renewed by successive moves cannot accumulate a backlog.
+        // Refuse an event flood instead of extending the action deadline.
+        for _ in 0..256 {
+            guard.check()?;
+            match self.conn.poll_for_event()? {
+                None => return Ok(window),
+                Some(x11rb::protocol::Event::DestroyNotify(_)) => break,
+                Some(_) => (),
+            }
+        }
+        Err(WINDOW_CHANGED_MESSAGE.into())
+    }
+
+    fn pin(self, app: App, id: Window, guard: &Guard) -> Result<WindowPin> {
+        let target = self.identity(app, id, guard)?;
+        Ok(WindowPin {
+            display: self,
+            app,
+            target,
+        })
+    }
+
+    fn focused_pin(
+        self,
+        app: App,
+        id: Window,
+        launched: Option<u32>,
+        guard: &Guard,
+    ) -> Result<Option<WindowPin>> {
+        // A launcher can hand off to a different process. The focus receipt
+        // remains valid but cannot authorize a placement by reference.
+        let pin = self
+            .pin(app, id, guard)
+            .ok()
+            .filter(|pin| pin.target.focused && launched.is_none_or(|pid| pin.target.pid == pid));
+        guard.check()?;
+        Ok(pin)
+    }
+
     fn send(&self, id: Window, atom: Atom, data: [u32; 5]) -> Result<()> {
         let event = ClientMessageEvent::new(32, id, atom, data);
         self.conn
@@ -403,7 +512,7 @@ impl Display {
         id: Window,
         layout: Layout,
         guard: &Guard,
-        target: Option<&VisibleWindow>,
+        verify: impl Fn() -> Result<()>,
     ) -> Result<()> {
         let a = &self.atoms;
         let index = self
@@ -423,9 +532,7 @@ impl Display {
         let y = top.saturating_add(down);
 
         // Unmaximize first, then request exact client dimensions (excluding decorations).
-        if let Some(target) = target {
-            self.verify(target, guard)?;
-        }
+        verify()?;
         guard.check()?;
         self.send(
             id,
@@ -452,9 +559,7 @@ impl Display {
             return Err("Invalid desktop dimensions".into());
         }
         // NorthWestGravity, all four fields present, source = pager.
-        if let Some(target) = target {
-            self.verify(target, guard)?;
-        }
+        verify()?;
         guard.check()?;
         self.send(
             id,
@@ -475,7 +580,7 @@ impl Display {
         })
     }
 
-    fn execute(&self, action: &Action, guard: &Guard) -> Result<String> {
+    fn execute(self, action: &Action, guard: &Guard) -> Result<(String, Option<WindowPin>)> {
         let windows = self.windows()?;
         let app = match *action {
             Action::Chrome { .. } => {
@@ -497,7 +602,10 @@ impl Display {
                 let foreground = windows
                     .iter()
                     .find_map(|&(id, app)| (Some(id) == active).then_some(app));
-                return Ok(describe(windows.iter().map(|&(_, app)| app), foreground));
+                return Ok((
+                    describe(windows.iter().map(|&(_, app)| app), foreground),
+                    None,
+                ));
             }
             Action::OpenApp { app }
             | Action::FocusApp { app }
@@ -508,7 +616,8 @@ impl Display {
         let Some(&(id, _)) = matching.next() else {
             if matches!(action, Action::OpenApp { .. }) {
                 guard.check()?;
-                launch(app)?;
+                let pid = launch(app)?;
+                let mut opened = None;
                 // Openbox publishes the stacking list before it maps and
                 // activates the new client. Returning on list membership alone
                 // lets a following focus action race the launch's late focus.
@@ -521,22 +630,32 @@ impl Display {
                     if !self.windows()?.contains(&(active, app)) {
                         return Ok(false);
                     }
-                    Ok(self.conn.get_window_attributes(active)?.reply()?.map_state
-                        == MapState::VIEWABLE)
+                    let visible = self.conn.get_window_attributes(active)?.reply()?.map_state
+                        == MapState::VIEWABLE;
+                    opened = visible.then_some(active);
+                    Ok(visible)
                 })
                 .map_err(|_| format!("{app:?} launch requested, no active window verified yet"))?;
-                return Ok(format!("Opened {app:?}"));
+                let id = opened.ok_or(WINDOW_CHANGED_MESSAGE)?;
+                self.watch(id, guard)?;
+                let pin = self.focused_pin(app, id, Some(pid), guard)?;
+                return Ok((format!("Opened {app:?}"), pin));
             }
             return Err(format!("No {app:?} window found").into());
         };
         match action {
             Action::OpenApp { .. } | Action::FocusApp { .. } => {
+                self.watch(id, guard)?;
                 self.focus(id, guard)?;
-                Ok(format!("Focused {app:?}"))
+                let pin = self.focused_pin(app, id, None, guard)?;
+                Ok((format!("Focused {app:?}"), pin))
             }
             Action::SnapWindow { layout, .. } => {
-                self.snap(id, *layout, guard, None)?;
-                Ok(format!("Placed {app:?} {layout:?}"))
+                self.watch(id, guard)?;
+                let pin = self
+                    .pin(app, id, guard)
+                    .map_err(|_| WINDOW_CHANGED_MESSAGE)?;
+                pin.place(*layout, guard)
             }
             _ => unreachable!(),
         }
@@ -571,7 +690,7 @@ pub(super) fn operate_visible(
     guard.check()?;
     let result = Display::connect().and_then(|d| {
         if let Some(layout) = layout {
-            d.snap(target.id, layout, guard, Some(target))?;
+            d.snap(target.id, layout, guard, || d.verify(target, guard))?;
         } else {
             d.verify(target, guard)?;
             d.focus(target.id, guard)?;
@@ -584,9 +703,24 @@ pub(super) fn operate_visible(
 }
 
 pub(super) fn execute(action: &Action, guard: &Guard) -> std::result::Result<String, String> {
-    Display::connect()
-        .and_then(|d| d.execute(action, guard))
-        .map_err(|e| e.to_string())
+    execute_tracked(action, None, guard).map(|(detail, _)| detail)
+}
+
+pub(super) fn execute_tracked(
+    action: &Action,
+    prior: Option<WindowPin>,
+    guard: &Guard,
+) -> std::result::Result<(String, Option<WindowPin>), String> {
+    guard.check()?;
+    let result = match prior {
+        Some(pin) => match *action {
+            Action::SnapWindow { app, layout } if pin.app == app => pin.place(layout, guard),
+            _ => return Err(WINDOW_CHANGED_MESSAGE.into()),
+        },
+        None => Display::connect().and_then(|d| d.execute(action, guard)),
+    };
+    guard.check()?;
+    result.map_err(|e| e.to_string())
 }
 
 fn target(app: App) -> Result<(Window, u32)> {
@@ -606,11 +740,7 @@ fn target(app: App) -> Result<(Window, u32)> {
     let [pid] = pid.as_slice() else {
         return Err("No verified desktop application PID".into());
     };
-    let path = std::fs::read_link(format!("/proc/{pid}/exe"))?;
-    if !programs(app)
-        .iter()
-        .any(|p| std::fs::canonicalize(p).is_ok_and(|exe| exe == path))
-    {
+    if !known_executable(app, *pid)? {
         return Err("Unsupported application executable".into());
     }
     Ok((*window, *pid))
@@ -695,6 +825,13 @@ pub(super) fn press_visible(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_can_cross_workers_and_a_client_class_alone_is_insufficient() {
+        fn require_send<T: Send>() {}
+        require_send::<WindowPin>();
+        assert!(!known_executable(App::Calculator, std::process::id()).unwrap());
+    }
 
     #[test]
     fn matches_only_exact_wm_class() {

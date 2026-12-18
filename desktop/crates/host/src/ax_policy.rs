@@ -156,8 +156,13 @@ impl Foreground {
     }
 
     pub(super) fn matches(&self, app: App, expected_pid: Option<i32>) -> bool {
-        self.first.is_some_and(|(pid, name)| {
-            name == Some(app) && expected_pid.is_none_or(|expected| expected == pid)
+        self.matched_pid(app, expected_pid).is_some()
+    }
+
+    pub(super) fn matched_pid(&self, app: App, expected_pid: Option<i32>) -> Option<i32> {
+        self.first.and_then(|(pid, name)| {
+            (name == Some(app) && expected_pid.is_none_or(|expected| expected == pid))
+                .then_some(pid)
         })
     }
 
@@ -423,6 +428,21 @@ pub(super) fn select_window<T, E>(
     }
 }
 
+/// Only a single-window app may rely on AXMainWindow while the panel is
+/// active. A reported focus, including a different one, is authoritative.
+pub(super) fn selected_object<T: PartialEq>(
+    expected: &T,
+    focused: Option<T>,
+    single: bool,
+    main: impl FnOnce() -> Result<T, String>,
+) -> Result<bool, String> {
+    match focused {
+        Some(current) => Ok(current == *expected),
+        None if single => Ok(main()? == *expected),
+        None => Ok(false),
+    }
+}
+
 /// AXWindow points through a sheet or drawer to its owning window.
 /// AXTopLevelUIElement points at the sheet or drawer itself in that case.
 pub(super) fn belongs_to<T: PartialEq>(
@@ -667,6 +687,22 @@ mod tests {
         let mut front = Foreground::new(focus_pid(Some(99), || Some(42)));
         front.observe(42, Some(App::Calculator));
         assert!(!front.matches(App::Calculator, Some(42)));
+        front.observe(99, Some(App::Calculator));
+        assert_eq!(front.matched_pid(App::Calculator, None), Some(99));
+        assert_eq!(front.matched_pid(App::Calculator, Some(42)), None);
+        assert_eq!(front.matched_pid(App::Editor, None), None);
+    }
+
+    #[test]
+    fn pinned_window_rejects_same_app_focus_swap_and_ambiguous_main() {
+        for single in [true, false] {
+            assert!(selected_object(&1, Some(1), single, || panic!()).unwrap());
+            assert!(!selected_object(&1, Some(2), single, || panic!()).unwrap());
+        }
+        assert!(!selected_object(&1, None, false, || panic!()).unwrap());
+        assert!(selected_object(&1, None, true, || Ok(1)).unwrap());
+        assert!(!selected_object(&1, None, true, || Ok(2)).unwrap());
+        assert!(selected_object(&1, None, true, || Err("timeout".into())).is_err());
     }
 
     #[test]
