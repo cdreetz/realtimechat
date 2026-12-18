@@ -1,5 +1,35 @@
 # Desktop validation
 
+## Reviewed controls and early actions
+
+**December 18 UTC, app sources through `2407183`.** The [measurements and hashes](control-validation.json) cover the Apple Silicon development ZIP beginning `d78b136c`, a fresh private Prime H200 using the previously verified Linux archive beginning `0b4497a8`, and a separate Debian desktop. The Mac tests used the packaged helper in preview with synthetic speech. Only the isolated Linux desktop controlled real windows.
+
+| Mac preview through SSH | Result |
+| --- | --- |
+| Three paced requests | Nine actions completed in order. Median first partial 743 ms and first preview 1,765 ms from clip start. The first preview preceded the final transcript by 2,276 ms. |
+| Three requests to press seven in Calculator | Three matching finals, one approval each and zero planner starts. Median 3,015 ms from clip start to approval, including the utterance. Median 0.30 ms from final transcript to approval. Preview reads no controls. |
+| Five spoken Stop phrases, six trials each | 30 of 30 cleared audio, 29 on a partial and one on a final. Median 870 ms and slowest 1,352 ms from clip start. The three session medians were 1,043, 812 and 807 ms. |
+| Spoken arithmetic, typed tool and local jobs | One answer delivered its first audio packet 221 ms after the final transcript. The tool preview and recovery of two jobs passed. |
+| Server jobs after helper exit | Three of three completed and returned the saved result to a fresh profile. Median 71 ms to acknowledge submission after initial sync, 852 ms from acknowledgement to completion and 200 ms to reattach. |
+
+The [paced clip](../tests/remote_action.py) lasts 3,720 ms before padding. The last 20 ms frame with RMS above 300 on a signed 16-bit scale ends at 3,320 ms. Using this estimate for the end of speech puts the median first preview about **1,555 ms before the end of speech**. Transcript delivery includes the recognizer's wait for silence and processing time. Neither metric measures physical display or speaker latency.
+
+The [job timing probe](../tests/remote_tasks_preview.py) recorded only durations and connection counts. The median initial sync took 408 ms, almost all waiting for the first response byte. All three submissions reused that connection. The earlier build on this GPU also reused connections and took 67–69 ms to acknowledge submission. The previous 439 ms submission outlier did not recur. Its cause remains unknown.
+
+### Linux desktop and privacy
+
+On 12 Prime vCPUs, the full suite passed in 199.01 s. It included 204 release Rust tests excluding seven timing-feature repeats, a 200-turn soak, isolated X11, 23 Node audio tests and Chromium. The first actual window was confirmed 1,669 ms into one paced X11 speech trial, 2,146 ms before the final transcript. Across 500 interruptions there were zero stale actions. The median local Stop-to-clear event took 0.154 ms through the native endpoint and 0.069 ms through the panel. These two loopback measurements exclude speech recognition.
+
+In ten additional [isolated Mousepad runs](../tests/controls.py), a typed File menu request reached approval in a median 14.16 ms. Approval to the helper's completion event took 6.70 ms median and 17.70 ms maximum, excluding the reviewer's decision time. A separate AT-SPI read verified that the menu opened each time. The tests also exercised missing and mismatched controls, decline, Stop, stale approval and tab changes.
+
+An earlier build leaked a private final to the next planner request when an early focus action had failed. The regression failed on that build and passed on the new one in all ten runs. Both a button label and dictated text were absent from the next planner history. Separate scheduler tests check quoted and filler-prefixed click and press partials. These protections cover recognized requests. Speech recognition can still produce unrelated text.
+
+The two-job Mac build took 29.14 s at low priority and peaked at 745 MiB. The ad hoc package audit took 2.09 s. Apple target Clippy and a syntax check of the AppKit fixture passed. The host reported Accessibility unavailable. Live Mac control revalidation, physical microphone and speaker tests, actual sleep and wake, Developer ID signing and notarization remain open. The previously reported direct OpenAI HTTP 401 remains unresolved.
+
+### First 600 ms of synthetic speech
+
+The [paired H200 probe](../tests/asr_first_tokens.py) completed [132 decodes on 66 matched windows](first-window-timestamps.jsonl). The baseline matched the archived policy on all windows. Removing timestamp tokens reduced false Stops from three to zero, but lost five genuine first-window detections and gained three others. Total early Stop detections fell from 18 to 16 out of 40. Ten windows became blank. The 95th percentile decode time rose from 108 to 288 ms for Piper and from 84 to 299 ms for eSpeak. The default stays unchanged. This experiment only examined the first window, so its misses cannot be equated to complete utterance failures.
+
 ## Local worker shutdown and restart
 
 **December 18 UTC.** Version `833475e` ties local background work to the helper lifetime. Both model requests check the shutdown flag. If a worker finishes during teardown, the queue retains the unfinished marker for recovery. An accepted server-owned job has an independent lifetime. See [worker recovery](workers.md) and the `shutdown_fix` section of the [measurements](relay-validation.json).
