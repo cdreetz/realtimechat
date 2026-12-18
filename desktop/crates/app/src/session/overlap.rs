@@ -110,16 +110,17 @@ impl Session {
             self.engine.bind_parallel_window(&steps, None);
             return;
         }
-        if matches!(
-            steps.as_slice(),
-            [Action::Chrome {
-                mode: rt_protocol::ChromeMode::Open
-            }]
-        ) {
-            if let Some(early) = &self.turn.early_chrome {
+        if let ([Action::Chrome { mode }], Some(early)) =
+            (steps.as_slice(), &self.turn.early_chrome)
+        {
+            if *mode == early.mode {
                 // The verified launch might have returned during speech.
                 // Never dispatch it again or bind an unrelated launch.
                 self.engine.bind_parallel_window(&steps, Some(early.wire));
+                return;
+            }
+            if early.mode != rt_protocol::ChromeMode::Open {
+                self.error(chrome::CHANGED);
                 return;
             }
         }

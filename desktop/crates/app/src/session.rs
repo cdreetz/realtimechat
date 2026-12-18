@@ -1,5 +1,6 @@
 //! The single writer to the inference engine. No provider or desktop I/O
 //! runs on this path. All workers are bounded and tied to the socket lifetime.
+mod chrome;
 mod local;
 mod overlap;
 mod point;
@@ -357,6 +358,7 @@ impl Operation {
 struct EarlyChrome {
     id: u64,
     wire: u64,
+    mode: rt_protocol::ChromeMode,
     // The final may drop the question before the native call returns.
     // Keep the foreground operation pending until the real receipt.
     foreground: Option<u64>,
@@ -379,6 +381,7 @@ struct Turn {
     speech_failed: bool,
     first_action: bool,
     chrome_lead: Option<crate::parallel::ChromeLead>,
+    new_window_lead: Option<chrome::Observation>,
     early_chrome: Option<EarlyChrome>,
     question_only: bool,
     withhold_speculation: bool,
@@ -1449,55 +1452,67 @@ impl Session {
         let eligible = !background
             && !self.engine.is_dictation(text)
             && rt_engine::stop_phrase(text).is_none();
+        let new_window = (eligible && self.cfg.remote && !self.cfg.limited)
+            .then(|| crate::parallel::new_chrome_lead(text, self.cfg.chat.is_some()))
+            .flatten();
         let lead = eligible
             .then(|| crate::parallel::chrome_lead(text, self.cfg.chat.is_some()))
             .flatten();
-        if self.turn.early_chrome.is_some() {
+        if let Some(early) = &self.turn.early_chrome {
             // A final may drop the question entirely. In that case the
             // foreground engine reuses the receipt below, never a new launch.
-            if lead.is_none_or(|candidate| !candidate.complete)
-                && !(done && eligible && rt_engine::chrome_request(text) == Some(ChromeMode::Open))
-            {
+            let same = match early.mode {
+                ChromeMode::Open => lead.is_some_and(|candidate| candidate.complete),
+                mode => {
+                    new_window.is_some_and(|(now, candidate)| now == mode && candidate.complete)
+                }
+            };
+            if !same && !(done && eligible && rt_engine::chrome_request(text) == Some(early.mode)) {
                 self.withdraw_chrome();
             }
             return;
         }
         if done || self.turn.first_action || self.active.is_some() || self.parallel.is_some() {
+            self.turn.new_window_lead = None;
             return;
         }
-        if let (Some(now), Some(before)) = (&lead, previous) {
-            if now.extends(&before)
-                && (!self.cfg.live || self.cfg.lifetime.host.available_permits() != 0)
-            {
-                self.launch_parallel(
-                    Action::Chrome {
-                        mode: ChromeMode::Open,
-                    },
-                    true,
-                );
-                if let Some(op) = &self.parallel {
-                    self.turn.early_chrome = Some(EarlyChrome {
-                        id: op.id,
-                        wire: op.wire_id,
-                        foreground: None,
-                        result: None,
-                    });
-                }
-            }
-        }
+        let mode = self.confirm_new_window(new_window).or_else(|| {
+            let (now, before) = (lead.as_ref()?, previous?);
+            now.extends(&before).then_some(ChromeMode::Open)
+        });
         self.turn.chrome_lead = lead;
+        let Some(mode) = mode else { return };
+        if self.cfg.live && self.cfg.lifetime.host.available_permits() == 0 {
+            return;
+        }
+        self.launch_parallel(Action::Chrome { mode }, true);
+        if let Some(op) = &self.parallel {
+            self.turn.early_chrome = Some(EarlyChrome {
+                id: op.id,
+                wire: op.wire_id,
+                mode,
+                foreground: None,
+                result: None,
+            });
+        }
     }
 
     fn withdraw_chrome(&mut self) {
         let Some(early) = &mut self.turn.early_chrome else {
             return;
         };
+        let detail = "Request changed. Chrome may already have opened.";
         if let Some(op) = self.parallel.take_if(|op| op.id == early.id) {
-            let detail = "Request changed. Chrome may already have opened.";
             early.result = Some((Err(detail.into()), self.clock.elapsed().as_millis() as u64));
             let update = op.update("cancelled", detail);
             drop(op);
             self.emit(update);
+        } else if early.mode != rt_protocol::ChromeMode::Open {
+            // A completed creation can't be undone. A retraction must
+            // invalidate its follow-up authority even if ASR oscillates.
+            if let Some((receipt, _)) = &mut early.result {
+                *receipt = Err(detail.into());
+            }
         }
     }
 
@@ -1818,15 +1833,21 @@ impl Session {
                     ));
                 }
                 Effect::Execute { id, action, early } => {
-                    if matches!(
-                        action,
-                        Action::Chrome {
-                            mode: rt_protocol::ChromeMode::Open
-                        }
-                    ) && self.turn.early_chrome.is_some()
+                    if let (Action::Chrome { mode }, Some(prior)) =
+                        (&action, &self.turn.early_chrome)
                     {
-                        self.finish_early_chrome(id);
-                        continue;
+                        if *mode == prior.mode {
+                            self.finish_early_chrome(id);
+                            continue;
+                        }
+                        if prior.mode != rt_protocol::ChromeMode::Open {
+                            self.drive(Input::ActionResult {
+                                id,
+                                ok: false,
+                                detail: chrome::CHANGED.to_owned(),
+                            });
+                            continue;
+                        }
                     }
                     // A model result or transcript can win select! just before
                     // /stop publishes its watch update on another thread.
