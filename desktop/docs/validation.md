@@ -1,5 +1,50 @@
 # Desktop validation
 
+## Build 50 on macOS
+
+**Two new Chrome windows reached opposite sides of the screen 867 ms before the last audible input frame.** The app handled both windows in one operation. An independent observer checked their identities and positions twice, closed only the two untouched blank test windows, and verified the original windows and foreground app. This was one guarded run on an idle Apple Silicon Mac. [Measurements and hashes](build50-mac.json) · [Window access setup](../packaging/macos/README.md#choose-a-verified-development-build)
+
+### What the Mac test exercised
+
+The input was a 5.8-second Piper recording of “Open two new Chrome windows side by side and explain how gravity works on planet Earth.” It had 100 ms of inserted silence between separately rendered clauses. The packaged helper ran in a context with window access. A test relay verified the recording, let four genuine partial transcripts through, held back 19 and allowed only the independent question to reach the planner. The test used neither a physical microphone nor speakers.
+
+| Event | Time from first input frame |
+| --- | ---: |
+| Pair dispatched | 4,324 ms |
+| Both windows placed | 4,895 ms |
+| Last audible input frame sent | 5,762 ms |
+| Final transcript | 6,418 ms |
+| First answer text | 6,577 ms |
+| First nonsilent audio received | 6,870 ms |
+
+The signed WebKit preview separately recognized the Calculator request, simulated launch and placement, streamed a reply, interrupted playback and handled a typed follow-up. Its first transcript arrived at 780 ms. The Finder permission check still required window access for Build 50 and for the selected Build 43. Build 22 had access. An isolated selector test accepted 43 → 50 → 50 → 43 and rejected a mismatched ZIP. The selection on the Mac stayed at 43.
+
+### How repeatable was early dispatch?
+
+The [unfiltered preview](../tests/early_chrome_voice.py) passed every partial through and simulated all desktop writes. On the two-clause recording Build 49 waited for the final transcript and dispatched at 6,429 ms. Three Build 50 runs passed, with median dispatch at 4,304 ms. Median time from final transcript to answer text was 156 ms and to the first nonsilent audio packet was 457 ms. In a separate interruption trial the client received clear-audio 0.24 ms after Stop. Feeding the remaining recording and silence produced no late action, reply or final transcript over 2,540 ms.
+
+The preview check requires two adjacent, growing literal prefixes of the known recording. The app itself requires an unchanged action and a growing independent question. Unstable question words can therefore fail the check even if the requested action was correct.
+
+| Recording | Added lead-in | Result on Build 50 |
+| --- | ---: | --- |
+| Two clauses | 40 ms | A repeated phrase and later revisions occurred. One pair ran at the final transcript. |
+| Two clauses | 80 ms | One early pair. The question diverged from the expected prefix. |
+| Single take | 0 ms | Both trials ran one early pair and answered the question. Both failed the literal prefix check. A separate guarded preview refused the unstable partial before dispatch. |
+| Single take | 40 ms | The test stopped at an unexpected planner request. The rest of the turn is unknown. |
+| Single take | 80 ms | One early pair. The literal prefix check failed. |
+
+On a disposable Linux host with the pinned Piper model, export with `python3 -IB tests/early_chrome_voice.py --pair --clause-pause --write-clip /tmp/pair.pcm`. Omit `--clause-pause` for the single take. Use a fresh output path and `--lead-in-ms 40` or `--lead-in-ms 80` for the variations. All four shifted hashes reproduced. The [Mac observer test](../tests/mac_chrome_voice.py) accepts only the unshifted, two-clause digest for the pair. Its live mode can leave blank windows open if the user intervenes or verification fails.
+
+### Inference, interruption and outstanding checks
+
+- A fresh private Prime H200 authenticated about 79 seconds after the request. Weights were ready after 33.22 seconds of setup and the concurrent CUDA voice setup took 43.95 seconds. The service used Whisper small.en, Qwen3-1.7B Q8_0, Piper LJSpeech medium and Qwen3-VL-4B-Instruct Q4_K_M.
+- In the Chrome, Gmail and Texas preview, simulated Chrome activation preceded the final transcript by 6.24 seconds. The live forecast returned text 103 ms and audio 522 ms after the final. No Gmail account or message was opened. One background job continued after client exit, completed 946 ms after acknowledgment and reattached in 313 ms.
+- Two synthetic vision checks answered a reviewed card in 543 and 534 ms. Each check simulated one approved button press and rejected both missing targets. These tests used the app test binary at `37ea4ae`. The Build 50 ZIP was compiled at `2a7988e` and predates the empty-window speech correction.
+- All eight [instrumented CUDA trials](../tests/asr_cancel_compare.py) returned the correct final words. During a deliberate input burst, the first stale decode fell from 109.5 to 45.0 ms and from 111.6 to 46.1 ms. The paced runs had no comparable stale cuts. Final transcript latency changed by less than 4 ms at the median in each condition. No general speedup was established.
+- The final Prime Linux suite took 261.462 seconds. It passed 480 release Rust tests, 13 additional gateway timing tests and 23 Node tests. Across 500 interruptions the test observed no stale action. Median Stop to clear-audio was 0.146 ms from native input and 0.061 ms from the panel. Speech interruption took 40.7 ms. In a deliberately delayed launch the independent reply started at 37.68 ms and the receipt arrived at 503.15 ms. Separate reruns passed 141 launcher checks and 18 Chrome preview checks.
+
+The app remains an ad hoc development build. A single Finder session combining hardware speech, reviewed screen capture and window control remains unverified. Developer ID signing and notarization are outstanding. The last direct OpenAI credential check returned HTTP 401. This run used private inference.
+
 ## Build 49 on macOS
 
 **A real Calculator window moved left 1,835 ms before the transcript was final.** A typed “Move it to the top right.” moved the same window. A separate observer checked the window identity, focus and geometry, then verified restoration to its starting position and focus. This was one successful run with recorded speech on Apple Silicon. [Run data and hashes](build49-mac.json) · [Mac setup](../packaging/macos/README.md#choose-a-verified-development-build)

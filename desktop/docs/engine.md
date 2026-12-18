@@ -90,7 +90,7 @@ The acoustic gate uses a DC blocker, a ratio of first-difference to signal power
 
 ## First spoken phrase
 
-The speech queue receives completed sentences immediately. For a long opening sentence the first phrase can also end at a comma, semicolon, colon or dash after 45 spoken characters. Without such a boundary it goes out at the first word break at or beyond 95 characters. Subsequent phrases favor complete sentences, with a fallback at 180 characters. A tool boundary or the end of a response flushes the remaining phrase.
+The speech queue receives completed sentences immediately. The opening phrase can also end at a comma, semicolon, colon or dash after 45 spoken characters. A plain opening clause with at least four words can go out after 28 characters if the last word contains a lowercase letter. This shorter threshold excludes numbers, lists with prior punctuation and markup. Without a boundary the first phrase goes out at the first word break at or beyond 95 characters. Subsequent phrases favor complete sentences, with a fallback at 180 characters. A tool boundary or the end of a response flushes the remaining phrase.
 
 The scheduler buffers incomplete words so a streamed decimal stays intact. It omits fenced code, URL tokens and unusually long tokens from synthesis, while the UI still receives the complete text. Those omissions do not consume the first phrase's character budget. These thresholds decide when synthesis can begin. Audible onset also depends on synthesis and playback.
 

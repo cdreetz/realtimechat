@@ -66,7 +66,11 @@ The two shortcuts share a selection. A new ZIP alone does not change it. From th
 ./"Set Up Realtime Desktop.command" --compare-running
 ```
 
-The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46, 48 and 49.
+The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46, 48, 49 and 50.
+
+For help with the current selection, run `./"Set Up Realtime Desktop.command" --guide`. It checks window access for that exact copy and opens Finder and the permission pane if needed. Press **f** then **Return** to reveal the same app again. Press **Return** after switching it on to check once. This leaves the selected build unchanged.
+
+To try paired Chrome placement during speech, select [Build 50](../../docs/validation.md#build-50-on-macos) with `./"Set Up Realtime Desktop.command" --use-verified 50` and its original ZIP. Use the guide to verify that copy before testing full control. **Use Tested Build.command** returns to Build 43.
 
 To select [Build 49](../../docs/validation.md#build-49-on-macos) for voice, run `./"Set Up Realtime Desktop.command" --use-verified 49` with its original ZIP. Run `./"Set Up Realtime Desktop.command" --compare-running` to check whether the new selection has window access. A previous grant can remain attached to an older copy. The voice shortcut prints elapsed time every 30 seconds while waiting for a new private server in an interactive terminal. If startup fails, the shortcut reports the stage it could identify.
 
