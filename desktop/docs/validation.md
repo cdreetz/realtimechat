@@ -1,5 +1,54 @@
 # Desktop validation
 
+## Build 29 concurrent speech and window actions
+
+**December 18 UTC, development build.** [Measurements and package audit](build29-overlap.json). Five Mac speech replays, five real AppKit button trials and eight simultaneous inference trials passed. Each used a different setup. There is still no combined run through the packaged app with microphone, screen capture, speaker playback and real desktop control.
+
+### One utterance, three requests
+
+The [speech test](../tests/placement_voice.py) paced a fixed synthetic recording of “Open Calculator and move it left and explain gravity” into the Apple Silicon release helper. Whisper small.en, Qwen3-1.7B Q8_0 and Piper LJSpeech medium ran on a private Prime H200 over SSH. All five final transcripts matched. Every run produced two ordered preview receipts before the transcript finished, one planner request after it finished and non-silent response audio. The answer check looks for topic words. No one graded answer quality.
+
+| Event | Median | Clock starts at |
+| --- | ---: | --- |
+| First transcript | 777 ms | First input frame |
+| Calculator launch requested | 1,745 ms | First input frame |
+| Left placement requested | 2,913 ms | First input frame |
+| Final transcript | 4,657 ms | First input frame |
+| First answer text | 159 ms | Final transcript |
+| First non-silent audio received | 573 ms | Final transcript |
+
+The median leads over the final transcript were 2,948 ms for launch and 1,755 ms for movement. Each lead is calculated within one trial. The Mac helper simulated the window changes. Separately, the [Linux overlap tests](../tests/overlap.py) used real XCalc windows and a simulated streaming planner. All 13 cases passed. These included a held launch, a new question during launch, verified left placement, launch failure, Stop, and a late window mapping after Stop. The test checked the order of events, the resulting geometry and the exact outgoing question.
+
+### Native button timing
+
+An unrelated surface clipped the edge of a test button. The host refused the press. Both Mac tests now position only their own windows before observing the scene and verify the full button area. They keep a separate test panel above the target and refuse to proceed if the scene is ambiguous.
+
+The [delayed test](../crates/host/src/macos_ax_fixture.rs) also reproduced a false failure. On trial three the temporary editor received the button callback 8.8 ms after arming it. The host timed out after about 109 ms. A second press would have repeated the action. After extending only the press acknowledgment budget from 100 to 250 ms, all four delay pairs passed, twice. A separate test rejected a different label, a wrong point, a moved control and a changed document. A timeout remains an uncertain outcome.
+
+Five [Mac and H200 trials](../tests/mac_visual_button.py) used Qwen3-VL-4B-Instruct Q4_K_M to locate the button on a rendering supplied by the temporary app. Each produced one real press in the target app and zero in the cover. Median times were 704 ms for the model round trip, 12.7 ms to resolve the native control, 7.3 ms from arming to the AppKit callback and 109.4 ms for activation including acknowledgment. The latter two intervals overlap. The timing run used a simulated approval. It neither captured the display nor operated on personal windows.
+
+### Concurrent inference
+
+In eight [private gateway trials](../tests/vision_overlap.py) the speech, chat, worker and synthesis requests all overlapped a vision response. Median times measured **inside the H200 sandbox** were 13.5 ms to first chat text, 18.7 ms to worker completion, 177 ms to first synthesized audio, 226 ms from recognition commit to final transcript and 351 ms to the completed image result. The synthetic inputs were repeated. Request overlap does not establish simultaneous GPU kernel execution.
+
+In every cancellation trial, a competing image request initially received HTTP 429. After cutting the original stream, a different target returned fresh response headers in a median 25.5 ms. All eight replacement results matched the new target. The private GPU was shut down after testing.
+
+### Mac package
+
+The Apple Silicon archive targets macOS 13. Reviewed visual controls require macOS 14 or later. Extraction, ad hoc signature, entitlements, recognition configuration, preview startup, restart and cleanup passed. The extracted helper took a final-only request and a streamed request through two ordered preview receipts each and acknowledged Stop. The Mac release test binaries passed 145 app and 57 host tests, excluding 18 opt-in cases. Separate opt-in results appear above.
+
+The archive has no Developer ID signature or notarization. Launch Services reported that the app still needed desktop control permission. The existing selected voice build and the earlier authorized copy were left in place.
+
+### Linux controls and cancellation
+
+The complete [verification suite](../tests/verify.sh) passed in 217.421 seconds on Prime after the GTK fix. It recorded 393 passing Rust tests in the release profiles, 10 passing tests under the additional recognition timing configuration, 23 Node audio tests and Chromium checks. The 200-turn simulated session completed 120 requests, stopped 60 and abandoned 20 as designed.
+
+On Debian 13 the button readiness check returned zero unique and zero duplicate push buttons. The independent accessibility client and the host both expected the older role name “push button”. The GTK test returned “button”. Both paths now use the stable AT-SPI role number, with the same label, action, visibility and approval checks. The real GTK inspection, replacement, stale consent and planner tests passed after the fix.
+
+In the isolated XCalc trial with a stalled launch, the simulated answer finished at 40 ms and the launch receipt arrived at 498 ms. In the timeout trial the answer finished at 38 ms and launch verification failed at 1,504 ms. The helper skipped the move. All four successful placements matched the left half of the 1,440 × 900 test display. These timings measure scheduling against a loopback fixture.
+
+Across 500 delayed calls and pending approvals, no stale action executed after Stop. With 250 samples for each input, median and p95 delay to the audio-clear event were 0.122 and 0.154 ms for native Stop, and 0.044 and 0.055 ms for panel Stop. In a separate voice interruption replay the clear event took 40.8 ms. These tests exclude physical speaker latency.
+
 ## Build 28 visual button review
 
 **December 18 UTC, development build.** [Setup](../packaging/macos/README.md#try-voice-on-this-development-mac) and [test record](build28-buttons.json). The Apple Silicon ZIP passed extraction, architecture, macOS 13 deployment target, ad hoc signature, entitlements, notices, preview, restart and Launch Services checks. Screen features require macOS 14 or newer. The installed Build 22 still passed both Accessibility probes. The separate Build 28 needs Accessibility and Screen Recording. The voice and setup shortcuts now select 28. Voice preflight caught two older app copies still running. They were left open. No Developer ID Application identity was available.

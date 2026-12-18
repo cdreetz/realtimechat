@@ -115,6 +115,8 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 
 ## How overlap works
 
+In Build 29, say “Open Calculator and move it left and explain gravity.” The desktop helper waits for a verified launch before moving the window. It can answer the question while either action is running. See [measurements and test boundaries](docs/validation.md#build-29-concurrent-speech-and-window-actions) for the Mac preview, native test buttons and private GPU runs.
+
 Say “Open Chrome and explain why the sky is blue during the day.” The Mac can bring Chrome forward during the sentence. The launch must come first and two consecutive speech transcripts must agree on that launch while the separate question grows. An incomplete topic or a forecast without a supported location cannot trigger it. The planner gets the question at the end. A revision cancels pending work, but macOS may already have brought the window forward.
 
 This early Chrome path applies to plain activation only. A standalone Chrome command, new windows and tiling wait for the final request. See the [Mac and H200 measurements](docs/validation.md#build-25-voice-and-desktop-overlap).
