@@ -271,6 +271,8 @@ struct Turn {
     active_placement: Option<WindowSource>,
     withdrawn: Option<Action>,
     attempted: Vec<Action>,
+    // Launch only can verify activation, but never authorizes a window pin.
+    confirmed_activation: Option<App>,
     last_result: Option<String>,
     previous_window: Option<WindowResult>,
     // Bounded by MAX_ACTIONS. A non-window response clears the latest
@@ -695,6 +697,11 @@ impl Engine {
             }
             Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
                 self.turn.active = None;
+                if ok && self.limited {
+                    if let Some(Action::OpenApp { app }) = self.turn.attempted.last() {
+                        self.turn.confirmed_activation = Some(*app);
+                    }
+                }
                 let window =
                     self.turn
                         .attempted
@@ -1154,8 +1161,23 @@ impl Engine {
             .movement_guidance()
             .filter(|_| movement || clarification)
         {
-            out.push(Effect::Reply { text: hint.into() });
-            out.push(Effect::Speak { text: hint.into() });
+            let activated = self.limited
+                && self.turn.failed
+                && self.turn.withdrawn.is_none()
+                && intent.complete
+                && intent.actions == self.turn.attempted
+                && matches!(
+                    intent.actions.as_slice(),
+                    [Action::OpenApp { app }, Action::SnapWindow { app: target, .. }]
+                        if app == target && self.turn.confirmed_activation == Some(*app)
+                );
+            let text = if activated {
+                format!("The app was activated, but I couldn’t move its window. {hint}")
+            } else {
+                hint.to_owned()
+            };
+            out.push(Effect::Reply { text: text.clone() });
+            out.push(Effect::Speak { text });
             self.finish(out);
             return;
         }

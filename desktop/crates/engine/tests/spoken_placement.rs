@@ -88,6 +88,79 @@ fn final_text(text: &str) -> Input {
 }
 
 #[test]
+fn launch_only_reports_confirmed_activation_and_denied_move_together() {
+    for early in [false, true] {
+        let mut e = if early {
+            start(true, Some(true)).0
+        } else {
+            let mut e = Engine::new(true)
+                .with_live_guidance(true)
+                .with_launch_guidance(true);
+            e.push(Input::SpeechStart, 0);
+            e
+        }
+        .with_available_tools(true, false, false);
+        let events = e.push(final_text(LEFT), 500);
+        let placement = if early {
+            events
+        } else {
+            let id = action(&events, OPEN, false);
+            e.push(result(id, true), 520)
+        };
+        let id = action(&placement, MOVE, false);
+        assert_eq!(e.placement_source(id), None);
+        let hint = e.launch_restriction();
+        let done = e.push(
+            Input::ActionResult {
+                id,
+                ok: false,
+                detail: hint.into(),
+            },
+            600,
+        );
+        let text = format!("The app was activated, but I couldn’t move its window. {hint}");
+        assert_eq!(
+            done,
+            [
+                Effect::Reply { text: text.clone() },
+                Effect::Speak { text },
+                Effect::Done,
+            ]
+        );
+        e.push(Input::SpeechStart, 700);
+        no_action(&e.push(final_text("Move it right."), 800));
+    }
+}
+
+#[test]
+fn no_activation_claim_for_preview_failed_launch_or_revised_request() {
+    let no_claim = |events: &[Effect]| {
+        no_action(events);
+        assert!(events.contains(&Effect::Done));
+        for event in events {
+            if let Effect::Reply { text } | Effect::Speak { text } = event {
+                assert!(!text.contains("activated"), "{text}");
+            }
+        }
+    };
+    let (mut limited, _, launch) = start(true, None);
+    assert!(limited.push(result(launch + 1, true), 420).is_empty());
+    no_action(&limited.push(result(launch, false), 430));
+    no_claim(&limited.push(final_text(LEFT), 500));
+
+    let (mut limited, _, _) = start(true, Some(true));
+    let events = limited.push(final_text("Move Calculator left."), 500);
+    let id = action(&events, MOVE, false);
+    no_claim(&limited.push(result(id, false), 600));
+
+    let mut preview = Engine::new(true).with_available_tools(true, false, false);
+    preview.push(Input::SpeechStart, 0);
+    let launch = action(&preview.push(final_text(LEFT), 100), OPEN, false);
+    let id = action(&preview.push(result(launch, true), 200), MOVE, false);
+    no_claim(&preview.push(result(id, true), 300));
+}
+
+#[test]
 fn continued_voice_can_confirm_one_dependent_move_without_a_connector() {
     for (text, layout) in [
         (LEFT, Layout::Left),
