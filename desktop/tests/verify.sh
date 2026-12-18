@@ -9,7 +9,8 @@ LOCAL_MODEL="${LOCAL_MODEL:-}"
 unset RT_PRIME_TEAM_ID RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
       RT_REMOTE_TASKS RT_GATEWAY_STATE_DIR RT_REMOTE_BASE_URL RT_REMOTE_API_KEY RT_REMOTE_MODEL RT_GATEWAY_TOKEN \
       RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
-      RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
+      RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL \
+      RT_ASR_PARTIAL_CONTEXT RT_ASR_TIMING_FILE
 cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/linux/test_verify.py
@@ -34,6 +35,7 @@ python3 tests/test_action_timing.py
 python3 tests/test_stop_evidence.py
 python3 tests/test_stop_confidence.py
 python3 tests/test_asr_mid.py
+python3 tests/test_pace_context.py
 python3 crates/gateway/tests/test_asr_timing.py
 python3 tests/test_private_prompt_ab.py
 python3 tests/test_isolated_voice.py
@@ -76,6 +78,9 @@ python3 tests/interruptions.py
 setsid --wait python3 tests/launcher_exit.py
 setsid --wait python3 tests/controller_timeout.py
 python3 tests/launch_scope.py
+python3 tests/desktop_awareness.py target/release/realtime-desktop
+python3 tests/awareness_live.py target/release/realtime-desktop
+python3 tests/awareness_live.py target/release/realtime-desktop --corners
 python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/remote.py

@@ -8,6 +8,10 @@ Use the Mac app with a private Linux inference server running on NVIDIA GPUs. Th
 2. Open **Realtime Desktop**. A fresh launch with no provider settings starts in **Preview only** with keyboard commands. Type “Open Calculator” and check that the action appears in the panel while your windows stay unchanged. This works without an inference server, provider token, microphone or Accessibility access.
 3. Keep **Enable live desktop control for this session** unchecked while testing speech. **Preview only** simulates desktop actions. It still sends requests to a configured provider and can run real background jobs.
 
+Choose **Details** beside the planner name to see the configured transcription, planning, speech and background models. The Mac’s Rust engine handles supported commands directly. The planner can request additional tools. A gateway can report a bundled configuration during its authenticated check. A generic gateway alias alone cannot identify its models, so those entries can be unknown. This display does not test provider access.
+
+“What can you help me with?” explains the current mode. “Can you see my desktop?” requests the supported window list and foreground information in live control. Preview never reads your desktop. Neither mode sends a screenshot. After “Open the calculator.” try “Move it to the top right.” Calculator retains its size and moves against the usable top and right edges of the primary display.
+
 ### Returning to the Mac
 
 When the Mac or its displays go to sleep, or another login session takes over, the app retires the helper and removes the WebKit controller. This ends capture and playback and invalidates the conversation, approvals and pending foreground work. An action already submitted to macOS can still finish. Merely switching apps leaves the session available.

@@ -87,7 +87,7 @@ class Desktop:
     """Observe AppKit identity and WindowServer position independently of AX."""
     def __init__(self, env):
         # Lazy imports keep the guard tests usable on a Linux build host.
-        from AppKit import NSApplicationActivateIgnoringOtherApps, NSWorkspace
+        from AppKit import NSApplicationActivateIgnoringOtherApps, NSScreen, NSWorkspace
         from Foundation import NSDate, NSRunLoop
         import Quartz
 
@@ -102,6 +102,11 @@ class Desktop:
         self.window = None
         self.width = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID()).size.width
         require(self.original and self.width >= 1024, "invalid_desktop")
+        main = NSScreen.screens()[0]
+        frame = main.visibleFrame()
+        self.left = frame.origin.x
+        self.right = self.left + frame.size.width
+        self.top = main.frame().size.height - frame.origin.y - frame.size.height
 
     def calculators(self):
         return [app for app in self.workspace.runningApplications()
@@ -165,13 +170,16 @@ class Desktop:
             return False
         if self.window is None:
             self.window = window[self.quartz.kCGWindowNumber]
-        # Calculator can constrain its width. Check both horizontal origins
-        # in logical points, allowing for the Dock at the edge of the display.
+        # Calculator keeps its native width. The right edge should land
+        # against the usable frame, including when the Dock is at the side.
         if side is None:
             return True
-        x = window[self.quartz.kCGWindowBounds]["X"]
-        expected = 0 if side == "left" else self.width / 2
-        return abs(x - expected) <= self.width / 10
+        bounds = window[self.quartz.kCGWindowBounds]
+        x, width = bounds["X"], bounds["Width"]
+        if side == "left":
+            return abs(x - self.left) <= 3
+        return (abs(x + width - self.right) <= 3
+                and (side != "top_right" or abs(bounds["Y"] - self.top) <= 3))
 
     def restore(self):
         self.verify()
@@ -207,6 +215,7 @@ def exercise(ws, desktop):
 
     for kind, words, side in [
         ("open_app", "Open Calculator", None),
+        ("snap_window", "Move it to the top right.", "top_right"),
         ("focus_app", "Focus Calculator", None),
         ("snap_window", "Move Calculator left", "left"),
         ("snap_window", "Move Calculator right", "right"),

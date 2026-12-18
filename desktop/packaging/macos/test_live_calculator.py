@@ -115,6 +115,7 @@ class Guards(unittest.TestCase):
     def window_fixture(self):
         desk = live.Desktop.__new__(live.Desktop)
         desk.width, desk.window, desk.activation_options = 1440, None, 2
+        desk.left, desk.right, desk.top = 25, 1440, 36
         desk.original, desk.owned, desk.workspace, desk.quartz = Mock(), Mock(), Mock(), Mock()
         desk.original.processIdentifier.return_value = 51
         desk.owned.processIdentifier.return_value = 42
@@ -125,7 +126,7 @@ class Guards(unittest.TestCase):
         q = desk.quartz
         q.kCGWindowListOptionOnScreenOnly, q.kCGWindowListExcludeDesktopElements = 1, 16
         row = {q.kCGWindowOwnerPID: 42, q.kCGWindowLayer: 0, q.kCGWindowNumber: 7,
-               q.kCGWindowBounds: {"X": 25}}
+               q.kCGWindowBounds: {"X": 25, "Width": 320, "Y": 36}}
         terminal = {q.kCGWindowOwnerPID: 51, q.kCGWindowLayer: 0, q.kCGWindowNumber: 8}
         q.CGWindowListCopyWindowInfo.return_value = [row, terminal]
         front = desk.workspace.frontmostApplication
@@ -176,6 +177,11 @@ class Guards(unittest.TestCase):
         self.assertTrue(desk.positioned("left"))
         self.assertFalse(desk.positioned("right"))
         row[q.kCGWindowBounds]["X"] = 720
+        self.assertFalse(desk.positioned("right"))
+        row[q.kCGWindowBounds]["X"] = 1120
+        self.assertTrue(desk.positioned("top_right"))
+        row[q.kCGWindowBounds]["Y"] = 300
+        self.assertFalse(desk.positioned("top_right"))
         self.assertTrue(desk.positioned("right"))
         row[q.kCGWindowOwnerPID] = 99
         self.assertFalse(desk.positioned("right"))
@@ -196,10 +202,10 @@ class Guards(unittest.TestCase):
         desk, ws = Mock(), Mock()
         desk.wait.side_effect = lambda predicate, reason: self.assertTrue(predicate())
         events = [READY]
-        for index, kind in enumerate(["open_app", "focus_app", "snap_window", "snap_window"]):
+        for index, kind in enumerate(["open_app", "snap_window", "focus_app", "snap_window", "snap_window"]):
             action = dict(kind=kind, app="calculator")
-            if index >= 2:
-                action["layout"] = "left" if index == 2 else "right"
+            if kind == "snap_window":
+                action["layout"] = {1: "top_right", 3: "left", 4: "right"}[index]
             for status in ("running", "done"):
                 detail = "Opened Calculator" if not index else "Focused Calculator"
                 events.append(dict(type="action", action=action, early=index == 0, id=index+1,
@@ -217,9 +223,10 @@ class Guards(unittest.TestCase):
         ws.send.side_effect = record
         ws.recv.side_effect = list(map(json.dumps, events))
         timings = live.exercise(ws, desk)
-        self.assertEqual(set(timings), {"open_app", "focus_app", "left", "right"})
+        self.assertEqual(set(timings), {"open_app", "top_right", "focus_app", "left", "right"})
         self.assertEqual(commands, [("Open Calculator", False), ("Open Calculator and", False),
-                                    ("Open Calculator", True), ("Focus Calculator", True),
+                                    ("Open Calculator", True), ("Move it to the top right.", True),
+                                    ("Focus Calculator", True),
                                     ("Move Calculator left", True), ("Move Calculator right", True)])
         desk.restore.assert_called_once()
         for failure in [dict(status="failed"), dict(early=False), dict(detail="Calculator is already in front"),

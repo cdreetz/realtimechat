@@ -33,11 +33,11 @@ The check verifies the bundle, code signatures, helper bytes and Accessibility
 preflight. It starts only the installed Rust helper with a temporary home and
 an empty provider configuration. It authenticates over loopback, sends two
 typed partials and withholds the final until the real Calculator window is in
-front. It brings Terminal back, requires a successful Accessibility focus
-action, and checks left and right placement of the same window using WindowServer
-coordinates. It allows 10% of screen width for positioning constraints. It does
-not require resizing a fixed-width Calculator. A denied AX size or position
-request still fails the action.
+front. The next turn asks “Move it to the top right.” and verifies the same
+window against the usable top and right edges. It brings Terminal back, requires
+a successful Accessibility focus action, then checks both left and right
+placement using WindowServer coordinates. Each edge has a three-point tolerance.
+Calculator keeps its native size. A denied position request fails the action.
 
 Exit zero and `status=passed` require every check, graceful helper shutdown,
 focus restoration and Calculator exit. Each `observed_ms` value runs from the
