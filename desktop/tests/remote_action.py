@@ -129,11 +129,36 @@ async def recover(ws, sample):
                 recovery_ready_ms=round((ready - lost) * 1000, 2))
 
 
+class PartialTrace:
+    """Identify fixed markers by one-based nonempty partial number, without retaining text."""
+
+    def __init__(self):
+        self.times = []
+        self.target = self.conjunction = None
+
+    def observe(self, now, text):
+        if not text.strip():
+            return
+        self.times.append(now)
+        words = re.findall(r"[a-z]+", text.lower())
+        if "calculator" in words:
+            self.target = self.target or len(self.times)
+            if "and" in words[words.index("calculator") + 1:]:
+                self.conjunction = self.conjunction or len(self.times)
+
+    def result(self, start):
+        times = [round((at - start) * 1000, 2) for at in self.times]
+        require(bool(times), "No nonempty partials.")
+        return dict(partials=len(times), partial_ms=times, first_partial_ms=times[0],
+                    first_calculator_partial=self.target,
+                    first_calculator_and_partial=self.conjunction,
+                    first_calculator_ms=times[self.target - 1] if self.target else None,
+                    first_calculator_and_ms=times[self.conjunction - 1] if self.conjunction else None)
+
+
 async def measure(ws, sample):
-    partial = first = final = running = None
-    # Use fixed markers from the pinned clip. Never log transcript content.
-    target = conjunction = latest = dispatched = at_dispatch = None
-    partials = 0
+    first = final = running = dispatched = at_dispatch = None
+    trace = PartialTrace()
     completed = set()
     hearing = False
     start = monotonic()
@@ -153,17 +178,10 @@ async def measure(ws, sample):
                 if item["final"]:
                     require(first and item["text"].strip(), "No preview completed before final.")
                     final = now
-                elif item["text"].strip():
-                    partial = partial or now
-                    latest = now
-                    partials += 1
-                    words = re.findall(r"[a-z]+", item["text"].lower())
-                    if "calculator" in words:
-                        target = target or now
-                        if "and" in words[words.index("calculator") + 1:]:
-                            conjunction = conjunction or now
+                else:
+                    trace.observe(now, item["text"])
             elif kind == "action":
-                require(partial is not None, "Action preceded the fresh partial.")
+                require(bool(trace.times), "Action preceded the fresh partial.")
                 index = len(completed)
                 require(index < len(EXPECTED) and item["action"] == EXPECTED[index],
                         "Unexpected action or order.")
@@ -172,12 +190,12 @@ async def measure(ws, sample):
                     require(running is None and item["id"] not in completed, "Duplicate action.")
                     running = identity
                     if dispatched is None:
-                        dispatched, at_dispatch = now, latest
+                        dispatched, at_dispatch = now, trace.times[-1]
                 else:
                     require(item["status"] == "done" and identity == running and item["detail"] == PREVIEW,
                             "Action did not complete in preview.")
                     if first is None:
-                        require(partial and not final and item["early"] is True, "First action was not early.")
+                        require(not final and item["early"] is True, "First action was not early.")
                         first = now
                     completed.add(item["id"])
                     running = None
@@ -203,16 +221,12 @@ async def measure(ws, sample):
         while item["type"] == "state" and item["state"] == "listening":
             item = await event(ws)
         require(item["type"] == kind and fields.items() <= item.items(), "Unexpected event during Stop.")
-    require(partial <= first < final, "No measured speech overlap.")
-    require(partial <= at_dispatch <= dispatched <= first, "Missing first dispatch.")
+    require(first < final, "No measured speech overlap.")
+    require(trace.times[0] <= at_dispatch <= dispatched <= first, "Missing first dispatch.")
 
-    def elapsed(t):
-        return None if t is None else round((t - start) * 1000, 2)
-
-    return dict(first_partial_ms=round((partial - start) * 1000, 2),
-                first_calculator_ms=elapsed(target), first_calculator_and_ms=elapsed(conjunction),
-                partials=partials, last_partial_before_dispatch_ms=elapsed(at_dispatch),
-                first_dispatch_ms=elapsed(dispatched),
+    return dict(**trace.result(start),
+                last_partial_before_dispatch_ms=round((at_dispatch - start) * 1000, 2),
+                first_dispatch_ms=round((dispatched - start) * 1000, 2),
                 partial_to_dispatch_ms=round((dispatched - at_dispatch) * 1000, 2),
                 dispatch_to_done_ms=round((first - dispatched) * 1000, 2),
                 first_preview_done_ms=round((first - start) * 1000, 2),
