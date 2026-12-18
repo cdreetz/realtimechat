@@ -8,6 +8,7 @@ mod desktop_file;
 pub use desktop_file::DesktopFile;
 mod insertion;
 mod lifetime;
+mod visual;
 mod windows;
 pub use controls::{clear_controls, describe_control, prepare_control, summarize_inspection};
 pub use controls::{WindowControls, WindowPress};
@@ -17,6 +18,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub use visual::VisualScene;
 use windows::VisibleWindow;
 pub use windows::WindowSession;
 
@@ -180,6 +182,7 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
     guard.check()?;
     match action {
         Action::Look { .. }
+        | Action::Point { .. }
         | Action::DesktopFile { .. }
         | Action::ListWindows
         | Action::FocusWindow { .. }

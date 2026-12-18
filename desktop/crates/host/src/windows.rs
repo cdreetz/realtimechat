@@ -22,7 +22,7 @@ pub(super) struct VisibleWindow {
 }
 
 impl VisibleWindow {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         self.id != 0 && (1..=i32::MAX as u32).contains(&self.pid) && valid_label(&self.owner)
     }
     fn same_as(&self, other: &Self) -> bool {

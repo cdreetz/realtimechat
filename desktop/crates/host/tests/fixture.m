@@ -2,6 +2,7 @@
 // switch it during an AXEnabled read. Editing, ownership and AXPress use AppKit.
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
+#import <math.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <unistd.h>
@@ -25,9 +26,29 @@
 // Model a toolbar button retained across documents. Change the document
 // only after AX has read the old one, during the subsequent button check.
 @interface ToolbarButton : NSButton
+@property BOOL syntheticBlue;
 @end
 
 @implementation ToolbarButton
+- (void)drawRect:(NSRect)dirtyRect {
+    if (!self.syntheticBlue) {
+        [super drawRect:dirtyRect];
+        return;
+    }
+    // The covered window is inactive. Keep the same readable label and
+    // color in both activation states, using the actual native button.
+    CGFloat unit = NSHeight(self.bounds) / 76;
+    [[NSColor colorWithSRGBRed:0.01 green:0.32 blue:0.84 alpha:1] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 * unit yRadius:12 * unit] fill];
+    NSDictionary *style = @{
+        NSFontAttributeName: [NSFont boldSystemFontOfSize:26 * unit],
+        NSForegroundColorAttributeName: NSColor.whiteColor
+    };
+    NSSize size = [self.title sizeWithAttributes:style];
+    [self.title drawAtPoint:NSMakePoint(NSMidX(self.bounds) - size.width / 2,
+                                      NSMidY(self.bounds) - size.height / 2) withAttributes:style];
+}
+
 - (BOOL)isAccessibilityEnabled {
     DocumentWindow *window = (DocumentWindow *)self.window;
     if (window.switchOnButtonCheck) {
@@ -35,6 +56,17 @@
         window.documentID = @"file:///rt-ax-test/B";
     }
     return [super isAccessibilityEnabled];
+}
+@end
+
+// No editable views, live materials or user-supplied strings in this card.
+@interface ModelCard : NSView
+@end
+@implementation ModelCard
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [NSColor.whiteColor setFill];
+    NSRectFill(self.bounds);
 }
 @end
 
@@ -168,6 +200,67 @@
     return view;
 }
 
+- (void)prepareCard {
+    NSRect display = NSScreen.screens.firstObject.frame;
+    CGFloat unit = MAX(1, MAX(NSWidth(display), NSHeight(display)) / 1536);
+    NSSize size = NSMakeSize(round(440 * unit), round(220 * unit));
+    if (size.width > NSWidth(display) * 0.6 || size.height > NSHeight(display) * 0.6) exit(3);
+    [self.window makeFirstResponder:nil];
+    [self.toolbar removeFromSuperview];
+    [self.window setContentSize:size];
+    ModelCard *card = [[ModelCard alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+    self.window.contentView = card;
+    self.toolbar.syntheticBlue = YES;
+    self.toolbar.title = @"Count taps";
+    self.toolbar.frame = NSMakeRect(round(56 * unit), round(48 * unit),
+                                    round(236 * unit), round(76 * unit));
+    [card addSubview:self.toolbar];
+    [self.window setFrameOrigin:NSMakePoint(round(NSWidth(display) * 0.40 - size.width / 2),
+                                           round(NSHeight(display) * 0.43 - size.height / 2))];
+    [card layoutSubtreeIfNeeded];
+    [self.window displayIfNeeded];
+}
+
+- (NSData *)renderCard {
+    // Render only our synthetic Editor content with AppKit. The display
+    // contributes dimensions and a coordinate origin, never any pixels.
+    NSView *card = self.window.contentView;
+    if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.realtimechat.axfixture"] ||
+        ![card isMemberOfClass:ModelCard.class] || card.subviews.count != 1 ||
+        card.subviews.firstObject != self.toolbar || !self.toolbar.syntheticBlue ||
+        ![self.toolbar.title isEqual:@"Count taps"]) exit(3);
+    NSRect display = NSScreen.screens.firstObject.frame;
+    NSRect location = [self.window convertRectToScreen:[card convertRect:card.bounds toView:nil]];
+    if (!NSContainsRect(display, location)) exit(3);
+    NSBitmapImageRep *content = [card bitmapImageRepForCachingDisplayInRect:card.bounds];
+    if (!content) exit(3);
+    [card cacheDisplayInRect:card.bounds toBitmapImageRep:content];
+    CGFloat scale = MIN(1, 1536 / MAX(NSWidth(display), NSHeight(display)));
+    NSInteger width = floor(NSWidth(display) * scale), height = floor(NSHeight(display) * scale);
+    if (width <= 0 || height <= 0 || width > 1536 || height > 1536) exit(3);
+    NSBitmapImageRep *canvas = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height bitsPerSample:8
+        samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:canvas];
+    if (!ctx) exit(3);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    [[NSColor colorWithSRGBRed:0.87 green:0.90 blue:0.94 alpha:1] setFill];
+    NSRectFill(NSMakeRect(0, 0, width, height));
+    CGFloat sx = width / NSWidth(display), sy = height / NSHeight(display);
+    NSRect rect = NSMakeRect((NSMinX(location) - NSMinX(display)) * sx,
+                             (NSMinY(location) - NSMinY(display)) * sy,
+                             NSWidth(location) * sx, NSHeight(location) * sy);
+    BOOL drawn = [content drawInRect:rect];
+    [NSGraphicsContext restoreGraphicsState];
+    if (!drawn) exit(3);
+    NSData *jpeg = [canvas representationUsingType:NSBitmapImageFileTypeJPEG
+                                        properties:@{ NSImageCompressionFactor: @0.88 }];
+    if (!jpeg.length || jpeg.length > 360 * 1024) exit(3);
+    return jpeg;
+}
+
 - (void)command:(NSString *)op {
     if ([op isEqual:@"reset"]) {
         self.first.readsUntilSelection = 0;
@@ -181,6 +274,19 @@
         }
     } else if ([op isEqual:@"document"]) {
         self.window.documentID = @"file:///rt-ax-test/B";
+    } else if ([op isEqual:@"panel"]) {
+        [self.window center];
+    } else if ([op isEqual:@"model-card"]) {
+        [self prepareCard];
+    } else if ([op isEqual:@"model-jpeg"]) {
+        NSData *jpeg = [self renderCard];
+        printf("{\"pid\":%d,\"bundle\":\"org.realtimechat.axfixture\",\"jpeg\":\"%s\"}\n",
+               getpid(), [jpeg base64EncodedStringWithOptions:0].UTF8String);
+        fflush(stdout);
+        return;
+    } else if ([op isEqual:@"shift-button"] || [op isEqual:@"restore-button"]) {
+        [self.toolbar setFrameOrigin:NSMakePoint([op isEqual:@"shift-button"] ? 18 : 10, 15)];
+        NSAccessibilityPostNotification(self.toolbar, NSAccessibilityMovedNotification);
     } else if ([op isEqual:@"switch-on-check"]) {
         self.window.armAfterDocumentRead = YES;
     } else if ([op isEqual:@"select-on-check"]) {
@@ -215,7 +321,7 @@
     } else if ([op isEqual:@"popup"]) {
         self.list.button.popup = YES;
         NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
-    } else if (![op isEqual:@"read"] && ![op isEqual:@"activation"]) {
+    } else if (![op isEqual:@"read"] && ![op isEqual:@"activation"] && ![op isEqual:@"point"]) {
         exit(2);
     }
     // Read from the two views, not AX. Respond only after the main-thread change.
@@ -229,13 +335,22 @@
         @"focus": @(self.window.firstResponder == self.first ? 1 :
                     self.window.firstResponder == self.other ? 2 : 0)
     };
-    if ([op isEqual:@"activation"]) {
+    if ([op isEqual:@"point"]) {
+        NSRect local = [self.toolbar convertRect:self.toolbar.bounds toView:nil];
+        NSRect button = [self.window convertRectToScreen:local];
+        NSRect display = NSScreen.screens.firstObject.frame;
+        snapshot = @{
+            @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
+            @"x": @(lround(1000 * NSMidX(button) / NSWidth(display))),
+            @"y": @(lround(1000 * (1 - NSMidY(button) / NSHeight(display))))
+        };
+    } else if ([op isEqual:@"activation"]) {
         // Only report this child's activation. Never return another app's ID.
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         snapshot = @{
             @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
             @"active": @(NSApp.isActive), @"key": @(self.window.isKeyWindow),
-            @"front": @(front.processIdentifier == getpid())
+            @"front": @((BOOL)(front.processIdentifier == getpid()))
         };
     }
     NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:NULL];

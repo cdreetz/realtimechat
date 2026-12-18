@@ -40,6 +40,9 @@ mod ax_fixture;
 #[path = "macos/chrome.rs"]
 mod chrome;
 
+#[path = "macos/visual.rs"]
+pub(crate) mod visual;
+
 type Result<T> = std::result::Result<T, String>;
 
 pub(super) fn chrome(mode: rt_protocol::ChromeMode, guard: &Guard) -> Result<String> {
@@ -236,6 +239,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let app = match *action {
         Action::Chrome { mode } => return chrome(mode, guard),
         Action::Look { .. }
+        | Action::Point { .. }
         | Action::DesktopFile { .. }
         | Action::ListWindows
         | Action::FocusWindow { .. }
@@ -528,7 +532,16 @@ fn selected_frame(entries: &[Snapshot], target: &VisibleWindow) -> Result<Frame>
 /// window as a fallback when multiple standard windows are open.
 fn resolve_visible(owner: &Element, target: &VisibleWindow, guard: &Guard) -> Result<Element> {
     let entries = snapshot(guard, Some(target.pid))?;
-    let frame = selected_frame(&entries, target)?;
+    resolve_in_snapshot(owner, target, guard, &entries)
+}
+
+fn resolve_in_snapshot(
+    owner: &Element,
+    target: &VisibleWindow,
+    guard: &Guard,
+    entries: &[Snapshot],
+) -> Result<Element> {
+    let frame = selected_frame(entries, target)?;
     let mut incomplete = false;
     let windows = owner
         .children("AXWindows", Some(&mut incomplete))?
@@ -1165,6 +1178,7 @@ pub(super) struct Identity {
     path: Vec<VisibleEdge>,
     key: RandomState,
     context: (u64, Option<CFType>),
+    visual: Option<visual::Hit>,
 }
 
 // SAFETY: only retained immutable CoreFoundation values and AXUIElement
@@ -1399,7 +1413,7 @@ impl Element {
 }
 
 pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
-    scan_controls(ControlScope::Builtin(app), guard, out)
+    scan_controls(ControlScope::Builtin(app), guard, out, None)
 }
 
 pub(super) fn scan_visible(
@@ -1407,16 +1421,24 @@ pub(super) fn scan_visible(
     guard: &Guard,
     out: &mut Scan<'_>,
 ) -> Result<()> {
-    scan_controls(ControlScope::Selected(target, guard), guard, out)
+    scan_controls(ControlScope::Selected(target, guard), guard, out, None)
 }
 
-fn scan_controls(scope: ControlScope<'_>, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
+fn scan_controls(
+    scope: ControlScope<'_>,
+    guard: &Guard,
+    out: &mut Scan<'_>,
+    observed: Option<&visual::Observed>,
+) -> Result<()> {
     guard.check()?;
     let (pid, window) = scope.resolve()?;
     let selected = scope.selected();
     let area = selected.map(|_| ControlArea::new(&window)).transpose()?;
-    let key = RandomState::new();
+    let key = observed.map(|o| o.key.clone()).unwrap_or_default();
     let initial = context(scope, pid, &window, &key)?;
+    if observed.is_some_and(|o| o.window.0 != window.0 || o.fingerprint != initial.0) {
+        return Err("Document changed. Request a new screenshot.".into());
+    }
     let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::<VisibleEdge>::new())]);
     let deadline = Instant::now() + Duration::from_millis(650);
     for visited in 0.. {
@@ -1481,6 +1503,7 @@ fn scan_controls(scope: ControlScope<'_>, guard: &Guard, out: &mut Scan<'_>) -> 
                 path,
                 key: key.clone(),
                 context: initial.clone(),
+                visual: None,
             });
         } else {
             // For arbitrary targets, pin the full path from the selected
@@ -1673,6 +1696,13 @@ fn press_control(
     verify()?;
     id.verify_target(scope)?;
     verify()?;
+    if let Some(hit) = &id.visual {
+        let ControlScope::Selected(_, guard) = scope else {
+            return Err(WINDOW_CHANGED.into());
+        };
+        hit.verify(id, guard)?;
+        verify()?;
+    }
     // SAFETY: dispatch only the fixed action to the retained, rechecked object.
     check(
         unsafe { AXUIElementPerformAction(id.node.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },

@@ -19,6 +19,20 @@ const COVER: &str = "org.realtimechat.axfixture.cover";
 // No path or PID is accepted from the user. Remove the identity before
 // reaping its process so the PID cannot be recycled while eligible.
 pub(super) static TARGET: Mutex<Option<(i32, String)>> = Mutex::new(None);
+static OVERLAY: Mutex<Option<(i32, String)>> = Mutex::new(None);
+
+// Compiled only into the host test binary. Both unreaped AppKit children
+// must still be running from the exact private bundles just built here.
+pub(super) fn overlay_pid() -> Option<i32> {
+    let verify = |entry: &Mutex<Option<(i32, String)>>| {
+        let locked = entry.lock().unwrap();
+        let (pid, expected) = locked.as_ref()?;
+        let mut bytes = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        (super::executable(*pid, &mut bytes)? == expected.as_str()).then_some(*pid)
+    };
+    verify(&TARGET)?;
+    verify(&OVERLAY)
+}
 
 fn session() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -47,6 +61,8 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         if self.bundle == EDITOR {
             *TARGET.lock().unwrap() = None;
+        } else {
+            *OVERLAY.lock().unwrap() = None;
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -113,6 +129,8 @@ impl Fixture {
         let pid = i32::try_from(fixture.child.id()).unwrap();
         if bundle == EDITOR {
             *TARGET.lock().unwrap() = Some((pid, path));
+        } else {
+            *OVERLAY.lock().unwrap() = Some((pid, path));
         }
         let pipe = fixture.child.stdout.take().unwrap();
         thread::spawn(move || {
@@ -166,6 +184,165 @@ impl Fixture {
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+// Visual tests can only inspect/press in the private, unreaped test child.
+// Both the pid and executable have to match, including immediately before
+// pressing. Neither the covering window nor any other app can qualify.
+pub(super) fn require_owned_button(pid: i32) -> Result<(), String> {
+    if overlay_pid().is_some()
+        && TARGET
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(p, _)| *p == pid)
+        && identify(pid) == Some(App::Editor)
+    {
+        return Ok(());
+    }
+    Err("Visual test target is not the owned fixture.".into())
+}
+
+#[test]
+#[ignore = "opt-in two owned AppKit children with existing Accessibility access"]
+fn visual_button_under_panel() {
+    use crate::VisualScene;
+
+    assert_eq!(std::env::var("RT_TEST_OWNED_BUTTON").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let mut cover = Fixture::launch(COVER);
+    assert!(require_owned_button(cover.child.id() as i32).is_err());
+    assert!(require_owned_button(std::process::id() as i32).is_err());
+    cover.call("panel");
+    cover.wait_active(true);
+    editor.wait_active(false);
+    let point = editor.call("point");
+    let x = u16::try_from(point["x"].as_u64().unwrap()).unwrap();
+    let y = u16::try_from(point["y"].as_u64().unwrap()).unwrap();
+    assert_eq!(point["x"], cover.call("point")["x"]);
+    assert_eq!(point["y"], cover.call("point")["y"]);
+    let cancelled = AtomicBool::new(false);
+    let observe = || VisualScene::observe(&cancelled).unwrap();
+    assert!(observe().resolve(x, y, "Other", &cancelled).is_err());
+    assert!(observe().resolve(0, 0, "Count press", &cancelled).is_err());
+    // While the model is looking at A, switch the retained window to B.
+    // The original button object, position, owner and label are unchanged.
+    let captured = observe();
+    editor.call("document");
+    assert_eq!(
+        captured.resolve(x, y, "Count press", &cancelled).err(),
+        Some("Document changed. Request a new screenshot.".into())
+    );
+    editor.call("reset");
+    let resolve = || observe().resolve(x, y, "Count press", &cancelled).unwrap();
+    let stale = resolve();
+    editor.call("shift-button");
+    assert!(stale.activate(&cancelled).is_err());
+    editor.call("restore-button");
+    let stale = resolve();
+    editor.call("document");
+    assert!(stale.activate(&cancelled).is_err());
+    editor.call("reset");
+    assert_eq!(editor.call("read")["presses"], 0);
+    assert_eq!(cover.call("read")["presses"], 0);
+    let button = resolve();
+    assert!(button.description().contains("button “Count press”"));
+    button.activate(&cancelled).unwrap();
+    assert_eq!(editor.call("read")["presses"], 1);
+    assert_eq!(cover.call("read")["presses"], 0);
+}
+
+// Bound even an unterminated response. A blocked stdin reader must not
+// retain the fixture children when a model run fails or is interrupted.
+fn model_point() -> (u16, u16) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut line = Vec::new();
+    loop {
+        let ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        assert!(ms > 0, "Timed out waiting for the model");
+        // SAFETY: a single live pollfd. This exact, opt-in test is the
+        // only reader of stdin. Consume at most one available byte.
+        let available = unsafe { libc::poll(&mut input, 1, ms as i32) };
+        assert!(
+            available == 1 && input.revents & libc::POLLIN != 0,
+            "Missing model coordinates"
+        );
+        let mut byte = 0u8;
+        let n = unsafe { libc::read(input.fd, std::ptr::addr_of_mut!(byte).cast(), 1) };
+        assert_eq!(n, 1, "Missing model coordinates");
+        if byte == b'\n' {
+            break;
+        }
+        assert!(line.len() < 16 && (byte.is_ascii_digit() || byte == b' '));
+        line.push(byte);
+    }
+    let (x, y) = std::str::from_utf8(&line).unwrap().split_once(' ').unwrap();
+    let x = x.parse::<u16>().unwrap();
+    let y = y.parse::<u16>().unwrap();
+    assert!(x <= 1000 && y <= 1000);
+    (x, y)
+}
+
+#[test]
+#[ignore = "opt-in synthetic Editor JPEG and external model with existing Accessibility access"]
+fn visual_model_under_panel() {
+    use crate::VisualScene;
+
+    assert_eq!(std::env::var("RT_TEST_OWNED_MODEL").as_deref(), Ok("1"));
+    assert_eq!(std::env::var("RT_TEST_OWNED_BUTTON").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let mut cover = Fixture::launch(COVER);
+    let target = editor.child.id() as i32;
+    require_owned_button(target).unwrap();
+    assert!(require_owned_button(cover.child.id() as i32).is_err());
+    assert!(require_owned_button(std::process::id() as i32).is_err());
+    cover.call("model-card");
+    editor.call("model-card");
+    cover.wait_active(true);
+    editor.wait_active(false);
+    let center = editor.call("point");
+    let overlay = cover.call("point");
+    assert_eq!(center["x"], overlay["x"]);
+    assert_eq!(center["y"], overlay["y"]);
+    let cancelled = AtomicBool::new(false);
+    let scene = VisualScene::observe(&cancelled).unwrap();
+    let image = editor.call("model-jpeg");
+    let jpeg = image["jpeg"].as_str().unwrap();
+    assert!(jpeg.starts_with("/9j/") && jpeg.len() <= 360 * 1024 / 3 * 4);
+    assert!(jpeg
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
+    // Keep the single protocol line separate from libtest's progress text.
+    require_owned_button(target).unwrap();
+    println!("\nTEST_BUTTON_JPEG {jpeg}");
+    std::io::stdout().flush().unwrap();
+    let (x, y) = model_point();
+    cover.wait_active(true);
+    editor.wait_active(false);
+    require_owned_button(target).unwrap();
+    let button = scene.resolve(x, y, "Count taps", &cancelled).unwrap();
+    assert!(button.description().contains("button “Count taps”"));
+    assert_eq!(editor.call("read")["presses"], 0);
+    assert_eq!(cover.call("read")["presses"], 0);
+    require_owned_button(target).unwrap();
+    button.activate(&cancelled).unwrap();
+    assert_eq!(editor.call("read")["presses"], 1);
+    assert_eq!(cover.call("read")["presses"], 0);
+    println!(
+        "Model point {x} {y}, native center {} {}, Editor presses 1, Cover presses 0",
+        center["x"], center["y"]
+    );
 }
 
 #[test]

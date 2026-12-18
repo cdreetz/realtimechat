@@ -135,6 +135,18 @@ impl WindowControls {
 }
 
 impl WindowPress {
+    #[cfg(target_os = "macos")]
+    pub(super) fn visual(window: super::VisibleWindow, item: Control) -> Result<Self, String> {
+        if !window.valid() || item.role != "button" || !shareable(&item.label) {
+            return Err(STALE.into());
+        }
+        Ok(Self {
+            window,
+            made: Instant::now(),
+            item,
+        })
+    }
+
     pub fn description(&self) -> String {
         format!(
             "{} · {} “{}”",
@@ -174,7 +186,7 @@ pub(super) struct Control<I = Identity> {
 }
 
 struct Name<'a> {
-    app: App,
+    app: Option<App>,
     label: &'a str,
     role: Option<&'a str>,
 }
@@ -221,9 +233,28 @@ impl<'a, I> Scan<'a, I> {
 
     fn named(app: App, label: &'a str, role: Option<&'a str>) -> Self {
         Self {
-            name: Some(Name { app, label, role }),
+            name: Some(Name {
+                app: Some(app),
+                label,
+                role,
+            }),
             ..Self::new()
         }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn visual(app: Option<App>, label: &'a str) -> Result<Self, String> {
+        if !shareable(label) {
+            return Err("No readable button label.".into());
+        }
+        Ok(Self {
+            name: Some(Name {
+                app,
+                label,
+                role: Some("button"),
+            }),
+            ..Self::new()
+        })
     }
 
     pub fn requires_complete(&self) -> bool {
@@ -340,7 +371,7 @@ pub fn clear_controls() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-fn label_matches(app: App, requested: &str, actual: &str) -> bool {
+fn label_matches(app: Option<App>, requested: &str, actual: &str) -> bool {
     let (requested, actual) = (requested.trim(), actual.trim());
     if requested.eq_ignore_ascii_case(actual) {
         return true;
@@ -357,7 +388,7 @@ fn label_matches(app: App, requested: &str, actual: &str) -> bool {
         ("8", "eight"),
         ("9", "nine"),
     ];
-    app == App::Calculator
+    app == Some(App::Calculator)
         && DIGITS.iter().any(|&(digit, word)| {
             (requested == digit && actual.eq_ignore_ascii_case(word))
                 || (actual == digit && requested.eq_ignore_ascii_case(word))
@@ -581,6 +612,34 @@ mod tests {
     }
 
     #[test]
+    fn visual_button_requires_one_readable_exact_native_match() {
+        let mut scan = Scan::visual(None, "Save").unwrap();
+        scan.offer("Save".into(), "checkbox", || 1);
+        scan.offer("Save as".into(), "button", || 2);
+        scan.offer("SAVE".into(), "button", || 3);
+        assert_eq!(selected(scan), Ok(3));
+        for label in ["", " Save", "Save\n", "mailto:me", "/private", "https://a"] {
+            assert!(Scan::<usize>::visual(None, label).is_err());
+        }
+        let mut scan = Scan::visual(None, "seven").unwrap();
+        scan.offer("7".into(), "button", || 1);
+        assert!(selected(scan).is_err());
+        let mut scan = Scan::visual(Some(App::Calculator), "seven").unwrap();
+        scan.offer("7".into(), "button", || 1);
+        assert_eq!(selected(scan), Ok(1));
+        for duplicate in [false, true] {
+            let mut scan = Scan::visual(None, "Save").unwrap();
+            scan.offer("Save".into(), "button", || 1);
+            if duplicate {
+                scan.offer("Save".into(), "button", || 2);
+            } else {
+                scan.incomplete = true;
+            }
+            assert!(selected(scan).is_err());
+        }
+    }
+
+    #[test]
     fn numbered_controls_keep_only_unambiguous_ordinary_buttons() {
         let mut numbered = Scan::numbered();
         let mut planner = Scan::new();
@@ -759,7 +818,7 @@ mod tests {
                 "No matching control found."
             );
         }
-        assert!(label_matches(App::Notes, " résumé ", "Résumé"));
+        assert!(label_matches(Some(App::Notes), " résumé ", "Résumé"));
     }
 
     #[test]
@@ -769,12 +828,16 @@ mod tests {
         ];
         for (i, word) in names.iter().enumerate() {
             let digit = i.to_string();
-            assert!(label_matches(App::Calculator, &digit, word));
-            assert!(label_matches(App::Calculator, &word.to_uppercase(), &digit));
-            assert!(!label_matches(App::Browser, word, &digit));
+            assert!(label_matches(Some(App::Calculator), &digit, word));
+            assert!(label_matches(
+                Some(App::Calculator),
+                &word.to_uppercase(),
+                &digit
+            ));
+            assert!(!label_matches(Some(App::Browser), word, &digit));
         }
         for other in ["07", "7.", "seven button", "seventh", "７", "six"] {
-            assert!(!label_matches(App::Calculator, "7", other));
+            assert!(!label_matches(Some(App::Calculator), "7", other));
         }
         let both = [("7", "button"), (" Seven ", "button")];
         assert!(unique_match(App::Calculator, "seven", None, both.into_iter()).is_err());

@@ -481,7 +481,9 @@ impl Display {
             Action::Chrome { .. } => {
                 return Err("Google Chrome window creation requires the Mac app.".into())
             }
-            Action::Look { .. } | Action::DesktopFile { .. } => unreachable!(),
+            Action::Look { .. } | Action::DesktopFile { .. } | Action::Point { .. } => {
+                unreachable!()
+            }
             Action::ActivateControl { .. }
             | Action::PressNamedControl { .. }
             | Action::ListWindows
