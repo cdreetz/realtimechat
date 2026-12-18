@@ -1,5 +1,5 @@
 //! AX ownership rules independent of Apple frameworks, also tested on Linux.
-use super::App;
+use super::{span, vertical_span, App, Layout};
 use std::{
     hash::{BuildHasher, RandomState},
     path::Path,
@@ -16,17 +16,58 @@ pub(super) fn is_launcher(helper: &Path, parent: &Path) -> bool {
             .is_some_and(|contents| contents.join("MacOS/RealtimeDesktop") == parent)
 }
 
-/// Keep the first two distinct owners, even when unsupported. The second
-/// can supply context behind our panel but must never satisfy a focus check.
-#[derive(Default)]
+pub(super) fn bundle(app: App) -> &'static str {
+    match app {
+        App::Browser => "/Applications/Safari.app",
+        App::Editor => "/System/Applications/TextEdit.app",
+        App::Calculator => "/System/Applications/Calculator.app",
+        App::Files => "/System/Library/CoreServices/Finder.app",
+        App::Terminal => "/System/Applications/Utilities/Terminal.app",
+        App::Notes => "/System/Applications/Notes.app",
+    }
+}
+
+/// Require an exact executable inside a known Apple bundle. macOS can
+/// expose a system app via either of the App cryptex mount paths.
+pub(super) fn identify(path: &str) -> Option<App> {
+    let path = path
+        .strip_prefix("/System/Cryptexes/App")
+        .or_else(|| path.strip_prefix("/System/Volumes/Preboot/Cryptexes/App"))
+        .unwrap_or(path);
+    let (base, executable) = path.rsplit_once("/Contents/MacOS/")?;
+    super::APPS.into_iter().find(|&app| {
+        let expected = bundle(app);
+        let name = expected
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .trim_end_matches(".app");
+        (base == expected || (app == App::Browser && base == "/System/Applications/Safari.app"))
+            && executable == name
+    })
+}
+
+/// WindowServer z-order can include an inactive floating panel ahead of
+/// the app receiving input. Require a visible row for the native focus PID.
 pub(super) struct Foreground {
+    active: Option<i32>,
     first: Option<(i32, Option<App>)>,
     next: Option<(i32, Option<App>)>,
 }
 
 impl Foreground {
+    pub(super) fn new(active: Option<i32>) -> Self {
+        Self {
+            active: active.filter(|&pid| pid > 0),
+            first: None,
+            next: None,
+        }
+    }
+
     pub(super) fn observe(&mut self, pid: i32, app: Option<App>) {
-        if self.first.get_or_insert((pid, app)).0 != pid && self.next.is_none() {
+        if self.active == Some(pid) {
+            self.first.get_or_insert((pid, app));
+        } else if self.first.is_some() && self.next.is_none() {
             self.next = Some((pid, app));
         }
     }
@@ -52,6 +93,81 @@ impl Foreground {
             };
         }
         super::describe(windows, self.first.and_then(|(_, app)| app))
+    }
+}
+
+/// Global AX coordinates in logical points, measured down from the top
+/// of the primary display. Retain fractional points for Retina readback.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Frame {
+    pub(super) fn valid(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && (1.0..=65536.0).contains(&self.width)
+            && (1.0..=65536.0).contains(&self.height)
+    }
+
+    /// NSScreen uses a bottom-left origin. The first screen is the
+    /// coordinate origin even with another display to the left or above.
+    pub(super) fn to_quartz_coordinates(self, display_height: f64) -> Option<Self> {
+        let area = Self {
+            y: display_height - self.y - self.height,
+            ..self
+        };
+        (area.valid() && area.x >= 0.0 && area.y >= 0.0 && self.y >= 0.0).then_some(area)
+    }
+
+    pub(super) fn tile(self, layout: Layout) -> Self {
+        let (x, width) = span(self.width as u32, layout);
+        let (y, height) = vertical_span(self.height as u32, layout);
+        Self {
+            x: self.x + f64::from(x),
+            y: self.y + f64::from(y),
+            width: f64::from(width),
+            height: f64::from(height),
+        }
+    }
+
+    /// Use the actual size after app constraints, including fixed-size
+    /// windows which must never receive an AXSize write.
+    pub(super) fn anchor(self, window: Self, layout: Layout) -> Option<Self> {
+        if !window.valid() || window.width > self.width || window.height > self.height {
+            return None;
+        }
+        let right = matches!(
+            layout,
+            Layout::Right | Layout::TopRight | Layout::BottomRight
+        );
+        let bottom = matches!(layout, Layout::BottomLeft | Layout::BottomRight);
+        Some(Self {
+            x: self.x
+                + if right {
+                    self.width - window.width
+                } else {
+                    0.0
+                },
+            y: self.y
+                + if bottom {
+                    self.height - window.height
+                } else {
+                    0.0
+                },
+            ..window
+        })
+    }
+
+    pub(super) fn agrees(self, expected: Self) -> bool {
+        (self.x - expected.x).abs() <= 1.0
+            && (self.y - expected.y).abs() <= 1.0
+            && (self.width - expected.width).abs() <= 1.0
+            && (self.height - expected.height).abs() <= 1.0
     }
 }
 
@@ -171,7 +287,7 @@ mod tests {
 
     #[test]
     fn controller_context_does_not_claim_focus() {
-        let mut front = Foreground::default();
+        let mut front = Foreground::new(Some(30));
         let windows = || std::iter::once(App::Editor);
         front.observe(30, None);
         front.observe(30, None);
@@ -187,7 +303,7 @@ mod tests {
         assert!(!front.matches(App::Editor, None));
         assert!(!front.matches(App::Editor, Some(42)));
 
-        let mut raised = Foreground::default();
+        let mut raised = Foreground::new(Some(42));
         raised.observe(42, Some(App::Editor));
         raised.observe(30, None);
         assert!(raised.matches(App::Editor, Some(42)));
@@ -201,8 +317,126 @@ mod tests {
     }
 
     #[test]
+    fn focus_requires_native_pid_and_visible_verified_owner() {
+        for pid in [None, Some(0), Some(30), Some(42), Some(43)] {
+            let mut front = Foreground::new(pid);
+            front.observe(30, None); // inactive panel above the actual target
+            assert!(!front.matches(App::Calculator, None));
+            front.observe(42, Some(App::Calculator));
+            assert_eq!(front.matches(App::Calculator, Some(42)), pid == Some(42));
+            assert_eq!(front.matches(App::Calculator, None), pid == Some(42));
+            assert!(!front.matches(App::Calculator, Some(43)));
+            assert!(!front.matches(App::Notes, None));
+        }
+    }
+
+    #[test]
+    fn system_executable_identity_does_not_accept_names_or_helper_processes() {
+        for (app, file) in [
+            (
+                App::Calculator,
+                "/System/Applications/Calculator.app/Contents/MacOS/Calculator",
+            ),
+            (
+                App::Notes,
+                "/System/Applications/Notes.app/Contents/MacOS/Notes",
+            ),
+            (
+                App::Editor,
+                "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
+            ),
+            (
+                App::Browser,
+                "/Applications/Safari.app/Contents/MacOS/Safari",
+            ),
+            (
+                App::Files,
+                "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+            ),
+            (
+                App::Terminal,
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+            ),
+        ] {
+            assert_eq!(identify(file), Some(app));
+            assert_eq!(identify(&format!("/private/tmp{file}")), None);
+            assert_eq!(identify(&format!("{file} Helper")), None);
+            assert_eq!(identify(&format!("{file}/../Calculator")), None);
+        }
+        for mount in [
+            "/System/Cryptexes/App",
+            "/System/Volumes/Preboot/Cryptexes/App",
+        ] {
+            let file = format!("{mount}/System/Applications/Safari.app/Contents/MacOS/Safari");
+            assert_eq!(identify(&file), Some(App::Browser));
+        }
+    }
+
+    #[test]
+    fn corners_anchor_actual_size_without_obscuring_the_menu_or_dock() {
+        let visible = Frame {
+            x: 61.0,
+            y: 48.0,
+            width: 1321.0,
+            height: 801.0,
+        };
+        let area = visible.to_quartz_coordinates(883.0).unwrap();
+        assert_eq!(area.y, 34.0);
+        let fixed = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 410.0,
+        };
+        for (layout, x, y) in [
+            (Layout::Left, 61.0, 34.0),
+            (Layout::Right, 1142.0, 34.0),
+            (Layout::TopLeft, 61.0, 34.0),
+            (Layout::TopRight, 1142.0, 34.0),
+            (Layout::BottomLeft, 61.0, 425.0),
+            (Layout::BottomRight, 1142.0, 425.0),
+        ] {
+            let goal = area.anchor(fixed, layout).unwrap();
+            assert_eq!(goal, Frame { x, y, ..fixed });
+            assert!(goal.agrees(Frame { x: x - 0.5, ..goal }));
+            assert!(!goal.agrees(Frame { y: y + 5.0, ..goal }));
+            assert!(!goal.agrees(Frame {
+                width: 230.0,
+                ..goal
+            }));
+            let tile = area.tile(layout);
+            assert_eq!(area.anchor(tile, layout), Some(tile));
+        }
+        assert_eq!(area.tile(Layout::Maximize), area);
+        assert_eq!(
+            area.tile(Layout::BottomRight),
+            Frame {
+                x: 721.0,
+                y: 434.0,
+                width: 661.0,
+                height: 401.0,
+            }
+        );
+        assert!(area
+            .anchor(
+                Frame {
+                    width: 1400.0,
+                    ..fixed
+                },
+                Layout::Right
+            )
+            .is_none());
+        assert!(visible.to_quartz_coordinates(800.0).is_none());
+        assert!(!Frame {
+            height: f64::NAN,
+            ..visible
+        }
+        .valid());
+    }
+
+    #[test]
     fn unsupported_window_behind_controller_blocks_a_deeper_hint() {
-        let mut front = Foreground::default();
+        let mut front = Foreground::new(Some(30));
         front.observe(30, None);
         front.observe(31, None);
         front.observe(42, Some(App::Editor));

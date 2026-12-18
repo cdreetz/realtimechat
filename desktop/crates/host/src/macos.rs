@@ -1,11 +1,10 @@
 //! WindowServer for discovery and direct Accessibility messages for changes.
 //! These APIs work from the action thread without running a Cocoa event loop.
 use super::{
-    ax_policy,
+    ax_policy::{self, bundle, Frame},
     controls::{Control, Scan},
-    Guard,
+    Action, App, Guard, Layout,
 };
-use super::{span, Action, App, APPS};
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFIndex, CFRange, CFType, CFTypeID, CFTypeRef, TCFType},
@@ -15,8 +14,7 @@ use core_foundation::{
     string::{CFString, CFStringRef},
 };
 use core_graphics::{
-    display::CGDisplay,
-    geometry::{CGPoint, CGSize},
+    geometry::{CGPoint, CGRect, CGSize},
     window::{
         copy_window_info, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
         kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
@@ -35,17 +33,6 @@ use std::{
 mod ax_fixture;
 
 type Result<T> = std::result::Result<T, String>;
-
-fn bundle(app: App) -> &'static str {
-    match app {
-        App::Browser => "/Applications/Safari.app",
-        App::Editor => "/System/Applications/TextEdit.app",
-        App::Calculator => "/System/Applications/Calculator.app",
-        App::Files => "/System/Library/CoreServices/Finder.app",
-        App::Terminal => "/System/Applications/Utilities/Terminal.app",
-        App::Notes => "/System/Applications/Notes.app",
-    }
-}
 
 fn executable(pid: i32, buffer: &mut [u8]) -> Option<&str> {
     // SAFETY: the writable buffer has the advertised capacity.
@@ -77,19 +64,27 @@ fn identify(pid: i32) -> Option<App> {
     if let Some((child, expected)) = ax_fixture::TARGET.lock().unwrap().as_ref() {
         return (pid == *child && path == expected.as_str()).then_some(App::Editor);
     }
-    // Modern macOS can mount Safari on the system's app cryptex.
-    let path = path.strip_prefix("/System/Cryptexes/App").unwrap_or(path);
-    let (base, executable) = path.rsplit_once("/Contents/MacOS/")?;
-    APPS.into_iter().find(|&app| {
-        let expected = bundle(app);
-        let name = expected
-            .rsplit('/')
-            .next()
-            .unwrap()
-            .trim_end_matches(".app");
-        (base == expected || (app == App::Browser && base == "/System/Applications/Safari.app"))
-            && executable == name
-    })
+    ax_policy::identify(path)
+}
+
+/// Read current keyboard focus directly on this action thread. Cached
+/// NSRunningApplication properties can require a main run-loop iteration.
+fn foreground_pid() -> Option<i32> {
+    if trusted() {
+        // SAFETY: AXUIElementCreateSystemWide hands us an owned element.
+        let system = owned(unsafe { AXUIElementCreateSystemWide() }).ok()?;
+        return Element::new(system)
+            .and_then(|system| system.child("AXFocusedApplication"))
+            .and_then(|app| app.pid())
+            .ok();
+    }
+    // Open and describe are available before granting Accessibility. Query
+    // Process Manager without prompting. Never infer focus from z-order.
+    let mut psn = [0_u32; 2];
+    let mut pid = 0;
+    // SAFETY: ProcessSerialNumber is two UInt32 fields, and pid_t is i32.
+    let ok = unsafe { GetFrontProcess(&mut psn) == 0 && GetProcessPID(&psn, &mut pid) == 0 };
+    ok.then_some(pid)
 }
 
 struct WindowList {
@@ -104,7 +99,7 @@ fn windows() -> Result<WindowList> {
     )
     .ok_or("No WindowServer session. Run from a logged-in Mac desktop")?;
     let mut supported = Vec::new();
-    let mut foreground = ax_policy::Foreground::default();
+    let mut foreground = ax_policy::Foreground::new(foreground_pid());
     for entry in list.iter() {
         // SAFETY: CGWindowListCopyWindowInfo returns a CFArray of dictionaries
         // with CFString keys and CFType values. The array outlives the loop.
@@ -134,16 +129,18 @@ fn windows() -> Result<WindowList> {
 // AXFrontmost and Launch Services can acknowledge a request before the
 // window is in front. A queued action must not mistake that for success.
 fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<()> {
-    let cutoff = Instant::now() + Duration::from_millis(350);
+    let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
     let mut delay = Duration::from_millis(5);
     while Instant::now() < cutoff {
         guard.check()?;
         if windows()?.foreground.matches(app, pid) {
+            guard.check()?;
             return Ok(());
         }
-        thread::sleep(delay);
+        thread::sleep(delay.min(cutoff.saturating_duration_since(Instant::now())));
         delay = (delay * 2).min(Duration::from_millis(25));
     }
+    guard.check()?;
     Err(format!(
         "Could not verify {app:?} in front. Check the desktop before retrying"
     ))
@@ -215,6 +212,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     match action {
         Action::FocusApp { .. } | Action::OpenApp { .. } => {
             if list.foreground.matches(app, Some(pid)) {
+                guard.check()?;
                 return Ok(format!("{app:?} is already in front"));
             }
             // Focus without another process when Accessibility is available.
@@ -229,21 +227,126 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         }
         Action::SnapWindow { layout, .. } => {
             let window = Element::app(pid)?.standard_window(pid)?;
-            let display = CGDisplay::main().bounds();
-            let (offset, width) = span(display.size.width as u32, *layout);
-            let position = CGPoint::new(display.origin.x + f64::from(offset), display.origin.y);
-            let size = CGSize::new(f64::from(width), display.size.height);
-            // Size before moving so the old width cannot clamp right-edge placement.
-            // SAFETY: these AXValue tags match CGPoint and CGSize in AXValue.h.
-            let size = owned(unsafe { AXValueCreate(2, ptr::from_ref(&size).cast()) })?;
-            let point = owned(unsafe { AXValueCreate(1, ptr::from_ref(&position).cast()) })?;
-            guard.check()?;
-            window.set("AXSize", &size)?;
-            guard.check()?;
-            window.set("AXPosition", &point)?;
-            Ok(format!("Requested {layout:?} placement for {app:?}"))
+            place(&window, app, pid, *layout, guard)
         }
         _ => unreachable!(),
+    }
+}
+
+/// Read NSScreen's usable bounds in points. The primary screen is the
+/// first screen, independent of which display currently holds the panel.
+/// No Objective-C object survives this worker's autorelease pool.
+fn work_area() -> Result<Frame> {
+    type Id = *const c_void;
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {
+        #[link_name = "OBJC_CLASS_$_NSScreen"]
+        static SCREEN: u8;
+    }
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_autoreleasePoolPush() -> Id;
+        fn objc_autoreleasePoolPop(pool: Id);
+        fn sel_registerName(name: *const libc::c_char) -> Id;
+        fn objc_msgSend(receiver: Id, selector: Id) -> Id;
+        #[cfg(target_arch = "x86_64")]
+        fn objc_msgSend_stret(receiver: Id, selector: Id) -> CGRect;
+    }
+    let invalid = "Cannot verify the usable desktop area";
+    // SAFETY: +screens and -firstObject return objects. On Intel a CGRect
+    // uses stret; on arm64 the same message entry point uses the declared
+    // return ABI. Both -frame and -visibleFrame have this exact signature.
+    let area = unsafe {
+        #[cfg(target_arch = "x86_64")]
+        let rect = objc_msgSend_stret;
+        #[cfg(target_arch = "aarch64")]
+        let rect: unsafe extern "C" fn(Id, Id) -> CGRect =
+            std::mem::transmute(objc_msgSend as *const ());
+        let pool = objc_autoreleasePoolPush();
+        let screens = objc_msgSend(
+            ptr::addr_of!(SCREEN).cast(),
+            sel_registerName(c"screens".as_ptr()),
+        );
+        let screen = objc_msgSend(screens, sel_registerName(c"firstObject".as_ptr()));
+        let area = if screen.is_null() {
+            None
+        } else {
+            let full = rect(screen, sel_registerName(c"frame".as_ptr()));
+            let visible = rect(screen, sel_registerName(c"visibleFrame".as_ptr()));
+            Frame {
+                x: visible.origin.x,
+                y: visible.origin.y,
+                width: visible.size.width,
+                height: visible.size.height,
+            }
+            .to_quartz_coordinates(full.size.height)
+            .filter(|area| area.x + area.width <= full.size.width)
+        };
+        objc_autoreleasePoolPop(pool);
+        area
+    };
+    area.ok_or_else(|| invalid.into())
+}
+
+fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
+    guard.check()?;
+    let placement = match layout {
+        Layout::Left => "on the left",
+        Layout::Right => "on the right",
+        Layout::TopLeft => "in the top left",
+        Layout::TopRight => "in the top right",
+        Layout::BottomLeft => "in the bottom left",
+        Layout::BottomRight => "in the bottom right",
+        Layout::Maximize => "across the work area",
+    };
+    let area = work_area()?;
+    let tile = area.tile(layout);
+    let fixed = app == App::Calculator || !window.size_settable()?;
+    if fixed && layout == Layout::Maximize {
+        return Err(format!(
+            "{app:?} has a fixed-size window and cannot be maximized"
+        ));
+    }
+    if !fixed {
+        let size = CGSize::new(tile.width, tile.height);
+        // SAFETY: kAXValueTypeCGSize is 2 in AXValue.h.
+        let size = owned(unsafe { AXValueCreate(2, ptr::from_ref(&size).cast()) })?;
+        guard.check()?;
+        window.set("AXSize", &size)?;
+    }
+    // Some apps enforce a minimum size or a grid of character cells.
+    // Read their actual dimensions before anchoring the outer edge.
+    guard.check()?;
+    let actual = window.frame()?;
+    let goal = area
+        .anchor(actual, layout)
+        .ok_or("Window is too large for the usable desktop area")?;
+    let position = CGPoint::new(goal.x, goal.y);
+    // SAFETY: kAXValueTypeCGPoint is 1 in AXValue.h.
+    let point = owned(unsafe { AXValueCreate(1, ptr::from_ref(&position).cast()) })?;
+    guard.check()?;
+    window.set("AXPosition", &point)?;
+    let cutoff = Instant::now() + Duration::from_millis(500);
+    loop {
+        guard.check()?;
+        if window.frame()?.agrees(goal) {
+            if identify(pid) != Some(app) || window.pid()? != pid {
+                return Err("Window owner changed during placement".into());
+            }
+            guard.check()?;
+            let suffix = if fixed {
+                " without resizing"
+            } else if !goal.agrees(tile) {
+                " at the app's supported size"
+            } else {
+                ""
+            };
+            return Ok(format!("Placed {app:?} {placement}{suffix}."));
+        }
+        if Instant::now() >= cutoff {
+            return Err(format!("Could not verify {app:?} {placement}."));
+        }
+        thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -283,6 +386,49 @@ fn owned(value: CFTypeRef) -> Result<CFType> {
 #[derive(Clone)]
 struct Element(CFType);
 impl Element {
+    fn frame(&self) -> Result<Frame> {
+        let point = self.attribute("AXPosition")?;
+        let size = self.attribute("AXSize")?;
+        let mut origin = CGPoint::new(0.0, 0.0);
+        let mut extent = CGSize::new(0.0, 0.0);
+        // SAFETY: verify both CF types. AXValueGetValue checks the requested
+        // tag before writing to a matching CGPoint or CGSize output slot.
+        let decoded = unsafe {
+            point.type_of() == AXValueGetTypeID()
+                && size.type_of() == AXValueGetTypeID()
+                && AXValueGetValue(point.as_CFTypeRef(), 1, ptr::from_mut(&mut origin).cast()) != 0
+                && AXValueGetValue(size.as_CFTypeRef(), 2, ptr::from_mut(&mut extent).cast()) != 0
+        };
+        let frame = Frame {
+            x: origin.x,
+            y: origin.y,
+            width: extent.width,
+            height: extent.height,
+        };
+        if !decoded || !frame.valid() {
+            return Err("Cannot verify the window frame".into());
+        }
+        Ok(frame)
+    }
+
+    fn size_settable(&self) -> Result<bool> {
+        let mut writable = 0;
+        let key = CFString::new("AXSize");
+        // SAFETY: a checked AX element and live input/output slots.
+        let status = unsafe {
+            AXUIElementIsAttributeSettable(
+                self.0.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                &mut writable,
+            )
+        };
+        if status == -25205 {
+            return Ok(false);
+        }
+        check(status, "Check window resizing support")?;
+        Ok(writable != 0)
+    }
+
     fn app(pid: i32) -> Result<Self> {
         preflight()?;
         // SAFETY: AXUIElementCreateApplication returns an owned AXUIElement.
@@ -460,6 +606,9 @@ impl Element {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn GetFrontProcess(psn: *mut [u32; 2]) -> i16;
+    fn GetProcessPID(psn: *const [u32; 2], pid: *mut i32) -> i32;
+    fn AXUIElementCreateSystemWide() -> CFTypeRef;
     fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValues(
         element: CFTypeRef,

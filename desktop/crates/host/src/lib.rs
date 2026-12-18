@@ -170,9 +170,17 @@ fn describe_windows(windows: impl Iterator<Item = App>) -> String {
 /// Cover all columns including the center column on an odd-width display.
 fn span(width: u32, layout: Layout) -> (u32, u32) {
     match layout {
-        Layout::Left => (0, width / 2),
-        Layout::Right => (width / 2, width - width / 2),
+        Layout::Left | Layout::TopLeft | Layout::BottomLeft => (0, width / 2),
+        Layout::Right | Layout::TopRight | Layout::BottomRight => (width / 2, width - width / 2),
         Layout::Maximize => (0, width),
+    }
+}
+
+fn vertical_span(height: u32, layout: Layout) -> (u32, u32) {
+    match layout {
+        Layout::TopLeft | Layout::TopRight => (0, height / 2),
+        Layout::BottomLeft | Layout::BottomRight => (height / 2, height - height / 2),
+        Layout::Left | Layout::Right | Layout::Maximize => (0, height),
     }
 }
 
@@ -242,6 +250,13 @@ mod tests {
             let (right, rest) = span(width, Layout::Right);
             assert_eq!((x, left), (0, right));
             assert_eq!((x, right + rest), span(width, Layout::Maximize));
+            assert_eq!(span(width, Layout::TopLeft), (x, left));
+            assert_eq!(span(width, Layout::BottomLeft), (x, left));
+            assert_eq!(span(width, Layout::TopRight), (right, rest));
+            assert_eq!(span(width, Layout::BottomRight), (right, rest));
+            assert_eq!(vertical_span(width, Layout::TopRight), (x, left));
+            assert_eq!(vertical_span(width, Layout::BottomLeft), (right, rest));
+            assert_eq!(vertical_span(width, Layout::Right), (0, width));
         }
     }
 

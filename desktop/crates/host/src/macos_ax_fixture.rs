@@ -192,6 +192,8 @@ fn focus_selected_process() {
     let list = super::windows().unwrap();
     let names = list.supported.iter().map(|&(app, _)| app);
     let cover_pid = i32::try_from(cover.child.id()).unwrap();
+    assert_eq!(super::foreground_pid(), Some(cover_pid));
+    assert!(!list.foreground.matches(App::Editor, None));
     assert_eq!(
         list.foreground.summary(names, Some(cover_pid)),
         "Supported windows [Editor]. Foreground controller. Editor is directly behind it."
@@ -202,12 +204,55 @@ fn focus_selected_process() {
         execute(&Action::DescribeDesktop).unwrap(),
         "Supported windows [Editor]. Foreground Editor."
     );
-    // AppKit and NSWorkspace attest independently of the host's CG window list.
+    // AppKit and NSWorkspace attest independently of the host's AX focus PID.
     editor.wait_active(true);
     cover.wait_active(false);
+    assert_eq!(super::foreground_pid(), Some(editor.child.id() as i32));
     assert_eq!(execute(&focus).unwrap(), "Editor is already in front");
     assert_eq!(editor.call("read"), before);
     assert_eq!(cover.call("read"), other);
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn verified_corner_placement() {
+    use crate::Layout;
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let before = editor.call("read");
+    let app = App::Editor;
+    let (pid, window) = target(app).unwrap();
+    let initial = window.frame().unwrap();
+    let fixed = !window.size_settable().unwrap();
+    let area = super::work_area().unwrap();
+    assert_eq!(super::foreground_pid(), Some(pid));
+
+    let cancelled = AtomicBool::new(true);
+    let guard = crate::Guard {
+        cancelled: &cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    assert!(super::wait_for_front(app, Some(pid), &guard).is_err());
+    assert!(super::place(&window, app, pid, Layout::TopRight, &guard).is_err());
+    assert!(window.frame().unwrap().agrees(initial));
+
+    for layout in [
+        Layout::BottomRight,
+        Layout::BottomLeft,
+        Layout::TopLeft,
+        Layout::TopRight,
+    ] {
+        execute(&Action::SnapWindow { app, layout }).unwrap();
+        let (owner, current) = target(app).unwrap();
+        assert_eq!(owner, pid);
+        assert!(current.0 == window.0);
+        let frame = current.frame().unwrap();
+        let size = if fixed { initial } else { frame };
+        assert!(frame.agrees(area.anchor(size, layout).unwrap()));
+        assert_eq!(editor.call("read"), before);
+    }
 }
 
 fn inspected() -> Vec<Value> {

@@ -235,7 +235,8 @@ impl Display {
             .ok_or("No desktop work area available")?;
         let (offset, cols) = span(*width, layout);
         let x = left.saturating_add(offset);
-        let y = *top;
+        let (down, rows) = super::vertical_span(*height, layout);
+        let y = top.saturating_add(down);
 
         // Unmaximize first, then request exact client dimensions (excluding decorations).
         guard.check()?;
@@ -256,9 +257,9 @@ impl Display {
                 *l,
                 *t,
                 cols.saturating_sub(*l).saturating_sub(*r),
-                height.saturating_sub(*t).saturating_sub(*b),
+                rows.saturating_sub(*t).saturating_sub(*b),
             ),
-            _ => (0, 0, cols, *height),
+            _ => (0, 0, cols, rows),
         };
         if !(32..=65535).contains(&w) || !(32..=65535).contains(&h) {
             return Err("Invalid desktop dimensions".into());
