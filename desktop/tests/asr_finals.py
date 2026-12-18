@@ -50,10 +50,15 @@ def link(destination, cuda, native, runner):
     ], check=True, stdout=subprocess.PIPE, timeout=1200)
     names = ("whisper_rs", "serde_json", "rt_engine")
     libs = {name: set() for name in names}
+    # Cargo can split each dependency into its own build directory. Use
+    # precisely the search paths from this invocation, including proc macros.
+    dependencies = set()
     for line in proc.stdout.splitlines():
         item = json.loads(line)
         if item["reason"] != "compiler-artifact":
             continue
+        dependencies.update(Path(p).parent for p in item["filenames"]
+                            if p.endswith((".rlib", ".so", ".dylib", ".dll")))
         name = item["target"]["name"]
         if name not in libs:
             continue
@@ -67,8 +72,8 @@ def link(destination, cuda, native, runner):
         main = Path(folder) / "main.rs"
         main.write_text(runner)
         (main.parent / "native.rs").write_text(native)
-        cmd = ["rustc", "--edition=2021", "-O", "--cfg", 'feature="whisper"',
-               "-Ldependency=" + str(target / "release/deps")]
+        cmd = ["rustc", "--edition=2021", "-O", "--cfg", 'feature="whisper"']
+        cmd.extend("-Ldependency=" + str(directory) for directory in sorted(dependencies))
         if cuda:
             cmd.extend(["--cfg", "probe_cuda", "-Lnative=/usr/local/cuda/lib64"])
         for name, files in libs.items():
