@@ -1,10 +1,11 @@
-// Standalone executable in Contents/Helpers. LaunchBridge [--probe] /absolute/Realtime Desktop.app
+// LaunchBridge [--probe|--voice-preview] /absolute/Realtime Desktop.app
 // Voice: no app arguments. Keep a private, empty stdin pipe open for the
-// session. READY means Launch Services returned the verified new process.
+// session. READY requires the authenticated, remote WebKit preview panel.
 // Probe: no secrets, no activation. Verify the signed launcher started,
 // finished launching and closed on request, without starting a helper.
 // NSWorkspace does not relay the launched program's output or exit status.
 import AppKit
+import CryptoKit
 import Darwin
 import Security
 
@@ -71,6 +72,7 @@ private struct Target {
               info["CFBundleIdentifier"] as? String == bundleID,
               info["CFBundleExecutable"] as? String == launcher.lastPathComponent,
               info["RTLaunchBridge"] as? Bool == true,
+              info["RTBridgePanelReady"] as? Bool == true,
               physical(launcher) == launcher.path,
               let own = verifiedHash(bridge, id: bundleID + ".bridge"), liveHash(getpid()) == own,
               verifiedHash(helpers.appendingPathComponent("realtime-desktop"),
@@ -138,6 +140,12 @@ private func voiceEnvironment() -> [String: String]? {
 private final class LaunchBridge {
     private let target: Target
     private let probe: Bool
+    private let trial: Bool
+    private var isolated: Bool { probe || trial }
+    private var listener: DispatchSourceRead?
+    private var peer: (FileHandle, pid_t)?
+    private var request: Data?
+    private var delivering = false
     private let parent = getppid()
     private var signals: [DispatchSourceSignal] = []
     private var pipe: DispatchSourceRead?
@@ -149,9 +157,10 @@ private final class LaunchBridge {
     private var closing = false
     private var failed = false
 
-    private init(_ target: Target, probe: Bool) {
+    private init(_ target: Target, probe: Bool, trial: Bool) {
         self.target = target
         self.probe = probe
+        self.trial = trial
     }
 
     private var connected: Bool {
@@ -163,6 +172,7 @@ private final class LaunchBridge {
         guard !closing else { return }
         closing = true
         pipe?.cancel()
+        listener?.cancel()
         // EOF can precede the completion handler. Wait for that exact
         // instance, never look up a process by name or signal a PID.
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(5) }
@@ -197,11 +207,52 @@ private final class LaunchBridge {
     }
 
     private func started(_ app: NSRunningApplication) {
+        guard !delivering, !closing, running == app, app.isFinishedLaunching,
+              let (channel, pid) = peer, let packet = request else { return }
+        guard app.processIdentifier == pid, !app.isTerminated, target.matches(app),
+              liveHash(pid) == target.hash else { exit(4) }
+        guard isolated || connected else { stop(); return }
+        delivering = true
+        request = nil
+        peer = nil
+        // Launch Services receives only the socket name and bridge PID.
+        // Release the session configuration only to this new signed peer.
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard BridgeWire.send(channel, packet),
+                  BridgeWire.receive(channel, limit: 6, timeout: 12000) == BridgeWire.ready
+            else { exit(6) }
+            DispatchQueue.main.async { self.confirmed(app, channel) }
+        }
+    }
+
+    private func confirmed(_ app: NSRunningApplication, _ channel: FileHandle) {
         guard !ready, !closing, running == app else { return }
         guard !app.isTerminated, target.matches(app),
               liveHash(app.processIdentifier) == target.hash else { exit(4) }
-        ready = true
         launchTimeout.cancel()
+        if trial {
+            // The signed app discloses only scalar metrics after retiring
+            // its helper. Acknowledge before allowing it to exit.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 42) { exit(5) }
+            DispatchQueue.global().async {
+                guard let data = BridgeWire.receive(channel, limit: 1024, timeout: 39000),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: NSNumber],
+                      Set(object.keys) == Set(["transcript_ms", "open_ms", "place_ms", "final_ms",
+                                               "answer_ms", "pcm_ms", "followup_ms", "stop_ms",
+                                               "recognized", "on_topic", "interrupted", "clean"])
+                else { exit(6) }
+                DispatchQueue.main.async {
+                    do {
+                        let output = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
+                        try FileHandle.standardOutput.write(contentsOf: Data("VOICE_PREVIEW ".utf8) + output + Data([10]))
+                    } catch { exit(6) }
+                    self.ready = true
+                    if !BridgeWire.send(channel, BridgeWire.acknowledged) { exit(6) }
+                }
+            }
+            return
+        }
+        ready = true
         if probe { stop(); return }
         if NSWorkspace.shared.runningApplications.contains(where: {
             $0 != app && target.conflicts($0, probe: false)
@@ -226,19 +277,42 @@ private final class LaunchBridge {
         config.allowsRunningApplicationSubstitution = false
         config.promptsUserIfNeeded = false
         config.addsToRecentItems = false
-        config.activates = !probe
+        config.activates = !isolated
+        var configuration: [String: String]
+        var fixture: Data?
         if probe {
             // A permission check starts the Rust helper before registering
             // with AppKit. Launch Services can then return the helper itself.
             config.arguments = ["--bridge-probe"]
-            config.environment = ["RT_BRIDGE_PID": String(getpid())]
+            // Construct the private preview config in memory. No helper
+            // starts and no connection is attempted during this probe.
+            configuration = ["RT_REMOTE_MODEL": "qwen", "RT_REMOTE_BASE_URL": "http://127.0.0.1:1/v1",
+                             "RT_REMOTE_API_KEY": String(repeating: "0", count: 64),
+                             "RT_REMOTE_PROFILE": "prime-vision-small-en-v1", "RT_FORECASTS": "0"]
+        } else if trial {
+            var meta = stat()
+            let env = ProcessInfo.processInfo.environment
+            guard fstat(STDIN_FILENO, &meta) == 0,
+                  meta.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), meta.st_size == 208022,
+                  var safe = voiceEnvironment(), safe["RT_FORECASTS"] == "0",
+                  safe["RT_REMOTE_PROFILE"] == "prime-vision-small-en-v1",
+                  safe["RT_REMOTE_TASKS"] == nil, let home = env["HOME"], home.hasPrefix("/"),
+                  env["RT_STATE_DIR"] == home + "/tasks" else { exit(2) }
+            let bytes = FileHandle.standardInput.readData(ofLength: 208023)
+            guard bytes.count == 208022, SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined()
+                == "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12" else { exit(2) }
+            safe["HOME"] = home
+            safe["RT_STATE_DIR"] = home + "/tasks"
+            configuration = safe
+            fixture = bytes
+            config.arguments = ["--voice-preview"]
         } else {
             var meta = stat()
             guard fstat(STDIN_FILENO, &meta) == 0,
                   meta.st_mode & mode_t(S_IFMT) == mode_t(S_IFIFO),
                   connected, let env = voiceEnvironment() else { exit(2) }
             config.arguments = ["--bridge-session"]
-            config.environment = env.merging(["RT_BRIDGE_PID": String(getpid())]) { _, value in value }
+            configuration = env
             let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .main)
             source.setEventHandler { [weak self] in self?.stop() }
             source.resume()
@@ -252,13 +326,29 @@ private final class LaunchBridge {
                 signals.append(watcher)
             }
         }
+        guard let receiver = BridgePeer.listen(),
+              let packet = try? JSONEncoder().encode(BridgeRequest(configuration: configuration, fixture: fixture)),
+              packet.count <= BridgeWire.maxRequest else { exit(2) }
+        request = packet
+        config.environment = ["RT_BRIDGE_PID": String(getpid()), "RT_BRIDGE_SOCKET": receiver.path]
+        let source = DispatchSource.makeReadSource(fileDescriptor: receiver.fd, queue: .main)
+        source.setCancelHandler { receiver.closeListener() }
+        source.setEventHandler { [weak self] in
+            guard let self, self.peer == nil, !self.delivering, !self.closing,
+                  let client = receiver.take() else { return }
+            self.peer = client
+            self.listener?.cancel()
+            if let app = self.running { self.started(app) }
+        }
+        listener = source
+        source.resume()
         let since = Date()
         let existing = NSWorkspace.shared.runningApplications
         let previous = Set(existing.map(\.processIdentifier))
         guard !existing.contains(where: {
-            target.conflicts($0, probe: probe)
+            target.conflicts($0, probe: isolated)
         }) else { exit(3) }
-        guard probe || connected else { exit(2) }
+        guard isolated || connected else { exit(2) }
         NSWorkspace.shared.openApplication(at: target.bundle, configuration: config) { app, _ in
             DispatchQueue.main.async { self.opened(app, since: since, previous: previous) }
         }
@@ -267,9 +357,10 @@ private final class LaunchBridge {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         let probe = args.first == "--probe"
-        guard args.count == (probe ? 2 : 1), let path = args.last,
-              let target = Target(path, probe: probe) else { exit(2) }
-        let bridge = LaunchBridge(target, probe: probe)
+        let trial = args.first == "--voice-preview"
+        guard args.count == (probe || trial ? 2 : 1), let path = args.last,
+              let target = Target(path, probe: probe || trial) else { exit(2) }
+        let bridge = LaunchBridge(target, probe: probe, trial: trial)
         bridge.start()
         withExtendedLifetime(bridge) { RunLoop.main.run() }
         exit(1)

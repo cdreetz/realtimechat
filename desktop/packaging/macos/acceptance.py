@@ -264,6 +264,7 @@ def audit(app, work, options, report, stage):
     require(re.fullmatch(r"[0-9]{1,12}", info["CFBundleVersion"]))
     report.update(version=info["CFBundleShortVersionString"], build=info["CFBundleVersion"])
     modern = "RTLaunchBridge" in info
+    require(signing.valid_panel_marker(info))
     if modern:
         require(info["RTLaunchBridge"] is True and bridge.is_file() and os.access(bridge, os.X_OK))
     else:

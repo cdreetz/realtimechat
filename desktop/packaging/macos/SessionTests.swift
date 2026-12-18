@@ -493,6 +493,13 @@ import FoundationNetworking
         delegated["RT_REMOTE_TASKS"] = "server"
         let selectedTasks = HelperConfiguration(environment: delegated, smokeTest: false, supportsWhisper: false)
         precondition(selectedTasks.issue == nil && selectedTasks.initialRemote?.serverTasks == true)
+        precondition(selectedTasks.forecastSetting == nil)
+        for value in ["0", "1"] {
+            let configuration = HelperConfiguration(environment: delegated.merging(["RT_FORECASTS": value]) { _, x in x },
+                                                    smokeTest: false, supportsWhisper: false)
+            let launch = configuration.launch(live: false, apiKey: nil, whisper: nil, remote: configuration.initialRemote)
+            precondition(configuration.forecastSetting == value && launch?.environment["RT_FORECASTS"] == value)
+        }
         precondition(selectedTasks.launch(live: false, apiKey: nil, whisper: nil, remote: selectedTasks.initialRemote)?.environment == delegated)
         precondition(selectedTasks.launch(live: false, apiKey: nil, whisper: nil)?.environment["RT_REMOTE_TASKS"] == nil)
         for bad in [["RT_REMOTE_TASKS": "server"], env.merging(["RT_REMOTE_TASKS": "local"]) { _, x in x }] {

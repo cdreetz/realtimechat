@@ -240,6 +240,20 @@ class Acceptance(unittest.TestCase):
         self.probe(failure="bundle")
         self.sign_tool.assert_not_called()
 
+    def test_modern_panel_marker_required_before_probe(self):
+        self.modern_package()
+        self.info["CFBundleVersion"] = "33"
+        for flag in (None, 1, False, "true"):
+            if flag is not None:
+                self.info["RTBridgePanelReady"] = flag
+            self.package(bridge=True)
+            self.probe(failure="bundle")
+            self.assertFalse(any("--probe" in command for command in self.cmds))
+        self.info["RTBridgePanelReady"] = True
+        self.access_output = b"Build 33 | Accessibility allowed | Helper passed\n"
+        self.package(bridge=True)
+        self.assertEqual(self.probe()["checks"]["launch_bridge"], "passed")
+
     def test_bad_bridge_fails_before_any_app_launch(self):
         self.modern_package()
 

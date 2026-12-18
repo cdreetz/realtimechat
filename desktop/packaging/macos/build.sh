@@ -27,6 +27,7 @@ contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Resources,Helpers} "$temp/Realtime.iconset"
 cp "$src/Info.plist" "$contents/Info.plist"
 plutil -insert RTLaunchBridge -bool YES "$contents/Info.plist"
+plutil -insert RTBridgePanelReady -bool YES "$contents/Info.plist"
 args=(build --locked --release --target "$triple" --message-format=json-render-diagnostics -p realtime-desktop)
 case ${RT_LOCAL_ASR:-0} in
     1)
@@ -69,10 +70,11 @@ swift=(xcrun --sdk macosx swiftc -target "$target" -swift-version 5 -O)
 "$temp/icon" "$temp/Realtime.iconset"
 iconutil -c icns "$temp/Realtime.iconset" -o "$contents/Resources/Realtime.icns"
 xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
-"${swift[@]}" -parse-as-library "$src/LaunchBridge.swift" -framework AppKit -framework Security \
+"${swift[@]}" -parse-as-library "$src/LaunchBridge.swift" "$src/BridgePeer.swift" "$src/BridgeWire.swift" -framework AppKit -framework Security \
     -o "$contents/Helpers/LaunchBridge"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/VoicePreview.swift" "$src/Mail.swift" "$temp/HotKey.o" \
+    "$src/BridgePeer.swift" "$src/BridgeWire.swift" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"

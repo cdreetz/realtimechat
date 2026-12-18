@@ -502,6 +502,7 @@ struct HelperConfiguration {
     }
 
     var managedModels: Bool { Self.managed.contains { inherited[$0] != nil } }
+    var forecastSetting: String? { inherited["RT_FORECASTS"] }
 
     var issue: String? {
         if let problem = remoteIssue { return problem.rawValue }

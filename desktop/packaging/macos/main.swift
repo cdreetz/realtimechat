@@ -223,7 +223,7 @@ private final class SetupShield: NSView {
 
 @MainActor
 final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
-    private let helperConfig = HelperConfiguration(
+    private var helperConfig = HelperConfiguration(
         environment: ProcessInfo.processInfo.environment,
         smokeTest: CommandLine.arguments.contains("--smoke-test"),
         supportsWhisper: Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true
@@ -235,9 +235,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var trialPCM: Data?
     private var trialReport: Data?
     private var trialFailure = "setup"
+    private var bridge: FileHandle?
+    private var bridgeReady = false
 
-    private func configureTrial() -> Bool {
-        let env = ProcessInfo.processInfo.environment
+    private func configureTrial(_ request: BridgeRequest?) -> Bool {
+        let env = request?.configuration ?? ProcessInfo.processInfo.environment
         guard Array(CommandLine.arguments.dropFirst()) == ["--voice-preview"],
               !live, !launchOnly, !helperConfig.smokeTest, helperConfig.issue == nil,
               let server = helperConfig.initialRemote,
@@ -253,7 +255,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         else { return false }
         // Accept exactly one published synthetic recording. Neither arbitrary
         // audio nor script, file or URL inputs can be supplied by a caller.
-        let pcm = FileHandle.standardInput.readData(ofLength: 208023)
+        let pcm = request?.fixture ?? FileHandle.standardInput.readData(ofLength: 208023)
         guard pcm.count == 208022, SHA256.hash(data: pcm).map({ String(format: "%02x", $0) }).joined()
             == "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12"
         else { return false }
@@ -307,8 +309,49 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var lastFailure: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["RT_BRIDGE_SOCKET"], let owner = env["RT_BRIDGE_PID"].flatMap(pid_t.init) else {
+            return show(nil)
+        }
+        // Return from the AppKit launch callback before waiting for the
+        // bridge. It verifies the finished instance before sending a key.
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let channel = BridgePeer.connect(path: path, pid: owner),
+                  let data = BridgeWire.receive(channel, limit: BridgeWire.maxRequest, timeout: 12000),
+                  let request = try? JSONDecoder().decode(BridgeRequest.self, from: data) else { exit(2) }
+            DispatchQueue.main.async { self.acceptBridge(channel, request) }
+        }
+    }
+
+    private func acceptBridge(_ channel: FileHandle, _ request: BridgeRequest) {
+        guard !exiting, window == nil, bridge == nil,
+              voiceTest == (request.fixture != nil) else { exit(2) }
+        let basic = ProcessInfo.processInfo.environment.filter {
+            ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "SHELL", "LC_ALL"].contains($0.key)
+        }
+        let config = HelperConfiguration(
+            environment: basic.merging(request.configuration) { _, provided in provided },
+            smokeTest: false,
+            supportsWhisper: Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true)
+        guard config.issue == nil, let remote = config.initialRemote,
+              remote.base.hasPrefix("http://127.0.0.1:"),
+              remote.environment == request.configuration.filter({ $0.key.hasPrefix("RT_REMOTE_") }),
+              let launch = config.launch(live: false, launchOnly: false, apiKey: nil, whisper: nil, remote: remote),
+              launch.panel.remote, launch.panel.voice, !launch.panel.live, !launch.panel.launchOnly,
+              launch.arguments == ["--launcher"] else { exit(2) }
+        bridge = channel
+        helperConfig = config
+        if CommandLine.arguments.contains("--bridge-probe") {
+            // Silent configuration validation. No WebKit or helper process.
+            guard BridgeWire.send(channel, BridgeWire.ready) else { exit(2) }
+            return
+        }
+        show(request)
+    }
+
+    private func show(_ request: BridgeRequest?) {
         if voiceTest {
-            guard configureTrial() else { return exitTest(false) }
+            guard configureTrial(request) else { return exitTest(false) }
         } else {
             installMenus()
         }
@@ -868,7 +911,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         tabs.selectTabViewItem(remote == nil ? standard : privateServer)
         tabs.widthAnchor.constraint(equalToConstant: 430).isActive = true
         tabs.heightAnchor.constraint(equalToConstant: contentHeight + 76).isActive = true
-        let setting = ProcessInfo.processInfo.environment["RT_FORECASTS"]
+        let setting = helperConfig.forecastSetting
         let forecast = note(setting != nil && setting != "1" ? "Online forecasts are off." :
             (setting == "1" ? "Forecast requests" : "With OpenAI or remote speech, forecast requests") +
             " send city coordinates to the National Weather Service, even in preview.")
@@ -1153,6 +1196,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        guard window != nil else { return }
         // An ordinary app switch must not prompt, run a helper or interrupt
         // capture. Only a return from our explicit settings link gets a probe.
         retryGlobalStop()
@@ -1261,6 +1305,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func failed(_ message: String) {
         if test { return exitTest(false) }
+        if bridge != nil && !bridgeReady {
+            try? bridge?.close()
+            NSApp.terminate(nil)
+            return
+        }
         shutDown()
         live = false
         lastFailure = message
@@ -1316,6 +1365,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
             if self.voiceTest {
                 if ok, let data = self.trialReport {
+                    if let channel = self.bridge {
+                        guard self.bridgeReady, BridgeWire.send(channel, data),
+                              BridgeWire.receive(channel, limit: 2, timeout: 3000) == BridgeWire.acknowledged
+                        else { exit(1) }
+                        exit(0)
+                    }
                     print("VOICE_PREVIEW " + String(decoding: data, as: UTF8.self))
                     exit(0)
                 }
@@ -1410,6 +1465,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         switch next {
         case .ready:
             refreshStatus()
+            if let channel = bridge, !bridgeReady {
+                guard !live, !panel.live, !panel.launchOnly, panel.remote, panel.voice,
+                      !exiting, service?.isRunning == true,
+                      remote?.environment == helperConfig.initialRemote?.environment,
+                      BridgeWire.send(channel, BridgeWire.ready) else {
+                    return failed("Private voice startup failed.")
+                }
+                bridgeReady = true
+                if !voiceTest { bridge = nil }
+            }
             if voiceTest {
                 guard let pcm = trialPCM, !live, !panel.live, panel.voice, panel.remote,
                       !exiting, service?.isRunning == true else { return exitTest(false) }
@@ -1636,13 +1701,23 @@ struct DesktopApplication {
     @MainActor private static func monitorBridge() -> DispatchSourceProcess? {
         let args = Array(CommandLine.arguments.dropFirst())
         let raw = ProcessInfo.processInfo.environment["RT_BRIDGE_PID"]
-        guard raw != nil || args.contains("--bridge-probe") || args.contains("--bridge-session")
+        let path = ProcessInfo.processInfo.environment["RT_BRIDGE_SOCKET"]
+        guard path != nil || raw != nil || args.contains("--bridge-probe") || args.contains("--bridge-session")
         else { return nil }
-        guard args == ["--bridge-probe"] || args == ["--bridge-session"],
+        guard args == ["--bridge-probe"] || args == ["--bridge-session"] || args == ["--voice-preview"],
+              path != nil,
               let raw, let pid = pid_t(raw), pid > 1, pid != getpid() else { exit(2) }
         let expected = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LaunchBridge")
-        let watcher = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-        watcher.setEventHandler { NSApplication.shared.terminate(nil) }
+        let watcher = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        watcher.setEventHandler {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(5) }
+            RunLoop.main.perform(inModes: [.default, .modalPanel]) {
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow != nil { NSApp.abortModal() }
+                    NSApp.terminate(nil)
+                }
+            }
+        }
         watcher.activate()
         var actual = [CChar](repeating: 0, count: 4096)
         guard let path = realpath(expected.path, nil) else { exit(2) }
@@ -1656,14 +1731,6 @@ struct DesktopApplication {
     @MainActor static func main() {
         let owner = monitorBridge()
         defer { owner?.cancel() }
-        if Array(CommandLine.arguments.dropFirst()) == ["--bridge-probe"] {
-            // No window, menu, helper, permissions, saved key or device access.
-            let application = NSApplication.shared
-            _ = application.setActivationPolicy(.prohibited)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(5) }
-            application.run()
-            return
-        }
         if CommandLine.arguments.contains("--voice-preview") &&
            Array(CommandLine.arguments.dropFirst()) != ["--voice-preview"] { exit(2) }
         if Array(CommandLine.arguments.dropFirst()) == ["--check-access"] { accessReport() }
@@ -1684,7 +1751,12 @@ struct DesktopApplication {
         if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-button-frame"] { VisionFrame.run(button: true) }
         let application = NSApplication.shared
         let desktop = Desktop()
-        _ = application.setActivationPolicy(CommandLine.arguments.contains("--voice-preview") ? .accessory : .regular)
+        if CommandLine.arguments.contains("--bridge-probe") {
+            _ = application.setActivationPolicy(.prohibited)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(5) }
+        } else {
+            _ = application.setActivationPolicy(CommandLine.arguments.contains("--voice-preview") ? .accessory : .regular)
+        }
         application.delegate = desktop
         withExtendedLifetime(desktop) { application.run() }
     }

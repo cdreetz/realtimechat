@@ -200,6 +200,7 @@ def bridge_for(app):
         metadata = plistlib.loads(info.read_bytes())
         number = metadata.get("CFBundleVersion", "")
         if (not re.fullmatch("[0-9]{1,12}", number)
+                or not signing.valid_panel_marker(metadata)
                 or metadata.get("CFBundleIdentifier") != signing.APP_ID
                 or metadata.get("CFBundleExecutable") != app.name
                 or metadata.get("CFBundlePackageType") != "APPL"):
@@ -217,8 +218,8 @@ def bridge_for(app):
 
 
 def confirm_launch(app, ssh, events, monitor, interrupted):
-    # The bridge only confirms a verified new process, not permission or mic
-    # readiness. Watch transport loss and user cancellation during launch.
+    # Build 32 confirms the new process. Build 33 also waits for the remote
+    # preview panel. Neither attests device permissions or microphone state.
     deadline = time.monotonic() + 14
     reply = b""
     while True:
