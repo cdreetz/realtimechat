@@ -2,7 +2,11 @@
 //! alone cannot promote a preview. Require speech to keep advancing and
 //! the same complete second instruction on three separate decodes.
 
-use super::{intent, vad::Vad, Action, Effect, Engine, Input, Phase};
+use super::{
+    intent,
+    vad::{Vad, FRAME_MS, FRAME_SAMPLES},
+    Action, Effect, Engine, Input, Phase,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Observation {
@@ -10,39 +14,47 @@ pub(super) struct Observation {
     last_ms: u64,
     first_voiced: usize,
     last_voiced: usize,
+    first_audio: usize,
+    last_audio: usize,
     has_pair: bool,
 }
 
 impl Observation {
-    fn first(now: u64, voiced: usize) -> Self {
+    fn first(now: u64, voiced: usize, audio: usize) -> Self {
         Self {
             first_ms: now,
             last_ms: now,
             first_voiced: voiced,
             last_voiced: voiced,
+            first_audio: audio,
+            last_audio: audio,
             has_pair: false,
         }
     }
 
-    fn advance(&mut self, now: u64, voiced: usize) -> bool {
+    fn advance(&mut self, now: u64, voiced: usize, audio: usize) -> bool {
         // The private recognizer normally updates every 200 ms. Ignore
         // packet bursts, silence, sparse updates after a stall and resets.
         if !(120..=360).contains(&now.saturating_sub(self.last_ms))
+            || !(120..=360).contains(&audio.saturating_sub(self.last_audio))
             || voiced.saturating_sub(self.last_voiced) < 40
         {
-            *self = Self::first(now, voiced);
+            *self = Self::first(now, voiced, audio);
             return false;
         }
         // Slide by exactly one observation. Never accumulate the voiced
         // minimum across four or more individually weak updates.
         let confirmed = self.has_pair
             && (320..=660).contains(&(now - self.first_ms))
+            && (320..=660).contains(&(audio - self.first_audio))
             && voiced - self.first_voiced >= 160;
         self.first_ms = self.last_ms;
         self.first_voiced = self.last_voiced;
         self.has_pair = true;
         self.last_ms = now;
         self.last_voiced = voiced;
+        self.first_audio = self.last_audio;
+        self.last_audio = audio;
         confirmed
     }
 }
@@ -51,7 +63,13 @@ impl Engine {
     /// Feed a complete current hypothesis from private speech recognition
     /// with the corresponding local audio detector. Never use for a draft,
     /// a reconstructed desktop prefix or an already committed utterance.
-    pub fn private_speech_partial(&mut self, text: String, now: u64, vad: &Vad) -> Vec<Effect> {
+    pub fn private_speech_partial(
+        &mut self,
+        text: String,
+        now: u64,
+        vad: &Vad,
+        decoded_samples: usize,
+    ) -> Vec<Effect> {
         let prior = self.turn.placement;
         let mut out = self.push(
             Input::Transcript {
@@ -89,7 +107,10 @@ impl Engine {
         {
             return out;
         }
-        let voiced = vad.voiced_ms();
+        let Some(voiced) = vad.decoded_voice_ms(decoded_samples) else {
+            return out;
+        };
+        let audio = decoded_samples / FRAME_SAMPLES * FRAME_MS;
         let Some(mut observation) = prior else {
             // Match the full original request. No inferred app, quoted
             // launch, shorthand layout, revision or incomplete connector.
@@ -107,12 +128,12 @@ impl Engine {
                 .iter()
                 .any(|p| lower.contains(p))
                 {
-                    self.turn.placement = Some(Observation::first(now, voiced));
+                    self.turn.placement = Some(Observation::first(now, voiced, audio));
                 }
             }
             return out;
         };
-        if observation.advance(now, voiced) {
+        if observation.advance(now, voiced, audio) {
             self.turn.pending.push_back(placement.clone());
             self.advance(&mut out);
         } else {

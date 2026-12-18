@@ -36,9 +36,9 @@ fn start(limited: bool, success: Option<bool>) -> (Engine, Vad, u64) {
         .with_launch_guidance(limited);
     e.push(Input::SpeechStart, 0);
     e.mark_voice();
-    e.private_speech_partial("Open Calculator.".into(), 200, &v);
+    e.private_speech_partial("Open Calculator.".into(), 200, &v, v.segment_samples());
     feed(&mut v, 10, false);
-    let out = e.private_speech_partial("Open Calculator and".into(), 400, &v);
+    let out = e.private_speech_partial("Open Calculator and".into(), 400, &v, v.segment_samples());
     let id = action(&out, OPEN, true);
     if let Some(ok) = success {
         e.push(result(id, ok), 430);
@@ -77,7 +77,7 @@ fn no_action(events: &[Effect]) {
 
 fn update(e: &mut Engine, v: &mut Vad, text: &str, at: u64) -> Vec<Effect> {
     feed(v, 10, false);
-    e.private_speech_partial(text.to_owned(), at, v)
+    e.private_speech_partial(text.to_owned(), at, v, v.segment_samples())
 }
 
 fn final_text(text: &str) -> Input {
@@ -125,7 +125,12 @@ fn cumulative_weak_frames_or_a_retracted_direction_never_rearm_the_move() {
     let (mut e, mut v, _) = start(false, Some(true));
     for (n, frames) in [10, 2, 4, 2, 4, 2].into_iter().enumerate() {
         feed(&mut v, frames, false);
-        no_action(&e.private_speech_partial(LEFT.into(), 600 + 200 * n as u64, &v));
+        no_action(&e.private_speech_partial(
+            LEFT.into(),
+            600 + 200 * n as u64,
+            &v,
+            v.segment_samples(),
+        ));
     }
     for change in [
         "Open Calculator and move it left, actually",
@@ -155,9 +160,54 @@ fn burst_replay_silence_and_stalled_audio_cannot_promote_a_move() {
         let (mut e, mut v, _) = start(false, Some(true));
         for i in 0..6 {
             feed(&mut v, frames, quiet);
-            no_action(&e.private_speech_partial(LEFT.into(), 600 + i * dt, &v));
+            no_action(&e.private_speech_partial(
+                LEFT.into(),
+                600 + i * dt,
+                &v,
+                v.segment_samples(),
+            ));
         }
         assert_eq!(e.stats().actions, 1);
+    }
+}
+
+#[test]
+fn decoder_cutoffs_must_track_new_speech_within_the_current_chunk() {
+    for (lag_frames, pass) in [(0, true), (9, true), (12, true), (13, false)] {
+        let (mut e, mut v, _) = start(false, Some(true));
+        for n in 0..3 {
+            feed(&mut v, 10, false);
+            let cutoff = v.segment_samples() - lag_frames * FRAME_SAMPLES;
+            let out = e.private_speech_partial(LEFT.into(), 600 + 200 * n, &v, cutoff);
+            if pass && n == 2 {
+                action(&out, MOVE, true);
+            } else {
+                no_action(&out);
+            }
+        }
+    }
+
+    // By the time all three results arrive, the microphone is voiced.
+    // The first decode, however, ended in silence. Newer frames cannot
+    // retroactively establish speech at that cutoff.
+    let (mut e, mut v, _) = start(false, Some(true));
+    feed(&mut v, 10, true);
+    let mut cutoff = v.segment_samples();
+    feed(&mut v, 5, false);
+    for now in [600, 800, 1000] {
+        no_action(&e.private_speech_partial(LEFT.into(), now, &v, cutoff));
+        feed(&mut v, 10, false);
+        cutoff += 10 * FRAME_SAMPLES;
+    }
+    assert_eq!(e.stats().actions, 1);
+
+    // A partial from the previous chunk never proves continuity after
+    // Continue, even when its sample count also fits the new chunk.
+    let (mut e, mut v, _) = start(false, Some(true));
+    feed(&mut v, 1150, false);
+    assert!(v.segment_samples() < 100 * FRAME_SAMPLES);
+    for now in [600, 800, 1000] {
+        no_action(&update(&mut e, &mut v, LEFT, now));
     }
 }
 

@@ -43,6 +43,9 @@ pub struct Vad {
     high_band_frames: usize,
     active_frames: usize,
     voiced_frames: usize,
+    // Bit 0 is the latest 20 ms frame. Retain no audio for decode matching.
+    recent_voice: u32,
+    continued: bool,
     unfinished: bool,
 }
 
@@ -58,6 +61,8 @@ impl Default for Vad {
             high_band_frames: 0,
             active_frames: 0,
             voiced_frames: 0,
+            recent_voice: 0,
+            continued: false,
             unfinished: false,
         }
     }
@@ -73,10 +78,26 @@ impl Vad {
         self.quiet * FRAME_MS
     }
 
-    // Only frames that passed the speech detector in this chunk count.
-    // Buffered silence and elapsed wall time cannot advance this clock.
-    pub(super) fn voiced_ms(&self) -> usize {
-        self.voiced_frames * FRAME_MS
+    /// Number of 24 kHz input samples in this active chunk, including preroll.
+    pub fn segment_samples(&self) -> usize {
+        self.active_frames * FRAME_SAMPLES
+    }
+
+    /// Match a remote decode to the detector at its exact input cutoff.
+    /// Neither later speech nor newer audio buffered in transport can
+    /// establish continuity for an older recognition result.
+    pub(super) fn decoded_voice_ms(&self, samples: usize) -> Option<usize> {
+        if self.continued || samples == 0 || !samples.is_multiple_of(FRAME_SAMPLES) {
+            return None;
+        }
+        let lag = self.segment_samples().checked_sub(samples)? / FRAME_SAMPLES;
+        // 240 ms for one recognition interval plus two frames of jitter.
+        // Require speech within the last 140 ms at the cutoff as well as now.
+        if lag > 12 || (self.recent_voice >> lag) & 0x7f == 0 {
+            return None;
+        }
+        let newer = (self.recent_voice & ((1 << lag) - 1)).count_ones() as usize;
+        Some(self.voiced_frames.checked_sub(newer)? * FRAME_MS)
     }
 
     /// Discard all buffered microphone data and start fresh.
@@ -170,12 +191,15 @@ impl Vad {
                 if split {
                     self.active_frames = 1;
                     self.voiced_frames = 1;
+                    self.recent_voice = 1;
+                    self.continued = true;
                     return Some(VadEvent::Continue);
                 }
                 self.voiced_frames += 1;
             } else {
                 self.quiet += 1;
             }
+            self.recent_voice = (self.recent_voice << 1) | u32::from(voiced);
             self.active_frames += 1;
             let limit = if self.unfinished {
                 UNFINISHED_SILENCE
@@ -201,6 +225,8 @@ impl Vad {
                 if self.onset == ATTACK {
                     self.active_frames = self.history.len() / FRAME_SAMPLES;
                     self.voiced_frames = ATTACK;
+                    self.recent_voice = (1 << ATTACK) - 1;
+                    self.continued = false;
                     self.onset = 0;
                     return Some(VadEvent::Start {
                         preroll: self.history.drain(..).collect(),

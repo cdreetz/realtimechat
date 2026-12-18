@@ -269,7 +269,8 @@ async fn remote_send(
 
 struct RemoteSegment {
     id: u64,
-    sent_pcm: bool,
+    sent_samples: usize,
+    high_water: usize,
     committed: Option<(bool, Instant)>,
     utterance: Utterance,
 }
@@ -278,13 +279,25 @@ impl RemoteSegment {
     fn new() -> Self {
         Self {
             id: 1,
-            sent_pcm: false,
+            sent_samples: 0,
+            high_water: 0,
             committed: None,
             utterance: Utterance::default(),
         }
     }
 
-    fn transcript(&mut self, text: &str) -> Result<Option<(String, bool)>, String> {
+    fn progress(&mut self, data: &Value) -> Option<usize> {
+        let samples = usize::try_from(data["decoded_samples"].as_u64()?).ok()?;
+        if samples <= self.high_water {
+            return None;
+        }
+        // An impossible future count must not become fresh if replayed
+        // after more audio is sent. The transcript itself remains usable.
+        self.high_water = samples;
+        (samples <= self.sent_samples).then_some(samples)
+    }
+
+    fn transcript(&mut self, generation: u64, text: &str) -> Result<Option<Event>, String> {
         let data = decode_event(text)?;
         if data["type"] != "transcript" {
             return Err("Unexpected remote speech event.".into());
@@ -294,7 +307,7 @@ impl RemoteSegment {
         }
         let done = data["final"].as_bool().ok_or("Missing speech boundary.")?;
         let part = data["text"].as_str().ok_or("Missing transcript.")?;
-        if !self.sent_pcm {
+        if self.sent_samples == 0 {
             return Err("Unexpected remote speech event.".into());
         }
         let boundary = if done {
@@ -303,15 +316,34 @@ impl RemoteSegment {
                 .take()
                 .ok_or("Unexpected remote completion.")?;
             self.id = self.id.checked_add(1).ok_or("Speech session exhausted.")?;
-            self.sent_pcm = false;
+            self.sent_samples = 0;
+            self.high_water = 0;
             Some(endpoint)
         } else {
             None
         };
         // Each hypothesis replaces the previous one. A partial crossing our
         // commit must be validated but must never authorize an early action.
-        let result = self.utterance.update(part.to_owned(), boundary)?;
-        Ok(self.committed.is_none().then_some(result))
+        let (text, done) = self.utterance.update(part.to_owned(), boundary)?;
+        if self.committed.is_some() {
+            return Ok(None);
+        }
+        // The count is segment-relative, so it cannot establish fresh
+        // evidence for a cumulative transcript spanning a Continue.
+        if boundary.is_none() && self.utterance.prefix.is_empty() {
+            if let Some(decoded_samples) = self.progress(&data) {
+                return Ok(Some(Event::PrivatePartial {
+                    generation,
+                    text,
+                    decoded_samples,
+                }));
+            }
+        }
+        Ok(Some(Event::Transcript {
+            generation,
+            text,
+            done,
+        }))
     }
 }
 
@@ -492,12 +524,14 @@ pub async fn remote_transcribe(
                 let deadline = heartbeat.pending.is_some().then_some(heartbeat.next);
                 match frame {
                     Some(Audio::Pcm(samples)) if !samples.is_empty() => {
+                        let count = samples.len();
                         let pcm: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
-                        if !segment.sent_pcm {
+                        if segment.sent_samples == 0 {
                             check_buffered_input(&mut ws, Some(&mut heartbeat))?;
                         }
                         remote_send(&mut ws, Message::Binary(pcm.into()), deadline).await?;
-                        segment.sent_pcm = true;
+                        segment.sent_samples = segment.sent_samples.checked_add(count)
+                            .ok_or_else(|| Fatal("Speech segment too long.".into()))?;
                     }
                     Some(Audio::Pcm(_)) => continue,
                     Some(boundary @ (Audio::Continue | Audio::Commit)) => {
@@ -521,8 +555,8 @@ pub async fn remote_transcribe(
                         if heartbeat.pending.is_some() && Instant::now() >= heartbeat.next {
                             return Err(Lost);
                         }
-                        if let Some((text, done)) = segment.transcript(&text).map_err(Fatal)? {
-                            publish(Event::Transcript { generation, text, done })?;
+                        if let Some(event) = segment.transcript(generation, &text).map_err(Fatal)? {
+                            publish(event)?;
                         }
                     }
                     _ => return Err(Fatal("Unexpected remote speech event.".into())),
@@ -835,29 +869,135 @@ mod tests {
             json!({"type":"transcript","segment":id,"final":done,"text":text}).to_string()
         };
         let first = packet(1, false, "Open Notes");
-        assert!(segment.transcript(&first).is_err());
-        segment.sent_pcm = true;
-        assert!(segment.transcript(&packet(1, true, "Open Notes")).is_err());
+        assert!(segment.transcript(7, &first).is_err());
+        segment.sent_samples = 480;
+        assert!(matches!(
+            segment.transcript(7, &first).unwrap(),
+            Some(Event::Transcript { generation: 7, text, done: false }) if text == "Open Notes"
+        ));
+        assert!(segment
+            .transcript(7, &packet(1, true, "Open Notes"))
+            .is_err());
         segment.committed = Some((false, Instant::now()));
-        assert_eq!(segment.transcript(&first).unwrap(), None);
-        assert_eq!(
-            segment.transcript(&packet(1, true, "Do not")).unwrap(),
-            Some(("Do not".into(), false))
-        );
-        assert!(segment.transcript(&packet(2, false, "Open Notes")).is_err());
-        segment.sent_pcm = true;
-        assert!(segment.transcript(&first).is_err());
+        assert!(segment.transcript(7, &first).unwrap().is_none());
+        assert!(matches!(
+            segment.transcript(7, &packet(1, true, "Do not")).unwrap(),
+            Some(Event::Transcript { generation: 7, text, done: false }) if text == "Do not"
+        ));
+        assert!(segment
+            .transcript(7, &packet(2, false, "Open Notes"))
+            .is_err());
+        segment.sent_samples = 480;
+        assert!(segment.transcript(7, &first).is_err());
         segment.committed = Some((true, Instant::now()));
-        assert_eq!(
-            segment.transcript(&packet(2, true, "open Notes")).unwrap(),
-            Some(("Do not open Notes".into(), true))
-        );
-        assert!(!segment.sent_pcm);
-        assert!(segment.transcript("malformed").is_err());
-        let err = segment
-            .transcript(r#"{"type":"error","error":{"code":"sensitive"}}"#)
-            .unwrap_err();
+        assert!(matches!(
+            segment.transcript(7, &packet(2, true, "open Notes")).unwrap(),
+            Some(Event::Transcript { generation: 7, text, done: true }) if text == "Do not open Notes"
+        ));
+        assert_eq!(segment.sent_samples, 0);
+        assert!(segment.transcript(7, "malformed").is_err());
+        let Err(err) = segment.transcript(7, r#"{"type":"error","error":{"code":"sensitive"}}"#)
+        else {
+            panic!("accepted a provider error");
+        };
         assert!(err.contains("unknown") && !err.contains("sensitive"));
+    }
+
+    #[test]
+    fn private_partial_needs_advancing_bounded_integer_progress() {
+        let mut segment = RemoteSegment::new();
+        let packet = |progress: Value| {
+            json!({"type":"transcript","segment":1,"final":false,
+                   "text":"Stop!", "decoded_samples":progress})
+            .to_string()
+        };
+        assert!(segment.transcript(2, &packet(json!(480))).is_err());
+        segment.sent_samples = 960;
+        let check = |segment: &mut RemoteSegment, marker: Value, expected: Option<usize>| {
+            let event = segment.transcript(2, &packet(marker)).unwrap();
+            let progress = match event {
+                Some(Event::PrivatePartial {
+                    generation: 2,
+                    text,
+                    decoded_samples,
+                }) if text == "Stop!" => Some(decoded_samples),
+                Some(Event::Transcript {
+                    generation: 2,
+                    text,
+                    done: false,
+                }) if text == "Stop!" => None,
+                _ => panic!("lost or changed the partial"),
+            };
+            assert_eq!(progress, expected);
+        };
+        for marker in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(true),
+            json!("480"),
+            json!(480.0),
+        ] {
+            check(&mut segment, marker, None);
+        }
+        check(&mut segment, json!(480), Some(480));
+        check(&mut segment, json!(480), None);
+        check(&mut segment, json!(240), None);
+        check(&mut segment, json!(null), None);
+        check(&mut segment, json!(480), None);
+        check(&mut segment, json!(960), Some(960));
+        check(&mut segment, json!(1440), None);
+        segment.sent_samples = 1920;
+        check(&mut segment, json!(1440), None);
+        check(&mut segment, json!(1920), Some(1920));
+    }
+
+    #[test]
+    fn private_progress_never_crosses_a_commit_or_promotes_a_continuation() {
+        let mut segment = RemoteSegment::new();
+        let packet = |id, done, count| {
+            json!({"type":"transcript","segment":id,"final":done,
+                   "text":"Hello", "decoded_samples":count})
+            .to_string()
+        };
+        segment.sent_samples = 1440;
+        assert!(matches!(
+            segment.transcript(1, &packet(1, false, 960)).unwrap(),
+            Some(Event::PrivatePartial {
+                decoded_samples: 960,
+                ..
+            })
+        ));
+        segment.committed = Some((false, Instant::now()));
+        assert!(segment
+            .transcript(1, &packet(1, false, 1440))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            segment.transcript(1, &packet(1, true, 1440)).unwrap(),
+            Some(Event::Transcript { text, done: false, .. }) if text == "Hello"
+        ));
+        assert_eq!(segment.sent_samples, 0);
+        segment.sent_samples = 960;
+        assert!(matches!(
+            segment.transcript(1, &packet(2, false, 480)).unwrap(),
+            Some(Event::Transcript { text, done: false, .. }) if text == "Hello Hello"
+        ));
+        segment.committed = Some((true, Instant::now()));
+        assert!(segment
+            .transcript(1, &packet(2, false, 960))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            segment.transcript(1, &packet(2, true, 960)).unwrap(),
+            Some(Event::Transcript { text, done: true, .. }) if text == "Hello Hello"
+        ));
+        segment.sent_samples = 480;
+        assert!(segment.transcript(1, &packet(2, false, 480)).is_err());
+        assert!(matches!(
+            segment.transcript(1, &packet(3, false, 480)).unwrap(),
+            Some(Event::PrivatePartial { decoded_samples: 480, text, .. }) if text == "Hello"
+        ));
     }
 
     #[test]

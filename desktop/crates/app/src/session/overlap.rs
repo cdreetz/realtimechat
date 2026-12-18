@@ -5,6 +5,8 @@ use super::*;
 use crate::parallel;
 use rt_protocol::{App, Layout};
 
+const MOVE_CHANGED: &str = "The earlier move may already have happened. Check the window, then ask again with the app name and position.";
+
 impl Session {
     pub(super) fn route_overlap(&mut self, text: &str, done: bool, visual: bool) -> bool {
         if text.len() > rt_engine::MAX_INPUT_BYTES
@@ -87,9 +89,19 @@ impl Session {
             return;
         }
         let Some(done) = self.engine.confirmed_prefix(&steps) else {
-            self.error(
-                "The earlier window request changed or failed. Check the app before trying again.",
-            );
+            // Never bind a mismatched receipt. Committing the independent
+            // question retires the previous turn and any unfinished move.
+            // Keep this notice separate from the answer and chat history.
+            if self.cfg.live && !self.cfg.limited && self.engine.attempted_placement() {
+                self.error(MOVE_CHANGED);
+                if self.turn.voice && self.tts && self.controller_live() && !self.stop_pending() {
+                    self.speak(MOVE_CHANGED.to_owned());
+                }
+            } else {
+                self.error(
+                    "The earlier window request changed or failed. Check the app before trying again.",
+                );
+            }
             return;
         };
         if done == steps.len() {
@@ -189,6 +201,127 @@ impl Session {
 mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
+
+    #[tokio::test]
+    async fn revised_spoken_placement_warns_once_without_replaying_or_binding_the_move() {
+        const ANSWER: &str = "Masses attract.";
+        let frame: Vec<u8> = (0..FRAME_SAMPLES)
+            .flat_map(|i| if i % 48 < 24 { 3000i16 } else { -3000i16 }.to_le_bytes())
+            .collect();
+        for (state, side) in [
+            ("confirmed", "right"),
+            ("inflight", "right"),
+            ("withdrawn", "right"),
+            ("confirmed", "left"),
+            ("inflight", "left"),
+        ] {
+            let changed = side != "left";
+            let cfg = crate::transport_tests::fixture_with_mode(true, false, true, false).await;
+            // No real host calls. Inject receipts and the isolated answer
+            // before yielding to any of the session's spawned workers.
+            cfg.lifetime.host.close();
+            let (tx, _events) = mpsc::channel(16);
+            let (out, mut messages) = mpsc::channel(128);
+            let mut s = Session::new(cfg, tx, out);
+            s.tts = false;
+            let (sender, _pcm) = mpsc::channel(64);
+            s.mic = Some(Worker {
+                sender,
+                task: tokio::spawn(std::future::pending()),
+            });
+            for _ in 0..12 {
+                s.frame(&frame);
+            }
+            let (sender, mut spoken) = mpsc::channel(16);
+            s.speech = Some(SpeechWorker::new(Worker {
+                sender,
+                task: tokio::spawn(std::future::pending()),
+            }));
+            s.tts = true;
+            s.transcript("Open Calculator.".into(), false);
+            s.transcript("Open Calculator and".into(), false);
+            let receipt = |id| Event::Host {
+                id,
+                result: Ok("Private receipt".into()),
+            };
+            s.handle(receipt(s.active.as_ref().unwrap().id));
+            for _ in 0..3 {
+                for _ in 0..10 {
+                    s.frame(&frame);
+                }
+                s.clock -= Duration::from_millis(200);
+                s.handle(Event::PrivatePartial {
+                    generation: s.asr_generation,
+                    text: "Open Calculator and move it left.".into(),
+                    decoded_samples: s.vad.segment_samples(),
+                });
+            }
+            let movement = s.active.as_ref().unwrap();
+            assert!(movement.early);
+            assert_eq!(
+                movement.action,
+                Action::SnapWindow {
+                    app: App::Calculator,
+                    layout: Layout::Left,
+                }
+            );
+            let id = movement.id;
+            let flag = movement.cancelled.clone();
+            match state {
+                "confirmed" => s.handle(receipt(id)),
+                "withdrawn" => s.transcript("Open Calculator and move it.".into(), false),
+                _ => {}
+            }
+            s.transcript(
+                format!("Open Calculator and move it {side} and explain gravity."),
+                true,
+            );
+            assert!(s.active.is_none() && s.turn.question_only);
+            assert_eq!(s.turn.input, "explain gravity.");
+            assert_eq!(s.parallel.is_some(), !changed && state == "inflight");
+            if changed {
+                assert!(flag.load(Ordering::Acquire));
+                assert_eq!(spoken.try_recv().unwrap(), MOVE_CHANGED);
+            }
+            assert!(spoken.try_recv().is_err());
+            let plan = s.plan.as_ref().unwrap().0;
+            s.handle(Event::Model(Input::ModelText {
+                id: plan,
+                text: ANSWER.into(),
+            }));
+            s.handle(Event::Model(Input::ModelDone {
+                id: plan,
+                calls: vec![],
+            }));
+            // Only an unchanged, adopted move can supply a late receipt.
+            s.handle(receipt(id));
+            assert_eq!(s.engine.stats().actions, 2);
+            assert_eq!(s.engine.stats().rounds, 1);
+            assert_eq!(s.turn.output, ANSWER);
+            assert_eq!(spoken.try_recv().unwrap(), ANSWER);
+            assert_eq!(s.history.len(), 2);
+            assert_eq!(s.history[0]["content"], "explain gravity.");
+            assert_eq!(s.history[1]["content"], ANSWER);
+            let mut notices = 0;
+            while let Ok(Message::Text(raw)) = messages.try_recv() {
+                let item: Value = serde_json::from_str(&raw).unwrap();
+                if item["type"] == "error" {
+                    assert_eq!(item["message"], MOVE_CHANGED);
+                    notices += 1;
+                }
+            }
+            assert_eq!(notices, usize::from(changed));
+            if changed {
+                s.client(Client::Text {
+                    text: "Move it to the top right.".into(),
+                    done: true,
+                });
+                assert!(s.turn.output.contains("Which app should I move?"));
+                assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+                assert_eq!(s.engine.stats().actions, 2);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn paired_voice_questions_reach_chat_once_while_the_launch_is_held() {

@@ -139,6 +139,11 @@ pub enum Event {
         text: String,
         done: bool,
     },
+    PrivatePartial {
+        generation: u64,
+        text: String,
+        decoded_samples: usize,
+    },
     MicError {
         generation: u64,
         error: String,
@@ -366,6 +371,7 @@ struct Turn {
     early_chrome: Option<EarlyChrome>,
     question_only: bool,
     withhold_speculation: bool,
+    decode_cutoff: Option<usize>,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
 }
@@ -914,6 +920,22 @@ impl Session {
             }
             // A hypothesis can already be queued when the local VAD
             // seals the turn, before the remote worker sees its commit.
+            Event::PrivatePartial {
+                generation,
+                text,
+                decoded_samples,
+            } if generation == self.asr_generation
+                && self.cfg.remote
+                && self.recovery.link == SpeechLink::Active
+                && self.turn.voice
+                && self.turn.waiting.is_none() =>
+            {
+                // Scope the cursor to this one original hypothesis. Derived
+                // commands, later ticks and legacy events never inherit it.
+                self.turn.decode_cutoff = Some(decoded_samples);
+                self.transcript(text, false);
+                self.turn.decode_cutoff = None;
+            }
             Event::Transcript {
                 generation,
                 text,
@@ -1581,7 +1603,18 @@ impl Session {
                 && self.parallel.is_none()
                 && !self.stop_pending() =>
             {
-                self.engine.private_speech_partial(text, now, &self.vad)
+                if let Some(cutoff) = self.turn.decode_cutoff.take() {
+                    self.engine
+                        .private_speech_partial(text, now, &self.vad, cutoff)
+                } else {
+                    self.engine.push(
+                        Input::Transcript {
+                            text,
+                            is_final: false,
+                        },
+                        now,
+                    )
+                }
             }
             other => self.engine.push(other, now),
         };
@@ -3435,6 +3468,11 @@ mod tests {
             "stale",
             "other_asr",
             "no_frames",
+            "legacy",
+            "replayed",
+            "behind",
+            "future",
+            "progress_stalls",
         ] {
             let cfg = crate::transport_tests::fixture_with_mode(
                 scenario != "other_asr",
@@ -3469,6 +3507,7 @@ mod tests {
                 id,
                 result: Ok("Verified".into()),
             });
+            let first = s.vad.segment_samples() + 10 * FRAME_SAMPLES;
             let observe = |s: &mut Session| {
                 if scenario != "no_frames" {
                     for _ in 0..10 {
@@ -3476,7 +3515,25 @@ mod tests {
                     }
                 }
                 s.clock -= Duration::from_millis(200);
-                s.handle(receive(REQUEST));
+                let samples = s.vad.segment_samples();
+                let decoded_samples = match scenario {
+                    "replayed" => first,
+                    "behind" => samples - 13 * FRAME_SAMPLES,
+                    "future" => samples + FRAME_SAMPLES,
+                    _ => samples,
+                };
+                if scenario == "legacy"
+                    || (scenario == "progress_stalls" && samples == first + 10 * FRAME_SAMPLES)
+                {
+                    s.handle(receive(REQUEST));
+                } else {
+                    s.handle(Event::PrivatePartial {
+                        generation,
+                        text: REQUEST.into(),
+                        decoded_samples,
+                    });
+                }
+                assert_eq!(s.turn.decode_cutoff, None);
             };
             observe(&mut s);
             observe(&mut s);
@@ -3492,6 +3549,28 @@ mod tests {
             if scenario != "early" {
                 assert!(s.active.is_none() && s.plan.is_none(), "{scenario}");
                 assert_eq!(s.engine.stats().actions, 1, "{scenario}");
+                if matches!(
+                    scenario,
+                    "legacy" | "replayed" | "behind" | "future" | "progress_stalls"
+                ) {
+                    s.handle(Event::Transcript {
+                        generation,
+                        text: "Open Calculator and move it right.".into(),
+                        done: true,
+                    });
+                    let op = s.active.as_ref().unwrap();
+                    assert!(
+                        !op.early
+                            && matches!(
+                                op.action,
+                                Action::SnapWindow {
+                                    app: App::Calculator,
+                                    layout: rt_protocol::Layout::Right
+                                }
+                            ),
+                        "{scenario}"
+                    );
+                }
                 continue;
             }
             let op = s.active.as_ref().unwrap();

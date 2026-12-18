@@ -368,6 +368,15 @@ impl Engine {
         intent::dictation(text.trim(), self.turn.voice).is_some()
     }
 
+    /// An attempted move can reach the OS even if its receipt was withdrawn.
+    pub fn attempted_placement(&self) -> bool {
+        self.turn
+            .attempted
+            .iter()
+            .chain(self.turn.withdrawn.iter())
+            .any(|a| matches!(a, Action::SnapWindow { .. }))
+    }
+
     /// Count only verified, successful early steps in their original order.
     /// The in-flight operation, if any, must be adopted under its original ID.
     /// No continuation is allowed after a failure, withdrawal or revision.

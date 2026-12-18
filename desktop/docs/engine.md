@@ -23,8 +23,9 @@ In private speech mode a recognizer can repeat a complete instruction while spee
 
 - The controller must still be receiving microphone audio for this turn. A typed request, a reconstructed command prefix, a reconnect or a partial arriving after commit cannot provide evidence.
 - Three consecutive observations must agree on the complete launch and explicit placement, ending in a single period. There must be at least 320 ms and at most 660 ms between first and last, with each gap between 120 and 360 ms. The launch receipt must be less than or equal to four seconds old.
-- The local detector must see at least 40 ms of new voiced audio in each gap and at least 160 ms total. A pause of 140 ms at an observation breaks continuity. A timer, repeated packets during silence and a backlog delivered in a burst cannot trigger the move.
-- Changes discard the pending evidence. A later verbal correction can still change a completed placement. Stop cancels outstanding work. Once macOS accepts an action it may finish.
+- The private recognizer reports the 24 kHz sample count it used for each decode. The counts must advance within those same time bounds, land on complete frames, and trail the latest capture by no more than 240 ms. Missing counts disable this optimization. Legacy recognizers keep their normal transcript and final command paths.
+- The detector uses recent voice decisions at the reported cutoffs to require 40 ms of new voiced audio per gap and 160 ms total. A pause of 140 ms at a cutoff or at receipt breaks continuity. Audio that arrived after a decode began cannot confirm that decode.
+- Changes discard the pending evidence. A correction with a separate question can leave a completed move in effect. In that case the client asks for a new instruction naming the app and position while the question proceeds. Stop cancels outstanding work. Once macOS accepts an action it may finish.
 
 These thresholds are specific to the current recognizer cadence. [The onset sweep](../tests/placement_onsets.py) measures the hypotheses the GPU actually sends using one pinned recording and five leading silence lengths. It exercises speech recognition only. Verify real actions separately with the [Mac panel test](../packaging/macos/README.md#check-a-real-window-through-the-conversation-panel).
 
