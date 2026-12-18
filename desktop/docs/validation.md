@@ -1,5 +1,40 @@
 # Desktop validation
 
+## Builds 37 and 38 on macOS
+
+**The window identity test passed five consecutive times after a startup fix.** The [test record](build38-identity.json) separates the two development archives and their checks. Neither archive has a notarization result or full Finder access. The existing voice selection was left in place.
+
+### What moved
+
+The native Mac test created an editor and a separate panel. It refused a placement after the editor changed documents. A fresh placement and a follow-up from the panel succeeded. The test then focused a second window of the same editor with the same document. A follow-up targeting the original left both windows unchanged. A new explicit command moved the newly selected window. The test returned focus to the original app.
+
+An initial pass on the earlier code was followed by two failures while binding the new editor window. In a diagnostic run Accessibility reported a width of 380 points while WindowServer was still reporting 378. They agreed after 17 ms. Build 38 checks the [original pair](host.md#keeping-the-same-window) for up to 120 ms. The five verified launches took 14.0–20.4 ms, with a median of 16.4 ms. They used the release test executable and temporary AppKit children. The packaged app passed restart and streaming preview checks separately.
+
+Two Build 37 preflights found a running Calculator with no accessible window. The observer stopped before movement. No live Calculator timing is available for these builds. The earlier [Build 36 results](#build-36-decoder-progress) used an existing visible window.
+
+### Recorded speech and private inference
+
+Build 37 used the same private inference archive as Build 36. The H200 gateway became reachable and authenticated 125.5 s after requesting the sandbox. The following are medians for three signed Mac bridge **preview** runs with prerecorded audio. No microphone, speakers or live window writes were used.
+
+| Event | Time from start of input |
+| --- | ---: |
+| First partial | 764 ms |
+| Launch dispatch | 1,749 ms |
+| Placement dispatch | 2,813 ms |
+| Final transcript | 4,679 ms |
+| First answer | 4,853 ms |
+| First synthesized audio | 5,256 ms |
+
+All three previews dispatched placement before the final transcript, with a paired median lead of 1,878 ms. All three completed the follow-up and Stop checks. The separate gateway onset diagnostic failed its strict filter at 20 and 80 ms of added silence. Four of 89 partials were outside the permitted phrases. The five normalized finals matched. Production speech corrections now stay in effect even if a stale repeat breaks the sequence of decoder updates. Shortening the final transcript cannot put a completed movement summary into future model history.
+
+The private vision model located the button drawn by a temporary Mac app in three trials. Each native trial pressed the editor button once and the covering window zero times. Median model latency was 699 ms. The input was a generated test image. This did not test permission to capture the display. Six concurrent inference trials matched speech and vision targets, with median first chat text at 12.0 ms and first vision output at 283.7 ms on the server. All three background tasks continued after client exit. Median time to reconnect was 321.5 ms.
+
+### Linux and setup
+
+The Prime CPU verification script passed in 250.85 s with 436 Rust release tests, 11 timing tests and 23 UI tests. Across 500 interruptions there were zero stale model or approval actions. Median time to clear audio was 0.124 ms from native Stop and 0.043 ms from panel Stop. Spoken interruption took 40.5 ms in a separate test. The Xvfb checks exercised sibling windows, replacement and cancellation, with a median placement receipt of 5.97 ms across three moves. The final setup and launcher tests passed separately, 54 in total. Mac host lint and formatting passed after the geometry change.
+
+The shell's OpenAI configuration returned HTTP 401 on the model check. This does not test a key entered separately in the Mac app. All reported private model trials used Prime.
+
 ## Build 36 decoder progress
 
 **The six planned runs all verified both moves. Five finished the first move before the final transcript.** [Evidence and trial data](build36-decoder.json) · [How movement is authorized](engine.md#a-stable-move-after-a-verified-launch).

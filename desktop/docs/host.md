@@ -24,6 +24,16 @@ To check Finder on a logged-in Mac with a supported file at the upper right, run
 
 Opening an app reuses an existing recognized window when possible. Focus and snap require an existing target. Left and right request halves, corners request quarters and maximize requests the full area. On macOS the target area is the primary display’s usable frame. Calculator and other fixed-size windows keep their dimensions and move to the requested edge. The host reads the resulting frame before reporting success.
 
+### Keeping the same window
+
+“Open Calculator and move it left” and “Move it to the top right” use the window associated with the last verified operation. A standalone request such as “Move Calculator left” can select a fresh target. In full control the helper keeps one private receipt per supported app for up to 30 seconds. A follow-up consumes that receipt and a successful placement supplies a new one. Stop clears the receipts. A successful launch without a unique window can still open the app, but a dependent move needs a verified window.
+
+On macOS the helper compares the process, WindowServer number, selected Accessibility window and available document identity. If the app exposes a document URL, the helper keeps a keyed hash for comparison. For an unsaved document in a supported editor it checks the focused element instead. The app's own panel may have focus during a follow-up. Switching to a different document or another window can invalidate a move. These checks cannot detect content changes that leave all those identifiers unchanged.
+
+During startup macOS can publish the final Accessibility bounds before finishing its window animation. With exactly one visible surface and one selected Accessibility window, the helper allows up to 120 ms for the original pair to agree. It checks the same identifiers and document again before use. Calculator uses its separate single-window startup check. No position write is retried.
+
+On X11 a retained connection watches the original client window for changes. The helper rechecks window identity and ownership before applying a placement. A destroyed or replaced window invalidates a follow-up even if a new window has the same application name.
+
 Try “Open the calculator.” followed by “Move it to the top right.” The second command waits for the final transcript. A successful command for a single app can supply that name for the next turn for up to 30 seconds. An unrelated turn, cancellation, failed action or ambiguous target prevents reuse. The app asks which window to move if it lacks a safe target. Multiple windows of one app resolve to the top matching client on X11 or the focused or main window of its application on macOS. The reference identifies an app. Dictation separately binds one native text field before approval.
 
 **Live mode changes real windows.** The app may bring a personal browser profile or unsaved work into view. A terminal can be opened and positioned. The native action protocol has no shell commands, keyboard shortcuts, file paths, URLs or pixel clicks. Launchers discard provider credentials and pass only a small environment allowlist. Desktop summaries return supported app names and a foreground app hint. They omit document text, URLs, window titles and screenshots.

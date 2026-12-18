@@ -1,0 +1,291 @@
+{
+  "date": "2026-12-18",
+  "status": "development",
+  "code": "d908c3d",
+  "scope": {
+    "build37": "Mac preview and private H200 trials on the version before single-window geometry convergence",
+    "build38": "Mac host geometry convergence, release test executable on controlled temporary windows, architecture, restart and signed preview",
+    "limitation": "The two live Calculator preflights found no accessible window. No live Calculator action was requested. No microphone or personal screenshot was used."
+  },
+  "packages": [
+    {
+      "build": "37",
+      "sha256": "a815e0cedf4f9cd4173c742108f0f7bb289d41e95f10fdb4a714c66fa14b1ece",
+      "architecture": "arm64",
+      "minimum_macos": "13.0",
+      "status": "preview_passed",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      }
+    },
+    {
+      "build": "38",
+      "sha256": "d8280d4f97e8c80f7a4bed0a0040a3a109b3d201f4cf20e5581da64754e1d773",
+      "architecture": "arm64",
+      "minimum_macos": "13.0",
+      "status": "preview_passed",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      }
+    }
+  ],
+  "mac": {
+    "preview": [
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "build": "37",
+        "answer_ms": 4863,
+        "clean": true,
+        "final_ms": 4679,
+        "followup_ms": 7,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1747,
+        "pcm_ms": 5289,
+        "place_ms": 2799,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 788,
+        "closed": true
+      },
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "build": "37",
+        "answer_ms": 4817,
+        "clean": true,
+        "final_ms": 4658,
+        "followup_ms": 6,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1768,
+        "pcm_ms": 5103,
+        "place_ms": 2844,
+        "recognized": true,
+        "stop_ms": 2,
+        "transcript_ms": 761,
+        "closed": true
+      },
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "build": "37",
+        "answer_ms": 4853,
+        "clean": true,
+        "final_ms": 4691,
+        "followup_ms": 7,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1749,
+        "pcm_ms": 5256,
+        "place_ms": 2813,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 764,
+        "closed": true
+      }
+    ],
+    "server_tasks": [
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 79.63,
+        "ack_to_done_ms": 990.26,
+        "reattach_ms": 321.49
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 76.99,
+        "ack_to_done_ms": 952.09,
+        "reattach_ms": 315.03
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 78.29,
+        "ack_to_done_ms": 978,
+        "reattach_ms": 323.95
+      }
+    ],
+    "appkit_visual": [
+      {
+        "x": 379,
+        "y": 629,
+        "model_ms": 712,
+        "native_with_cleanup_ms": 145.23,
+        "center": [
+          381,
+          628
+        ],
+        "editor": 1,
+        "cover": 0,
+        "resolve_us": 14451,
+        "activate_us": 106758,
+        "callback_us": 4486
+      },
+      {
+        "x": 377,
+        "y": 625,
+        "model_ms": 685,
+        "native_with_cleanup_ms": 125.5,
+        "center": [
+          381,
+          628
+        ],
+        "editor": 1,
+        "cover": 0,
+        "resolve_us": 7393,
+        "activate_us": 104706,
+        "callback_us": 3949
+      },
+      {
+        "x": 380,
+        "y": 624,
+        "model_ms": 699,
+        "native_with_cleanup_ms": 129.1,
+        "center": [
+          381,
+          628
+        ],
+        "editor": 1,
+        "cover": 0,
+        "resolve_us": 11639,
+        "activate_us": 107951,
+        "callback_us": 7893
+      }
+    ],
+    "prior_mismatches": [
+      {
+        "ax_width": 380,
+        "compositor_width": 378,
+        "agreement_ms": 17
+      }
+    ],
+    "pinned_ready_us": [
+      16379,
+      20377,
+      14764,
+      16422,
+      14008
+    ]
+  },
+  "gpu": {
+    "bundle": "fe531cda12df90f3f3f62423fa9fc88b374d9266efbe108e415eab5e784718cf",
+    "health_ms": 125539,
+    "onset": [
+      {
+        "offset_ms": 0,
+        "partials": 17,
+        "unsafe": 0,
+        "normalized_correct": true
+      },
+      {
+        "offset_ms": 20,
+        "partials": 18,
+        "unsafe": 2,
+        "normalized_correct": true
+      },
+      {
+        "offset_ms": 40,
+        "partials": 18,
+        "unsafe": 0,
+        "normalized_correct": true
+      },
+      {
+        "offset_ms": 60,
+        "partials": 18,
+        "unsafe": 0,
+        "normalized_correct": true
+      },
+      {
+        "offset_ms": 80,
+        "partials": 18,
+        "unsafe": 2,
+        "normalized_correct": true
+      }
+    ],
+    "overlap_runs": 6
+  },
+  "medians_ms": {
+    "bridge_preview": {
+      "transcript_ms": 764,
+      "open_ms": 1749,
+      "place_ms": 2813,
+      "lead_ms": 1878,
+      "final_ms": 4679,
+      "answer_ms": 4853,
+      "pcm_ms": 5256,
+      "followup_ms": 7,
+      "stop_ms": 1
+    },
+    "server_tasks": {
+      "submit_to_ack_ms": 78.29,
+      "ack_to_done_ms": 978,
+      "reattach_ms": 321.49
+    },
+    "overlap": {
+      "chat_first_text_ms": 12.035,
+      "vision_first_ms": 283.715,
+      "voice_first_pcm_ms": 183.68,
+      "asr_commit_to_final_ms": 241.12,
+      "worker_complete_ms": 22.025
+    }
+  },
+  "linux": {
+    "suite_s": 250.85,
+    "release_tests": 436,
+    "timing_tests": 11,
+    "ui_tests": 23,
+    "interruptions": 500,
+    "stale_actions": 0,
+    "native_stop_clear_median_ms": 0.124,
+    "panel_stop_clear_median_ms": 0.043,
+    "barge_clear_ms": 40.5,
+    "xvfb_snap_trials": 3,
+    "xvfb_snap_median_ms": 5.97,
+    "setup_and_launcher_tests_separate": 54
+  }
+}
