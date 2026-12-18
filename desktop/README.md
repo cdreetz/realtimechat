@@ -16,7 +16,7 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 ## Current release status
 
-The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and simulated suspend and restart. On the private Prime H200 route, three synthetic speech trials completed nine preview actions in order. The first completed a median 2.29 seconds before the final transcript. All ten intentional Stops cleared audio. A separate [hosted planner option](crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) passed a Mac preview with speech, a tool call and background work. The default remains private.
+The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and simulated suspend and restart. On the private Prime H200 route, three synthetic speech trials completed nine preview actions in order. The first completed a median 2.40 seconds before the final transcript. All ten intentional Stops cleared audio. A separate [hosted planner option](crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) passed a Mac preview with speech, a tool call and background work. The default remains private.
 
 In a continuous Linux speech test, the recognizer mistook “Never move…” for “Never mind” and turned off capture. The panel now shows the Stop phrase and explains how to restart the mic. Follow-up accuracy and slow responses on some hosted requests remain open.
 
@@ -26,7 +26,7 @@ The Mac app ends its session when the computer or displays sleep, or when your l
 
 If only the private recognizer disconnects, **Speech paused** appears. The Mac cancels the current turn and discards audio until the connection recovers and you pause. Check any actions that already ran before speaking again. Use the toolbar **Stop** while speech is unavailable. [Recovery behavior and limits](docs/ui.md#if-private-speech-recognition-drops)
 
-To use the prepared Linux binary, follow [Start from the H200 archive](crates/gateway/README.md#start-from-the-h200-archive). After the server is ready, `python3 packaging/macos/connect.py "$SANDBOX_ID"` opens the development Mac app in preview through a private tunnel. Add `--server-tasks` to opt into saving and running tasks on Prime. The sandbox is billed independently of the Mac session. Its default disk can disappear on expiry.
+To start with a fresh Prime H200, [deploy the Linux archive from the Mac](crates/gateway/README.md#deploy-from-the-mac). After the server is ready, `python3 packaging/macos/connect.py "$SANDBOX_ID"` opens the development Mac app in preview through a private tunnel. Add `--server-tasks` to opt into saving and running tasks on Prime. The sandbox is billed independently of the Mac session. Its default disk can disappear on expiry.
 
 For platform-specific setup, see [building and checking the Mac app](packaging/macos/README.md) or [Linux release packaging](packaging/linux/README.md). A Linux archive includes `USAGE.md`, a runtime manifest and third-party notices.
 

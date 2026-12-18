@@ -1,5 +1,70 @@
 # Desktop validation
 
+## Local worker shutdown and restart
+
+**December 18 UTC.** Version `833475e` ties local background work to the helper lifetime. Both model requests check the shutdown flag. If a worker finishes during teardown, the queue retains the unfinished marker for recovery. An accepted server-owned job has an independent lifetime. See [worker recovery](workers.md) and the `shutdown_fix` section of the [measurements](relay-validation.json).
+
+The original Linux helper occasionally recorded a worker failure during termination. A controlled late draft also triggered a second, unwanted review request. In two stress runs of the [updated test](../tests/launcher_exit.py), **4,800 of 4,800** restarts recovered the job as interrupted with exactly one draft request and no review. Half the drafts were released when both controller sockets closed. The other half stayed blocked until process exit. The slowest process exit took 39.6 ms. Tests exercised launcher EOF and SIGINT with an outstanding approval, Stop acknowledgement or planner request.
+
+The full suite passed in 204.75 seconds on a 12-vCPU Debian host. It included 194 release Rust tests, excluding seven timing-feature repeats, plus isolated X11, 23 Node audio checks and Chromium. In 500 additional interruptions, zero stale actions appeared. Median Stop to local clear event took 0.156 ms through the native endpoint and 0.069 ms through the panel. The stalled-client test recovered all four slots by 25.26 seconds.
+
+The rebuilt Apple Silicon development ZIP beginning `64c5ea4c` passed the ad hoc preview audit, including synthetic audio and simulated restart. The two-job low-priority build took 28.69 seconds and peaked at 762 MiB. The audit took 2.09 seconds. Live Accessibility, microphone, speakers, physical sleep and a Developer ID signed, notarized release are still outstanding.
+
+The Mac helper matched the copy inside the ZIP. It used a private SSH tunnel to a fresh Prime H200 running the same Linux archive as the previous check. This run tested the client-side shutdown change. The server archive predates that change. The private server still owns its own queue.
+
+| Latest synthetic Mac preview | Observed result |
+| --- | --- |
+| Three paced requests | All nine preview actions completed in order. The first completed a median 1,768 ms after clip start, 2,404 ms before the final transcript. |
+| Five spoken Stop phrases, twice each | All ten cleared audio on a partial transcript. Median 755 ms, maximum 1,238 ms from clip start. |
+| Spoken arithmetic, typed tool and local jobs | First audio packet 378 ms after the final transcript for one question. Tool preview passed and two jobs were recovered. |
+| Server jobs while the helper was absent | All four continued after exit and returned the same saved output to fresh profiles. Running acknowledgement took 439 ms on the first trial and 73, 71 and 69 ms on repeats. The cause of the outlier is unknown. |
+
+The H200 test used the verified installer and took 114 seconds from detached launch to the last model file. Authenticated readiness took 4.12 seconds. The H200 and Debian sandboxes were released after the tests.
+
+## Private Mac preview, gateway recovery and hosted speech
+
+**December 18 UTC.** The [recorded results](relay-validation.json) identify the Apple Silicon development ZIP beginning `8ebb1e42` and the Linux sm90 archive beginning `0b4497a8`. These checks used synthetic audio. Accessibility was unavailable. No real Mac controls, microphone, speaker, physical sleep or notarized installation were exercised. Direct OpenAI authentication previously returned HTTP 401. The private gateway and hosted Prime results below use separate routes.
+
+### Mac helper through SSH to a private Prime H200
+
+| Check | Observed result |
+| --- | --- |
+| Three paced speech requests | 9 of 9 preview actions in order. Median first partial 740 ms, first preview 1,826 ms, first preview lead over the final transcript 2,225 ms. |
+| Five spoken Stop phrases, twice each | 10 of 10 cleared audio from a partial transcript. Median 926 ms, slowest 1,287 ms from clip start. |
+| Arithmetic and tool preview | First audio packet 407 ms after the final transcript. Two completed jobs recovered on restart. |
+| Server-owned job | Still running after helper exit. Completion observed 888 ms after acknowledgement. A new profile fetched the result in 411 ms. |
+
+The Mac build used two low-priority jobs, took 28.33 seconds and peaked at 794 MiB resident. The ad hoc ZIP audit took 2.17 seconds. The helper in the ZIP matched the one used for SSH tests. The Accessibility driver now checks visible rows in scrolled lists and rechecks the chosen control's path on approval. The isolated AppKit fixture received a syntax check only. The Mac tests measure preview events and audio packets. They exclude the physical display and speaker response.
+
+The [Mac installer](../crates/gateway/README.md#deploy-from-the-mac) uploaded and verified the same archive on a fresh 4-vCPU, 12 GB, 38 GB H200 sandbox. Detached launch took 9.21 seconds. A duplicate deployment was refused. Ubuntu packages took 31 seconds, the voice environment took 39 seconds, and the last model file arrived 106 seconds after launch. The authenticated readiness check took 3.76 seconds. The repeat passed three ordered previews, a tool request and recovery of two local jobs. The server job survived helper exit and finished 855 ms after acknowledgement. Both H200 sandboxes were released.
+
+### Stalled clients and desktop recovery
+
+On a 12-vCPU Debian 12 Prime host, four HTTP clients each requested a 4,127,796-byte stream and stopped reading. The [real socket test](../tests/gateway_stall.py) found zero of four slots available after 25.25 seconds on the earlier gateway. A cached executable initially repeated that result. A targeted rebuild recovered **four of four** by 25.26 seconds with all original sockets open, twice. Admission still refused a fifth stream, while an independent worker answered in 1.11 ms on the first rebuilt run. The release suite now forces a gateway rebuild and runs this check.
+
+When clients disconnected instead, the synthetic upstream saw the socket close in a median 0.049 ms before headers and 0.062 ms while streaming, five trials each. These measurements say nothing about when a hosted provider stops billing.
+
+The first Linux run passed 192 ordinary release Rust tests, two isolated X11 probes, 23 Node audio tests and Chromium checks. Timing-feature duplicates are excluded. A separate real Whisper tiny.en check produced 16 partials, with first text in 617 ms and finalization 59 ms after commit. Across 500 interruptions there were zero stale actions. The local clear event took a median 0.146 ms for native Stop and 0.064 ms for panel Stop. Spoken Stop includes recognition time.
+
+A repeat timed out waiting for an interrupted draft after helper exit. The initial snapshot already contained the terminal state. After 2,400 successful diagnostic cycles, a worker aborted during shutdown persisted **failed**. A separate test released the draft after both controller sockets closed. The old helper still issued a review request and persisted **done**. The remaining Linux and Chromium checks passed separately.
+
+### Early planning with a second synthetic voice
+
+The [paired comparison](planner-wide-comparison.jsonl) covers four 21-turn Piper sessions on Linux with real Prime Inference planners. Each setting used 12 dialogue turns, two negative commands, two restarts and five corrections. All 19 final transcripts matched between settings, and all seven preview actions finished in order in each session. Medians are measured from final transcript to first text marker and first audio packet.
+
+| Hosted planner and run order | Reused plans | Dialogue requests | First text | First audio | Slowest audio | Strict score |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-OSS 20B [default](planner-wide-oss-base.jsonl) then [100 ms pause](planner-wide-oss-quiet.jsonl) | 1 → 4 | 34 → 31 | 425 → 326 ms | 704 → 623 ms | 1,195 → 1,857 ms | 20/21 both |
+| Qwen3 30B [100 ms pause](planner-wide-qwen-quiet.jsonl) then [default](planner-wide-qwen-base.jsonl) | 1 → 4 | 34 → 31 | 287 → 327 ms | 601 → 632 ms | 944 → 912 ms | 20/21 both |
+
+The columns show default → pause in both rows. All four sessions missed turn 7. Whisper heard “Blocked country, is it him?” for “What country is it in?” The GPT-OSS answer contained the expected country and a negation. The strict scorer rejected it and the retained labels cannot establish the answer's meaning. Qwen omitted the expected label. On the largest GPT-OSS regression, the first token took 790 ms longer and the following audio interval fell 10 ms. The largest Qwen regression added 336 ms before the first token and 15 ms afterward. The 100 ms pause stays opt-in.
+
+### First-window Stop recognition
+
+The [alignment experiment](first-window-alignment.jsonl) used 594 Whisper small.en CUDA decodes in 49.8 seconds. It tested nine ways of aligning each of 33 clips per voice at a fixed 600 ms capture deadline. These are first-window detections, so a later partial or final can still change the result.
+
+Piper yielded 12 of 20 genuine first hits and three false triggers in 13 negative clips. Trimming 20 ms of quiet removed one false trigger but lost two correct phrase prefixes. Adding 80 ms of silence removed all three false triggers, but traded three previously recognized Stops for three others. Every alternative lost a correct prefix or genuine Stop. eSpeak stayed at six genuine first hits and zero false triggers. The default alignment remains unchanged.
+
 ## Paced early planning on a Prime H200
 
 **December 18 UTC.** The Linux Rust helper used the same binary in both settings. The [comparison](planner-gate-comparison.jsonl) checks the audio, helper, gateway, Whisper small.en and Piper hashes. Each setting used an independent session with the same 12 paced eSpeak turns, including six dialogue questions. A real Prime Inference model received synthetic text. Desktop actions stayed in preview. The candidate reserves the second speculative attempt until a 100 ms pause or the endpoint. Both settings retain the two-attempt limit and require an exact final transcript match.

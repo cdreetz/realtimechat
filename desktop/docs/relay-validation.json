@@ -1,0 +1,609 @@
+{
+  "date_utc": "2026-12-18",
+  "source": "b8e4d79",
+  "fixture_audio": "synthetic",
+  "native_mac_actions": false,
+  "macos": {
+    "arch": "arm64",
+    "build_jobs": 2,
+    "nice": 15,
+    "build_s": 28.33,
+    "peak_resident_bytes": 832405504,
+    "zip_sha256": "8ebb1e4229edda7bd493b287aaffb25f4cd8ee7ef653d12fb5793490d4160a60",
+    "helper_sha256": "27f8e46f9c646a622eb3192895554989b8231080f796640152a0fc54d58a11ba",
+    "audit_s": 2.17,
+    "preview": "passed",
+    "accessibility": "unavailable",
+    "signing": "ad_hoc",
+    "notarization": "not_requested",
+    "dependencies": 138,
+    "notice_files": 249,
+    "without_notice_files": 0,
+    "fixture": "clang_syntax_check_only",
+    "ssh_health_model_and_tasks_s": 3.78,
+    "ssh_to_private_h200": {
+      "server_job": {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 69.82,
+        "ack_to_done_ms": 887.58,
+        "reattach_ms": 411.12
+      },
+      "preview": {
+        "final_to_token_ms": 0.04,
+        "final_to_pcm_ms": 406.9,
+        "final_to_reply_ms": 0.05,
+        "model_to_action_ms": 0.13,
+        "preview_done_to_summary_ms": 0.02,
+        "launcher_ready_ms": 41.31
+      },
+      "action_trials": [
+        {
+          "first_partial_ms": 741.63,
+          "first_preview_done_ms": 1826.35,
+          "final_ms": 4047.59,
+          "before_final_ms": 2221.24,
+          "actions": 3
+        },
+        {
+          "first_partial_ms": 740.33,
+          "first_preview_done_ms": 1828.6,
+          "final_ms": 4053.37,
+          "before_final_ms": 2224.77,
+          "actions": 3
+        },
+        {
+          "first_partial_ms": 740.31,
+          "first_preview_done_ms": 1711.99,
+          "final_ms": 4091.04,
+          "before_final_ms": 2379.06,
+          "actions": 3
+        }
+      ],
+      "spoken_stops": [
+        {
+          "phrase": "Stop.",
+          "matched": "stop",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 741.64,
+          "clear_ms": 741.65
+        },
+        {
+          "phrase": "Stop.",
+          "matched": "stop",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 766.04,
+          "clear_ms": 766.05
+        },
+        {
+          "phrase": "Stop now.",
+          "matched": "stop now",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 1153.42,
+          "clear_ms": 1153.42
+        },
+        {
+          "phrase": "Stop now.",
+          "matched": "stop now",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 1153.83,
+          "clear_ms": 1153.83
+        },
+        {
+          "phrase": "Cancel.",
+          "matched": "cancel",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 999.93,
+          "clear_ms": 999.94
+        },
+        {
+          "phrase": "Cancel.",
+          "matched": "cancel",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 731.86,
+          "clear_ms": 731.86
+        },
+        {
+          "phrase": "Never mind.",
+          "matched": "never mind",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 852.27,
+          "clear_ms": 852.27
+        },
+        {
+          "phrase": "Never mind.",
+          "matched": "never mind",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 759.3,
+          "clear_ms": 759.3
+        },
+        {
+          "phrase": "Stop everything.",
+          "matched": "stop everything",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 1137.3,
+          "clear_ms": 1137.31
+        },
+        {
+          "phrase": "Stop everything.",
+          "matched": "stop everything",
+          "final": false,
+          "reason_confirmed": true,
+          "mic_off_ms": 1286.86,
+          "clear_ms": 1286.86
+        }
+      ],
+      "stop_result": {
+        "phrases": 5,
+        "passed_twice": 5
+      }
+    }
+  },
+  "cuda": {
+    "arch": "sm90",
+    "bundle_sha256": "0b4497a883745b78fb1ac34fe91e2b7bd4f92c57af5032c57bdb886d6de5ad16",
+    "gateway_sha256": "360c4af2191852e78761d2c3de959380372a772137a183f9e2777559efcc6c14",
+    "voice_setup_s": 40,
+    "os_setup_s": 71,
+    "alignment_s": 49.802,
+    "alignment_decodes": 594,
+    "heldout_linux_helper_sha256": "12cc15994e2b0ad6a5a13e6b5aa308acb7065564fdc480baa73dce465e5b8588"
+  },
+  "cpu": {
+    "vcpus": 12,
+    "verification_s": 192.961,
+    "release_rust_tests": 192,
+    "excluded_timing_duplicates": 7,
+    "additional_isolated_x11": 2,
+    "additional_whisper_tiny_en": {
+      "first_partial_ms": 617,
+      "partials": 16,
+      "commit_to_final_ms": 59
+    },
+    "chromium": "passed",
+    "node_audio": 23,
+    "interruption": {
+      "stale_actions": 0,
+      "total": 500,
+      "native_clear_ms": {
+        "n": 250,
+        "median": 0.146,
+        "p95": 0.222
+      },
+      "panel_clear_ms": {
+        "n": 250,
+        "median": 0.064,
+        "p95": 0.076
+      }
+    },
+    "disconnect_pre_header_ms": {
+      "n": 5,
+      "median": 0.049,
+      "max": 0.055
+    },
+    "disconnect_streaming_ms": {
+      "n": 5,
+      "median": 0.062,
+      "max": 0.077
+    },
+    "tcp_stall": {
+      "baseline_source": "1b4a430",
+      "candidate_source": "81dc902",
+      "before": {
+        "stage": 6,
+        "streams": 4,
+        "payload_bytes": 4127796,
+        "deadline_ms": 25000,
+        "fill_ms": 4.76,
+        "receive_buffer_bytes": 2304,
+        "initial_status": 429,
+        "worker_status": 200,
+        "worker_ms": 1.22,
+        "min_pending_bytes": 1152,
+        "min_sent_bytes": 3842612,
+        "provider_writes_complete": 2,
+        "late_status": 429,
+        "late_ms": 24500.95,
+        "replacement_start_ms": 25254.86,
+        "replacement_end_ms": 25256.12,
+        "reacquired": 0,
+        "overflow_status": 429,
+        "fresh_status": 429,
+        "pending_after_bytes": 1152,
+        "exit": 1
+      },
+      "after": {
+        "stage": 6,
+        "streams": 4,
+        "payload_bytes": 4127796,
+        "deadline_ms": 25000,
+        "fill_ms": 6.03,
+        "receive_buffer_bytes": 2304,
+        "initial_status": 429,
+        "worker_status": 200,
+        "worker_ms": 1.11,
+        "min_pending_bytes": 1152,
+        "min_sent_bytes": 4127796,
+        "provider_writes_complete": 4,
+        "late_status": 429,
+        "late_ms": 24500.85,
+        "replacement_start_ms": 25256.13,
+        "replacement_end_ms": 25259.57,
+        "reacquired": 4,
+        "overflow_status": 429,
+        "fresh_status": 200,
+        "pending_after_bytes": 1152,
+        "exit": 0
+      },
+      "stale_candidate": {
+        "stage": 6,
+        "streams": 4,
+        "payload_bytes": 4127796,
+        "deadline_ms": 25000,
+        "fill_ms": 4.54,
+        "receive_buffer_bytes": 2304,
+        "initial_status": 429,
+        "worker_status": 200,
+        "worker_ms": 1.29,
+        "min_pending_bytes": 1152,
+        "min_sent_bytes": 4127796,
+        "provider_writes_complete": 4,
+        "late_status": 429,
+        "late_ms": 24500.91,
+        "replacement_start_ms": 25254.64,
+        "replacement_end_ms": 25256.03,
+        "reacquired": 0,
+        "overflow_status": 429,
+        "fresh_status": 429,
+        "pending_after_bytes": 1152,
+        "exit": 1
+      },
+      "after_sha256": "93ac6a34d74cf0696b22de36b5be4e9baade157edbb82fad6dd27e428f118ee1",
+      "stale_candidate_sha256": "6b477c1523a01b4782beca1621d460cd6d7c778c4e15fed5d0df9a85c1ada13d",
+      "suite_repeat": {
+        "stage": 6,
+        "streams": 4,
+        "payload_bytes": 4127796,
+        "deadline_ms": 25000,
+        "fill_ms": 5.19,
+        "receive_buffer_bytes": 2304,
+        "initial_status": 429,
+        "worker_status": 200,
+        "worker_ms": 0.8,
+        "min_pending_bytes": 1152,
+        "min_sent_bytes": 4012049,
+        "provider_writes_complete": 3,
+        "late_status": 429,
+        "late_ms": 24500.92,
+        "replacement_start_ms": 25255.32,
+        "replacement_end_ms": 25258.82,
+        "reacquired": 4,
+        "overflow_status": 429,
+        "fresh_status": 200,
+        "pending_after_bytes": 1152,
+        "exit": 0
+      }
+    },
+    "verification_note": "First release run. The initial CPU executable used by the HTTP harness was stale. Disconnect and stall measurements below are from a forced rebuild. See subsequent qualification for the launcher shutdown defect.",
+    "launcher_regression": {
+      "original_helper_sha256": "d3b9bf57e6bcf94651e5ade3a40da046d06ca967b105d212ecaa8173112624ca",
+      "original_wait_timeout_s": 8,
+      "diagnostic_passes_before_reproduction": 2400,
+      "observed_marker": "failed",
+      "trigger": "launcher EOF with Stop receipt held",
+      "late_draft": {
+        "marker": "done",
+        "draft_calls": 1,
+        "review_calls": 1
+      },
+      "tail_checks": "passed independently"
+    }
+  },
+  "fresh_h200": {
+    "installer_commit": "185c4b2",
+    "offline_tests": 8,
+    "upload_and_detach_s": 9.209,
+    "duplicate_refused": true,
+    "apt_s": 31.234,
+    "voice_setup_s": 39.4,
+    "launch_to_last_model_file_s": 106.35,
+    "ssh_health_model_tasks_s": 3.761,
+    "server_job": {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 70.8,
+      "ack_to_done_ms": 855.19,
+      "reattach_ms": 568.17
+    },
+    "preview": {
+      "final_to_token_ms": 0.09,
+      "final_to_pcm_ms": 376.42,
+      "final_to_reply_ms": 0.13,
+      "model_to_action_ms": 0.09,
+      "preview_done_to_summary_ms": 0.05,
+      "launcher_ready_ms": 35.56
+    },
+    "action_trial": {
+      "first_partial_ms": 720.06,
+      "first_preview_done_ms": 1764.31,
+      "final_ms": 4043.12,
+      "before_final_ms": 2278.81,
+      "actions": 3
+    }
+  },
+  "shutdown_fix": {
+    "source": "833475e",
+    "macos": {
+      "build_s": 28.69,
+      "peak_resident_bytes": 798900224,
+      "helper_sha256": "a651f82c8f359b8dfc58a63af53b6bbdbd0018b70c67e5d49ba6acd0fab369a3",
+      "audit_s": 2.09,
+      "zip": {
+        "architecture": "arm64",
+        "build": "1",
+        "checks": {
+          "architecture": "passed",
+          "archive": "passed",
+          "bundle": "passed",
+          "calculator": "not_requested",
+          "cleanup": "passed",
+          "entitlements": "passed",
+          "extract": "passed",
+          "host": "unavailable",
+          "notarization": "not_requested",
+          "notices": "passed",
+          "platform": "passed",
+          "recognition": "passed",
+          "restart": "passed",
+          "signature": "passed",
+          "smoke": "passed"
+        },
+        "hint": "Use a logged-in test desktop. Verify Accessibility for the test launcher and app in System Settings, restart them and rerun with --require-host.",
+        "inventory": {
+          "dependencies": 138,
+          "files": 249,
+          "without_notice_files": 0
+        },
+        "local_asr": false,
+        "sha256": "64c5ea4cebfa1e66212504d764ae92d007af133b701796e0d3c30cf373bb3c66",
+        "status": "preview_passed",
+        "version": "0.1.0"
+      },
+      "ssh_to_private_h200": {
+        "server_job": {
+          "running_after_exit": true,
+          "submit_to_ack_ms": 438.53,
+          "ack_to_done_ms": 767.25,
+          "reattach_ms": 266.16
+        },
+        "preview": {
+          "final_to_token_ms": 0.09,
+          "final_to_pcm_ms": 377.91,
+          "final_to_reply_ms": 0.12,
+          "model_to_action_ms": 0.07,
+          "preview_done_to_summary_ms": 0.02,
+          "launcher_ready_ms": 33.91
+        },
+        "action_trials": [
+          {
+            "first_partial_ms": 772.45,
+            "first_preview_done_ms": 1750.32,
+            "final_ms": 4154.56,
+            "before_final_ms": 2404.23,
+            "actions": 3
+          },
+          {
+            "first_partial_ms": 839.03,
+            "first_preview_done_ms": 1767.54,
+            "final_ms": 4081.57,
+            "before_final_ms": 2314.04,
+            "actions": 3
+          },
+          {
+            "first_partial_ms": 909.43,
+            "first_preview_done_ms": 1768.2,
+            "final_ms": 4178.53,
+            "before_final_ms": 2410.33,
+            "actions": 3
+          }
+        ],
+        "spoken_stops": [
+          {
+            "phrase": "Stop.",
+            "matched": "stop",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 743.03,
+            "clear_ms": 743.03
+          },
+          {
+            "phrase": "Stop.",
+            "matched": "stop",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 741.96,
+            "clear_ms": 741.96
+          },
+          {
+            "phrase": "Stop now.",
+            "matched": "stop now",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 1238.24,
+            "clear_ms": 1238.25
+          },
+          {
+            "phrase": "Stop now.",
+            "matched": "stop now",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 1155.21,
+            "clear_ms": 1155.21
+          },
+          {
+            "phrase": "Cancel.",
+            "matched": "cancel",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 754.06,
+            "clear_ms": 754.06
+          },
+          {
+            "phrase": "Cancel.",
+            "matched": "cancel",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 735.96,
+            "clear_ms": 735.96
+          },
+          {
+            "phrase": "Never mind.",
+            "matched": "never mind",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 756.66,
+            "clear_ms": 756.66
+          },
+          {
+            "phrase": "Never mind.",
+            "matched": "never mind",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 738.75,
+            "clear_ms": 738.76
+          },
+          {
+            "phrase": "Stop everything.",
+            "matched": "stop everything",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 1137.07,
+            "clear_ms": 1137.08
+          },
+          {
+            "phrase": "Stop everything.",
+            "matched": "stop everything",
+            "final": false,
+            "reason_confirmed": true,
+            "mic_off_ms": 1177.87,
+            "clear_ms": 1177.87
+          }
+        ],
+        "stop_result": {
+          "phrases": 5,
+          "passed_twice": 5
+        },
+        "server_job_repeats": [
+          {
+            "running_after_exit": true,
+            "submit_to_ack_ms": 73.28,
+            "ack_to_done_ms": 863.06,
+            "reattach_ms": 540.45
+          },
+          {
+            "running_after_exit": true,
+            "submit_to_ack_ms": 70.7,
+            "ack_to_done_ms": 1013.92,
+            "reattach_ms": 288.52
+          },
+          {
+            "running_after_exit": true,
+            "submit_to_ack_ms": 69.13,
+            "ack_to_done_ms": 980.09,
+            "reattach_ms": 286
+          }
+        ]
+      }
+    },
+    "cpu": {
+      "metrics": {
+        "fixed-stress": {
+          "runs": 100,
+          "restarts": 2400,
+          "late_drafts": 1200,
+          "extra_calls": 0,
+          "max_exit_ms": 39.601
+        },
+        "exact-stress": {
+          "runs": 100,
+          "restarts": 2400,
+          "late_drafts": 1200,
+          "extra_calls": 0,
+          "max_exit_ms": 35.163
+        },
+        "release_tests": 194,
+        "excluded_duplicates": 7,
+        "stall": {
+          "stage": 6,
+          "streams": 4,
+          "payload_bytes": 4127796,
+          "deadline_ms": 25000,
+          "fill_ms": 4.21,
+          "receive_buffer_bytes": 2304,
+          "initial_status": 429,
+          "worker_status": 200,
+          "worker_ms": 0.94,
+          "min_pending_bytes": 1152,
+          "min_sent_bytes": 4127796,
+          "provider_writes_complete": 4,
+          "late_status": 429,
+          "late_ms": 24500.72,
+          "replacement_start_ms": 25254.28,
+          "replacement_end_ms": 25257.68,
+          "reacquired": 4,
+          "overflow_status": 429,
+          "fresh_status": 200,
+          "pending_after_bytes": 1152,
+          "exit": 0
+        },
+        "interruptions": {
+          "native": {
+            "n": 250,
+            "median_ms": 0.156,
+            "p95_ms": 0.239,
+            "max_ms": 0.919
+          },
+          "panel": {
+            "n": 250,
+            "median_ms": 0.069,
+            "p95_ms": 0.093,
+            "max_ms": 0.205
+          }
+        },
+        "stale_actions": 0
+      },
+      "helper_sha256": "89e26e54b8bedb1b8452d7f52254af03678a7a8425298243093554228fe87522",
+      "gateway_sha256": "e6a94d7684fec21842718e19f31a43f151a2e831f8764be77543e527ed339e1c",
+      "disconnect_pre_header_ms": {
+        "n": 5,
+        "median": 0.073,
+        "max": 0.122
+      },
+      "disconnect_streaming_ms": {
+        "n": 5,
+        "median": 0.058,
+        "max": 0.071
+      },
+      "suite_s": 204.753,
+      "exit": 0,
+      "node_audio": 23,
+      "chromium": "passed",
+      "isolated_x11": "passed"
+    },
+    "h200": {
+      "installer_s": 9.149,
+      "apt_s": 40.312,
+      "voice_setup_s": 38.746,
+      "launch_to_last_model_file_s": 114.026,
+      "ssh_health_model_tasks_s": 4.123,
+      "archive_sha256": "0b4497a883745b78fb1ac34fe91e2b7bd4f92c57af5032c57bdb886d6de5ad16"
+    }
+  }
+}
