@@ -300,7 +300,12 @@ fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Elemen
     Ok(item)
 }
 
-fn request_window(pid: i32, guard: &Guard) -> Result<()> {
+fn request_window(
+    pid: i32,
+    before: &mut Before,
+    first: Option<&Fresh>,
+    guard: &Guard,
+) -> Result<()> {
     guard.check()?;
     if !is_chrome(pid) {
         return Err(CHANGED.into());
@@ -327,10 +332,13 @@ fn request_window(pid: i32, guard: &Guard) -> Result<()> {
     let press = CFString::new("AXPress");
     // Do not repeat a press after timeout or use a menu item that has
     // been replaced while focus, role or shortcut metadata was checked.
-    if new_window_command(&owner, pid, guard)?.0 != item.0
-        || !is_chrome(pid)
-        || foreground_pid() != Some(pid)
-    {
+    if new_window_command(&owner, pid, guard)?.0 != item.0 {
+        return Err(MENU.into());
+    }
+    // Changing Spaces, unminimizing and resolving menus can all happen
+    // after the initial snapshot. Exclude everything present before AXPress.
+    before.observe(&owner, first, guard)?;
+    if !is_chrome(pid) || foreground_pid() != Some(pid) {
         return Err(MENU.into());
     }
     guard.check()?;
@@ -353,16 +361,20 @@ impl Before {
         Ok(Self { pid, ids, windows })
     }
 
-    fn before_second(self, first: &Fresh, guard: &Guard) -> Result<Self> {
-        let mut next = Self::capture(Some(first.pid), guard)?;
-        if !next.ids.contains(&first.id) || !next.windows.contains(&first.window.0) {
+    fn observe(&mut self, owner: &Element, first: Option<&Fresh>, guard: &Guard) -> Result<()> {
+        guard.check()?;
+        if !ax_policy::extend_chrome_snapshot(
+            &mut self.windows,
+            ax_windows(owner)?,
+            first.map(|w| &w.window.0),
+        ) || !ax_policy::extend_chrome_snapshot(
+            &mut self.ids,
+            all_window_ids(guard)?,
+            first.map(|w| &w.id),
+        ) {
             return Err(CHANGED.into());
         }
-        // A window that disappeared between snapshots (e.g. another
-        // Space) must never become eligible for the second placement.
-        next.ids.extend(self.ids);
-        next.windows.extend(self.windows);
-        Ok(next)
+        Ok(())
     }
 
     fn fresh(&self, guard: &Guard) -> Result<Option<Fresh>> {
@@ -455,9 +467,9 @@ impl Fresh {
     }
 }
 
-fn create(before: &Before, guard: &Guard) -> Result<Fresh> {
+fn create(before: &mut Before, first: Option<&Fresh>, guard: &Guard) -> Result<Fresh> {
     match before.pid {
-        Some(pid) => request_window(pid, guard)?,
+        Some(pid) => request_window(pid, before, first, guard)?,
         None => launch(true, guard)?,
     }
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
@@ -504,13 +516,15 @@ pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
         ChromeMode::Pair => true,
     };
     preflight()?;
-    let before = Before::capture(pid, guard)?;
-    let left = create(&before, guard)?;
+    let mut before = Before::capture(pid, guard)?;
+    let left = create(&mut before, None, guard)?;
     left.check(guard, None)?;
     if !pair {
         return Ok("Opened a new Google Chrome window.".into());
     }
-    let right = create(&before.before_second(&left, guard)?, guard)?;
+    before.pid = Some(left.pid);
+    before.observe(&Element::app(left.pid)?, Some(&left), guard)?;
+    let right = create(&mut before, Some(&left), guard)?;
     // Validate both fresh windows before changing either. Never close a
     // window on partial failure or replay a creation after a timeout.
     left.check(guard, None)?;

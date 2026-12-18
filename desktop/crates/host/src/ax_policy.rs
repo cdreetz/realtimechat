@@ -326,6 +326,21 @@ pub(super) fn normal_chrome_window_command(
     enabled && modifiers == Some(0) && key.is_some_and(|k| k.eq_ignore_ascii_case("n"))
 }
 
+/// Activating Chrome can expose existing windows from another Space. Keep
+/// both observations, even when an earlier window is no longer visible. For
+/// a second request, the first new window must still be in the latest set.
+pub(super) fn extend_chrome_snapshot<T: PartialEq>(
+    before: &mut Vec<T>,
+    current: Vec<T>,
+    required: Option<&T>,
+) -> bool {
+    if required.is_some_and(|first| !current.contains(first)) {
+        return false;
+    }
+    before.extend(current);
+    true
+}
+
 /// WindowServer numbers and retained Accessibility objects are independent
 /// identities. Require a single addition in each domain. A reordered,
 /// unhidden or restored window is still old, even if it now has focus.
@@ -516,6 +531,23 @@ mod tests {
         }
         assert!(!normal_chrome_window_command(Some("N"), Some(0), false));
         assert!(!normal_chrome_window_command(Some("T"), Some(0), true));
+    }
+
+    #[test]
+    fn chrome_windows_seen_during_activation_precede_the_menu_press() {
+        // 1 leaves the active Space, 2 is restored, and 3 becomes visible
+        // while resolving the menu. None was created by this command.
+        let mut seen = vec![1, 2];
+        assert!(extend_chrome_snapshot(&mut seen, vec![2, 3], None));
+        assert_eq!(new_window_index(&seen, &[3, 2, 1]), Ok(None));
+        assert_eq!(new_window_index(&seen, &[3, 4, 2]), Ok(Some(1)));
+        assert!(new_window_index(&seen, &[3, 4, 5]).is_err());
+        // Seeing 4 at the start of the second request does not authorize
+        // a second press if 4 disappears during activation.
+        assert!(extend_chrome_snapshot(&mut seen, vec![2, 4], Some(&4)));
+        assert!(!extend_chrome_snapshot(&mut seen, vec![2, 3], Some(&4)));
+        assert!(extend_chrome_snapshot(&mut seen, vec![3, 4, 5], Some(&4)));
+        assert_eq!(new_window_index(&seen, &[1, 5, 6, 4]), Ok(Some(2)));
     }
 
     #[test]
