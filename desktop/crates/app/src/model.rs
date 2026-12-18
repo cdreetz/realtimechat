@@ -1,5 +1,5 @@
 //! Incremental Chat Completions adapter. A tool fragment is never executable.
-use crate::{session::Event, setting};
+use crate::{session::Event, setting, tasks::Attempt};
 use futures_util::StreamExt;
 use rt_engine::Input;
 use rt_protocol::Action;
@@ -123,23 +123,36 @@ impl Planner {
 
     /// Two independent passes with no tools, session memory, desktop context
     /// or link credentials. Foreground calls never wait on these responses.
-    pub async fn work(&self, objective: String) -> Result<String, String> {
+    pub(crate) async fn work(
+        &self,
+        objective: String,
+        attempt: &Attempt,
+    ) -> Result<String, String> {
         let model = self.model.as_str();
         let mut messages = vec![
             json!({"role":"system","content":"Complete the user's background task using your knowledge. You cannot browse, access their desktop, or take external actions. Be honest about uncertainty. Produce a concise useful draft."}),
             json!({"role":"user","content":objective}),
         ];
-        let draft = self.complete(model, &messages).await?;
+        let draft = self.complete(model, &messages, attempt).await?;
         messages.push(json!({"role":"assistant","content":draft}));
         messages.push(json!({"role":"user","content":"Check the draft for mistakes and unsupported claims. Return only the corrected final answer to my original task, in fewer than 300 words."}));
-        self.complete(model, &messages).await
+        self.complete(model, &messages, attempt).await
     }
 
-    async fn complete(&self, model: &str, messages: &[Value]) -> Result<String, String> {
+    async fn complete(
+        &self,
+        model: &str,
+        messages: &[Value],
+        attempt: &Attempt,
+    ) -> Result<String, String> {
         let mut req = self.client.post(&self.endpoint).timeout(Duration::from_secs(90))
             .json(&json!({"model":model,"messages":messages,"stream":false,"max_completion_tokens":1024}));
         if let Some(key) = &self.key {
             req = req.bearer_auth(key);
+        }
+        // Admission for each HTTP pass, even while the queue is awaiting disk.
+        if attempt.cancelled() {
+            return Err("Background task cancelled.".into());
         }
         let mut response = req
             .send()

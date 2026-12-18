@@ -4,7 +4,7 @@ Submit a short objective from **Tasks** or begin a request with “Work in the b
 
 The host owns the queue. Closing the browser leaves work running. **Stop** interrupts the foreground conversation. To stop a worker, use **Cancel** on its row.
 
-The host records each accepted cancellation in memory as it enters the command queue. If that happens before the host starts the worker, the job cannot start, even while the host is saving its running marker. A full queue returns an error. The panel shows **Cancelled** only after the host saves the change. A worker already dispatched can be aborted, and a late result cannot overwrite a retry. The provider may still finish or charge for a request it received.
+The host records each accepted cancellation in memory as it enters the command queue. If that happens before the host starts the worker, the job cannot start, even while the host is saving its running marker. A full queue returns an error. The panel shows **Cancelled** only after the host saves the change. Each attempt checks for cancellation again immediately before its draft and review requests. Cancelling while a draft is in flight blocks the review if the request has yet to start. A late result cannot overwrite a retry. The provider may still finish or charge for a request it received.
 
 ## If the host exits
 

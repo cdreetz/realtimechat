@@ -308,6 +308,21 @@ impl Store {
 // the command channel. Only admission and dispatch share this lock, never I/O.
 type PendingCancels = Arc<Mutex<Vec<u64>>>;
 
+// Only the active join entry owns the strong reference. A retry of the same
+// logical ID gets a fresh token and cannot reauthorize an older worker.
+pub(crate) struct Attempt {
+    id: u64,
+    cancels: PendingCancels,
+    live: std::sync::Weak<()>,
+}
+
+impl Attempt {
+    pub(crate) fn cancelled(&self) -> bool {
+        let pending = self.cancels.lock().unwrap();
+        pending.contains(&self.id) || self.live.strong_count() == 0
+    }
+}
+
 pub struct Tasks {
     commands: mpsc::Sender<Command>,
     cancels: PendingCancels,
@@ -347,9 +362,9 @@ impl Tasks {
             state,
             inbox,
             move |snapshot| store.save(snapshot),
-            move |objective| {
+            move |objective, attempt| {
                 let client = planner.clone();
-                async move { client.work(objective).await }
+                async move { client.work(objective, &attempt).await }
             },
         ));
         Ok(tasks)
@@ -395,7 +410,7 @@ async fn run<F>(
     mut state: State,
     mut inbox: Inbox,
     save: impl Fn(&State) -> io::Result<()> + Send + Sync + 'static,
-    work: impl Fn(String) -> F + Send + 'static,
+    work: impl Fn(String, Attempt) -> F + Send + 'static,
 ) where
     F: std::future::Future<Output = Result<String, String>> + Send + 'static,
 {
@@ -444,8 +459,14 @@ async fn run<F>(
             if pending.contains(&id) {
                 continue;
             }
-            let handle = jobs.spawn(work(objective));
-            active.insert(handle.id(), (id, handle));
+            let live = Arc::new(());
+            let attempt = Attempt {
+                id,
+                cancels: inbox.cancels.clone(),
+                live: Arc::downgrade(&live),
+            };
+            let handle = jobs.spawn(work(objective, attempt));
+            active.insert(handle.id(), (id, handle, live));
         }
         loop {
             tokio::select! {
@@ -458,7 +479,7 @@ async fn run<F>(
                         Err(e) => (e.id(),Err("Background worker stopped unexpectedly.".into())),
                     };
                     // Join IDs, unlike logical IDs, cannot match a later retry.
-                    let Some((id,_))=active.remove(&job) else {continue};
+                    let Some((id,_,_))=active.remove(&job) else {continue};
                     if inbox.cancels.lock().unwrap().contains(&id) {
                         continue;
                     }
@@ -474,11 +495,12 @@ async fn run<F>(
                     if let Request::Cancel { id } = request {
                         let mut pending = inbox.cancels.lock().unwrap();
                         let index = pending.iter().position(|&n| n == id).unwrap();
-                        pending.swap_remove(index);
-                        drop(pending);
-                        active.retain(|_, (task, handle)| {
+                        // Retire this attempt before withdrawing the pending
+                        // marker. A worker can never observe a gap between them.
+                        active.retain(|_, (task, handle, _)| {
                             if *task == id { handle.abort(); false } else { true }
                         });
+                        pending.swap_remove(index);
                     }
                     if let Err(e) = state.apply(request) {
                         let _ = tx.send(Err(e));
@@ -684,7 +706,7 @@ mod tests {
                     }
                     store.save(snapshot)
                 },
-                move |objective| {
+                move |objective, _| {
                     // Observe dispatch synchronously, even if abort wins before
                     // a newly spawned worker gets its first poll.
                     dispatch.send(objective).unwrap();
@@ -732,6 +754,104 @@ mod tests {
                 let item = saved.items.iter().find(|i| i.id == id).unwrap();
                 assert_eq!(item.status, Status::Cancelled);
             }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_during_draft_blocks_review_even_if_actor_is_saving() {
+        timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let planner =
+                Planner::fixture(format!("http://{}/work", listener.local_addr().unwrap()));
+            let (requests, mut calls) = mpsc::unbounded_channel();
+            let provider = Router::new().route(
+                "/work",
+                post(move |body: Json<Value>| {
+                    let requests = requests.clone();
+                    async move {
+                        let (release, wait) = oneshot::channel();
+                        let count = body.0["messages"].as_array().unwrap().len();
+                        requests.send((count, release)).unwrap();
+                        let _ = wait.await;
+                        endpoint(body).await
+                    }
+                }),
+            );
+            let server =
+                tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+
+            let dir = Directory::new();
+            let (store, mut state) = Store::open(dir.0.clone()).unwrap();
+            state.apply(submit("go")).unwrap();
+            state.apply(submit("old")).unwrap();
+            state.items[1].update(Status::Done, "old".into());
+            let (mut tasks, inbox) = Tasks::channel(&state);
+            let (pause, paused) = oneshot::channel();
+            let (resume, wait) = std::sync::mpsc::channel();
+            let gate = Mutex::new(Some((pause, wait)));
+            let (finish, mut finished) = mpsc::unbounded_channel();
+            let runner = tokio::spawn(run(
+                state,
+                inbox,
+                move |snapshot| {
+                    if snapshot.items.len() == 1 {
+                        if let Some((pause, wait)) = gate.lock().unwrap().take() {
+                            pause.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                        }
+                    }
+                    store.save(snapshot)
+                },
+                move |objective, attempt| {
+                    let planner = planner.clone();
+                    let finish = finish.clone();
+                    async move {
+                        let result = planner.work(objective, &attempt).await;
+                        assert!(finish.send((attempt, result.clone())).is_ok());
+                        result
+                    }
+                },
+            ));
+            let (pass, draft) = calls.recv().await.unwrap();
+            assert_eq!(pass, 2);
+            let forget = tasks.request(Request::Forget { id: 2 }).unwrap();
+            paused.await.unwrap();
+            let cancel = tasks.request(Request::Cancel { id: 1 }).unwrap();
+            draft.send(()).unwrap();
+            // The actor cannot dequeue Cancel yet. The worker must decline
+            // review on its own, with no network request or timer heuristic.
+            let old = tokio::select! {
+                _ = calls.recv() => panic!("review sent after cancellation"),
+                outcome = finished.recv() => {
+                    let (attempt, result) = outcome.unwrap();
+                    assert_eq!(result.unwrap_err(), "Background task cancelled.");
+                    attempt
+                }
+            };
+            resume.send(()).unwrap();
+            forget.await.unwrap().unwrap();
+            cancel.await.unwrap().unwrap();
+            assert_eq!(tasks.snapshots.borrow()[0].status, Status::Cancelled);
+            request(&tasks, Request::Retry { id: 1 }).await;
+            for expected in [2, 4] {
+                let (pass, release) = calls.recv().await.unwrap();
+                assert_eq!(pass, expected);
+                assert!(old.cancelled());
+                release.send(()).unwrap();
+            }
+            {
+                let done = tasks
+                    .snapshots
+                    .wait_for(|s| s[0].status == Status::Done)
+                    .await
+                    .unwrap();
+                assert_eq!(done[0].output, "checked");
+            }
+            drop(tasks);
+            runner.await.unwrap();
+            server.abort();
         })
         .await
         .unwrap();
