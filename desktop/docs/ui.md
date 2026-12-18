@@ -13,7 +13,7 @@ Use the session link printed by the Rust app. The token is in the URL fragment a
 
 **Start mic** asks the browser for permission. The panel identifies where your audio goes. With local speech recognition, the Rust host processes microphone audio on that machine. With API recognition, the Rust host forwards audio to the speech service. Local recognition applies to microphone audio only. If an API planner or AI voice is enabled, transcript or reply text may still go to that service.
 
-The browser requests echo cancellation. Use headphones if replies trigger speech detection. Speech can change the provisional transcript. A recognized clause can act while you continue speaking. An action that already happened is not undone when the transcript changes. Incoming speech cuts playback when the server detects it. Turn off **AI voice** for silent replies. If voice input is unavailable, **Type** focuses the keyboard.
+The browser requests echo cancellation. Use headphones if replies trigger speech detection. In a **Live draft**, highlighting shows words that changed since the previous transcript. The proposed steps above the action list may also change. A recognized clause can act while you continue speaking. An action that already happened is not undone when the transcript changes. Incoming speech cuts playback when the server detects it. Turn off **AI voice** for silent replies. If voice input is unavailable, **Type** focuses the keyboard.
 
 Use **Stop** or Escape in this tab to cut playback, stop microphone capture and request cancellation. This shortcut is local to the page. An OS action already dispatched may complete. Sending keyboard input pauses microphone capture to keep two input sources from competing for one turn. Streaming keyboard input on a live desktop can move focus to another application while you are typing. Leave streaming off for ordinary text entry. On disconnection the mic shuts down and the panel does not replay past input. Reload to start a new session.
 
@@ -21,7 +21,11 @@ Use **Stop** or Escape in this tab to cut playback, stop microphone capture and 
 
 The previous browser client buffered about 128 ms of mono Float32 audio before encoding it as base64 JSON. This client uses an AudioWorklet and transfers 20 ms of mono signed little-endian 24 kHz PCM per binary frame (480 samples, 960 bytes). Fractional input sample positions carry between render quanta. These are packet sizes. End-to-end latency also includes capture, inference, network and host time. The browser stops capture if worklet messages or outgoing audio fall behind by about 250 ms.
 
-Replies use the same PCM format. The first packet gets a 12 ms scheduling lead, with subsequent packets scheduled on the same Web Audio clock. After two consecutive loud mic packets the browser briefly lowers playback volume while the server detects speech. Cancellation stops every scheduled source and discards incomplete samples. Playback is bounded to 30 seconds ahead or 2,048 outstanding sources. The action list and conversation each retain 100 rows in memory. The timing panel shows the latest value for each server metric in milliseconds. It does not measure when the speaker produced sound or when an OS window became visible.
+The worklet allows up to 12 unacknowledged packets. If the page cannot keep up or the audio device pauses, the panel stops the active exchange and shows a notice. Start the mic again to continue. Input before the interruption is never automatically spliced into a new utterance.
+
+Replies use the same PCM format. The first packet gets a 12 ms scheduling lead. Subsequent packets use the same Web Audio clock. A playback underrun increases the scheduling lead for that turn up to 80 ms. After two consecutive loud mic packets the browser briefly lowers playback volume while the server detects speech. Cancellation disconnects the output, stops every scheduled source and discards incomplete samples. If queued playback exceeds 30 seconds or 2,048 sources, the panel cuts that reply’s audio and keeps showing the text.
+
+The action list and conversation each retain 100 rows in memory. The timing panel shows server metrics for the current turn in milliseconds. It does not measure when the speaker produced sound or when an OS window became visible.
 
 ## Verification
 
@@ -40,6 +44,8 @@ The first suite needs Node 18 or newer. The browser suite uses playwright-core a
 
 **Inspect** asks whether to share visible control names and roles in one app with the planner. Review private labels before approving. **Activate** is a separate decision. It shows which control the agent wants to press. **Edit** on a proposed insertion declines the old request, switches off keyboard streaming and copies the text into the composer. Use Shift+Enter for line breaks. Sending the revision creates a new review.
 
+Reviews expire after 45 seconds. The countdown is an estimate. The server checks the deadline again when it receives your decision. Stopping the turn or starting a new request closes the prior review.
+
 With a planner configured, open **Tasks** to send an objective to the worker model. You can also say “Work in the background on drafting a short introduction.” Workers have no desktop tools. The task list shows the saved objective, state and result. Expand an item to see **Cancel** while it runs, **Retry** for an unfinished task or **Forget** for a completed or stopped one. Confirm removal to delete the saved entry. A retry sends the objective again and can incur charges. The panel’s foreground **Stop** leaves worker tasks alone.
 
 The Rust host stores task state separately from the conversation. On macOS the default directory is `~/Library/Application Support/RealtimeDesktop/Tasks`. On Linux it is `~/.local/state/realtime-desktop`. A task running during a server exit can appear as interrupted at the next launch. Check the state before retrying. A worker provider may retain its own records even after you forget a local task.
@@ -47,3 +53,5 @@ The Rust host stores task state separately from the conversation. On macOS the d
 Use **Reconnect** to attach to the same running host after a lost connection. The new session starts with microphone and keyboard streaming off. No input or approvals are replayed. Earlier messages in the tab remain visible for reference. The task list refreshes from the host. If the host restarted, use its new private link or **Restart preview** in the [Mac app](../packaging/macos/README.md).
 
 Run `node tests/ui-work.cjs` from the desktop directory after building the release binary. This independent test uses a real Rust session, an isolated task directory, a loopback model fixture and Chromium. It exercises cancellation, retry, saved results, removal, inspection consent, dictation revisions, single-controller exclusion and reconnect.
+
+The same command runs `tests/ui-speech.cjs`. This test injects late transcript and audio packets at the WebSocket boundary. A Web Audio analyser samples the signal immediately before Chromium’s output device to check that Stop, incoming speech, overflow and disconnection silence queued playback. It does not measure physical speaker latency.

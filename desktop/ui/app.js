@@ -21,6 +21,8 @@ let socket, capabilities, mic = "off", phase = "idle", micRequest = 0;
 let tts = false, playing = false, acceptAudio = false;
 let typedPartial = false, timer, lastPartial = 0;
 let previousConnection = false;
+let awaitMic = false, latestDraft = null, turnActive = false, voiceGeneration = 0;
+let approvalTimer;
 const messages = new Map();
 const actions = new Map();
 const approvals = new Map();
@@ -52,6 +54,7 @@ function status() {
   $("mic").setAttribute("aria-pressed", String(mic !== "off"));
   $("speaker").disabled = !capabilities?.tts;
   $("task-toggle").hidden = !capabilities?.tasks;
+  $("task-toggle").disabled = approvals.size > 0;
   $("reconnect").hidden = on || !token;
   $("speaker").setAttribute("aria-pressed", String(tts));
   $("speaker").title = capabilities?.tts ? "Toggle AI voice replies" : "AI voice unavailable";
@@ -102,6 +105,7 @@ function cutSpeech() {
 
 function stopMic(notify = true) {
   ++micRequest;
+  awaitMic = false;
   if (notify && mic === "active") send({ type: "mic", enabled: false });
   audio.stopMic();
   mic = "off";
@@ -121,6 +125,7 @@ $("mic").onclick = async () => {
   }
   if (mic !== "off") return stopMic();
   clearTimeout(timer);
+  latestDraft = null;
   if (typedPartial) stopAll();
   notice("");
   const request = ++micRequest;
@@ -129,7 +134,8 @@ $("mic").onclick = async () => {
   try {
     if (!await audio.startMic() || request !== micRequest) return;
     mic = "active";
-    send({ type: "mic", enabled: true });
+    awaitMic = true;
+    if (!send({ type: "mic", enabled: true })) return stopMic(false);
     status();
   } catch (error) {
     if (request === micRequest) {
@@ -140,6 +146,7 @@ $("mic").onclick = async () => {
 };
 
 function setVoice(enabled) {
+  ++voiceGeneration;
   tts = enabled;
   send({ type: "tts", enabled });
   if (!tts) cutSpeech();
@@ -147,7 +154,9 @@ function setVoice(enabled) {
 }
 
 function unlockVoice() {
+  const generation = voiceGeneration;
   if (tts) audio.unlock().catch(error => {
+    if (generation !== voiceGeneration) return;
     setVoice(false);
     notice("Playback unavailable. " + error.message);
   });
@@ -159,6 +168,7 @@ $("speaker").onclick = () => {
 };
 
 function interruptMessages() {
+  invalidateApprovals("Cancelled");
   dispatched.clear();
   preview([]);
   for (const message of messages.values()) {
@@ -170,14 +180,16 @@ function interruptMessages() {
 
 function stopAll() {
   clearTimeout(timer);
-  typedPartial = false;
-  send({ type: "stop" });
+  typedPartial = turnActive = false;
+  latestDraft = null;
+  ++voiceGeneration;
   cutSpeech();
+  send({ type: "stop" });
   interruptMessages();
-  approvals.clear();
-  showApproval();
   phase = "idle";
-  stopMic();
+  // Stop already closes capture server-side. A second mic-off would leave
+  // an extra acknowledgment racing the next permission request.
+  stopMic(false);
 }
 $("stop").onclick = stopAll;
 document.addEventListener("keydown", event => {
@@ -194,9 +206,14 @@ function sendDraft(final) {
     return;
   }
   if (mic !== "off") stopAll();
-  if (!typedPartial) cutSpeech();
+  if (!typedPartial) {
+    turnActive = false;
+    invalidateApprovals("Superseded");
+    cutSpeech();
+  }
   unlockVoice();
   if (!send({ type: "text", text, final })) return;
+  latestDraft = { text, final };
   typedPartial = !final;
   lastPartial = performance.now();
   if (final) {
@@ -277,7 +294,18 @@ function message({ type, text, final }) {
       if ($("messages").childElementCount > 100) $("messages").firstElementChild.remove();
     }
     if (!row) return;
-    if (text || !final) row.lastElementChild.textContent = text;
+    const line = row.lastElementChild;
+    if (isUser && !final) {
+      // Distinguish revisions from words repeated in the last hypothesis.
+      // The emphasis is visual only. The Rust engine owns action commitment.
+      const previous = line.textContent;
+      let split = 0;
+      while (split < text.length && previous[split] === text[split]) split++;
+      if (split < text.length) split = text.lastIndexOf(" ", split) + 1;
+      const tail = element("span", text.slice(split));
+      tail.className = "revision";
+      line.replaceChildren(document.createTextNode(text.slice(0, split)), tail);
+    } else if (text || !final) line.textContent = text;
     row.classList.toggle("partial", !final);
     if (final) messages.delete(type);
   });
@@ -299,13 +327,28 @@ function describe(action) {
 
 function preview(candidates) {
   proposals = candidates;
-  const next = proposals.map(describe).find(label => !dispatched.has(label));
-  $("tentative").hidden = !next;
-  $("tentative").querySelector("p").textContent = next || "";
-  $("waiting").hidden = !!next || actions.size > 0;
+  const next = proposals.map(describe).filter(label => !dispatched.has(label));
+  $("tentative").hidden = !next.length;
+  $("tentative").querySelector("p").textContent = next.slice(0, 3).join(" → ") + (next.length > 3 ? " …" : "");
+  $("waiting").hidden = !!next.length || actions.size > 0;
+}
+
+function invalidateApprovals(reason) {
+  if (!approvals.size) return;
+  for (const id of approvals.keys()) {
+    const row = actions.get(id);
+    if (row) {
+      row.className = "cancelled";
+      row.querySelector("small").textContent = reason;
+    }
+  }
+  approvals.clear();
+  showApproval();
+  status();
 }
 
 function showApproval() {
+  clearTimeout(approvalTimer);
   const pending = approvals.values().next().value;
   const panel = $("approval");
   panel.replaceChildren();
@@ -313,6 +356,23 @@ function showApproval() {
   if (!pending) return;
   const body = element("div");
   body.append(element("strong", describe(pending.action) + "?"));
+  const expiry = element("small");
+  body.append(expiry);
+  const valid = () => {
+    if (approvals.get(pending.id) !== pending || !turnActive) return false;
+    if (Date.now() < pending.deadline) return true;
+    invalidateApprovals("Review expired");
+    notice("Review expired. Send a new request to try again.");
+    return false;
+  };
+  function countdown() {
+    if (!valid()) return;
+    const ms = pending.deadline - Date.now();
+    expiry.textContent = "Expires in " + Math.ceil(ms / 1000) + "s";
+    approvalTimer = setTimeout(countdown, Math.min(1000, ms));
+  }
+  countdown();
+  if (!panel.isConnected || panel.hidden) return;
   // Render the exact payload, including whitespace, without injecting HTML.
   const action = pending.action;
   if (action.kind === "inspect_ui") {
@@ -328,7 +388,7 @@ function showApproval() {
   if (action.kind === "type_text") {
     const edit = element("button", "Edit");
     edit.onclick = () => {
-      if (approvals.get(pending.id) !== pending || !send({ type: "approve", id: pending.id, allow: false })) return;
+      if (!valid() || !send({ type: "approve", id: pending.id, allow: false })) return;
       approvals.delete(pending.id);
       showApproval();
       stopMic();
@@ -346,7 +406,7 @@ function showApproval() {
     const button = element("button", allow ? "Allow once" : "Decline");
     button.type = "button";
     button.onclick = () => {
-      if (approvals.get(pending.id) !== pending) return;
+      if (!valid()) return;
       if (!send({ type: "approve", id: pending.id, allow })) return;
       approvals.delete(pending.id);
       showApproval();
@@ -358,6 +418,7 @@ function showApproval() {
 
 function step(event) {
   const { action, id, detail, ms, early } = event;
+  if (event.status === "approval" && !turnActive) return;
   dispatched.add(describe(action));
   preview(proposals);
   $("waiting").hidden = true;
@@ -384,7 +445,12 @@ function step(event) {
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", describe(action)));
     if (detail) row.append(element("p", detail));
   });
-  if (event.status === "approval") approvals.set(id, event);
+  if (event.status === "approval") {
+    // The server expires unanswered operations after 45 seconds. A tab that
+    // was frozen must also recheck time at the instant the user clicks.
+    event.deadline = approvals.get(id)?.deadline ?? Date.now() + Math.max(0, 45000 - (ms || 0));
+    approvals.set(id, event);
+  }
   else approvals.delete(id);
   if (approvals.size) toggleTasks(false);
   showApproval();
@@ -403,11 +469,16 @@ function metric({ label, ms }) {
   timings.get(label).textContent = Math.round(ms) + " ms";
 }
 
+let workerStates;
 function toggleTasks(open) {
   $("tasks").hidden = !open;
   $("task-toggle").setAttribute("aria-expanded", String(open));
-  if (open) $("objective").focus();
+  if (open) {
+    $("worker-result").hidden = true;
+    $("objective").focus();
+  }
 }
+$("worker-result").onclick = () => toggleTasks(true);
 $("task-toggle").onclick = () => toggleTasks($("tasks").hidden);
 $("close-tasks").onclick = () => toggleTasks(false);
 $("task-form").onsubmit = event => {
@@ -421,6 +492,21 @@ $("task-form").onsubmit = event => {
 };
 function tasks(items) {
   const list = $("task-list");
+  const changed = items.filter(item => workerStates?.get(item.id) !== item.status);
+  const feedback = $("worker-result");
+  if (!items.length) feedback.hidden = true;
+  if (workerStates && changed.length && $("tasks").hidden) {
+    const last = changed.at(-1);
+    const labels = {
+      running: "Working in the background", queued: "Task queued",
+      done: "Background result ready", cancelled: "Task cancelled",
+      failed: "Task failed", interrupted: "Task interrupted"
+    };
+    feedback.textContent = labels[last.status] + " · View tasks";
+    feedback.classList.toggle("problem", ["failed", "interrupted"].includes(last.status));
+    feedback.hidden = false;
+  }
+  workerStates = new Map(items.map(item => [item.id, item.status]));
   const active = items.filter(item => ["queued", "running"].includes(item.status)).length;
   $("task-toggle").textContent = active ? "Tasks (" + active + ")" : "Tasks";
   const expanded = new Set(Array.from(list.querySelectorAll("details[open]"), d => d.dataset.id));
@@ -470,18 +556,35 @@ function receive(event) {
       break;
     case "state":
       phase = m.state;
-      if (phase === "hearing") cutSpeech();
+      if (phase === "hearing") {
+        turnActive = mic === "active" && !awaitMic;
+        cutSpeech();
+        if (!turnActive && !latestDraft) phase = "idle";
+        timings.clear();
+        $("metrics").querySelector("dl").replaceChildren();
+        $("metrics").hidden = true;
+      } else if (phase === "thinking" && !turnActive) phase = "idle";
       status();
       break;
     case "transcript":
-    case "reply": message(m); break;
-    case "preview": preview(m.actions); break;
+      // A response to an older request can arrive after a newer submission.
+      // Only the echo of the current typed draft can re-arm a keyboard turn.
+      if (latestDraft && m.text === latestDraft.text && m.final === latestDraft.final) turnActive = true;
+      if (turnActive) message(m);
+      break;
+    case "reply": if (turnActive) message(m); break;
+    case "preview": if (turnActive) preview(m.actions); break;
     case "action": step(m); break;
     case "tasks": tasks(m.items); break;
     case "metric": metric(m); break;
-    case "clear_audio": cutSpeech(); interruptMessages(); break;
+    case "clear_audio":
+      turnActive = false;
+      cutSpeech();
+      interruptMessages();
+      break;
     case "mic":
-      if (!m.enabled) stopMic(false);
+      if (m.enabled) awaitMic = false;
+      else if (mic === "active" && !awaitMic) stopMic(false);
       break;
     case "error": notice(m.message); break;
   }
@@ -491,6 +594,11 @@ function endSession() {
   capabilities = null;
   toggleTasks(false);
   tts = false;
+  invalidateApprovals("Review closed");
+  for (const row of $("steps").querySelectorAll(".running, .approval")) {
+    row.className = "cancelled";
+    row.querySelector("small").textContent = "Connection lost · Check the desktop";
+  }
   stopAll();
   audio.close();
   $("stream").checked = false;
@@ -556,6 +664,8 @@ function connect() {
   $("metrics").querySelector("dl").replaceChildren();
   $("metrics").hidden = true;
   $("task-list").replaceChildren();
+  workerStates = null;
+  $("worker-result").hidden = true;
   const url = new URL("/ws", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   socket = new WebSocket(url);
@@ -578,7 +688,10 @@ function connect() {
     }
   };
   socket.onerror = () => {
-    if (socket === attempt) notice("Can’t reach the desktop server. Reconnect or restart preview in the app.");
+    if (socket !== attempt) return;
+    if (capabilities || $("notice").hidden) notice("Can’t reach the desktop server. Reconnect or restart preview in the app.");
+    endSession();
+    attempt.close();
   };
   socket.onclose = () => {
     clearTimeout(timeout);

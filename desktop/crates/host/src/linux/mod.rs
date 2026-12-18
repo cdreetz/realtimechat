@@ -6,7 +6,7 @@ use super::{
     Guard,
 };
 use super::{describe, span, Action, App, Layout, APPS};
-pub(super) use atspi::Identity;
+pub(super) use atspi::{Destination, Identity};
 use std::{
     env,
     error::Error,
@@ -30,6 +30,7 @@ x11rb::atom_manager! {
         _NET_CLIENT_LIST_STACKING,
         _NET_ACTIVE_WINDOW,
         _NET_WM_PID,
+        _NET_WM_NAME,
         _NET_MOVERESIZE_WINDOW,
         _NET_CURRENT_DESKTOP,
         _NET_WORKAREA,
@@ -333,22 +334,6 @@ impl Display {
                 self.snap(id, *layout, guard)?;
                 Ok(format!("Placed {app:?} {layout:?}"))
             }
-            Action::TypeText { text, .. } => {
-                if matching.next().is_some() {
-                    return Err("Close other windows of that app before dictating".into());
-                }
-                let pids = self.values(id, self.atoms._NET_WM_PID, AtomEnum::CARDINAL)?;
-                let [pid] = pids.as_slice() else {
-                    return Err(
-                        "No verified editor PID. Use gedit or Mousepad for dictation".into(),
-                    );
-                };
-                atspi::insert(app, *pid, text, guard)?;
-                Ok(format!(
-                    "Inserted {} characters in {app:?}",
-                    text.chars().count()
-                ))
-            }
             _ => unreachable!(),
         }
     }
@@ -399,9 +384,27 @@ fn target(app: App) -> Result<(Window, u32)> {
     Ok((*window, *pid))
 }
 
+pub(super) fn reserve(
+    app: App,
+    key: &std::hash::RandomState,
+    guard: &Guard,
+) -> std::result::Result<Destination, String> {
+    atspi::reserve(app, key, guard).map_err(|e| e.to_string())
+}
+
+pub(super) fn commit(
+    app: App,
+    text: &str,
+    expected: Destination,
+    key: &std::hash::RandomState,
+    guard: &Guard,
+) -> std::result::Result<(), String> {
+    atspi::commit(app, text, expected, key, guard).map_err(|e| e.to_string())
+}
+
 pub(super) fn scan(app: App, guard: &Guard) -> std::result::Result<Vec<Control>, String> {
     let (window, pid) = target(app).map_err(|e| e.to_string())?;
-    atspi::scan(window, pid, guard).map_err(|e| e.to_string())
+    atspi::scan(app, window, pid, guard).map_err(|e| e.to_string())
 }
 
 pub(super) fn press(

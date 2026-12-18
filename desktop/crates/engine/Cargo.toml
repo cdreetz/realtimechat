@@ -9,3 +9,6 @@ rt-protocol = { path = "../protocol" }
 [[bench]]
 name = "dispatch"
 harness = false
+
+[dev-dependencies]
+serde_json = "1"

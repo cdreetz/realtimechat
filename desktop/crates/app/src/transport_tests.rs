@@ -19,6 +19,7 @@ async fn fake_speech(
 ) -> Response {
     ws.on_upgrade(move |mut socket| async move {
         let mut count=0;
+        let mut segment=0;
         let mut script=["Preview only.","No desktop changes."].into_iter();
         while let Some(Ok(Message::Text(raw))) = socket.recv().await {
             let data:Value = serde_json::from_str(&raw).unwrap();
@@ -37,7 +38,16 @@ async fn fake_speech(
                     };
                     json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":part})
                 }
-                "input_audio_buffer.commit"=>json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"Open notes and answer me"}),
+                "input_audio_buffer.commit"=>{
+                    segment+=1;
+                    if segment==1 {
+                        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"Open notes and answer me"})
+                    } else {
+                        let late=json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":" stale text"});
+                        socket.send(Message::Text(late.to_string().into())).await.unwrap();
+                        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":format!("id-{segment}"),"transcript":"one more question"})
+                    }
+                },
                 "response.create"=>{
                     assert_eq!(data["response"]["input"][0]["content"][0]["text"],script.next().unwrap());
                     socket.send(Message::Text(json!({"type":"response.output_audio.delta","delta":"AAABAA=="}).to_string().into())).await.unwrap();
@@ -52,6 +62,33 @@ async fn fake_speech(
 
 async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
     assert_eq!(body["stream"], true);
+    if let Some(user) = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str())
+        .filter(|s| *s != "Open notes and answer me")
+    {
+        // Simulate a provider that ignores the offered schemas. A final
+        // assistant action is never legal here, even after prior native work.
+        if user == "Is my browser the active window?" {
+            let tools = body["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["function"]["name"], "describe_desktop");
+        } else {
+            assert!(body.get("tools").is_none());
+        }
+        let call =
+            json!({"index":0,"function":{"name":"open_app","arguments":"{\"app\":\"terminal\"}"}});
+        let choice = json!({"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"});
+        let frame = json!({"choices":[choice]});
+        return (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            format!("data: {frame}\n\ndata: [DONE]\n\n"),
+        );
+    }
     let results: Vec<_> = body["messages"]
         .as_array()
         .unwrap()
@@ -94,7 +131,41 @@ async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/event-stream")], events)
 }
 
+#[tokio::test]
+async fn unrequested_provider_actions_never_reach_the_host() {
+    let host = fixture().await;
+    let mut tab = connect(&host, "private").await;
+    assert_eq!(read(&mut tab).await["type"], "ready");
+    for text in [
+        "Please don't open the terminal.",
+        "What happens if I open the editor?",
+        "She asked me to open the calculator.",
+        "Show me how to open notes.",
+        "Maybe we can open the browser later.",
+        "Is my browser the active window?",
+        "I heard someone say ‘open Notes’.",
+        "Open the editor and do not open the terminal.",
+    ] {
+        command(&mut tab, json!({"type":"text","text":text,"final":true})).await;
+        loop {
+            let event = read(&mut tab).await;
+            assert_ne!(event["type"], "action", "{text} {event}");
+            if event["type"] == "error" {
+                assert_eq!(
+                    event["message"], "Rejected a tool call outside the requested scope.",
+                    "{text}"
+                );
+                break;
+            }
+        }
+    }
+}
+
 async fn fixture() -> String {
+    fixture_config().await.authority.clone()
+}
+
+async fn fixture_config() -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
@@ -114,11 +185,47 @@ async fn fixture() -> String {
         controller: Arc::new(Semaphore::new(1)),
         host: Arc::new(Semaphore::new(1)),
     };
-    let app = router(Arc::new(cfg))
+    let cfg = Arc::new(cfg);
+    let app = router(cfg.clone())
         .route("/speech", get(fake_speech))
         .route("/chat", post(fake_chat));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    authority
+    cfg
+}
+
+#[tokio::test]
+async fn speech_socket_stitches_chunks_and_ignores_late_deltas() {
+    use realtime::Audio;
+    let cfg = fixture_config().await;
+    let (tx, rx) = tokio::sync::mpsc::channel(10);
+    let (out, mut events) = tokio::sync::mpsc::channel(12);
+    let worker = tokio::spawn(realtime::transcribe(cfg, 7, rx, out));
+    for boundary in [Audio::Continue, Audio::Commit, Audio::Commit] {
+        tx.send(Audio::Pcm(vec![0; 480])).await.unwrap();
+        tx.send(Audio::Pcm(vec![0; 480])).await.unwrap();
+        tx.send(boundary).await.unwrap();
+    }
+    for (expected, endpoint) in [
+        ("Open notes", false),
+        ("Open notes and answer me", false),
+        ("Open notes and answer me", false),
+        ("Open notes and answer me one more question", true),
+        ("one more question", true),
+    ] {
+        let Some(session::Event::Transcript {
+            generation,
+            text,
+            done,
+        }) = timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+        else {
+            panic!("expected transcript")
+        };
+        assert_eq!((generation, text.as_str(), done), (7, expected, endpoint));
+    }
+    drop(tx);
+    worker.await.unwrap().unwrap();
 }
 
 async fn connect(host: &str, token: &str) -> Client {

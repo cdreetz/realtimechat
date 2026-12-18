@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -68,6 +68,10 @@ pub enum Event {
         error: String,
     },
     Model(Input),
+    Destination {
+        id: u64,
+        result: Result<Box<rt_host::Insertion>, String>,
+    },
     TaskError(String),
     Host {
         id: u64,
@@ -87,11 +91,13 @@ impl<T> Drop for Worker<T> {
 
 struct Operation {
     id: u64,
+    wire_id: u64,
     action: Action,
     early: bool,
     start: Instant,
     work: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
+    destination: Option<Box<rt_host::Insertion>>,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -107,7 +113,7 @@ impl Operation {
             Action::ActivateControl { app, .. } => json!({"kind":"activate_control","app":app}),
             other => json!(other),
         };
-        json!({"type":"action","id":self.id,"action":action,"early":self.early,
+        json!({"type":"action","id":self.wire_id,"action":action,"early":self.early,
             "status":status,"detail":detail,"ms":self.start.elapsed().as_millis()})
     }
 }
@@ -338,7 +344,7 @@ impl Session {
                 if self
                     .active
                     .as_ref()
-                    .is_some_and(|op| op.id == id && op.work.is_none())
+                    .is_some_and(|op| op.wire_id == id && op.work.is_none())
                 {
                     if self
                         .active
@@ -397,6 +403,21 @@ impl Session {
             }
             Event::Model(input) => self.drive(input),
             Event::TaskError(error) => self.error(&error),
+            Event::Destination { id, result }
+                if self.active.as_ref().is_some_and(|op| op.id == id) =>
+            {
+                match result {
+                    Err(error) => self.finish_action(Err(error), false),
+                    Ok(target) => {
+                        let op = self.active.as_mut().unwrap();
+                        op.destination = Some(target);
+                        op.work = None;
+                        op.start = Instant::now();
+                        let message=op.update("approval","Confirm this insertion at the current caret. Editing or switching documents invalidates this request.");
+                        self.emit(message);
+                    }
+                }
+            }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
             }
@@ -451,7 +472,10 @@ impl Session {
         }
         self.asr_generation += 1;
         let generation = self.asr_generation;
-        let (sender, frames) = mpsc::channel(96);
+        // The cloud stream serializes commits by item. Allow one bounded
+        // recognition timeout of incoming frames while a prior chunk seals.
+        // A local native decoder consumes snapshots continuously instead.
+        let (sender, frames) = mpsc::channel(if self.cfg.local_asr() { 96 } else { 410 });
         let tx = self.tx.clone();
         let cfg = self.cfg.clone();
         let task = tokio::spawn(async move {
@@ -503,6 +527,9 @@ impl Session {
         let sending = self.vad.speaking();
         let event = self.vad.push(&frame);
         if sending {
+            if matches!(event, Some(VadEvent::Continue)) {
+                self.feed_mic(Audio::Continue);
+            }
             self.feed_mic(Audio::Pcm(frame.to_vec()));
             if self.mic.is_none() {
                 return;
@@ -524,7 +551,7 @@ impl Session {
                 self.turn.waiting = Some(Instant::now());
                 self.feed_mic(Audio::Commit);
             }
-            None => (),
+            Some(VadEvent::Continue) | None => (),
         }
     }
 
@@ -620,9 +647,8 @@ impl Session {
                     let Some(model) = self.cfg.chat.clone() else {
                         continue;
                     };
-                    let allow_tools =
-                        !self.turn.results.is_empty() || !model::conversational(&text);
-                    let messages = if allow_tools {
+                    let access = model::access(&text);
+                    let messages = if access != model::Access::Conversation {
                         model::messages(&self.history, &text, &self.turn.results, self.cfg.live)
                     } else {
                         model::conversation(&self.history, &text)
@@ -632,7 +658,7 @@ impl Session {
                     self.plan = Some((
                         id,
                         tokio::spawn(async move {
-                            let input = match model.generate(id, messages, allow_tools, &tx).await {
+                            let input = match model.generate(id, messages, access, &tx).await {
                                 Ok(calls) => Input::ModelDone { id, calls },
                                 Err(error) => Input::ModelError { id, error },
                             };
@@ -641,6 +667,18 @@ impl Session {
                     ));
                 }
                 Effect::Execute { id, action, early } => {
+                    // Engine counters restart on reconnect. An approval from a
+                    // previous panel must not match a new operation. IDs remain
+                    // exact JS integers, and exhaustion fails closed.
+                    static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
+                    let Ok(wire_id) =
+                        NEXT_WIRE_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                            (n < (1 << 53)).then_some(n + 1)
+                        })
+                    else {
+                        self.disconnected = true;
+                        return;
+                    };
                     let approval = match &action {
                         Action::TypeText{..} => Some(Ok("Confirm this exact insertion.".to_string())),
                         Action::InspectUi{app} => Some(Ok(format!("Share visible control labels from {app:?} with the configured planner for this turn?"))),
@@ -649,13 +687,24 @@ impl Session {
                     };
                     let op = Operation {
                         id,
+                        wire_id,
                         action,
                         early,
                         start: Instant::now(),
                         work: None,
                         cancelled: Arc::new(AtomicBool::new(false)),
+                        destination: None,
+                    };
+                    let reserve = if let Action::TypeText { app, .. } = &op.action {
+                        Some(*app)
+                    } else {
+                        None
                     };
                     self.active = Some(op);
+                    if let Some(app) = reserve.filter(|_| self.cfg.live && !early) {
+                        self.prepare_insertion(app);
+                        continue;
+                    }
                     match approval {
                         Some(Ok(detail)) if !early => {
                             self.emit(self.active.as_ref().unwrap().update("approval", &detail))
@@ -700,16 +749,52 @@ impl Session {
         }
     }
 
+    /// Resolve the exact editable target before showing consent. Waiting
+    /// for the serialized host never blocks mic or Stop. A late result is
+    /// fenced by its operation ID, even across immediate barge-in.
+    fn prepare_insertion(&mut self, app: rt_protocol::App) {
+        let op = self.active.as_mut().unwrap();
+        let id = op.id;
+        let cancel = op.cancelled.clone();
+        let gate = self.cfg.host.clone();
+        let tx = self.tx.clone();
+        op.work = Some(tokio::spawn(async move {
+            let flag = cancel.clone();
+            let work = async move {
+                let permit = gate
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "Host unavailable.")?;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    rt_host::prepare_insertion(app, &flag).map(Box::new)
+                })
+                .await
+                .map_err(|_| "Desktop worker failed.")?
+            };
+            let result = match tokio::time::timeout(Duration::from_secs(5), work).await {
+                Ok(result) => result,
+                Err(_) => {
+                    cancel.store(true, Ordering::Release);
+                    Err("Timed out checking the insertion point.".into())
+                }
+            };
+            let _ = tx.send(Event::Destination { id, result }).await;
+        }));
+    }
+
     fn dispatch(&mut self) {
         if self.disconnected {
             return;
         }
-        let Some(op) = &self.active else { return };
+        let Some(op) = &mut self.active else { return };
+        let target = op.destination.take();
         let action = op.action.clone();
         let id = op.id;
         let cancelled = op.cancelled.clone();
         let early = op.early;
-        self.emit(op.update("running", ""));
+        let running = op.update("running", "");
+        self.emit(running);
         if !self.turn.first_action {
             self.turn.first_action = true;
             self.metric("First action");
@@ -738,7 +823,12 @@ impl Session {
                     };
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        rt_host::execute_cancellable(&action, &flag)
+                        if matches!(action, Action::TypeText { .. }) {
+                            let target = target.ok_or("Insertion point was not verified.")?;
+                            rt_host::insert_approved(&action, *target, &flag)
+                        } else {
+                            rt_host::execute_cancellable(&action, &flag)
+                        }
                     })
                     .await
                     .map_err(|_| "Desktop worker failed.")?

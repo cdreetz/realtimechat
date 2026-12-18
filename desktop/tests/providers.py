@@ -28,7 +28,8 @@ class Probe:
         if isinstance(raw, bytes):
             assert len(raw) % 2 == 0
             if not self.pcm:
-                print(f"{time.monotonic()-self.started:.3f}s first playback PCM", flush=True)
+                self.first_pcm = time.monotonic() - self.started
+                print(f"{self.first_pcm:.3f}s first playback PCM", flush=True)
             self.pcm += len(raw)
             return {}
         item = json.loads(raw)
@@ -71,10 +72,12 @@ class Probe:
         await self.send(type="tts", enabled=True)
         audio = asyncio.create_task(self.speak())
         reply = await self.wait(lambda x: x.get("type") == "reply" and x["final"])
-        await audio
         assert "four" in reply["text"].lower() or "4" in reply["text"], reply
+        # Keep receiving during the fixture's trailing silence. Waiting for
+        # the sender here used to inflate first PCM by hundreds of ms.
         while self.pcm < 12000:
             await self.receive()
+        await audio
         await self.send(type="stop")
         await self.wait(lambda x: x.get("type") == "clear_audio")
         await self.send(type="tts", enabled=False)
@@ -84,7 +87,14 @@ class Probe:
         request = "Use the open_app tool to launch the calculator."
         if overlap_ms:
             await self.send(type="text", text=request, final=False)
-            await asyncio.sleep(overlap_ms / 1000)
+            async def read_before_commit():
+                while True:
+                    item = await self.receive()
+                    assert item.get("type") not in {"action", "reply"}, "uncommitted output"
+            try:
+                await asyncio.wait_for(read_before_commit(), overlap_ms / 1000)
+            except asyncio.TimeoutError:
+                pass
         await self.send(type="text", text=request, final=True)
         summary = await self.wait(lambda x: x.get("type") == "reply" and x["final"])
         if live:
@@ -108,7 +118,9 @@ class Probe:
             assert any(final < when < tool_start and item.get("label") == "Model start"
                        for when, item in self.events), "no speculative model request"
         token = next(when for when, item in self.events if item.get("label") == "First token")
-        return {"final_to_token_ms": (token-final)*1000, "final_to_pcm_ms": (stamps["First audio"]-final)*1000,
+        spoken = next(when for when, item in self.events if item["type"] == "reply" and item["final"])
+        return {"final_to_token_ms": (token-final)*1000, "final_to_pcm_ms": (self.first_pcm-final)*1000,
+                "final_to_reply_ms": (spoken-final)*1000,
                 "model_to_action_ms": (stamps["First action"]-tool_start)*1000}
 
 

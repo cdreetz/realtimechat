@@ -9,9 +9,16 @@ class PCMInput extends AudioWorkletProcessor {
     this.power = 0;
     this.remaining = sampleRate;
     this.sum = 0;
+    this.sent = this.consumed = 0;
+    this.stopped = false;
+    this.port.onmessage = ({ data }) => {
+      if (data === "stop") this.stopped = true;
+      else if (Number.isInteger(data) && data > this.consumed && data <= this.sent) this.consumed = data;
+    };
   }
 
   process(inputs) {
+    if (this.stopped) return false;
     const samples = inputs[0]?.[0];
     if (!samples) return true;
 
@@ -34,8 +41,15 @@ class PCMInput extends AudioWorkletProcessor {
         this.written += 2;
 
         if (this.written === this.packet.byteLength) {
+          // Bound transfers even if the renderer's main thread stalls entirely.
+          // Never stitch together speech from opposite sides of a dropped span.
+          if (this.sent - this.consumed >= 12) {
+            this.stopped = true;
+            this.port.postMessage({ overrun: true });
+            return false;
+          }
           const pcm = this.packet.buffer;
-          this.port.postMessage({ pcm, rms: Math.sqrt(this.power / 480), time: currentTime }, [pcm]);
+          this.port.postMessage({ seq: ++this.sent, pcm, rms: Math.sqrt(this.power / 480), time: currentTime }, [pcm]);
           this.packet = new DataView(new ArrayBuffer(960));
           this.written = 0;
           this.power = 0;

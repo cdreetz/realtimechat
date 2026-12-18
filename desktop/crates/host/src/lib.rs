@@ -2,7 +2,9 @@
 //! No model-supplied program names, shell commands, key chords or clipboard.
 
 mod controls;
+mod insertion;
 pub use controls::{clear_controls, describe_control, summarize_inspection};
+pub use insertion::{insert_approved, prepare_insertion, Insertion};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -42,6 +44,23 @@ mod platform {
         available()
     }
     pub(super) struct Identity;
+    pub(super) struct Destination;
+    pub(super) fn reserve(
+        _: super::App,
+        _: &std::hash::RandomState,
+        _: &super::Guard,
+    ) -> Result<Destination, String> {
+        available().map(|_| Destination)
+    }
+    pub(super) fn commit(
+        _: super::App,
+        _: &str,
+        _: Destination,
+        _: &std::hash::RandomState,
+        _: &super::Guard,
+    ) -> Result<(), String> {
+        available()
+    }
     pub(super) fn press(
         _: super::App,
         _: &super::controls::Control,
@@ -109,13 +128,10 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
         _ => clear_controls(),
     }
     if let Action::TypeText { app, text } = action {
-        if !matches!(app, App::Editor | App::Notes) {
-            return Err("Only Editor and Notes accept dictation".into());
-        }
-        if text.is_empty() || text.len() > 4096 || text.chars().any(|c| c.is_control() && c != '\n')
-        {
-            return Err("Expected 1–4096 bytes of plain text, with optional newlines".into());
-        }
+        // Compatibility for callers with their own immediate authorization.
+        // Interactive approvals must reserve *before* displaying the prompt.
+        insertion::validate(*app, text)?;
+        return insert_approved(action, prepare_insertion(*app, cancelled)?, cancelled);
     }
     platform::execute(action, &guard)
 }

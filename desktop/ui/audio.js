@@ -1,5 +1,6 @@
 const OUTPUT_RATE = 24000;
 const MAX_PLAY_AHEAD = 30;
+const INITIAL_LEAD = 0.012;
 
 // Share one device-rate context so that the browser can apply echo cancellation.
 // Capture, speech and the WebSocket have independent lifetimes.
@@ -14,6 +15,7 @@ export class SessionAudio {
     this.request = 0;
     this.sources = new Set();
     this.head = 0;
+    this.lead = INITIAL_LEAD;
     this.tail = null;
     this.output = null;
     this.loudFrames = 0;
@@ -21,7 +23,19 @@ export class SessionAudio {
   }
 
   async unlock() {
-    const ctx = this.context ??= new AudioContext({ latencyHint: "interactive" });
+    if (!this.context) {
+      const device = this.context = new AudioContext({ latencyHint: "interactive" });
+      device.onstatechange = () => {
+        if (device !== this.context || device.state === "running") return;
+        if (!this.capture && !this.sources.size) return;
+        // A suspended AudioContext freezes its clock. Don't resume old audio
+        // after a device change, laptop sleep or web view interruption.
+        this.stopMic();
+        this.clear();
+        this.micError("Audio device paused. Start the mic again or send another request.");
+      };
+    }
+    const ctx = this.context;
     if (ctx.state !== "running") await ctx.resume();
     return ctx;
   }
@@ -30,13 +44,15 @@ export class SessionAudio {
     this.stopMic();
     const request = this.request;
     const ctx = await this.unlock();
+    if (request !== this.request) return false;
     if (!ctx.audioWorklet || !navigator.mediaDevices?.getUserMedia) {
       throw new Error("Open the app on localhost or HTTPS to use the microphone.");
     }
+    const loading = this.worklet ??= ctx.audioWorklet.addModule("/mic.js");
     try {
-      await (this.worklet ??= ctx.audioWorklet.addModule("/mic.js"));
+      await loading;
     } catch (error) {
-      this.worklet = null;
+      if (this.worklet === loading) this.worklet = null;
       throw error;
     }
     if (request !== this.request) return false;
@@ -50,18 +66,28 @@ export class SessionAudio {
 
     this.capture = { stream };
     try {
+      if (ctx.state !== "running") throw new Error("The audio device paused.");
       const source = this.capture.source = ctx.createMediaStreamSource(stream);
       const node = this.capture.node = new AudioWorkletNode(ctx, "pcm-input", {
         channelCount: 1, channelCountMode: "explicit", numberOfOutputs: 0
       });
-      stream.getAudioTracks()[0].onended = () => this.micError("Microphone disconnected.");
-      node.onprocessorerror = () => this.micError("Microphone processing stopped.");
+      const fail = message => {
+        if (this.request !== request) return;
+        this.stopMic();
+        this.micError(message);
+      };
+      const track = stream.getAudioTracks()[0];
+      if (!track || track.readyState === "ended") throw new Error("Microphone disconnected.");
+      track.onended = () => fail("Microphone disconnected.");
+      track.onmute = () => fail("Microphone input paused. Check the device and start it again.");
+      node.onprocessorerror = () => fail("Microphone processing stopped.");
       node.port.onmessage = ({ data }) => {
         if (this.request !== request) return;
-        if (ctx.currentTime - data.time > 0.25) {
-          this.micError("Microphone fell behind. Start it again to continue.");
+        if (data.overrun || ctx.currentTime - data.time >= 0.24) {
+          fail("Microphone fell behind. Start it again to continue.");
           return;
         }
+        node.port.postMessage(data.seq);
         this.duck(data.rms);
         this.frame(data);
       };
@@ -96,17 +122,19 @@ export class SessionAudio {
 
   stopMic() {
     this.request++;
+    this.loudFrames = 0;
     const capture = this.capture;
     if (!capture) return;
     this.capture = null;
     for (const track of capture.stream.getTracks()) {
-      track.onended = null;
+      track.onended = track.onmute = null;
       track.stop();
     }
     capture.source?.disconnect();
     capture.filter?.disconnect();
     if (capture.node) {
       capture.node.port.onmessage = null;
+      capture.node.port.postMessage("stop");
       capture.node.port.close();
       capture.node.onprocessorerror = null;
       capture.node.disconnect();
@@ -115,7 +143,7 @@ export class SessionAudio {
 
   enqueue(bytes) {
     const ctx = this.context;
-    if (ctx?.state !== "running") return;
+    if (ctx?.state !== "running") throw new Error("Playback paused. Check the audio device and send another request.");
     if (this.tail !== null) {
       const merged = new Uint8Array(bytes.byteLength + 1);
       merged[0] = this.tail;
@@ -128,7 +156,12 @@ export class SessionAudio {
     if (!length) return;
 
     const now = ctx.currentTime;
-    const start = this.head > now ? this.head : now + 0.012;
+    // The first packet favors latency. A late packet means the hardware
+    // exhausted the queue. Add bounded slack only for the rest of this turn.
+    if (this.head > 0 && now > this.head) {
+      this.lead = Math.min(0.080, this.lead + Math.max(0.005, now - this.head));
+    }
+    const start = this.head > now ? this.head : now + this.lead;
     if (start - now + length / OUTPUT_RATE > MAX_PLAY_AHEAD || this.sources.size >= 2048) {
       throw new Error("Speech queue full. Follow the rest in the transcript.");
     }
@@ -156,26 +189,29 @@ export class SessionAudio {
 
   clear() {
     this.loudFrames = 0;
-    if (this.output) {
-      const now = this.context.currentTime;
-      this.output.gain.cancelScheduledValues(now);
-      this.output.gain.setValueAtTime(1, now);
-    }
+    // Sever the hardware path first, including sources scheduled in the future.
+    this.output?.disconnect();
+    this.output = null;
     for (const source of this.sources) {
       source.onended = null;
       source.stop();
       source.disconnect();
     }
-    if (this.sources.size) this.playing(false);
+    const wasPlaying = this.sources.size > 0;
     this.sources.clear();
     this.head = 0;
+    this.lead = INITIAL_LEAD;
     this.tail = null;
+    if (wasPlaying) this.playing(false);
   }
 
   close() {
     this.stopMic();
     this.clear();
-    this.context?.close();
+    if (this.context) {
+      this.context.onstatechange = null;
+      if (this.context.state !== "closed") this.context.close().catch(() => {});
+    }
     this.context = this.output = this.worklet = null;
   }
 }

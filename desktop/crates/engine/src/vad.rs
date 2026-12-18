@@ -14,12 +14,20 @@ const PREROLL: usize = 300 / FRAME_MS * FRAME_SAMPLES;
 const ATTACK: usize = 60 / FRAME_MS;
 const SILENCE: usize = 420 / FRAME_MS;
 const UNFINISHED_SILENCE: usize = 900 / FRAME_MS;
-const MAX_FRAMES: usize = 45_000 / FRAME_MS;
+const MIN_CHUNK: usize = 14_000 / FRAME_MS;
+const CHUNK_PAUSE: usize = 140 / FRAME_MS;
+const SPLIT_AT: usize = 23_000 / FRAME_MS;
+// At the limit we wait through silence for either an endpoint or a
+// resumption. Even the longer endpoint and a frame of rounding fit.
+const _: () = assert!((SPLIT_AT + UNFINISHED_SILENCE + 1) * FRAME_MS <= 25_000);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum VadEvent {
     /// Send this buffered audio to ASR exactly once. Includes the onset frame.
     Start { preroll: Vec<i16> },
+    /// Finish the ASR chunk BEFORE this frame. Send this frame once as the
+    /// first PCM of the next chunk. Continue the same turn and transcript.
+    Continue,
     /// The current frame still belongs to this segment. Commit after sending it.
     End,
 }
@@ -108,18 +116,34 @@ impl Vad {
         // has much more variation than a 50/60 Hz hum and less than white noise.
         let voiced_band = difference > 0.00065 * energy && difference < 1.35 * energy;
         if self.speaking() {
-            self.active_frames += 1;
-            if voiced_band && rms >= (self.noise * 1.65).max(95.) {
+            let threshold = (self.noise * 1.65).max(95.);
+            // The filter can ring for a frame after an abrupt stop. Near
+            // a possible split require energy in the actual incoming PCM,
+            // so residual state alone cannot create an empty tail chunk.
+            let voiced = voiced_band
+                && rms >= threshold
+                && (self.active_frames + CHUNK_PAUSE < MIN_CHUNK
+                    || frame.iter().any(|&v| (v as f32).abs() >= threshold));
+            if voiced {
+                // Count only already forwarded frames, including the first
+                // chunk's preroll. Silence never starts another chunk.
+                let split = self.active_frames >= SPLIT_AT
+                    || (self.active_frames >= MIN_CHUNK && self.quiet >= CHUNK_PAUSE);
                 self.quiet = 0;
+                if split {
+                    self.active_frames = 1;
+                    return Some(VadEvent::Continue);
+                }
             } else {
                 self.quiet += 1;
             }
+            self.active_frames += 1;
             let limit = if self.unfinished {
                 UNFINISHED_SILENCE
             } else {
                 SILENCE
             };
-            if self.quiet >= limit || self.active_frames >= MAX_FRAMES {
+            if self.quiet >= limit {
                 self.active_frames = 0;
                 self.unfinished = false;
                 self.quiet = 0;

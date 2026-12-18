@@ -63,6 +63,9 @@ impl Config {
 
     fn new(authority: String, live: bool, api: bool) -> Result<Self, String> {
         if live {
+            #[cfg(target_os = "macos")]
+            rt_host::accessibility_preflight()?;
+            #[cfg(not(target_os = "macos"))]
             rt_host::available()?;
         }
         let key = if api {
@@ -90,6 +93,9 @@ impl Config {
                 })
                 .transpose()?,
             key,
+            // Validate the voice configuration before resuming persisted
+            // work. A failed startup must not dispatch an old request.
+            piper: piper::Piper::configured()?,
             tasks: chat
                 .as_ref()
                 .map(|m| tasks::Tasks::start(m.worker()?))
@@ -99,7 +105,6 @@ impl Config {
             authority,
             realtime_url: "wss://api.openai.com/v1/realtime".into(),
             asr_model: setting("RT_ASR_MODEL", "gpt-live-transcribe"),
-            piper: piper::Piper::configured()?,
             voice_model: setting("RT_VOICE_MODEL", "gpt-realtime-2.1-mini"),
             token: rand::rng()
                 .sample_iter(rand::distr::Alphanumeric)
@@ -115,6 +120,7 @@ impl Config {
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let (mut live, mut api, mut launcher) = (false, false, false);
+    let mut warm = false;
     for option in env::args().skip(1) {
         match option.as_str() {
             "--check-host" => {
@@ -128,15 +134,33 @@ async fn main() -> Result<(), String> {
                 return Ok(());
             }
             "--live" => live = true,
+            "--warm-planner" => warm = true,
             "--launcher" => launcher = true,
             "--api" => api = true,
             "-h" | "--help" => {
                 println!("realtime-desktop [--live] [--api] [--check-host]
+--warm-planner [--live] submits two short requests to RT_CHAT_BASE_URL and exits without accessing the desktop.
 --check-host checks accessibility. On macOS, --check-calculator opens and inspects Calculator.\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {option}. Try --help.")),
         }
+    }
+    if warm {
+        if launcher || api {
+            return Err("Use --warm-planner separately with RT_CHAT_BASE_URL.".into());
+        }
+        let planner =
+            model::Planner::from_env(None)?.ok_or("Set RT_CHAT_BASE_URL to warm a planner.")?;
+        for (label, desktop) in [("Desktop", true), ("Conversation", false)] {
+            let start = std::time::Instant::now();
+            planner.warm(live, desktop).await?;
+            println!(
+                "{label} warm-up completed in {} ms.",
+                start.elapsed().as_millis()
+            );
+        }
+        return Ok(());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -148,7 +172,11 @@ async fn main() -> Result<(), String> {
     )?);
     if setting("RT_WARM_PLANNER", "0") == "1" {
         if let Some(chat) = config.chat.clone() {
-            chat.warm(live);
+            tokio::spawn(async move {
+                if let Err(error) = chat.warm(live, true).await {
+                    eprintln!("{error}");
+                }
+            });
         }
     }
     let (closed, eof) = tokio::sync::oneshot::channel();

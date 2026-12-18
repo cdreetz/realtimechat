@@ -1,15 +1,22 @@
 """Optional isolated Piper worker. Framing is [u32 LE length][payload]."""
+import io
 import json
 import struct
 import sys
+from time import perf_counter
+
+started = perf_counter()
 
 import numpy as np
 import onnxruntime as ort
 from piper_tts import PiperConfig, PiperVoice
 
 model = sys.argv[1]
+threads = int(sys.argv[2])
+if not 1 <= threads <= 8:
+    raise ValueError("Invalid CPU thread count")
 options = ort.SessionOptions()
-options.intra_op_num_threads = 2
+options.intra_op_num_threads = threads
 options.inter_op_num_threads = 1
 with open(model + ".json", encoding="utf8") as config:
     voice = PiperVoice(
@@ -17,13 +24,36 @@ with open(model + ".json", encoding="utf8") as config:
         session=ort.InferenceSession(model, options, providers=["CPUExecutionProvider"]),
     )
 
+loaded = perf_counter()
+if "--warm" in sys.argv[3:]:
+    for _ in voice.synthesize("Ready."):
+        pass
+if "--profile" in sys.argv[3:]:
+    elapsed = perf_counter()
+    print("PIPER " + json.dumps({
+        "load_ms": round((loaded - started) * 1000, 1),
+        "warmup_ms": round((elapsed - loaded) * 1000, 1),
+    }), file=sys.stderr, flush=True)
+
+# Python -u leaves stdin buffered and exposes a raw stdout. Buffer a raw
+# stream exactly once. An outer reader around a buffered reader could wait
+# for an entire extra block when the next frame has only a four-byte header.
 source = sys.stdin.buffer
 sink = sys.stdout.buffer
+if isinstance(source, io.RawIOBase):
+    source = io.BufferedReader(source)
+if isinstance(sink, io.RawIOBase):
+    sink = io.BufferedWriter(sink)
+sink.write(b"RTPIPER1")
+sink.flush()
 while header := source.read(4):
     size, = struct.unpack("<I", header)
     if not 0 < size <= 16384:
         raise ValueError("Invalid phrase length")
-    for audio in voice.synthesize(source.read(size).decode("utf8")):
+    phrase = source.read(size)
+    if len(phrase) != size:
+        raise EOFError("Incomplete phrase")
+    for audio in voice.synthesize(phrase.decode("utf8")):
         samples = audio.audio_int16_array
         if not len(samples):
             continue

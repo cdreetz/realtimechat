@@ -140,3 +140,95 @@ fn dictation_confusion_is_final_only() {
         .iter()
         .any(|event| matches!(event, Effect::Execute { .. })));
 }
+
+#[test]
+fn desktop_descriptions_need_an_explicit_desktop_reference() {
+    for text in [
+        "Show me",
+        "What?",
+        "What do you see?",
+        "Please show me",
+        "Tell me what's running",
+        "List active",
+    ] {
+        let mut engine = Engine::new(false);
+        engine.push(Input::SpeechStart, 0);
+        engine.mark_voice();
+        let out = engine.push(
+            Input::Transcript {
+                text: text.into(),
+                is_final: true,
+            },
+            1200,
+        );
+        assert!(
+            !out.iter().any(|e| matches!(e, Effect::Execute { .. })),
+            "unexpected action for {text}"
+        );
+    }
+}
+
+#[test]
+fn spoken_articles_never_authorize_launches() {
+    for (voice, text, first) in [
+        (
+            true,
+            "Put a browser on the left",
+            Action::SnapWindow {
+                app: App::Browser,
+                layout: Layout::Left,
+            },
+        ),
+        (
+            true,
+            "Put the browser on the left",
+            Action::SnapWindow {
+                app: App::Browser,
+                layout: Layout::Left,
+            },
+        ),
+        (
+            true,
+            "Put an editor on the right",
+            Action::SnapWindow {
+                app: App::Editor,
+                layout: Layout::Right,
+            },
+        ),
+        (
+            true,
+            "Open a browser on the left",
+            Action::OpenApp { app: App::Browser },
+        ),
+        (
+            false,
+            "Put a browser on the left",
+            Action::OpenApp { app: App::Browser },
+        ),
+    ] {
+        let mut engine = Engine::new(false);
+        engine.push(Input::SpeechStart, 0);
+        if voice {
+            engine.mark_voice();
+        }
+        engine.push(
+            Input::Transcript {
+                text: text.into(),
+                is_final: false,
+            },
+            700,
+        );
+        let out = engine.push(
+            Input::Transcript {
+                text: format!("{text} and"),
+                is_final: false,
+            },
+            900,
+        );
+        assert!(
+            out.iter()
+                .any(|op| matches!(op,Effect::Execute{action,early:true,..} if action == &first)),
+            "{text}, voice={voice}, {out:?}"
+        );
+    }
+}

@@ -23,6 +23,7 @@ use core_graphics::{
 };
 use std::{
     ffi::c_void,
+    hash::{BuildHasher, RandomState},
     process::{Command, Stdio},
     ptr, thread,
     time::{Duration, Instant},
@@ -213,33 +214,6 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
             window.set("AXPosition", &point)?;
             Ok(format!("Requested {layout:?} placement for {app:?}"))
         }
-        Action::TypeText { text, .. } => {
-            if matching.next().is_some() {
-                return Err(
-                    "Leave only one visible window of the target app before dictating".into(),
-                );
-            }
-            let target = Element::app(pid)?;
-            let window = target.child("AXFocusedWindow")?;
-            window.require_standard()?;
-            let field = target.child("AXFocusedUIElement")?;
-            if field.attribute("AXRole")? != CFString::new("AXTextArea").into_CFType()
-                || field.child("AXWindow")?.0 != window.0
-                || field.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
-                || field.has_selection()?
-                || identify(pid) != Some(app)
-            {
-                return Err("Place the caret in the target document with no selection".into());
-            }
-            // AXSelectedText operates on this specific object, even if focus
-            // moves to another application. Never generate a keyboard event.
-            guard.check()?;
-            field.set("AXSelectedText", &CFString::new(text))?;
-            Ok(format!(
-                "Inserted {} characters in {app:?}",
-                text.chars().count()
-            ))
-        }
         _ => unreachable!(),
     }
 }
@@ -298,20 +272,41 @@ impl Element {
     }
 
     fn attribute(&self, name: &str) -> Result<CFType> {
+        self.optional_attribute(name)?
+            .ok_or_else(|| format!("{name} unavailable"))
+    }
+
+    fn optional_attribute(&self, name: &str) -> Result<Option<CFType>> {
         let mut value = ptr::null();
         let key = CFString::new(name);
         // SAFETY: self is checked by new(), key and output slot outlive the call.
-        check(
-            unsafe {
-                AXUIElementCopyAttributeValue(
-                    self.0.as_CFTypeRef(),
-                    key.as_concrete_TypeRef(),
-                    &mut value,
-                )
-            },
-            name,
-        )?;
-        owned(value)
+        let status = unsafe {
+            AXUIElementCopyAttributeValue(
+                self.0.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                &mut value,
+            )
+        };
+        // Only AttributeUnsupported and NoValue represent absent metadata.
+        // A timeout or invalid object must invalidate the observation.
+        if matches!(status, -25205 | -25212) {
+            return Ok(None);
+        }
+        check(status, name)?;
+        owned(value).map(Some)
+    }
+
+    fn metadata(&self, name: &str) -> Result<Option<String>> {
+        let Some(raw) = self.optional_attribute(name)? else {
+            return Ok(None);
+        };
+        let text = raw
+            .downcast::<CFString>()
+            .ok_or("Unexpected window metadata")?;
+        if text.char_len() > 4096 {
+            return Err("Window metadata too long".into());
+        }
+        Ok(Some(text.to_string()))
     }
 
     fn child(&self, name: &str) -> Result<Self> {
@@ -342,7 +337,7 @@ impl Element {
         )
     }
 
-    fn has_selection(&self) -> Result<bool> {
+    fn caret(&self) -> Result<CFIndex> {
         let value = self.attribute("AXSelectedTextRange")?;
         let mut range = CFRange::init(0, 0);
         // SAFETY: check runtime type before decoding kAXValueTypeCFRange (4).
@@ -353,7 +348,16 @@ impl Element {
         if !decoded || range.location < 0 {
             return Err("Cannot verify the text insertion point".into());
         }
-        Ok(range.length != 0)
+        if range.length != 0
+            || self
+                .attribute("AXSelectedTextRanges")
+                .ok()
+                .and_then(|v| v.downcast::<CFArray>())
+                .is_some_and(|ranges| ranges.len() > 1)
+        {
+            return Err("Clear the selection first".into());
+        }
+        Ok(range.location)
     }
 }
 
@@ -369,6 +373,11 @@ extern "C" {
     ) -> i32;
     fn AXUIElementCopyActionNames(element: CFTypeRef, out: *mut CFArrayRef) -> i32;
     fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> i32;
+    fn AXUIElementIsAttributeSettable(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        out: *mut u8,
+    ) -> i32;
     fn AXIsProcessTrusted() -> u8;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
@@ -391,12 +400,36 @@ pub(super) struct Identity {
     window: Element,
     node: Element,
     checked: Option<i32>,
+    key: RandomState,
+    context: (u64, Option<CFType>),
 }
 
 // SAFETY: only retained immutable CoreFoundation values and AXUIElement
 // references cross the thread boundary. The application serializes workers.
 // No run loop, observer, callback or AppKit view is transferred.
 unsafe impl Send for Identity {}
+
+// A toolbar may be retained while a tab or note changes. Check the active
+// editor object and a keyed fingerprint of bounded, local window metadata.
+fn context(
+    app: App,
+    pid: i32,
+    window: &Element,
+    key: &RandomState,
+) -> Result<(u64, Option<CFType>)> {
+    let field = if matches!(app, App::Editor | App::Notes) {
+        let node = Element::app(pid)?.child("AXFocusedUIElement")?;
+        if node.child("AXWindow")?.0 != window.0 {
+            return Err("Cannot verify active document".into());
+        }
+        Some(node.0)
+    } else {
+        None
+    };
+    let title = window.metadata("AXTitle")?;
+    let document = window.metadata("AXDocument")?;
+    Ok((key.hash_one((title, document)), field))
+}
 
 fn target(app: App) -> Result<(i32, Element)> {
     let desktop = windows()?;
@@ -524,6 +557,8 @@ impl Element {
 
 pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
     let (pid, window) = target(app)?;
+    let key = RandomState::new();
+    let initial = context(app, pid, &window, &key)?;
     let mut queue = std::collections::VecDeque::from(window.children()?);
     let mut out = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(650);
@@ -541,6 +576,8 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
                 window: Element(window.0.clone()),
                 node,
                 checked,
+                key: key.clone(),
+                context: initial.clone(),
             };
             out.push(Control {
                 label,
@@ -555,6 +592,10 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
             );
         }
     }
+    guard.check()?;
+    if context(app, pid, &window, &key)? != initial {
+        return Err("Document changed. Inspect again".into());
+    }
     Ok(out)
 }
 
@@ -563,6 +604,9 @@ pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>
     let (pid, window) = target(app)?;
     if pid != id.pid || id.window.0 != window.0 {
         return Err("Window changed. Inspect again".into());
+    }
+    if context(app, pid, &window, &id.key)? != id.context {
+        return Err("Document changed. Inspect again".into());
     }
     let (role, label, checked) = id.node.button(pid, &window)?;
     if role != control.role || label != control.label || checked != id.checked {
@@ -575,4 +619,103 @@ pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>
         unsafe { AXUIElementPerformAction(id.node.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },
         "Press",
     )
+}
+
+pub(super) struct Destination {
+    pid: i32,
+    window: Element,
+    field: Element,
+    caret: CFIndex,
+    fingerprint: u64,
+}
+
+// SAFETY: these are retained AXUIElement references. Their access is
+// serialized and ownership moves to one worker, as for control identities.
+unsafe impl Send for Destination {}
+
+pub(super) fn reserve(app: App, key: &RandomState, guard: &Guard) -> Result<Destination> {
+    let (pid, window) = target(app)?;
+    let owner = Element::app(pid)?;
+    let field = owner.child("AXFocusedUIElement")?;
+    if field.name("AXRole").as_deref() != Some("AXTextArea")
+        || field.child("AXWindow")?.0 != window.0
+        || field.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
+        || field.attribute("AXProtectedContent").ok() == Some(CFBoolean::true_value().into_CFType())
+        || field.name("AXSubrole").as_deref() == Some("AXSecureTextField")
+    {
+        return Err("Expected an editable text area".into());
+    }
+    let mut writable = 0;
+    let selected = CFString::new("AXSelectedText");
+    // SAFETY: a checked element, a live CFString and a writable Boolean slot.
+    check(
+        unsafe {
+            AXUIElementIsAttributeSettable(
+                field.0.as_CFTypeRef(),
+                selected.as_concrete_TypeRef(),
+                &mut writable,
+            )
+        },
+        "Check insertion support",
+    )?;
+    let count = field
+        .attribute("AXNumberOfCharacters")?
+        .downcast::<CFNumber>()
+        .and_then(|v| v.to_i32())
+        .ok_or("Unknown text length")?;
+    if writable == 0 || !(0..=crate::insertion::MAX_DOCUMENT).contains(&count) {
+        return Err("Unsupported document".into());
+    }
+    guard.check()?;
+    let value = field
+        .attribute("AXValue")?
+        .downcast::<CFString>()
+        .ok_or("No document value")?;
+    if value.char_len() != count as CFIndex {
+        return Err("Inconsistent document length".into());
+    }
+    // The title and document path help disambiguate tabs in apps that
+    // recycle AX objects. Retain only the per-reservation keyed fingerprint.
+    let fingerprint = key.hash_one((
+        value.to_string(),
+        window.metadata("AXTitle")?,
+        window.metadata("AXDocument")?,
+    ));
+    let caret = field.caret()?;
+    if caret > value.char_len()
+        || identify(pid) != Some(app)
+        || owner.child("AXFocusedUIElement")?.0 != field.0
+    {
+        return Err("Changed destination".into());
+    }
+    guard.check()?;
+    Ok(Destination {
+        pid,
+        window,
+        field,
+        caret,
+        fingerprint,
+    })
+}
+
+pub(super) fn commit(
+    app: App,
+    text: &str,
+    expected: Destination,
+    key: &RandomState,
+    guard: &Guard,
+) -> Result<()> {
+    let current = reserve(app, key, guard)?;
+    if expected.pid != current.pid
+        || expected.window.0 != current.window.0
+        || expected.field.0 != current.field.0
+        || expected.fingerprint != current.fingerprint
+        || expected.caret != current.caret
+        || expected.field.caret()? != expected.caret
+    {
+        return Err("Changed destination".into());
+    }
+    let payload = CFString::new(text);
+    guard.check()?;
+    expected.field.set("AXSelectedText", &payload)
 }

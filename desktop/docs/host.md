@@ -11,7 +11,7 @@
 | Files | Finder | Thunar, then Nautilus |
 | Terminal | Terminal | xterm, then GNOME Terminal |
 
-Opening an app reuses an existing recognized window when possible. Focus and snap require an existing target. Left and right split the display into halves, and maximize requests the full area. Multiple windows of an app resolve to the top matching client on X11 or the focused or main window of its application on macOS. There is no document-specific addressing.
+Opening an app reuses an existing recognized window when possible. Focus and snap require an existing target. Left and right split the display into halves, and maximize requests the full area. Multiple windows of an app resolve to the top matching client on X11 or the focused or main window of its application on macOS. Window layout acts at the app level. Dictation separately binds one native text field before approval.
 
 **Live mode changes real windows.** The app may bring a personal browser profile or unsaved work into view. A terminal can be opened and positioned. The native action protocol has no shell commands, keyboard shortcuts, file paths, URLs or pixel clicks. Launchers discard provider credentials and pass only a small environment allowlist. Desktop summaries return supported app names and a foreground app hint. They omit document text, URLs, window titles and screenshots.
 
@@ -38,7 +38,11 @@ With one window open, try “In Calculator, find and press the seven button.” 
 
 The host looks for buttons, checkboxes and radio buttons. Linux also recognizes toggle buttons and menus. Enumeration visits at most 256 accessibility objects with a 650 ms traversal budget, checked between objects. No supported controls may be available, for example in an app with a custom-drawn interface. On Linux the app must expose an AT-SPI tree and a verifiable process ID. Legacy xedit and xcalc support window actions only.
 
-Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label and native object immediately before the press. macOS retains the AX object and Linux uses the accessibility bus owner and object path. The native action and those checks cannot be atomic. Do not switch content or interact with the app between inspection and approval. An accepted action can finish after a stop and there is no automatic undo.
+Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label, toggle state and native object before the press. macOS retains the AX object and Linux uses the accessibility bus owner and object path.
+
+Some toolbars and menus survive a tab switch. The host compares document context before and after inspection and again before activation. A change requires another inspection. The comparison uses a fresh keyed fingerprint per inspection. On X11 it includes both window captions, capped at 4 KiB each. On macOS it includes the Accessibility title and document identifier when available, capped at 4,096 UTF-16 units each. Editor and Notes also require a unique visible editable document object on Linux or a focused element in the target window on macOS. The comparison stays local and does not read document text. Only approved control labels, roles and opaque handles go to the planner.
+
+An app that reuses the same objects and metadata can hide a content change. The native action and those checks cannot be atomic. Do not switch content or interact with the app between inspection and approval. An accepted action can finish after a stop and there is no automatic undo.
 
 Native requests check cancellation before side effects, with a three-second cooperative worker deadline. A blocked system call may outlast it. A cancelled task retains the session's host execution permit until the underlying worker actually exits.
 
@@ -48,19 +52,30 @@ Native requests check cancellation before side effects, with a three-second coop
 2. Place the caret in the document with no selection. Avoid switching documents while the approval is pending.
 3. Ask for insertion, review the target app and text in the UI, then approve the exact proposal.
 
-The session authorizes the proposal. The host independently restricts text to 1–4096 UTF-8 bytes, allows line breaks, and rejects other control characters. It checks the target at execution time. Approval identifies an app and text. The tab, caret and document version can change before insertion, so avoid concurrent edits.
+Before showing the approval, the live host verifies one writable destination. It reads the existing field and window metadata locally to compute a private fingerprint with a fresh random key. Documents larger than 65,536 native text units are refused. Linux uses Unicode code points and macOS uses UTF-16 units. The reservation stores the native object identity, caret and fingerprint. The existing document contents, caption and fingerprint stay out of the planner, UI and logs. The proposed new text is shown for review.
+
+Approval lasts at most 45 seconds. The host consumes the reservation on the first attempt. It rechecks the executable, window, field, content, empty selection and caret before writing. A mismatch requires another request. The host allows keyboard focus to move to the approval panel. It targets the original editor field directly, so an intervening focus change cannot redirect keyboard events. There is a small race between the final check and the operating system write. Avoid editing or switching documents during that interval. The proposed insertion must be 1–4096 UTF-8 bytes. Line breaks are allowed and other control characters are rejected.
 
 On macOS, the host checks the system executable path and writes AXSelectedText on the named app's focused text area. On Linux it checks the client PID, executable and accessibility bus owner and requires one visible editable multiline document before using [AT-SPI InsertText](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.EditableText.insert_text.html). Neither backend writes to the clipboard or types globally. The host rejects ambiguous targets. An inserted note can autosave or sync according to the app's settings.
 
 ## Verification
 
-Run from `desktop/` in an isolated build environment. The ordinary test suite does not open windows. The opt-in smoke script creates a temporary home, private D-Bus session, Xvfb display and Openbox window manager. It exercises real app launch, foreground detection, placement and Unicode insertion with test-only readback in Mousepad. It inspects real controls, invalidates stale references, activates a menu and rejects duplicate use.
+Run from `desktop/` in an isolated build environment. The ordinary test suite does not open windows. The opt-in smoke script creates a temporary home, private D-Bus session, Xvfb display and Openbox window manager. It exercises real app launch, foreground detection, placement and Unicode insertion with independent readback in Mousepad. It verifies rejection after expiry, a caret move and a same-length text replacement. It inspects real controls, invalidates stale references, activates a menu and rejects duplicate use.
 
 ```sh
 cargo test -p rt-host
 # Debian prerequisites for the X11 smoke test, in addition to a Rust toolchain and C compiler
 apt-get install -y xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core
 sh crates/host/tests/xvfb.sh
+```
+
+The end-to-end tests use the release executable with a private loopback planner fixture or local commands. The controls test changes tabs while the same Mousepad window retains its menu bar, verifies rejection and checks that the file name and contents stay out of client events and planner requests. The dictation test independently reads both tabs and the caret through AT-SPI.
+
+```sh
+apt-get install -y xdotool python3-websockets python3-pyatspi
+cargo build --locked --release -p realtime-desktop
+sh tests/controls.sh
+sh tests/insert.sh
 ```
 
 To run the diagnostics from a Mac source checkout instead of the installed binary, use the example below. The second command explicitly opens or focuses Calculator.

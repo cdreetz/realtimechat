@@ -191,7 +191,9 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         words = tail;
         let mut opening = matches!(verb, "open" | "launch");
         if let [article @ ("a" | "an" | "the" | "my"), rest @ ..] = words {
-            opening |= verb == "put" && matches!(*article, "a" | "an");
+            // In speech, "the" and "a" are easy to confuse. Never use an
+            // inferred article as permission to launch another application.
+            opening |= !voice && verb == "put" && matches!(*article, "a" | "an");
             words = rest;
         }
         if let ["text", "editor", ..] | ["web", "browser", ..] = words {

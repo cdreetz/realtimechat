@@ -79,27 +79,46 @@ impl Planner {
         &self.endpoint
     }
 
-    /// Prime the fixed system and tool prefix without sending user input.
-    /// Opt-in because this is one additional request per process.
-    pub fn warm(self, live: bool) {
-        tokio::spawn(async move {
-            let mut req = self.client.post(&self.endpoint).json(&json!({
-                "model":self.model,"messages":messages(&[],"Hello.",&[],live),
-                "tools":tools(),"stream":false,"max_completion_tokens":1
-            }));
-            if let Some(key) = &self.key {
-                req = req.bearer_auth(key);
+    /// Exercise the same fixed prompt prefixes as the first conversation.
+    /// No user content enters these requests, and no model output can cause
+    /// an action. Report a completed HTTP exchange, not a cache guarantee.
+    pub async fn warm(&self, live: bool, desktop: bool) -> Result<(), String> {
+        let messages = if desktop {
+            messages(&[], "Hello.", &[], live)
+        } else {
+            conversation(&[], "Hello.")
+        };
+        let mut body = json!({"model":self.model, "messages":messages, "stream":false, "max_completion_tokens":1});
+        if desktop {
+            body["tools"] = Value::Array(tools());
+        }
+        let mut req = self.client.post(&self.endpoint).json(&body);
+        if let Some(key) = &self.key {
+            req = req.bearer_auth(key);
+        }
+        let mut response = req
+            .send()
+            .await
+            .map_err(|_| "Planner warm-up connection failed or timed out.")?;
+        if !response.status().is_success() {
+            return Err(format!("Planner warm-up HTTP {}.", response.status()));
+        }
+        let mut result = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Planner warm-up interrupted.")?
+        {
+            if result.len() + chunk.len() > 65536 {
+                return Err("Oversized warm-up response.".into());
             }
-            if let Ok(mut response) = req.send().await {
-                let mut bytes = 0;
-                while let Ok(Some(chunk)) = response.chunk().await {
-                    bytes += chunk.len();
-                    if bytes > 65536 {
-                        break;
-                    }
-                }
-            }
-        });
+            result.extend_from_slice(&chunk);
+        }
+        let reply: Value = serde_json::from_slice(&result).map_err(|_| "Invalid warm-up reply.")?;
+        if !reply["choices"][0]["message"].is_object() {
+            return Err("Missing planner warm-up response.".into());
+        }
+        Ok(())
     }
 
     /// Two independent passes with no tools, session memory, desktop context
@@ -158,15 +177,19 @@ impl Planner {
         &self,
         id: u64,
         messages: Vec<Value>,
-        allow_tools: bool,
+        access: Access,
         tx: &Sender<Event>,
     ) -> Result<Vec<Action>, String> {
         let mut body = json!({
             "model": self.model, "stream": true, "messages": messages,
             "max_completion_tokens":768
         });
-        if allow_tools {
-            body["tools"] = Value::Array(tools());
+        if access != Access::Conversation {
+            let mut offered = tools();
+            if access == Access::Summary {
+                offered.retain(|tool| tool["function"]["name"] == "describe_desktop");
+            }
+            body["tools"] = Value::Array(offered);
         }
         let mut request = self.client.post(&self.endpoint).json(&body);
         if let Some(key) = &self.key {
@@ -201,8 +224,8 @@ impl Planner {
                 if let Some(payload) = line.strip_prefix("data:") {
                     if payload.trim() == "[DONE]" {
                         let calls = decoder.finish()?;
-                        if !allow_tools && !calls.is_empty() {
-                            return Err("Rejected a tool call in a conversational reply.".into());
+                        if !calls.iter().all(|action| access.permits(action)) {
+                            return Err("Rejected a tool call outside the requested scope.".into());
                         }
                         return Ok(calls);
                     }
@@ -221,68 +244,168 @@ impl Planner {
     }
 }
 
-/// Avoid spending hundreds of prompt tokens enumerating desktop actions on
-/// general questions. No model can re-enable actions on this path.
-pub fn conversational(text: &str) -> bool {
-    let normalized = text.trim().to_lowercase().replace('’', "'");
-    let words = normalized
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty());
-    if [
-        "don't ",
-        "do not ",
-        "never ",
-        "how do i ",
-        "how to ",
-        "what if ",
-        "explain how ",
-    ]
-    .iter()
-    .any(|prefix| normalized.starts_with(prefix))
-    {
-        return true;
+/// Bound authority in both directions. For every model request, including
+/// continuations, derive scope from the current words. Previously completed
+/// actions can never elevate a correction into a new desktop command.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Access {
+    Conversation,
+    Summary,
+    Desktop,
+}
+impl Access {
+    fn permits(self, action: &Action) -> bool {
+        match self {
+            Self::Conversation => false,
+            Self::Summary => matches!(action, Action::DescribeDesktop),
+            Self::Desktop => true,
+        }
     }
-    [
-        "what is ",
-        "what's ",
-        "what are ",
-        "who ",
-        "why ",
-        "where ",
-        "when ",
-        "how many ",
-        "how much ",
-        "explain ",
-        "tell me about ",
-        "define ",
-    ]
-    .iter()
-    .any(|prefix| normalized.starts_with(prefix))
-        && !words.into_iter().any(|word| {
+}
+
+pub fn access(text: &str) -> Access {
+    use Access::*;
+    let normalized = text.trim().to_ascii_lowercase().replace('’', "'");
+    if normalized.contains(['"', '“', '”', '‘', '«', '»', '`', '|'])
+        || normalized.starts_with('\'')
+        || normalized.contains(" '")
+    {
+        return Conversation;
+    }
+    let words: Vec<_> = normalized
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "no" | "not"
+                | "never"
+                | "dont"
+                | "cannot"
+                | "cant"
+                | "won't"
+                | "stop"
+                | "cancel"
+                | "avoid"
+                | "unless"
+                | "wait"
+                | "maybe"
+                | "if"
+                | "perhaps"
+                | "later"
+                | "quote"
+                | "quoted"
+                | "said"
+                | "says"
+                | "example"
+                | "hypothetically"
+                | "pretend"
+                | "imagine"
+                | "instead"
+                | "without"
+                | "how"
+                | "tutorial"
+                | "explain"
+        ) || word.ends_with("n't")
+    }) {
+        return Conversation;
+    }
+    let mut request = words.as_slice();
+    if let ["hey" | "okay" | "ok", rest @ ..] = request {
+        request = rest;
+    }
+    if let ["please", rest @ ..] = request {
+        request = rest;
+    }
+    if let ["can" | "could" | "would" | "will", "you", rest @ ..] = request {
+        request = rest;
+    }
+    if let ["please", rest @ ..] = request {
+        request = rest;
+    }
+    if let ["i", "want" | "need", "you", "to", rest @ ..] = request {
+        request = rest;
+    }
+    if request.len() < 2 {
+        return Conversation;
+    }
+    if matches!(
+        request,
+        [
+            "what" | "what's" | "which" | "is" | "are" | "where" | "list" | "describe",
+            ..
+        ] | ["tell" | "show", "me", "what" | "what's" | "which", ..]
+    ) {
+        return if request.iter().any(|w| {
             matches!(
-                word,
-                "desktop"
+                *w,
+                "windows"
                     | "window"
-                    | "windows"
-                    | "screen"
                     | "apps"
+                    | "desktop"
+                    | "screen"
+                    | "foreground"
                     | "open"
                     | "active"
-                    | "running"
-                    | "foreground"
                     | "focused"
-                    | "click"
-                    | "type"
-                    | "launch"
-                    | "focus"
-                    | "calculator"
-                    | "editor"
-                    | "notes"
-                    | "terminal"
-                    | "browser"
-                    | "files"
+                    | "running"
             )
-        })
+        }) {
+            Summary
+        } else {
+            Conversation
+        };
+    }
+    // Unknown language and reported speech are text-only. Inspecting labels,
+    // pressing a control and writing text still require separate approval.
+    if matches!(
+        request,
+        ["show", "me"] | ["show", "me", "why" | "an" | "a", ..]
+    ) {
+        return Conversation;
+    }
+    if matches!(
+        request[0],
+        "open"
+            | "launch"
+            | "start"
+            | "bring"
+            | "pull"
+            | "focus"
+            | "switch"
+            | "raise"
+            | "show"
+            | "go"
+            | "put"
+            | "move"
+            | "snap"
+            | "place"
+            | "maximize"
+            | "maximise"
+            | "resize"
+            | "arrange"
+            | "tile"
+            | "position"
+            | "use"
+            | "check"
+            | "inspect"
+            | "look"
+            | "activate"
+            | "press"
+            | "click"
+            | "select"
+            | "choose"
+            | "type"
+            | "write"
+            | "insert"
+            | "enter"
+            | "paste"
+    ) {
+        Desktop
+    } else {
+        Conversation
+    }
 }
 
 pub fn conversation(history: &[Value], text: &str) -> Vec<Value> {
@@ -374,13 +497,36 @@ struct Decoder {
 impl Decoder {
     fn push(&mut self, chunk: &Value) -> Result<Option<String>, String> {
         let choice = &chunk["choices"][0];
-        if choice.is_null() && chunk["usage"].is_object() {
+        let choices = chunk["choices"]
+            .as_array()
+            .ok_or("Missing planner choices.")?;
+        if choices.is_empty() && chunk["usage"].is_object() {
             return Ok(None);
         }
-        if !choice.is_object() || self.reason.is_some() {
+        if choices.len() != 1
+            || !choice.is_object()
+            || !(choice["index"].is_null() || choice["index"].as_u64() == Some(0))
+        {
             return Err("Unexpected planner event.".into());
         }
         let delta = &choice["delta"];
+        if let Some(reason) = &self.reason {
+            // Prime Inference can repeat the finish marker with service-tier
+            // metadata just before the usage trailer. Accept only a duplicate
+            // marker carrying no content, tool fragments or changed reason.
+            if choice["finish_reason"].as_str() == Some(reason.as_str())
+                && delta.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(k, v)| match k.as_str() {
+                        "role" => v == "assistant",
+                        "content" => v.is_null() || v == "",
+                        _ => false,
+                    })
+                })
+            {
+                return Ok(None);
+            }
+            return Err("Unexpected planner event after completion.".into());
+        }
         if let Some(calls) = delta["tool_calls"].as_array() {
             for call in calls {
                 let index = call["index"]
@@ -397,7 +543,10 @@ impl Decoder {
             }
         }
         self.reason = choice["finish_reason"].as_str().map(str::to_owned);
-        Ok(delta["content"].as_str().map(str::to_owned))
+        Ok(delta["content"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
     }
 
     fn finish(self) -> Result<Vec<Action>, String> {
@@ -429,21 +578,66 @@ impl Decoder {
 mod tests {
     use super::*;
     #[test]
+    fn duplicate_terminal_metadata_neither_mutates_nor_replays_tools() {
+        let mut d = Decoder::default();
+        let tool = fragment("open_app", r#"{"app":"calculator"}"#, json!("tool_calls"));
+        d.push(&tool).unwrap();
+        let trailer = json!({"service_tier":null,"choices":[{"index":0,
+            "delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls"}]});
+        assert_eq!(d.push(&trailer).unwrap(), None);
+        d.push(&json!({"choices":[],"usage":{"total_tokens":904}}))
+            .unwrap();
+        assert!(d.push(&tool).is_err());
+        let mut wrong = trailer.clone();
+        wrong["choices"][0]["finish_reason"] = json!("stop");
+        assert!(d.push(&wrong).is_err());
+        wrong = trailer;
+        wrong["choices"][0]["delta"]["content"] = json!("late");
+        assert!(d.push(&wrong).is_err());
+        assert_eq!(d.finish().unwrap().len(), 1);
+    }
+    #[test]
     fn conversation_route_limits_authority() {
         for text in [
             "What is the solar system?",
             "What's 1+2?",
             "How do I open Notes?",
             "Do not open the editor",
+            "Please don’t open the terminal.",
+            "What happens if I open the editor?",
+            "She asked me to open the calculator.",
+            "Show me how to open notes.",
+            "Maybe we can open the browser later.",
+            "I said not to open the editor.",
+            "The calculator is already open.",
+            "Never open the terminal.",
+            "Cancel.",
+            "Show me",
+            "Open the browser and wait, no, don't.",
+            "Please say ‘open Notes’",
+            "Use 'open terminal' as an example.",
+            "What is a calculator?",
+            "Can you tell me why the editor crashed?",
+            "I heard someone say open the editor",
         ] {
-            assert!(conversational(text));
+            assert_eq!(access(text), Access::Conversation, "{text}");
         }
         for text in [
             "What's on my screen?",
-            "Use the calculator",
             "What is the active window?",
+            "Which apps are running?",
         ] {
-            assert!(!conversational(text));
+            assert_eq!(access(text), Access::Summary, "{text}");
+        }
+        for text in [
+            "Use the calculator",
+            "Could you please inspect the editor controls?",
+            "Use the open_app tool to launch the calculator.",
+            "Please bring up Notes",
+            "Open notes and answer me",
+            "I need you to click the File menu",
+        ] {
+            assert_eq!(access(text), Access::Desktop, "{text}");
         }
     }
     fn fragment(name: &str, args: &str, finish: Value) -> Value {

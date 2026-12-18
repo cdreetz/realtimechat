@@ -148,7 +148,16 @@ pub(super) fn predict(text: &str) -> Option<Action> {
         first,
         "what" | "which" | "list" | "show" | "what's" | "give" | "tell"
     ) {
-        return (winner == "describe" && target.is_none()).then_some(Action::DescribeDesktop);
+        // Fragments such as "show me" and "what" have high likelihood in the
+        // descriptive class but do not name anything on a desktop.
+        let desktop = words.iter().any(|w| {
+            matches!(
+                *w,
+                "desktop" | "screen" | "apps" | "app" | "windows" | "window" | "open"
+            )
+        });
+        return (winner == "describe" && target.is_none() && desktop)
+            .then_some(Action::DescribeDesktop);
     }
     let app = target?;
     let left = words.contains(&"left");

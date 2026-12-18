@@ -61,6 +61,9 @@ pub enum Effect {
 
 mod classifier;
 mod intent;
+#[cfg(test)]
+mod recorded;
+mod speculation;
 mod speech;
 pub mod vad;
 
@@ -73,7 +76,6 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ACTIONS: usize = 12;
 const MAX_ROUNDS: usize = 5;
 const MAX_SPECULATIONS: usize = 2;
-const SPECULATE_AFTER_MS: u64 = 120;
 
 /// Session counters contain no transcripts, window data or tool arguments.
 #[derive(Clone, Debug, Default)]
@@ -113,7 +115,7 @@ struct Turn {
     voice: bool,
     text: String,
     intent: Intent,
-    updated_ms: u64,
+    timing: speculation::Timing,
     speculations: usize,
     speculative_failure: bool,
     plan: Option<Plan>,
@@ -175,7 +177,7 @@ impl Engine {
             }
             Input::Interrupt => self.interrupt(&mut out),
             Input::Tick => {
-                let t = &self.turn;
+                let t = &mut self.turn;
                 if t.phase == Phase::Listening
                     && self.online
                     && t.plan.is_none()
@@ -185,8 +187,7 @@ impl Engine {
                     && !t.intent.complete
                     && !t.speculative_failure
                     && t.speculations < MAX_SPECULATIONS
-                    && t.text.split_whitespace().nth(1).is_some()
-                    && now_ms.saturating_sub(t.updated_ms) >= SPECULATE_AFTER_MS
+                    && t.timing.due(now_ms, &t.text, t.intent.actions.is_empty())
                 {
                     self.start_plan(true, &mut out);
                 }
@@ -256,6 +257,9 @@ impl Engine {
         }
         let changed = self.turn.text != text;
         if !changed && !is_final {
+            if self.turn.voice {
+                self.turn.timing.repeat(now_ms);
+            }
             return;
         }
         if changed {
@@ -264,7 +268,14 @@ impl Engine {
             }
             self.cancel_plan(out);
             self.turn.speculative_failure = false;
-            self.turn.updated_ms = now_ms;
+            if self.online && !is_final && self.turn.speculations < MAX_SPECULATIONS {
+                self.turn.timing.observe(
+                    text,
+                    now_ms,
+                    self.turn.speculations + 1 == MAX_SPECULATIONS,
+                    self.turn.voice,
+                );
+            }
             self.turn.text.clear();
             self.turn.text.push_str(text);
         }

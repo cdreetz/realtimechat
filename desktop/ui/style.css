@@ -250,6 +250,15 @@ h2 span {
 .pointer { fill: #bcf2dc; stroke: var(--jade); }
 #tentative { font-size: 14px; padding: 10px 22px; background: #f2faf6; }
 #tentative p { margin-top: 3px; }
+#approval small { font: 12px var(--mono); color: var(--amber); margin-left: 12px; white-space: nowrap; }
+.user.partial p { color: var(--ink); }
+.user.partial .revision { color: var(--jade); background: #e6f7ef; }
+.user.partial .author::after { content: "Live draft"; color: var(--jade); font-weight: 450; }
+#worker-result { padding: 11px 18px; font-size: 13px; color: var(--jade); justify-content: flex-start; border-radius: 0; background: #eef9f4; }
+#worker-result::after { content: "→"; margin-left: auto; }
+#worker-result.problem { color: #823d0c; background: #fff4e3; }
+#worker-result:hover { text-decoration: underline; }
+#approval:not([hidden]) ~ .workspace #worker-result { display: none; }
 #steps { padding: 0 22px; margin: 0; list-style: none; }
 #steps li { padding: 15px 0; font-size: 14px; }
 #steps li + li { border-top: 1px solid #edf0ed; }

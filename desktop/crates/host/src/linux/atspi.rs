@@ -6,7 +6,7 @@ use dbus::{
     Path,
 };
 use std::{
-    fs,
+    hash::{BuildHasher, RandomState},
     time::{Duration, Instant},
 };
 
@@ -96,38 +96,104 @@ fn document(conn: &Connection, pid: u32) -> Result<Node> {
         .ok_or_else(|| "No unique visible, editable document".into())
 }
 
-pub(super) fn insert(app: App, pid: u32, text: &str, guard: &Guard) -> Result<()> {
-    let editor = match app {
-        App::Notes => "/usr/bin/mousepad",
-        App::Editor => "/usr/bin/gedit",
-        _ => return Err("Unsupported dictation target".into()),
+#[derive(PartialEq, Eq)]
+pub(crate) struct Destination {
+    window: Window,
+    pid: u32,
+    object: Node,
+    caret: i32,
+    fingerprint: u64,
+}
+
+// Only the fingerprint leaves this function. Include both the legacy and
+// UTF-8 caption, even if the application updates just one of them.
+fn caption(d: &super::Display, window: Window, key: &RandomState) -> Result<u64> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let read = |atom: u32| {
+        d.conn
+            .get_property(false, window, atom, AtomEnum::ANY, 0, 1024)
     };
-    if fs::read_link(format!("/proc/{pid}/exe"))? != fs::canonicalize(editor)? {
-        return Err("Could not verify editor executable".into());
+    let legacy = read(AtomEnum::WM_NAME.into())?;
+    let modern = read(d.atoms._NET_WM_NAME)?;
+    let (legacy, modern) = (legacy.reply()?, modern.reply()?);
+    if legacy.bytes_after > 0 || modern.bytes_after > 0 {
+        return Err("Window title too long".into());
     }
-    let conn = bus()?;
-    let (name, path) = document(&conn, pid)?;
-    let node = conn.with_proxy(name, path, TIMEOUT);
+    Ok(key.hash_one((legacy.value, modern.value)))
+}
+
+fn current(conn: &Connection, app: App, key: &RandomState, guard: &Guard) -> Result<Destination> {
+    let (window, pid) = super::target(app)?;
+    guard.check()?;
+    let object = document(conn, pid)?;
+    let node = conn.with_proxy(object.0.as_str(), object.1.clone(), TIMEOUT);
+    let count: i32 = node.get(TEXT, "CharacterCount")?;
+    if !(0..=crate::insertion::MAX_DOCUMENT).contains(&count) {
+        return Err("Document too large".into());
+    }
+    guard.check()?;
+    // Hash the whole bounded field and window caption locally. A character
+    // count alone would miss replacement with a same-length document.
+    let (value,): (String,) = node.method_call(TEXT, "GetText", (0i32, count))?;
+    if value.chars().count() != count as usize {
+        return Err("Inconsistent accessible text".into());
+    }
+    let d = super::Display::connect()?;
+    let fingerprint = key.hash_one((&value, caption(&d, window, key)?));
     let caret: i32 = node.get(TEXT, "CaretOffset")?;
     let (selected,): (i32,) = node.method_call(TEXT, "GetNSelections", ())?;
-    if caret < 0 || selected != 0 || states(&node)? & DOCUMENT != DOCUMENT {
-        return Err("Place the caret in an editable document with no selection".into());
+    let bits = states(&node)?;
+    // Clicking approval moves global focus. A foreground editor must have
+    // this field focused. A background editor still needs a unique document.
+    if !(0..=count).contains(&caret)
+        || selected != 0
+        || bits & DOCUMENT != DOCUMENT
+        || (d.active()? == Some(window) && bits & (1 << 12) == 0)
+    {
+        return Err("Invalid insertion point".into());
     }
+    guard.check()?;
+    Ok(Destination {
+        window,
+        pid,
+        object,
+        caret,
+        fingerprint,
+    })
+}
+
+pub(super) fn reserve(app: App, key: &RandomState, guard: &Guard) -> Result<Destination> {
+    current(&bus()?, app, key, guard)
+}
+
+pub(super) fn commit(
+    app: App,
+    text: &str,
+    expected: Destination,
+    key: &RandomState,
+    guard: &Guard,
+) -> Result<()> {
+    let conn = bus()?;
+    if current(&conn, app, key, guard)? != expected {
+        return Err("Dictation destination changed".into());
+    }
+    // Address only the reserved D-Bus owner + object, with the approved
+    // offset. A focus change cannot redirect an input event to another app.
+    let node = conn.with_proxy(expected.object.0, expected.object.1, TIMEOUT);
     guard.check()?;
     let (accepted,): (bool,) = node.method_call(
         "org.a11y.atspi.EditableText",
         "InsertText",
-        (caret, text, text.len() as i32),
+        (expected.caret, text, text.len() as i32),
     )?;
     if !accepted {
-        return Err("The editor declined text insertion".into());
+        return Err("Editor declined insertion".into());
     }
     Ok(())
 }
 
 const ACTION: &str = "org.a11y.atspi.Action";
 
-#[derive(Eq, PartialEq)]
 pub(crate) struct Identity {
     window: Window,
     pid: u32,
@@ -135,6 +201,27 @@ pub(crate) struct Identity {
     path: Path<'static>,
     action: String,
     toggled: u32,
+    key: RandomState,
+    context: u64,
+}
+
+// Menus and toolbar buttons can outlive the active tab. Bind the visible
+// editor object as well as the caption. No field text is requested here.
+fn context(
+    conn: &Connection,
+    app: App,
+    window: Window,
+    pid: u32,
+    key: &RandomState,
+) -> Result<u64> {
+    let field = if matches!(app, App::Editor | App::Notes) {
+        let (owner, path) = document(conn, pid)?;
+        Some(key.hash_one((owner, &*path)))
+    } else {
+        None
+    };
+    let title = caption(&super::Display::connect()?, window, key)?;
+    Ok(key.hash_one((field, title)))
 }
 
 fn button(
@@ -170,9 +257,12 @@ fn button(
     Ok(Some((role, name, act)))
 }
 
-pub(super) fn scan(window: Window, pid: u32, guard: &Guard) -> Result<Vec<Control>> {
+pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<Vec<Control>> {
     let conn = bus()?;
     let (owner, root) = app_node(&conn, pid)?;
+    let key = RandomState::new();
+    let initial = context(&conn, app, window, pid, &key)
+        .map_err(|_| "Could not verify the active document")?;
     let mut out = Vec::new();
     let mut queue = std::collections::VecDeque::from([root]);
     let mut visited = std::collections::HashSet::new();
@@ -198,6 +288,8 @@ pub(super) fn scan(window: Window, pid: u32, guard: &Guard) -> Result<Vec<Contro
                 path,
                 action,
                 toggled: bits & ((1 << 4) | (1 << 10) | (1 << 23)),
+                key: key.clone(),
+                context: initial,
             };
             out.push(Control {
                 label,
@@ -219,6 +311,10 @@ pub(super) fn scan(window: Window, pid: u32, guard: &Guard) -> Result<Vec<Contro
                 queue.push_back(child);
             }
         }
+    }
+    guard.check()?;
+    if context(&conn, app, window, pid, &key).ok() != Some(initial) {
+        return Err("Document changed. Inspect again".into());
     }
     Ok(out)
 }
@@ -247,6 +343,10 @@ pub(super) fn press(
         return Err("The control changed. Inspect again".into());
     }
     verify()?;
+    if context(&conn, app, id.window, id.pid, &id.key).ok() != Some(id.context) {
+        return Err("Document changed. Inspect again".into());
+    }
+    verify()?;
     let (done,): (bool,) = node.method_call(ACTION, "DoAction", (0i32,))?;
     if !done {
         return Err("The app declined this control".into());
@@ -258,7 +358,7 @@ pub(super) fn press(
 mod tests {
     use super::*;
 
-    // Test-only readback. Production never reads text or changes the clipboard.
+    // Only tests compare cleartext. The worker caches a private fingerprint.
     #[test]
     #[ignore = "isolated Xvfb session only, via tests/xvfb.sh"]
     fn dictation() -> Result<()> {
@@ -287,14 +387,40 @@ mod tests {
             },
             || Ok(document(&conn, pid).is_ok()),
         )?;
-        execute(&Action::TypeText {
+        use crate::{insert_approved, prepare_insertion};
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let insert = Action::TypeText {
             app,
             text: text.into(),
-        })?;
+        };
+        let old = prepare_insertion(app, &cancelled)?;
+        let reservation = prepare_insertion(app, &cancelled)?;
+        insert_approved(&insert, reservation, &cancelled)?;
+        assert!(insert_approved(&insert, old, &cancelled).is_err());
         let (name, path) = document(&conn, pid)?;
         let node = conn.with_proxy(name, path, TIMEOUT);
         let (value,): (String,) = node.method_call(TEXT, "GetText", (0_i32, -1_i32))?;
         assert_eq!(value, text);
+        let mut expired = prepare_insertion(app, &cancelled)?;
+        expired.expires = Instant::now();
+        assert!(insert_approved(&insert, expired, &cancelled).is_err());
+        let before = prepare_insertion(app, &cancelled)?;
+        let (moved,): (bool,) = node.method_call(TEXT, "SetCaretOffset", (2i32,))?;
+        assert!(moved);
+        assert!(insert_approved(&insert, before, &cancelled).is_err());
+        let before = prepare_insertion(app, &cancelled)?;
+        let replacement = text.replacen("one", "two", 1);
+        let (changed,): (bool,) = node.method_call(
+            "org.a11y.atspi.EditableText",
+            "SetTextContents",
+            (replacement.as_str(),),
+        )?;
+        assert!(changed);
+        let (moved,): (bool,) = node.method_call(TEXT, "SetCaretOffset", (2i32,))?;
+        assert!(moved);
+        assert!(insert_approved(&insert, before, &cancelled).is_err());
+        let (after,): (String,) = node.method_call(TEXT, "GetText", (0i32, -1i32))?;
+        assert_eq!(after, replacement);
         use crate::{clear_controls, describe_control, summarize_inspection};
         let inspect = || -> Result<String> {
             let detail = execute(&Action::InspectUi { app })?;

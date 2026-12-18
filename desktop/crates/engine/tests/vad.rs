@@ -94,18 +94,104 @@ fn reset_discards_old_pcm_and_temporal_state() {
 }
 
 #[test]
-fn continuous_input_has_a_hard_bound() {
+fn continuous_input_splits_before_next_frame_without_ending_the_turn() {
     let mut vad = Vad::default();
     let frame = tone(350., 2200., 0);
-    for i in 1..=2250 {
+    for i in 1..=3500 {
         let event = vad.push(&frame);
         match i {
             3 => assert!(matches!(event, Some(VadEvent::Start { .. }))),
-            2250 => assert_eq!(event, Some(VadEvent::End)),
+            1151 | 2301 | 3451 => assert_eq!(event, Some(VadEvent::Continue)),
             _ => assert_eq!(event, None),
         }
+        assert_eq!(vad.speaking(), i >= 3);
     }
+    let end = (1..=25).find(|_| vad.push(&SILENCE) == Some(VadEvent::End));
+    assert!(matches!(end, Some(21..=22)));
     assert!(!vad.speaking());
+}
+
+// Build exactly the specified amount of forwarded PCM, including pre-roll.
+fn ongoing(frames: usize) -> Vad {
+    let mut vad = Vad::default();
+    let frame = tone(350., 2200., 0);
+    for _ in 0..30 {
+        assert_eq!(vad.push(&SILENCE), None);
+    }
+    for _ in 0..2 {
+        assert_eq!(vad.push(&frame), None);
+    }
+    let Some(VadEvent::Start { preroll }) = vad.push(&frame) else {
+        panic!("expected one onset");
+    };
+    assert_eq!(preroll.len(), 15 * FRAME_SAMPLES);
+    for _ in 15..frames {
+        assert_eq!(vad.push(&frame), None);
+    }
+    vad
+}
+
+#[test]
+fn split_requires_a_sufficient_chunk_and_pause_or_the_voice_limit() {
+    let frame = tone(350., 2200., 0);
+    for (spoken, quiet, split) in [
+        (692, 7, false), // 13.98 s including the pause
+        (693, 7, true),  // exactly 14 s
+        (740, 6, false), // 120 ms pause
+        (740, 7, true),
+        (1149, 1, true), // resumed voice at 23 s
+        (1150, 44, true),
+    ] {
+        let mut vad = ongoing(spoken);
+        vad.partial("Please check the");
+        for _ in 0..quiet {
+            assert_eq!(vad.push(&SILENCE), None);
+        }
+        assert_eq!(vad.push(&frame), split.then_some(VadEvent::Continue));
+        assert!(vad.speaking());
+        assert_eq!(vad.push(&frame), None);
+        // The unfinished instruction belongs to the whole turn.
+        for _ in 0..30 {
+            assert_eq!(vad.push(&SILENCE), None);
+        }
+        assert!(vad.speaking());
+    }
+}
+
+#[test]
+fn stopping_near_a_chunk_boundary_has_one_end_and_no_empty_tail() {
+    for frames in [700, 1140, 1149, 1150] {
+        for (partial, silence) in [("A full sentence.", 21), ("Open the", 45)] {
+            let mut vad = ongoing(frames);
+            vad.partial(partial);
+            for _ in 1..silence {
+                assert_eq!(vad.push(&SILENCE), None);
+                assert!(vad.speaking());
+            }
+            assert_eq!(vad.push(&SILENCE), Some(VadEvent::End));
+            assert!(!vad.speaking());
+            assert_eq!(vad.push(&SILENCE), None);
+        }
+    }
+}
+
+#[test]
+fn interrupt_during_an_eligible_pause_discards_chunk_and_endpoint_state() {
+    let mut vad = ongoing(1150);
+    vad.partial("Type in Notes");
+    for _ in 0..10 {
+        assert_eq!(vad.push(&SILENCE), None);
+    }
+    vad.reset();
+    let frame = tone(350., 2200., 0);
+    assert_eq!(vad.push(&frame), None);
+    assert_eq!(vad.push(&frame), None);
+    let Some(VadEvent::Start { preroll }) = vad.push(&frame) else {
+        panic!("expected fresh onset");
+    };
+    assert_eq!(preroll, frame.repeat(3));
+    let end = (1..=25).find(|_| vad.push(&SILENCE) == Some(VadEvent::End));
+    assert!(matches!(end, Some(21..=22)));
 }
 
 #[test]

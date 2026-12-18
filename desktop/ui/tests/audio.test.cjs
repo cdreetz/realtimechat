@@ -6,23 +6,43 @@ const { resolve } = require("node:path");
 
 const read = name => readFileSync(resolve(__dirname, "..", name), "utf8");
 
-function microphone(sampleRate) {
+function microphone(sampleRate, acknowledge = true) {
   let Worklet;
   const packets = [];
   vm.runInNewContext(read("mic.js"), {
     sampleRate, currentTime: 0,
     registerProcessor(name, ctor) { Worklet = ctor; },
     AudioWorkletProcessor: class {
-      port = { postMessage(event, transfer) { packets.push(structuredClone(event, { transfer })); } };
+      port = { postMessage(event, transfer) {
+        packets.push(structuredClone(event, { transfer }));
+        if (acknowledge) this.onmessage({ data: event.seq });
+      } };
     }
   });
   const processor = new Worklet();
-  return { packets, feed(samples) {
+  return { packets, processor, feed(samples) {
     for (let i = 0; i < samples.length; i += 128) {
       assert.ok(processor.process([[samples.subarray(i, i + 128)]]));
     }
   } };
 }
+
+test("stalled capture has at most 12 transferable packets and one overrun", () => {
+  const { packets, processor } = microphone(24000, false);
+  const render = () => processor.process([[new Float32Array(480)]]);
+  for (let i = 0; i < 12; i++) assert.ok(render());
+  assert.equal(render(), false);
+  assert.equal(render(), false);
+  assert.equal(packets.length, 13);
+  assert.equal(packets[12].overrun, true);
+  assert.equal(packets[11].seq, 12);
+});
+
+test("worklet stops on teardown even if another device still feeds samples", () => {
+  const { processor } = microphone(48000);
+  processor.port.onmessage({ data: "stop" });
+  assert.equal(processor.process([[new Float32Array(128)]]), false);
+});
 
 for (const rate of [24000, 44100, 48000, 96000]) {
   test(`20 ms PCM at ${rate} Hz has no cumulative drift across render quanta`, () => {
@@ -56,7 +76,7 @@ async function setup() {
   audio.context = {
     currentTime: 1, state: "running", destination: {},
     createGain() {
-      return { connect() {}, gain: {
+      return { connect() {}, disconnect() { this.disconnected = true; }, gain: {
         cancelScheduledValues() {}, setValueAtTime(value) { gains.push(value); },
         setTargetAtTime(value) { gains.push(value); }
       } };
@@ -110,34 +130,87 @@ test("brief local ducking preserves the queue until server-confirmed interruptio
   audio.duck(0.2);
   assert.deepEqual(gains, [0.15, 1]);
   assert.ok(!playback[0].stopped);
+  const output = audio.output;
   audio.clear();
   assert.ok(playback[0].stopped);
-  assert.deepEqual(gains, [0.15, 1, 1]);
+  assert.ok(output.disconnected);
+  assert.equal(audio.output, null);
 });
 
-test("late mic permission after Stop releases immediately", async () => {
+test("jitter increases lead only on underrun and never across turns", async () => {
+  const { audio, playback } = await setup();
+  const frame = new ArrayBuffer(960);
+  audio.enqueue(frame);
+  audio.context.currentTime += 0.020;
+  audio.enqueue(frame);
+  assert.equal(playback[1].at, playback[0].at + 0.020);
+  audio.context.currentTime = 1.062;
+  audio.enqueue(frame);
+  assert.ok(playback[2].at - audio.context.currentTime > 0.020);
+  audio.context.currentTime = 2;
+  audio.enqueue(frame);
+  assert.equal(playback[3].at, 2.080);
+  audio.clear();
+  audio.enqueue(frame);
+  assert.equal(playback[4].at, 2.012);
+});
+
+test("overrun and paused devices report the missing audio to the caller", async () => {
+  const { audio, playback } = await setup();
+  audio.enqueue(new ArrayBuffer(960));
+  assert.throws(() => audio.enqueue(new ArrayBuffer(30 * 48000)), /queue full/);
+  audio.clear();
+  assert.ok(playback[0].stopped);
+  audio.context.state = "suspended";
+  assert.throws(() => audio.enqueue(new ArrayBuffer(960)), /paused/);
+  assert.equal(playback.length, 1);
+});
+
+function mockMediaDevices(t, getUserMedia) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    mediaDevices: { getUserMedia }
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  });
+}
+
+test("old worklet module rejection cannot invalidate a new connection", async t => {
+  const { audio } = await setup();
+  mockMediaDevices(t, () => assert.fail("cancelled module must never request permission"));
+  let fail, started;
+  const loading = new Promise(resolve => { started = resolve; });
+  audio.context.audioWorklet = { addModule: () => new Promise((_, reject) => {
+    fail = reject;
+    started();
+  }) };
+  audio.context.close = async () => {};
+  const pending = audio.startMic();
+  await loading;
+  audio.close();
+  const fresh = audio.worklet = Promise.resolve();
+  fail(new Error("device closed"));
+  await assert.rejects(pending, /device closed/);
+  assert.equal(audio.worklet, fresh);
+});
+
+test("late mic permission after Stop releases immediately", async t => {
   const { audio } = await setup();
   let stopped = false;
   let resolvePermission;
   let ready;
   const requested = new Promise(resolve => { ready = resolve; });
-  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
-    mediaDevices: { getUserMedia() {
-      ready();
-      return new Promise(resolve => { resolvePermission = resolve; });
-    } }
-  } });
-  try {
-    audio.context.audioWorklet = { async addModule() {} };
-    const pending = audio.startMic();
-    await requested;
-    audio.stopMic();
-    resolvePermission({ getTracks: () => [{ stop() { stopped = true; } }] });
-    assert.equal(await pending, false);
-    assert.equal(stopped, true);
-  } finally {
-    if (original) Object.defineProperty(globalThis, "navigator", original);
-    else delete globalThis.navigator;
-  }
+  mockMediaDevices(t, () => {
+    ready();
+    return new Promise(resolve => { resolvePermission = resolve; });
+  });
+  audio.context.audioWorklet = { async addModule() {} };
+  const pending = audio.startMic();
+  await requested;
+  audio.stopMic();
+  resolvePermission({ getTracks: () => [{ stop() { stopped = true; } }] });
+  assert.equal(await pending, false);
+  assert.equal(stopped, true);
 });

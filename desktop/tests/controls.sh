@@ -14,5 +14,7 @@ env -i PATH="$PATH" HOME="$scratch" LANG=C.UTF-8 XDG_RUNTIME_DIR="$scratch/run" 
             if xprop -root _NET_CLIENT_LIST_STACKING | grep -q WINDOW; then break; fi
             sleep 0.02
         done
+        printf "private-control-content" > "$HOME/private-control-caption.txt"
+        mousepad "$HOME/private-control-caption.txt" >"$HOME/editor.log" 2>&1 &
         python3 tests/controls.py "$@"
     ' sh "$@"

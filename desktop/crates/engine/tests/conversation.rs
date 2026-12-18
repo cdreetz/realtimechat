@@ -330,14 +330,16 @@ fn consume_inflight_speculation_then_cancel_on_barge_in() {
 fn speculation_is_bounded_and_revision_cannot_leak() {
     let mut e = listening(true);
     for n in 0..10 {
-        let stamp = n * 200;
+        // Give each replacement time to exceed even the reserved call's
+        // adaptive delay. Continuous churn is tested separately.
+        let stamp = n * 600;
         e.push(partial(&format!("Tell me {n}")), stamp);
-        let effects = e.push(Input::Tick, stamp + 130);
+        let effects = e.push(Input::Tick, stamp + 400);
         if n < 2 {
             let id = plan(&effects, true);
-            assert!(e.push(token(id, "Discard me. "), stamp + 150).is_empty());
+            assert!(e.push(token(id, "Discard me. "), stamp + 405).is_empty());
             assert_eq!(
-                e.push(partial("new words"), stamp + 160),
+                e.push(partial("new words"), stamp + 410),
                 [Effect::CancelPlan { id }]
             );
         } else {
@@ -345,8 +347,8 @@ fn speculation_is_bounded_and_revision_cannot_leak() {
         }
     }
     assert_eq!(e.stats().speculations, 2);
-    let id = plan(&e.push(commit("A new question."), 2100), false);
-    let effects = e.push(token(id, "Hello world. "), 2200);
+    let id = plan(&e.push(commit("A new question."), 6100), false);
+    let effects = e.push(token(id, "Hello world. "), 6200);
     assert_eq!(effects.len(), 2);
     assert_eq!(
         effects[1],
@@ -543,4 +545,110 @@ fn speculative_accessibility_calls_are_held_and_dropped_on_revisions() {
     assert_eq!(e.push(Input::Interrupt, 201), [Effect::Interrupted]);
     assert!(e.push(result(op), 220).is_empty());
     assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
+fn changing_voice_input_saves_the_last_attempt_and_drops_stale_actions() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Compare trains"), 600);
+    let early = plan(&e.push(Input::Tick, 720), true);
+    assert_eq!(
+        e.push(partial("Compare trains to"), 800),
+        [Effect::CancelPlan { id: early }]
+    );
+    assert!(e.push(Input::Tick, 990).is_empty());
+    e.push(partial("Compare trains to Boston"), 1000);
+    assert!(e.push(Input::Tick, 1190).is_empty());
+    let text = "Compare trains to Austin";
+    e.push(partial(text), 1200);
+    assert!(e.push(Input::Tick, 1380).is_empty());
+    // A distinct ASR observation after one cadence provides extra evidence.
+    e.push(partial(text), 1400);
+    let current = plan(&e.push(Input::Tick, 1408), true);
+    assert_ne!(current, early);
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id: early,
+                calls: vec![OPEN]
+            },
+            1420
+        )
+        .is_empty());
+    assert!(e.push(token(current, "I found "), 1430).is_empty());
+    assert_eq!(
+        e.push(commit(text), 1540),
+        [Effect::Reply {
+            text: "I found ".into()
+        }]
+    );
+    assert_eq!(e.stats().reused, 1);
+    assert_eq!(e.stats().actions, 0);
+    assert_eq!(e.stats().speculations, 2);
+}
+
+#[test]
+fn timing_state_cannot_cross_barge_in_or_leak_a_held_result() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Could you"), 600);
+    assert!(e.push(Input::Tick, 1200).is_empty());
+    e.push(partial("Could you explain"), 1300);
+    assert!(e.push(Input::Tick, 1420).is_empty());
+    assert_eq!(e.push(Input::Interrupt, 1500), [Effect::Interrupted]);
+    assert!(e.push(Input::Tick, 1800).is_empty());
+    e.push(Input::SpeechStart, 1850);
+    e.mark_voice();
+    let text = "Explain gravity";
+    e.push(partial(text), 1900);
+    let id = plan(&e.push(Input::Tick, 2020), true);
+    assert!(e.push(token(id, "secret"), 2030).is_empty());
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN]
+            },
+            2040
+        )
+        .is_empty());
+    assert_eq!(
+        e.push(Input::SpeechStart, 2050),
+        [Effect::Reset { turn: 3 }]
+    );
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN]
+            },
+            2060
+        )
+        .is_empty());
+    let fresh = plan(&e.push(commit(text), 2100), false);
+    assert_ne!(fresh, id);
+    assert_eq!(e.stats().reused, 0);
+    assert_eq!(e.stats().actions, 0);
+}
+
+#[test]
+fn locally_classifiable_partial_does_not_start_planner_or_release_action() {
+    let mut e = listening(true);
+    e.mark_voice();
+    let text = "Please bring up the calculator";
+    assert!(e.push(partial(text), 600).is_empty());
+    assert!(e.push(Input::Tick, 720).is_empty());
+    assert!(e.push(partial(text), 850).is_empty());
+    assert!(e.push(Input::Tick, 990).is_empty());
+    assert_eq!(e.stats().speculations, 0);
+    let revised = "Please bring up the calculator example in this article";
+    assert!(e.push(partial(revised), 1050).is_empty());
+    let id = plan(&e.push(Input::Tick, 1450), true);
+    assert!(e.push(commit(revised), 1500).is_empty());
+    assert!(e
+        .push(token(id, "I can help"), 1510)
+        .iter()
+        .any(|op| matches!(op, Effect::Reply { .. })));
+    assert_eq!(e.stats().actions, 0);
 }

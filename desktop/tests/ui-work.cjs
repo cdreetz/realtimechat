@@ -52,7 +52,7 @@ async function test() {
     ]);
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
-      args: ["--no-sandbox"]
+      args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
     });
     const errors = [];
     const page = await browser.newPage();
@@ -110,6 +110,7 @@ async function test() {
     await other.locator("#task-list details").waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
     console.log("Chromium task cancellation, retry, persistence, forget, inspect consent, dictation edit and reconnect passed");
+    await require("./ui-speech.cjs")(browser, url);
   } finally {
     await browser?.close();
     child.stdin.end();

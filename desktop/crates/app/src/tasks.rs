@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -18,6 +19,9 @@ const PARALLEL: usize = 2;
 const MAX_WAITING: usize = 8;
 const MAX_SAVED: usize = 24;
 const MAX_REQUEST: usize = 2048;
+// The browser returns IDs through JSON numbers. Beyond this bound a cancellation
+// can round to a different ID.
+const MAX_ID: u64 = (1 << 53) - 1;
 pub const MAX_OUTPUT: usize = 8192;
 type Outcome = Result<(), String>;
 type Command = (Request, oneshot::Sender<Outcome>);
@@ -43,6 +47,7 @@ enum Status {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Item {
     id: u64,
     objective: String,
@@ -67,12 +72,62 @@ impl Item {
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     destination: String,
     last: u64,
     items: Vec<Item>,
 }
 impl State {
+    // Route equality is a recovery guard, not authentication. Avoid persisting
+    // provider URLs (including private path segments), model names or keys.
+    // Hash changes across Rust releases conservatively require explicit retry.
+    fn bind_route(&mut self, endpoint: &str, model: &str) {
+        let mut hash = DefaultHasher::new();
+        (endpoint, model).hash(&mut hash);
+        let route = format!("route-v2-{:016x}", hash.finish());
+        if self.destination != route {
+            for item in &mut self.items {
+                if matches!(item.status, Status::Queued | Status::Interrupted) {
+                    item.update(Status::Interrupted,
+                        "Worker settings changed. Retry to share this objective with the current provider.".into());
+                }
+            }
+            self.destination = route;
+        }
+    }
+
+    fn validate(&self) -> Outcome {
+        let mut ids = std::collections::HashSet::new();
+        if self.last > MAX_ID
+            || self.items.len() > MAX_SAVED
+            || self
+                .items
+                .iter()
+                .filter(|i| i.status == Status::Running)
+                .count()
+                > PARALLEL
+            || self
+                .items
+                .iter()
+                .filter(|i| i.status == Status::Queued)
+                .count()
+                > MAX_WAITING
+            || self.items.iter().any(|i| {
+                i.id == 0
+                    || !ids.insert(i.id)
+                    || i.id > self.last
+                    || i.objective.trim().is_empty()
+                    || i.objective.len() > MAX_REQUEST
+                    || i.output.len() > MAX_OUTPUT
+                    || matches!(i.status, Status::Running | Status::Queued) && !i.output.is_empty()
+            })
+        {
+            return Err("Inconsistent task store. Original preserved.".into());
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, request: Request) -> Outcome {
         use Request::*;
         let queued = self
@@ -91,7 +146,11 @@ impl State {
             if self.items.len() >= MAX_SAVED {
                 return Err("Forget an old task to make room.".into());
             }
-            self.last = self.last.checked_add(1).ok_or("Exhausted task IDs.")?;
+            self.last = self
+                .last
+                .checked_add(1)
+                .filter(|&n| n <= MAX_ID)
+                .ok_or("Exhausted task IDs.")?;
             self.items.push(Item {
                 id: self.last,
                 objective: objective.into(),
@@ -126,6 +185,37 @@ impl State {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn private_owner(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: get the process effective uid without reading any environment variables.
+    meta.uid() == unsafe { geteuid() } && meta.mode() & 0o077 == 0
+}
+
+// Reject links, pipes and shared files before opening them. In particular,
+// opening a preexisting FIFO for the writer lock could hang startup.
+fn check_file(path: &std::path::Path) -> io::Result<Option<u64>> {
+    let meta = match path.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !private_owner(&meta) || meta.nlink() != 1 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(Some(meta.len()))
 }
 
 struct Store {
@@ -166,37 +256,29 @@ impl Store {
             return Err("Expected a private task directory.".into());
         }
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err("RT_STATE_DIR must be private (mode 0700).".into());
-            }
+        if !private_owner(&metadata) {
+            return Err(
+                "RT_STATE_DIR must be private and owned by the current user (mode 0700).".into(),
+            );
         }
-        let lock =
-            private_file(path.join("tasks.lock"), false).map_err(|_| "Cannot lock task store.")?;
+        let lock_path = path.join("tasks.lock");
+        let absent = check_file(&lock_path)
+            .map_err(|_| "Unsafe task lock. Original preserved.")?
+            .is_none();
+        let lock = private_file(lock_path, absent).map_err(|_| "Cannot lock task store.")?;
         lock.try_lock()
             .map_err(|_| "Another process owns the task store.")?;
         let store = Self { path, _lock: lock };
         let file = store.path.join("tasks.json");
-        let mut state: State = match file.symlink_metadata() {
-            Ok(m) if m.is_file() && m.len() < 2_000_000 => {
+        let mut state: State = match check_file(&file) {
+            Ok(Some(bytes)) if bytes < 2_000_000 => {
                 serde_json::from_reader(File::open(file).map_err(|_| "Cannot read tasks.")?)
                     .map_err(|_| "Invalid task store. Original preserved.")?
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+            Ok(None) => State::default(),
             _ => return Err("Unreadable or oversized task store.".into()),
         };
-        let mut ids = std::collections::HashSet::new();
-        if state.items.len() > MAX_SAVED
-            || state.items.iter().any(|i| {
-                !ids.insert(i.id)
-                    || i.id > state.last
-                    || i.objective.len() > MAX_REQUEST
-                    || i.output.len() > MAX_OUTPUT
-            })
-        {
-            return Err("Inconsistent task store. Original preserved.".into());
-        }
+        state.validate()?;
         for item in &mut state.items {
             if item.status == Status::Running {
                 item.update(
@@ -205,16 +287,13 @@ impl Store {
                 );
             }
         }
-        store.save(&state).map_err(|_| "Cannot persist tasks.")?;
         Ok((store, state))
     }
 
     fn save(&self, state: &State) -> io::Result<()> {
         let temp = self.path.join("tasks.tmp");
-        if let Err(err) = fs::remove_file(&temp) {
-            if err.kind() != io::ErrorKind::NotFound {
-                return Err(err);
-            }
+        if check_file(&temp)?.is_some() {
+            fs::remove_file(&temp)?;
         }
         let mut out = private_file(temp.clone(), true)?;
         out.write_all(&serde_json::to_vec(state)?)?;
@@ -247,21 +326,10 @@ impl Tasks {
     }
     fn open(path: PathBuf, planner: Planner) -> Result<Self, String> {
         let (store, mut state) = Store::open(path)?;
-        if state.destination != planner.destination() {
-            for item in &mut state.items {
-                if item.status == Status::Queued {
-                    item.update(
-                        Status::Interrupted,
-                        "Worker endpoint changed. Retry to share this task with the new provider."
-                            .into(),
-                    );
-                }
-            }
-            state.destination = planner.destination().to_string();
-            store
-                .save(&state)
-                .map_err(|_| "Cannot persist task provider.")?;
-        }
+        state.bind_route(planner.destination(), &planner.model);
+        store
+            .save(&state)
+            .map_err(|_| "Cannot persist task recovery.")?;
         let (commands, rx) = mpsc::channel(16);
         let (updates, snapshots) = watch::channel(state.items.clone());
         tokio::spawn(run(store, state, planner, rx, updates));
@@ -425,6 +493,61 @@ mod tests {
         state.apply(submit("three")).unwrap();
         assert_eq!(state.last, 3);
     }
+    #[test]
+    fn model_and_route_changes_hold_old_work() {
+        let mut state = State::default();
+        let base = "http://127.0.0.1/private-path";
+        state.bind_route(base, "first");
+        state.apply(submit("queued")).unwrap();
+        state.bind_route(base, "first");
+        assert_eq!(state.items[0].status, Status::Queued);
+        state.bind_route(base, "different");
+        assert_eq!(state.items[0].status, Status::Interrupted);
+        state.apply(Request::Retry { id: 1 }).unwrap();
+        state.bind_route("http://127.0.0.1/new", "different");
+        assert_eq!(state.items[0].status, Status::Interrupted);
+        let stored = serde_json::to_string(&state).unwrap();
+        assert!(!stored.contains("127.0.0.1") && !stored.contains("different"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_unsafe_files_and_preserve_malformed_records() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = Directory::new();
+        let (store, state) = Store::open(dir.0.clone()).unwrap();
+        store.save(&state).unwrap();
+        drop(store);
+        let file = dir.0.join("tasks.json");
+        let lock = dir.0.join("tasks.lock");
+        fs::remove_file(&lock).unwrap();
+        symlink(&file, &lock).unwrap();
+        assert!(Store::open(dir.0.clone()).is_err());
+        fs::remove_file(&lock).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Store::open(dir.0.clone()).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&file, b"not JSON").unwrap();
+        assert!(Store::open(dir.0.clone()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"not JSON");
+    }
+
+    #[test]
+    fn unsafe_ids_and_ambiguous_queue_records_do_not_resume() {
+        let mut state = State {
+            last: MAX_ID,
+            ..State::default()
+        };
+        assert!(state.apply(submit("one")).is_err());
+        state.last = 0;
+        state.apply(submit("one")).unwrap();
+        state.items[0].output = "a result in a queued record".into();
+        assert!(state.validate().is_err());
+        state.items[0].output.clear();
+        state.items[0].id = 0;
+        assert!(state.validate().is_err());
+    }
+
     #[test]
     fn direct_commands_only_and_queue_limits() {
         assert_eq!(

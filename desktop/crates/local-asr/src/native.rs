@@ -1,13 +1,12 @@
-use super::{resample, MAX_SAMPLES};
+use super::{resample, Segment, MAX_SAMPLES};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
-/// Load once on a blocking worker. The context, decode state and resampling
-/// scratch space are reused across utterances.
+/// Load once on a blocking worker. Reuse the model and decode state
+/// without storing a microphone segment in the shared decoder.
 pub struct Recognizer {
     state: WhisperState,
-    mono: Vec<f32>,
     threads: i32,
 }
 
@@ -27,11 +26,7 @@ impl Recognizer {
             .create_state()
             .map_err(|e| format!("Creating speech decoder failed: {e}"))?;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) as i32;
-        Ok(Self {
-            state,
-            mono: Vec::new(),
-            threads,
-        })
+        Ok(Self { state, threads })
     }
 
     /// Decode a complete 24 kHz mono hypothesis. The caller replaces the
@@ -49,12 +44,37 @@ impl Recognizer {
         if pcm24.is_empty() {
             return Ok(String::new());
         }
-        resample(pcm24, &mut self.mono);
-        let text = self.decode(64)?;
-        if self.mono.len() <= 6 * 16_000 {
+        let mut mono = Vec::new();
+        resample(pcm24, &mut mono);
+        self.recognize(&mono, done)
+    }
+
+    /// Process a cumulative segment without copying its PCM or repeating
+    /// stable FIR work. A final drops all per-turn buffers even on error.
+    pub fn decode_segment(&mut self, segment: &mut Segment, done: bool) -> Result<String, String> {
+        let result = self.recognize(segment.prepare(), done);
+        if done {
+            *segment = Segment::default();
+        }
+        result
+    }
+
+    fn recognize(&mut self, mono: &[f32], done: bool) -> Result<String, String> {
+        if mono.is_empty() {
+            return Ok(String::new());
+        }
+        // Short segments need enough silence on the right for the model to
+        // stop. A 64-frame margin often generated a loop or dropped the last
+        // noun. Use the same context for partial and final so a stable spoken
+        // command can be committed without invalidating speculative work.
+        let text = self.decode(mono, if mono.len() <= 6 * 16_000 { 136 } else { 64 })?;
+        if mono.len() <= 6 * 16_000 {
+            if let Some(stop) = super::repeated_stop(&text) {
+                return Ok(stop.to_owned());
+            }
             if let Some(words) = super::repeated_phrase(&text) {
                 if done {
-                    let retry = self.decode(384)?;
+                    let retry = self.decode(mono, 384)?;
                     if super::confirms_phrase(&words, &retry) {
                         return Ok(retry);
                     }
@@ -66,8 +86,8 @@ impl Recognizer {
             // A reduced acoustic window sometimes truncates the final noun.
             // Widen only on evidence of a cut-off, and never promote a
             // substantially different hypothesis into a command.
-            if done && self.mono.len() <= 6 * 16_000 && super::dangling(&text) {
-                let retry = self.decode(384)?;
+            if done && mono.len() <= 6 * 16_000 && super::dangling(&text) {
+                let retry = self.decode(mono, 384)?;
                 if super::extends_fragment(&text, &retry) {
                     return Ok(retry);
                 }
@@ -76,16 +96,16 @@ impl Recognizer {
         }
         // One wider pass, only on suspicious output. Never turn a loop into
         // a command by cutting off its repeated tail.
-        if self.mono.len() < 28 * 16_000 {
-            let retry = self.decode(200)?;
-            if !super::repeated_tail(&retry) {
+        if mono.len() < 28 * 16_000 {
+            let retry = self.decode(mono, 384)?;
+            if !super::repeated_tail(&retry) && super::repeated_phrase(&retry).is_none() {
                 return Ok(retry);
             }
         }
         Ok(String::new())
     }
 
-    fn decode(&mut self, padding: usize) -> Result<String, String> {
+    fn decode(&mut self, mono: &[f32], padding: usize) -> Result<String, String> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some("en"));
         params.set_n_threads(self.threads);
@@ -99,16 +119,16 @@ impl Recognizer {
         // Whisper encodes 50 frames per second. Avoid paying 30 seconds of
         // encoder attention for each subsecond update. Keep right-side padding
         // and let longer utterances use ordinary multi-window decoding.
-        if self.mono.len() < 28 * 16_000 {
-            let frames = self.mono.len().div_ceil(320) + padding;
+        if mono.len() < 28 * 16_000 {
+            let frames = mono.len().div_ceil(320) + padding;
             params.set_audio_ctx(frames.clamp(160, 1500) as i32);
             params.set_single_segment(true);
             // Timestamp tokens give Whisper a stopping cue on short partials.
             // Without a budget, a repeating hypothesis can stall later input.
-            params.set_max_tokens((self.mono.len() / 1600 + 10) as i32);
+            params.set_max_tokens((mono.len() / 1600 + 10) as i32);
         }
         self.state
-            .full(params, &self.mono)
+            .full(params, mono)
             .map_err(|e| format!("Speech inference failed: {e}"))?;
         let mut text = String::new();
         for segment in self.state.as_iter() {

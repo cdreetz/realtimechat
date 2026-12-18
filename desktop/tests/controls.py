@@ -8,6 +8,27 @@ import sys
 
 import websockets
 
+STALE_MESSAGE = "Document changed. Inspect again"
+
+
+async def editor_window(original):
+    # Observe the actual tab switch independently of the host and planner.
+    for _ in range(60):
+        active = subprocess.run(["xdotool", "getactivewindow"], timeout=2,
+                                text=True, capture_output=True)
+        if active.returncode == 0:
+            window = active.stdout.strip()
+            title = subprocess.check_output(["xdotool", "getwindowname", window],
+                                            text=True, timeout=2).strip()
+            if "mousepad" in title.lower() and ("private-control-caption" in title) == original:
+                return window
+        await asyncio.sleep(0.05)
+    raise AssertionError("Expected Mousepad tab did not become active")
+
+
+def key(combo):
+    subprocess.run(["xdotool", "key", "--clearmodifiers", combo], check=True, timeout=3)
+
 
 def tool(kind, **args):
     return {"index": 0, "type": "function", "id": "fixture", "function": {
@@ -24,6 +45,7 @@ class Planner:
         self.failure = None
 
     def respond(self, body):
+        assert "private-control-" not in json.dumps(body), "document metadata reached planner"
         self.request_count += 1
         messages = body["messages"]
         latest = max(i for i, msg in enumerate(messages) if msg["role"] == "user")
@@ -83,6 +105,7 @@ class Session:
                 raise self.planner.failure
             event = json.loads(raw)
             self.events.append(event)
+            assert "private-control-" not in raw, "document metadata reached client"
             assert "private-fixture" not in raw and not re.search("[a-f0-9]{32}", raw), event
             if event["type"] == "error" and kind != "error":
                 raise AssertionError(event)
@@ -122,8 +145,20 @@ class Session:
                 await self.send(type="mic", enabled=False)
                 await self.wait("mic", enabled=False)
                 assert self.actions() == expected + ["approval"]
-                await self.send(type="approve", id=press["id"], allow=mode == "allow")
-                expected += ["approval"] + (["running", "done"] if mode == "allow" else ["cancelled"])
+                expected.append("approval")
+                if mode == "tab-switch":
+                    window = await editor_window(True)
+                    key("ctrl+n")
+                    assert await editor_window(False) == window
+                    await self.send(type="approve", id=press["id"], allow=True)
+                    failure = await self.wait("action", id=press["id"], status="failed")
+                    assert failure["detail"] == STALE_MESSAGE, failure
+                    expected += ["running", "failed"]
+                    key("ctrl+w")
+                    assert await editor_window(True) == window
+                else:
+                    await self.send(type="approve", id=press["id"], allow=mode == "allow")
+                    expected += ["running", "done"] if mode == "allow" else ["cancelled"]
                 old_id, p.old_handle = press["id"], p.target["handle"]
         await self.wait("reply", final=True)
         assert self.actions() == expected, self.events
@@ -133,6 +168,13 @@ class Session:
             public = dict(event)
             if event.get("status") == "approval" and event["action"]["kind"] == "activate_control":
                 del public["detail"]
+            # Mousepad has a “Document” menu. Accept only the fixed host
+            # rejection in its failure event and the matching reply frames.
+            if mode == "tab-switch":
+                if event is failure:
+                    del public["detail"]
+                elif event["type"] == "reply":
+                    assert public.pop("text") == STALE_MESSAGE, event
             assert not any(c["label"] in json.dumps(public) for c in p.controls), public
         print(mode, "passed", flush=True)
         return old_id or first["id"]
@@ -145,11 +187,12 @@ async def run(ws, token, planner):
     s = Session(ws, planner)
     await s.send(type="auth", token=token)
     await s.wait("ready", live=True, agent=True)
+    await editor_window(True)
     await s.send(type="text", text="Open Notes", final=True)
     await s.wait("action", status="done")
     await s.wait("reply", final=True)
     old_id = None
-    for mode in ["deny-read", "deny-press", "expired", "injection", "allow"]:
+    for mode in ["deny-read", "deny-press", "expired", "injection", "tab-switch", "allow"]:
         old_id = await s.case(mode, old_id)
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True).lower()
     assert "mousepad" in windows and "xcalc" not in windows and "gnome-calculator" not in windows

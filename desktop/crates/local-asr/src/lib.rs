@@ -9,6 +9,22 @@ pub use native::Recognizer;
 const INPUT_HZ: usize = 24_000;
 const MAX_SAMPLES: usize = INPUT_HZ * 45;
 
+// Preserve the emergency stop even when Whisper repeats the same short
+// word. Never use a partial match or simplify an action or dictated payload.
+#[cfg(any(feature = "whisper", test))]
+fn repeated_stop(text: &str) -> Option<&str> {
+    let mut words = text
+        .split_whitespace()
+        .map(|w| w.trim_end_matches(['.', ',', '!', '?']));
+    let first = words.next()?;
+    if !first.eq_ignore_ascii_case("cancel") && !first.eq_ignore_ascii_case("stop") {
+        return None;
+    }
+    let second = words.next()?;
+    (second.eq_ignore_ascii_case(first) && words.all(|w| w.eq_ignore_ascii_case(first)))
+        .then_some(first)
+}
+
 // A complete multiword hypothesis can loop even twice. Require an independent
 // decode to confirm the phrase, never execute a substring of the original.
 #[cfg(any(feature = "whisper", test))]
@@ -92,12 +108,15 @@ fn repeated_tail(text: &str) -> bool {
     })
 }
 
-/// One bounded utterance. Capture keeps appending while a decode is in
-/// flight. Request a snapshot only when the model worker is available.
+/// PCM and resampled prefixes belong to one utterance, never to the shared
+/// recognizer. Move this value into the model worker, then append accumulated
+/// microphone frames when it returns. Dropping the worker drops both buffers.
 #[derive(Default)]
 pub struct Segment {
     samples: Vec<i16>,
     decoded: usize,
+    #[cfg(any(test, feature = "whisper"))]
+    mono: Vec<f32>,
 }
 
 impl Segment {
@@ -109,36 +128,63 @@ impl Segment {
         Ok(())
     }
 
-    /// Coalesce interim requests. The final bypasses the cadence and moves
-    /// the accumulated samples out, ready for the next utterance.
-    pub fn snapshot(&mut self, done: bool) -> Option<Vec<i16>> {
-        if done {
-            self.decoded = 0;
-            return Some(std::mem::take(&mut self.samples));
-        }
-        // Short clauses are cheap to decode. Back off once the encoder has
-        // several seconds to revisit so it leaves room for other model work.
-        let stride = if self.samples.len() <= 4 * INPUT_HZ {
+    /// Return true when decoding a new hypothesis is useful. A commit always
+    /// bypasses the timer. Preserve the original schedule for short clauses,
+    /// then bound repeated full encoder work as the input grows. At 24 s a
+    /// 640 ms stride saves nearly half the passes versus 340 ms.
+    pub fn due(&self, done: bool) -> bool {
+        let len = self.samples.len();
+        let stride = if len <= 4 * INPUT_HZ {
             INPUT_HZ / 5
         } else {
-            INPUT_HZ / 3
+            (len / 24).clamp(INPUT_HZ / 3, INPUT_HZ * 640 / 1000)
         };
-        if self.samples.len() < INPUT_HZ * 3 / 5 || self.samples.len() - self.decoded < stride {
+        done || (len >= INPUT_HZ * 3 / 5 && len - self.decoded >= stride)
+    }
+
+    /// Compatibility API for consumers that require ownership of 24 kHz
+    /// snapshots. The native worker uses decode_segment to avoid this copy.
+    pub fn snapshot(&mut self, done: bool) -> Option<Vec<i16>> {
+        if done {
+            return Some(std::mem::take(self).samples);
+        }
+        if !self.due(false) {
             return None;
         }
         self.decoded = self.samples.len();
         Some(self.samples.clone())
     }
+
+    #[cfg(any(test, feature = "whisper"))]
+    fn prepare(&mut self) -> &[f32] {
+        // Extending the input changes outputs near its old right edge.
+        // Recompute a conservative full filter radius in output samples.
+        // Absolute output indices preserve phase for arbitrary chunk sizes.
+        self.mono
+            .truncate(self.mono.len().saturating_sub(FIR_RADIUS));
+        extend_resampled(&self.samples, &mut self.mono);
+        self.decoded = self.samples.len();
+        &self.mono
+    }
 }
+
+#[cfg(any(test, feature = "whisper"))]
+const FIR_RADIUS: usize = 16;
 
 /// 24→16 kHz polyphase FIR. Consecutive outputs lie at input sample offsets
 /// 0, 1.5, 3, 4.5, ... so there are only two interpolation kernels. Frequencies
 /// above the new Nyquist limit must be attenuated before decimation.
 #[cfg(any(test, feature = "whisper"))]
 fn resample(input: &[i16], output: &mut Vec<f32>) {
+    output.clear();
+    extend_resampled(input, output);
+}
+
+#[cfg(any(test, feature = "whisper"))]
+fn extend_resampled(input: &[i16], output: &mut Vec<f32>) {
     use std::f32::consts::PI;
     use std::sync::OnceLock;
-    const TAPS: usize = 33;
+    const TAPS: usize = FIR_RADIUS * 2 + 1;
     const MID: usize = TAPS / 2;
     static KERNELS: OnceLock<[[f32; TAPS]; 2]> = OnceLock::new();
     let kernels = KERNELS.get_or_init(|| {
@@ -162,10 +208,10 @@ fn resample(input: &[i16], output: &mut Vec<f32>) {
             kernel
         })
     });
-    output.clear();
     let len = input.len() * 2 / 3;
-    output.reserve(len);
-    for i in 0..len {
+    let start = output.len();
+    output.reserve(len - start);
+    for i in start..len {
         let center = i * 3 / 2;
         let weights = &kernels[i % 2];
         let mut sum = 0.0;
@@ -186,6 +232,130 @@ fn resample(input: &[i16], output: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn signal(n: usize) -> Vec<i16> {
+        let mut state = 7u32;
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 16) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn incremental_fir_matches_full_recompute_on_all_sample_phases() {
+        let samples = signal(32_100);
+        let mut segment = Segment::default();
+        let mut full = Vec::new();
+        let mut offset = 0;
+        for size in [
+            1, 1, 1, 13, 18, 35, 480, 481, 479, 999, 16_001, 2, 3, 4096, 1,
+        ] {
+            segment.push(&samples[offset..offset + size]).unwrap();
+            offset += size;
+            resample(&samples[..offset], &mut full);
+            assert_eq!(segment.prepare(), full.as_slice());
+            assert_eq!(segment.prepare(), full.as_slice());
+        }
+    }
+
+    #[test]
+    fn queued_or_cancelled_segment_cannot_influence_a_new_utterance() {
+        let mut cancelled = Segment::default();
+        cancelled.push(&signal(INPUT_HZ)).unwrap();
+        assert!(cancelled.prepare().iter().any(|&v| v != 0.));
+        let mut next = Segment::default();
+        next.push(&[0; 480]).unwrap();
+        assert_eq!(next.prepare(), &[0.; 320]);
+        drop(cancelled);
+        assert_eq!(next.snapshot(true).unwrap().len(), 480);
+        assert!(next.samples.is_empty() && next.mono.is_empty());
+        next.push(&[1000; 480]).unwrap();
+        assert!(next.prepare().iter().all(|&v| v > 0.));
+    }
+
+    #[test]
+    fn short_cadence_unchanged_long_updates_bounded_and_commit_always_due() {
+        let mut segment = Segment::default();
+        let mut last = 0;
+        let mut count = 0;
+        let mut previous = 0;
+        for frame in 1..=2250 {
+            segment.push(&[0; 480]).unwrap();
+            let old = frame >= 30 && frame - previous >= if frame <= 200 { 10 } else { 17 };
+            if frame <= 300 {
+                assert_eq!(old, segment.due(false), "changed at {frame}");
+            }
+            if old {
+                previous = frame;
+            }
+            if segment.due(false) {
+                assert!(frame - last <= 32);
+                last = frame;
+                count += 1;
+                segment.prepare();
+                assert!(!segment.due(false));
+            }
+            assert!(segment.due(true));
+        }
+        assert!(count < 95, "{count}");
+        assert_eq!(segment.prepare().len(), 45 * 16_000);
+    }
+
+    // Focused release-only probe. The example additionally measures neural
+    // inference, while this test isolates PCM copy and FIR work at identical
+    // request points and checks every intermediate result.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn long_frontend() {
+        use std::time::{Duration, Instant};
+        let mut segment = Segment::default();
+        let signal = signal(MAX_SAMPLES);
+        let mut full = Vec::new();
+        let mut old = Duration::ZERO;
+        let mut cached = Duration::ZERO;
+        let mut calls = 0;
+        for (i, frame) in signal.chunks_exact(480).enumerate() {
+            segment.push(frame).unwrap();
+            let checkpoint = (i + 1).is_multiple_of(750);
+            if segment.due(false) || checkpoint {
+                let start = Instant::now();
+                let copy = std::hint::black_box(segment.samples.clone());
+                resample(&copy, &mut full);
+                old += start.elapsed();
+                let start = Instant::now();
+                let actual = segment.prepare();
+                cached += start.elapsed();
+                assert_eq!(actual, full.as_slice());
+                calls += 1;
+            }
+            if checkpoint {
+                println!(
+                    "FIR at {}s, {calls} calls: full={}us incremental={}us",
+                    (i + 1) / 50,
+                    old.as_micros(),
+                    cached.as_micros()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_identical_repeated_stops_are_collapsed() {
+        assert_eq!(repeated_stop("Stop, STOP! stop."), Some("Stop"));
+        assert_eq!(repeated_stop("cancel Cancel"), Some("cancel"));
+        for text in [
+            "open open",
+            "write in notes stop stop",
+            "cancel cancel a meeting",
+            "stop signs",
+            "stop",
+            "",
+        ] {
+            assert_eq!(repeated_stop(text), None);
+        }
+    }
 
     #[test]
     fn repeated_phrases_require_confirmation_and_exclude_dictation() {

@@ -1126,6 +1126,7 @@ name = "rt-engine"
 version = "0.1.0"
 dependencies = [
  "rt-protocol",
+ "serde_json",
 ]
 
 [[package]]

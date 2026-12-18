@@ -40,6 +40,9 @@ fn main() {
                 start = now - preroll.len() / 24;
                 println!("speech at {now} ms, audio from {start} ms");
             }
+            Some(VadEvent::Continue) => {
+                println!("continue same turn at {} ms", now - FRAME_MS);
+            }
             Some(VadEvent::End) => {
                 println!("end at {now} ms");
                 segments += 1;
