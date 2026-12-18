@@ -16,7 +16,9 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 ## Current release status
 
-The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and a simulated suspend and restart. The packaged Mac helper exchanged synthetic speech, preview actions and background jobs with a separate Prime H200. Three trials completed nine preview actions in order. The first completed a median 2.36 seconds before the final transcript. All ten intentional spoken Stops cleared audio. In a separate Linux speech test, the recognizer mistook “Never move…” for “Never mind” and turned off capture. Follow-up accuracy also remains below the release threshold.
+The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and simulated suspend and restart. On the private Prime H200 route, three synthetic speech trials completed nine preview actions in order. The first completed a median 2.29 seconds before the final transcript. All ten intentional Stops cleared audio. A separate [hosted planner option](crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) passed a Mac preview with speech, a tool call and background work. The default remains private.
+
+In a continuous Linux speech test, the recognizer mistook “Never move…” for “Never mind” and turned off capture. The panel now shows the Stop phrase and explains how to restart the mic. Follow-up accuracy and slow responses on some hosted requests remain open.
 
 Physical sleep, the Mac microphone and speakers, live Accessibility actions, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
 

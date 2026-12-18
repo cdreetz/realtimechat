@@ -1,0 +1,327 @@
+{
+  "date_utc": "2026-12-18",
+  "app_sources": "63cb9b8",
+  "synthetic_only": true,
+  "macos": {
+    "build": {
+      "arch": "arm64",
+      "jobs": 2,
+      "nice": 15,
+      "seconds": 86.47,
+      "max_rss_bytes": 806715392,
+      "work_directory_mib": 596
+    },
+    "zip": {
+      "sha256": "bedf7ffa9af5750d65533a2a256a6065e0595706290ed1a25439778cf76df67c",
+      "helper_sha256": "68599e6a4e0c9f94ea9ffa8964c50e1ab7666cc3c53932bc4090e1a21d37557e",
+      "status": "preview_passed",
+      "seconds": 2.41,
+      "signature": "ad_hoc",
+      "host": "unavailable",
+      "calculator": "not_requested",
+      "notarization": "not_requested",
+      "dependencies": 138,
+      "notice_files": 249,
+      "without_notice_files": 0
+    },
+    "ssh_to_h200_private_qwen": [
+      {
+        "first_partial_ms": 748.11,
+        "first_preview_done_ms": 1766.33,
+        "final_ms": 4060.7,
+        "before_final_ms": 2294.37,
+        "actions": 3
+      },
+      {
+        "first_partial_ms": 739.16,
+        "first_preview_done_ms": 2004.37,
+        "final_ms": 4296.45,
+        "before_final_ms": 2292.07,
+        "actions": 3
+      },
+      {
+        "first_partial_ms": 745.05,
+        "first_preview_done_ms": 1841.57,
+        "final_ms": 4071.44,
+        "before_final_ms": 2229.87,
+        "actions": 3
+      },
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": false,
+        "mic_off_ms": 741.26,
+        "clear_ms": 741.27
+      },
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": false,
+        "mic_off_ms": 726.7,
+        "clear_ms": 726.71
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "mic_off_ms": 1256.29,
+        "clear_ms": 1256.29
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "mic_off_ms": 1133.63,
+        "clear_ms": 1133.64
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "mic_off_ms": 869.01,
+        "clear_ms": 869.02
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "mic_off_ms": 762.12,
+        "clear_ms": 762.13
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "mic_off_ms": 760.82,
+        "clear_ms": 760.82
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "mic_off_ms": 760.88,
+        "clear_ms": 760.88
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "mic_off_ms": 1138.89,
+        "clear_ms": 1138.9
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "mic_off_ms": 1133.03,
+        "clear_ms": 1133.04
+      },
+      {
+        "phrases": 5,
+        "passed_twice": 5
+      },
+      {
+        "status": "passed"
+      }
+    ],
+    "ssh_to_h200_prime_gpt_oss_20b": [
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 69.97,
+        "ack_to_done_ms": 854.64,
+        "reattach_ms": 480.99
+      },
+      {
+        "final_to_token_ms": 460.35,
+        "final_to_pcm_ms": 880.59,
+        "final_to_reply_ms": 479.85,
+        "model_to_action_ms": 53.23,
+        "preview_done_to_summary_ms": 0.03,
+        "launcher_ready_ms": 30.29,
+        "recovered_jobs": 2
+      },
+      {
+        "first_partial_ms": 751.07,
+        "first_preview_done_ms": 2053.26,
+        "final_ms": 4262.18,
+        "before_final_ms": 2208.91,
+        "actions": 3
+      },
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 742.77,
+        "clear_ms": 742.78
+      },
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 762.64,
+        "clear_ms": 762.64
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 1140.72,
+        "clear_ms": 1140.73
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 1161.13,
+        "clear_ms": 1161.13
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 742.63,
+        "clear_ms": 742.63
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 941.94,
+        "clear_ms": 941.95
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 733.5,
+        "clear_ms": 733.5
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 740.97,
+        "clear_ms": 740.97
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 1151.12,
+        "clear_ms": 1151.12
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "reason_confirmed": true,
+        "mic_off_ms": 1166.01,
+        "clear_ms": 1166.01
+      },
+      {
+        "phrases": 5,
+        "passed_twice": 5
+      },
+      {
+        "status": "passed"
+      }
+    ]
+  },
+  "prime_h200": {
+    "gpu": "H200",
+    "driver": "595.112.13",
+    "vcpus": 4,
+    "memory_gb": 12,
+    "whisper": "small.en",
+    "worker": "Qwen3 1.7B Q8",
+    "tts": "Piper",
+    "archive_sha256": "c05093072abf11ff0b3662af5ee6d71ff670774e19acc63f1050b625ba43a06d",
+    "x11_foreground": "openai/gpt-oss-20b",
+    "x11_runs": {
+      "window": [
+        {
+          "first_ms": 1730.3,
+          "visible_ms": 1740.7,
+          "boundary_ms": 1682.3,
+          "final_ms": 3961.8,
+          "actions": 3
+        },
+        {
+          "first_ms": 1722.5,
+          "visible_ms": 1732.6,
+          "boundary_ms": 1679.9,
+          "final_ms": 3959.5,
+          "actions": 3
+        },
+        {
+          "first_ms": 1731.7,
+          "visible_ms": 1742.7,
+          "boundary_ms": 1682.5,
+          "final_ms": 3955.4,
+          "actions": 3
+        }
+      ],
+      "tools": [
+        {
+          "final_to_token_ms": 0.10533899995834872,
+          "final_to_pcm_ms": 285.94969899995704,
+          "final_to_reply_ms": 10.531894999985525,
+          "model_to_action_ms": 0.21455800003877812,
+          "host_done_to_summary_ms": 0.1429209999628256,
+          "launcher_ready_ms": 20.538359999989098
+        },
+        {
+          "final_to_token_ms": 56.77277199998798,
+          "final_to_pcm_ms": 355.2656979999824,
+          "final_to_reply_ms": 96.2650959999678,
+          "model_to_action_ms": 0.15278099999704864,
+          "host_done_to_summary_ms": 0.15083900001400252,
+          "launcher_ready_ms": 17.527552000046853
+        },
+        {
+          "final_to_token_ms": 0.0952699999743345,
+          "final_to_pcm_ms": 174.24796099999185,
+          "final_to_reply_ms": 0.1561469999842302,
+          "model_to_action_ms": 0.17132699997546297,
+          "host_done_to_summary_ms": 0.14566700002660582,
+          "launcher_ready_ms": 16.87320000002046
+        }
+      ]
+    },
+    "tools_overlap_ms": 650
+  },
+  "prime_linux_cpu": {
+    "vcpus": 12,
+    "rust_standard_release_tests": 177,
+    "excluded_timing_duplicates": 7,
+    "additional_isolated_x11": 2,
+    "additional_real_whisper": 1,
+    "unit_audio": 23,
+    "shutdown_cycles": 24,
+    "duplicate_worker_calls": 0,
+    "interruption": {
+      "stale_actions": 0,
+      "total": 500,
+      "native_clear_ms": {
+        "n": 250,
+        "median": 0.154,
+        "p95": 0.235
+      },
+      "panel_clear_ms": {
+        "n": 250,
+        "median": 0.069,
+        "p95": 0.09
+      }
+    }
+  },
+  "direct_openai_models_http": 401
+}

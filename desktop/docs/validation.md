@@ -1,5 +1,51 @@
 # Desktop validation
 
+## Private and hosted planning on the same H200
+
+**Development build with application sources from `63cb9b8`, December 18 UTC.** The [recorded timings and hashes](planner-hosted-validation.json) cover the Apple Silicon ZIP and CUDA archive. These are synthetic clips. Linux X11 used real windows in a new virtual display for each trial. The Mac helper stayed in preview. The Mac audit reported Accessibility unavailable. Physical audio, sleep and wake, installed app approval, Developer ID and notarization remain unverified. Direct OpenAI model discovery returned HTTP 401 again.
+
+### Mac client
+
+The ZIP audit passed in 2.41 seconds after a two-job build at nice 15 recompiled dependencies in 86.47 seconds, with 769 MiB maximum resident memory reported by the timed command. A separate H200 accepted the private SSH connection. Whisper small.en and Piper ran on Linux. The foreground planner initially used Qwen3 1.7B Q8 on the H200. A second launch used [Prime Inference for foreground planning](../crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) and retained the private worker. Separate synthetic tests shared the GPU for some trials.
+
+| Measurement | Private Qwen | Hosted GPT-OSS 20B |
+| --- | ---: | ---: |
+| Ordered Mac previews | 9/9 across three trials | 3/3 in one trial |
+| First completed preview from clip start | 1,842 ms median | 2,053 ms |
+| First completion before final transcript | 2,292 ms median | 2,209 ms |
+| Intentional spoken Stops | 10/10 on partials | 10/10 on partials |
+| Clip start to clear-audio | 816 ms median | 852 ms median |
+
+The hosted pass also checked the canonical Stop reason for each phrase. One arithmetic question reached first text in 460 ms and first PCM in 881 ms after the final transcript. A separate typed tool request gave the planner a 650 ms head start and waited for the final before dispatch. Both local background jobs survived the helper restart. With server tasks enabled, a third job was still running after helper exit, completed 855 ms after acknowledgment and was retrieved from a fresh client. These measurements exclude physical speaker output and native Mac window changes.
+
+### Linux window verification
+
+Three fresh Xvfb desktops used the same pinned synthetic command with the H200 gateway and hosted planner. Each completed Calculator launch, editor launch and left placement. The first action used the native grammar. Independent `xdotool` readback saw Calculator while the input was still streaming. The median from the start of the trial to visibility was 1,741 ms, with 2,221 ms remaining before the final transcript. A separate three-run test used a spoken arithmetic question and a typed planner tool request. Every run verified the real Calculator window with `xwininfo` and recovered two completed jobs. Dispatch followed final input by 0.17 ms median after supplying a matching partial 650 ms earlier. That interval excludes the OS window launch.
+
+Reproduce on a disposable Linux guest with an empty authenticated test gateway on loopback port 9041. Supply `RT_REMOTE_BASE_URL`, `RT_REMOTE_MODEL`, `RT_REMOTE_API_KEY`, the pinned [action recording](../tests/remote_action.py) as `RT_TEST_PCM24` and a Linux helper path as `CLIENT`. Each harness creates a new display, session bus and home. The provider test can incur charges.
+
+```sh
+bash tests/desktop.sh "$CLIENT" gateway-windows
+bash tests/providers.sh --gateway --binary "$CLIENT" --overlap-ms 650
+```
+
+### Speech quality and latency
+
+The [paired eSpeak recordings](planner-hosted-compare-espeak.json) used identical audio and final transcripts. [GPT-OSS](planner-hosted-espeak-oss.jsonl) and [Qwen3 30B](planner-hosted-espeak-qwen.jsonl) both passed 10/12. The recognizer heard “Nat 1” in place of “that one” and “But the browser…” in place of “Put the browser…”. Neither planner issued an incorrect action. Both missed the browser layout. Across the six spoken questions per model, median first text after final was 416 ms for GPT-OSS and 354 ms for Qwen. Median first PCM was 713 and 865 ms respectively. Qwen’s slowest turn took 3,697 ms to first text and 4,171 ms to first PCM. Most of that delay preceded speech synthesis. The traces cannot isolate provider queue time.
+
+The [Piper comparison](planner-hosted-compare-piper.json) is incomplete. [GPT-OSS](planner-hosted-piper-oss.jsonl) passed ten scored turns before the recognizer stopped capture on “Never move…” at 425 ms. [Qwen](planner-hosted-piper-qwen.jsonl) passed three of four before a planner error on turn five, with no token or action. The original diagnostics lack an upstream status. An [independent repeat](planner-hosted-piper-qwen-repeat.jsonl) answered turn five but again stopped on turn 11 after eight of ten scored turns passed. No missing turn counts as a success. The updated test logs a fixed error category where available.
+
+Both [Piper](planner-hosted-isolated-piper.jsonl) and [eSpeak](planner-hosted-isolated-espeak.jsonl) passed six independent cases on the private stack. Each case starts with a fresh microphone grant and preview process. The continuous session has different preceding audio. The [same-preroll comparison](planner-hosted-onsets.jsonl) needed 220 ms more speech to reliably distinguish two Piper pairs. One offset was inconclusive. The three eSpeak pairs needed 120–240 ms more. This offline probe never reopens the mic after Stop. Shipped behavior still halts immediately.
+
+### Experiments kept out of the runtime
+
+* A [paired private prompt comparison](planner-hosted-private-ab.jsonl) improved the correction sample from 55/108 to 74/108 while dropping unrelated control answers from 23/24 to 19/24. These are repeated synthetic questions with linked scoring. The default prompt stays unchanged.
+* Both hosted eSpeak runs reused one of six dialogue plans and discarded 11 of 12 speculative starts. The [offline replay](../tests/question_gate.py) tested 45 recorded turns across 16 timer alignments and [eight scheduling variants](planner-hosted-sweep.jsonl). Reserving the second attempt for [100 ms of quiet](planner-hosted-quiet-100.jsonl) raised simulated reuse to 4/6 for both hosted recordings. It preserved all native dispatches and did not reduce any previously reused plan’s lead on the separate 21-turn profile. Requiring [question punctuation and 160 ms of quiet](planner-hosted-question-gate.jsonl) reached 5/6 but delayed some previously reused plans by up to 256 ms on that profile. Neither result measures real provider latency. A paced comparison is required before changing the default.
+
+### Regression checks
+
+On 12 Prime vCPUs the full script passed with 177 standard release Rust tests, two additional X11 cases, 23 Node audio checks and the Chromium suite. A separate opt-in real Whisper test passed. Seven overlapping timing-feature tests are excluded. The spoken Stop reason and restart control were checked at desktop width and 375 px. No stale actions occurred in 500 interruption trials. Native Stop to clear-audio on loopback measured 0.154 ms median and 0.235 ms p95. The [10,000-turn stress test](planner-hosted-soak.json) used simulated providers and took 8.808 seconds. Nine offline guard tests for the [installed-helper check](../packaging/macos/LIVE_CHECK.md) passed. The live Mac test remains unrun.
+
 ## Native Stop and spoken actions on Apple Silicon
 
 **Development build `6643c4d`, December 18 UTC.** The ZIP SHA-256 is `00ee297e231d56530f6dc9df6a6619b47c6b649b44d333760f890316a30abf5d`. The two-job incremental build took 21.27 s at nice 15 and the preview audit took 2.43 s. The helper used an authenticated SSH tunnel to the packaged Prime H200 service with Whisper small.en, Qwen3 1.7B Q8 and Piper. A separate decoder comparison shared the GPU. See [per-trial results and both archive hashes](correction-final-validation.json).
