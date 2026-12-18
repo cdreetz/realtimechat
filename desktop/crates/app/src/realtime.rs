@@ -51,13 +51,31 @@ async fn dial(request: Request) -> Result<Socket, WsError> {
     Ok(ws)
 }
 
-async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
-    dial(request(cfg, query)?).await.map_err(|err| match err {
+// The same WebSocket client serves OpenAI and private speech output. Do
+// not expose a peer's HTTP body, headers, URL or error description.
+fn connection_error(err: WsError, private: bool) -> &'static str {
+    match err {
         WsError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-            "Realtime connection timed out.".into()
+            "Realtime connection timed out."
         }
-        _ => "Could not connect to Realtime. Check API key and model access.".into(),
-    })
+        WsError::Http(response) => match (response.status().as_u16(), private) {
+            (401 | 403, true) => "Private voice access denied. Check the gateway token.",
+            (401, false) => "OpenAI rejected the API key. Check the key in Session settings.",
+            (403, false) => "OpenAI denied Realtime access. Check project and model permissions.",
+            (429, _) => "Realtime request limit reached. Try again later.",
+            (500..=599, _) => "Realtime service unavailable. Try again later.",
+            (_, true) => "Private voice handshake rejected. Check the gateway.",
+            _ => "OpenAI Realtime handshake rejected. Check model access.",
+        },
+        _ if private => "Could not connect to private voice. Check the server or tunnel.",
+        _ => "Could not connect to OpenAI Realtime. Check the network connection.",
+    }
+}
+
+async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
+    dial(request(cfg, query)?)
+        .await
+        .map_err(|err| connection_error(err, cfg.remote).into())
 }
 
 async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {
@@ -717,6 +735,35 @@ pub async fn synthesize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_errors_name_the_right_credential_and_never_repeat_peer_data() {
+        use tokio_tungstenite::tungstenite::http::Response;
+        for (code, private, hint) in [
+            (401, false, "API key"),
+            (403, false, "permissions"),
+            (401, true, "gateway token"),
+            (403, true, "gateway token"),
+            (429, false, "limit"),
+            (429, true, "limit"),
+            (503, false, "unavailable"),
+            (503, true, "unavailable"),
+            (307, false, "handshake rejected"),
+            (307, true, "handshake rejected"),
+        ] {
+            let response = Response::builder()
+                .status(code)
+                .header("Location", "https://sensitive.invalid/")
+                .body(Some(b"sensitive response".to_vec()))
+                .unwrap();
+            let message = connection_error(WsError::Http(Box::new(response)), private);
+            assert!(message.contains(hint));
+            assert!(!message.contains("sensitive"));
+            if private {
+                assert!(!message.contains("OpenAI"));
+            }
+        }
+    }
 
     #[test]
     fn only_an_on_time_matching_pong_rearms_the_watchdog() {
