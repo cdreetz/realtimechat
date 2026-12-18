@@ -1,5 +1,44 @@
 # Desktop validation
 
+## Build 31 Mac window follow-up
+
+**December 18 UTC, development build.** [Measurements](build31-placement.json) · [Mac setup](../packaging/macos/README.md#try-voice-on-this-development-mac). The packaged helper moved the same real Calculator window left and then to the top right in three trials. Two met the early movement deadline. All three restored the prior geometry and foreground app. The Finder-launched Build 31 passed preview and reported missing control access. These tests do not cover a complete Finder-launched session with live microphone, speaker, screen capture and desktop actions.
+
+### The two requests
+
+The [Mac test](../tests/mac_placement.py) sent the fixed recording “Open Calculator and move it left and explain gravity” to the arm64 helper. The helper activated an existing window on macOS 27.2.1. A private Prime H200 ran Whisper small.en, Qwen3-1.7B Q8_0 and Piper LJSpeech medium. The first model answer had to contain a gravity-related word and return non-silent audio. This is a topic check. Nobody graded the answer.
+
+After the first answer and the first non-silent buffer the test sent **“Move it to the top right” as text**. All three real runs made just one chat request across the two turns. The helper reported the second movement after 43.94, 47.13 and 27.28 ms. An [independent observer](../tests/calculator_observer.swift) checked the same process, native window object, WindowServer ID, size, position and focus. Its median additional readback took 19.23 ms. A separate Stop after activation prevented the move and the model request. The helper acknowledged audio clear in 0.46 ms. This measures a control message, not audible silence.
+
+| Median on the Mac | 3 real window trials | 5 unfiltered preview trials |
+| --- | ---: | ---: |
+| First transcript from audio start | 977 ms | 758 ms |
+| Activation receipt from audio start | 1,791 ms | 1,745 ms |
+| Left placement receipt from audio start | 3,117 ms | 3,328 ms |
+| Final transcript from audio start | 4,716 ms | 4,674 ms |
+| Left placement lead over final transcript | 1,666 ms | 1,320 ms |
+| First answer text after final transcript | 159 ms | 160 ms |
+| First non-silent buffer after final transcript | 560 ms | 565 ms |
+| Follow-up receipt from text submission | 43.94 ms | 0.65 ms |
+
+Each difference uses events from the same trial. The real column includes the late run. The [test relay](../tests/placement_relay.py) forwards only literal command prefixes during live control, omits specific unstable word fragments and aborts on other mismatches. It forwarded every partial in preview. The preview used simulated actions. Omission and extra window checks can change when speech hypotheses agree. Neither set establishes a general latency distribution.
+
+### Misses and corrections
+
+Build 30 reached the early deadline and finished the answer in three of six real trials. Two movements arrived after the final transcript and one trial rejected a later partial after the left move. All six restored the original window and focus. In a separate unfiltered preview, an unfinished local command also started the planner prematurely. The test blocked the request. Build 31 delays speculative planning on short, ambiguous spoken fragments while retaining the early action and question paths. Five unfiltered preview replays completed without premature planner starts.
+
+The third Build 31 live movement arrived 35.88 ms after the final transcript. Seven unstable hypotheses were withheld. The exact partials were not logged. A [controlled replay](../crates/app/src/session.rs) reproduced one way this happens. A trailing “and…” can introduce a correction, so a subsequent question by itself cannot promote the pending movement. Without that pause the same movement ran early. This test identifies a possible cause. The original trial remains unattributed.
+
+### Independent checks
+
+The [H200 test](../tests/vision_overlap.py) completed 16 of 16 rounds. Each used a rendered image, synthetic speech, a chat request, a worker and synthesis. Measured inside Prime, median first chat text was 9.46 ms, worker completion 21.52 ms, first audio 177.14 ms, recognition commit to final 221.27 ms and complete image response 349.92 ms. Cancelling an in-flight image request released the slot for a new target. Replacement headers arrived after a median 29.53 ms and all 16 replacements hit the new target. This measures request overlap. The GPU sandbox was deleted after testing.
+
+On isolated Linux displays all [16 XCalc checks](../tests/overlap.py) passed. A simulated answer completed in 41 ms while the launch receipt waited until 504 ms. One immediate follow-up moved the same XCalc window right in 6.99 ms. Stop and an intervening question each cleared authority to move it. The follow-up then requested clarification without sending a model request.
+
+The full [Linux verification suite](../tests/verify.sh) completed in 251.618 seconds. It recorded 401 release-profile Rust passes, 10 additional timing passes including repeats, 23 Node audio passes and Chromium checks. Across 250 native and 250 panel interruptions, zero stale model or approval actions were observed. Median time to the audio-clear message was 0.148 ms for native Stop and 0.064 ms for panel Stop. Voice interruption cleared in 40.9 ms in a separate test.
+
+The [Mac audit](../packaging/macos/acceptance.py) ran the streamed preview through both the executable and Launch Services. The ad hoc development ZIP passed signature, minimum deployment version, notice inventory, WebKit interaction, Stop, suspension and restart checks. A Developer ID build, notarization and a separate Mac release run remain outstanding. The selected voice shortcut was left on its existing build.
+
 ## Build 29 concurrent speech and window actions
 
 **December 18 UTC, development build.** [Measurements and package audit](build29-overlap.json). Five Mac speech replays, five real AppKit button trials and eight simultaneous inference trials passed. Each used a different setup. There is still no combined run through the packaged app with microphone, screen capture, speaker playback and real desktop control.

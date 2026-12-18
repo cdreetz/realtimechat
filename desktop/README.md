@@ -4,6 +4,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+The [Build 31 test record](docs/validation.md#build-31-mac-window-follow-up) covers real Calculator movement, a follow-up after an unrelated answer and Stop. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+
 | Where | What runs there |
 | --- | --- |
 | Your Mac | Swift panel, microphone, audio playback, speech onset, short command matching, interruption, approvals and macOS Accessibility actions |
