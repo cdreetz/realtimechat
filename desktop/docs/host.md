@@ -44,6 +44,16 @@ These commands wait for the final transcript. Only the local controller can issu
 
 On macOS, the helper considers regular applications on the current Space. It excludes its own panel. A move requires a unique match between a WindowServer entry and a standard Accessibility window of the same process. Overlapping windows with identical bounds can be listed but refused for control. On X11, the wider list uses visible clients on the current desktop, WM_CLASS and the X-Resource owner PID where available. X11 metadata can be supplied by clients. Listing a window grants no authority to type or activate a button.
 
+## Buttons located from an image
+
+The [three decisions](ui.md#review-a-visible-button) apply only to the packaged Mac helper in full live control. The strict English command takes a short label or one color. A typed partial or interim speech result cannot trigger a frame. A completion for a cancelled operation cannot authorize a new one.
+
+The private model proposes one label and a point on a 0–1000 scale. The Mac maps the point to logical display coordinates, ignoring only the verified launcher’s windows. It checks which window covers that point, checks visibility of the whole button, scans for a matching native label and checks where the application’s Accessibility hit test lands. The original and current window must agree. Bounds, owner, document and control identity are checked again at activation. The operating system can still change during a call.
+
+The only activation is one Accessibility press after approval. If matching fails, the helper cannot send a mouse event at the suggested coordinate. A correct label and matching location do not establish what the button will do. For a color request the client also checks the surrounding pixels of the reviewed JPEG locally. It can miss a muted color or reject a small button. It cannot prove there are no other buttons with the same color. Sensitive or destructive labels can escape the text filters. The final human review matters.
+
+The Mac collects window references and keyed title and document fingerprints for up to eight eligible windows with a 300 ms collection budget. These stay local. A timeout can make a valid button unavailable. A content change that preserves all reported identifiers and window metadata may be invisible to this check.
+
 ## Numbered buttons
 
 In live control, list windows and then say “Inspect window one.” The helper reads a bounded part of that window’s native accessibility tree. It can show up to 16 ordinary buttons, with a number, role and label for each. It excludes controls identified as toggles, duplicate button labels encountered during the scan and labels resembling links or email addresses. A partial scan can miss buttons or additional matches. A label can contain sensitive or misleading text even after filtering.

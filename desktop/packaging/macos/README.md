@@ -31,6 +31,10 @@ For a second test, ask “Find the latest email from Jeff and check the weather 
 
 A text-only private profile blocks capture. A [hosted planner](../../crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) can send the image to Prime Inference. A custom gateway can forward images even when its address is a local tunnel. If the destination is unexpected, decline.
 
+### Match a button to the screen
+
+Build 28 adds [reviewed button presses](../../docs/ui.md#review-a-visible-button) for macOS 14 and later. Follow the private vision setup above and select full **Live control** with Accessibility enabled. Check that **Details** shows the button example. “Click the blue button on my screen” asks for a local capture, then permission to share the image with Qwen3-VL. If the result matches a native control, verify the app and button name before choosing **Press once**. A plain drawing, unlabeled icon or website element may have no supported native button.
+
 ### Work with visible windows
 
 **Check setup** identifies the build, mode and Accessibility status. To isolate desktop control from speech and planning, use typed commands with live control enabled. Try “List my windows” and pick a number, for example “Move window two to the left.” Numbers expire after 30 seconds. If the app cannot confirm focus, the receipt distinguishes a missing app window from an app that is still behind another window. [Window identification and limits](../../docs/host.md#other-visible-windows)
@@ -47,7 +51,11 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ## Try voice on this development Mac
 
-For Build 27, look for **Build 27** in Terminal and in the app’s title bar. A local `dist/.voice-build` containing `27` selects `dist/Mac Build 27/Realtime Desktop.app` and verifies its build number. Without that file the shortcut opens `dist/Realtime Desktop.app`. You can keep an older authorized copy installed. Quit it before launching another copy so it doesn’t hold Global Stop.
+For Build 28, look for **Build 28** in Terminal and in the app’s title bar. A local `dist/.voice-build` containing `28` selects `dist/Mac Build 28/Realtime Desktop.app`. The voice shortcut verifies that build number. Without the marker the voice shortcut opens `dist/Realtime Desktop.app`. Keep any older authorized copy installed. Quit it before launching another copy so it doesn’t hold Global Stop.
+
+For visual buttons, double-click **Set Up Realtime Desktop.command** in the checkout’s `desktop` folder. It verifies the selected app and checks permissions through Launch Services. It reveals the exact app in Finder and opens the missing pane in System Settings. On macOS 27, enable **Realtime Desktop** under **Device Control and Data Access**. Earlier versions call it **Accessibility**. Run the shortcut again for **Screen & System Audio Recording**. Quit and reopen after changing a grant. If the app isn't listed, drag the selected app into the pane or use the plus button to choose it. Only grant permissions to a copy you trust.
+
+The setup shortcut requires a numbered build from 28 onward. To check status without opening Finder or Settings, run `./"Set Up Realtime Desktop.command" --check-only`. It takes no image, starts no model and never edits permissions. A nonzero result indicates missing access or a failed check.
 
 From the checkout’s `desktop` folder, run `./"Try Realtime Voice.command" --preflight` for a **free offline check** of the app, helper, tools and local launch files. If another copy is running, save your work and quit it with Command-Q. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**. The shortcut never quits an existing copy.
 
@@ -64,7 +72,7 @@ To test an actual launch, use **Session settings → Launch only → Apply and r
 
 Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. To include the screenshot model, append `--private-vision` to the `provision.py` archive command. The installer checks the trusted archive digest and rejects older bootstraps without vision support before uploading. Manual provisioning defaults to the text-only planner. The app itself never allocates a GPU.
 
-If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` opens `dist/Realtime Desktop.app` directly. Only **Try Realtime Voice.command** uses the `dist/.voice-build` selection.
+If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` opens `dist/Realtime Desktop.app` directly. The setup and voice shortcuts use the `dist/.voice-build` selection.
 
 ```sh
 python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only

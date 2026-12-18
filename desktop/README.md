@@ -18,6 +18,8 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 The Mac helper reads app names, window identity, bounds and focus from macOS. It can move an existing window without a screenshot. For a question about the pixels, say “What am I looking at?” on macOS 14 or later with a vision-capable planner. Review the main display image before deciding whether to share it.
 
+With full live control and the private vision server, try [“Click the blue button on my screen.”](docs/ui.md#review-a-visible-button) The model proposes a location from one reviewed image. The Mac must match the location and label to a native button. You decide whether to press it.
+
 Use **Session settings → Launch only** to try “Open Calculator” or “Open Chrome” without Accessibility. For movement, inspecting buttons or opening a file by its Finder icon, select **Enable live desktop control for this session** instead. Both modes require an unlocked Mac.
 
 In **Live control**, ask “Can you see my desktop?” or “List my windows.” Choose a number in **Desktop actions**, then say “Move window two to the top right.” The number lasts 30 seconds. After a successful move, “Move it left” refers to that same window. These commands work with typed input and no API key. [Targeting rules and limits](docs/host.md#other-visible-windows)

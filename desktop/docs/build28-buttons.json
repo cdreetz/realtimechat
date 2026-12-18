@@ -1,0 +1,910 @@
+{
+  "utc": "2026-12-18",
+  "status": "development",
+  "mac": {
+    "audit": {
+      "architecture": "arm64",
+      "build": "28",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+      "inventory": {
+        "dependencies": 139,
+        "files": 251,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "9cfb5a70565b19002ccdbed548666f413abf0405570538e862df0b5e7734d14a",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "installed_launch_services": {
+      "build_22": {
+        "app": "allowed",
+        "helper": "passed"
+      },
+      "build_28": {
+        "app": "needed",
+        "helper": "unavailable",
+        "screen_recording": "needed"
+      }
+    },
+    "build_seconds": 37,
+    "maximum_resident_bytes": 936394752,
+    "scope": "Cargo test executables and authenticated SSH tunnel. No actual screen capture, microphone or speaker. The timer card uses a simulated target in the session test. Native steps use the two temporary AppKit windows and an image rendered by the Editor fixture.",
+    "owned_control_result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 1.83s",
+    "native_activation_replay": [
+      [
+        373,
+        592,
+        true
+      ],
+      [
+        371,
+        595,
+        true
+      ],
+      [
+        370,
+        594,
+        true
+      ],
+      [
+        373,
+        592,
+        true
+      ]
+    ],
+    "preliminary": {
+      "initial": [
+        {
+          "timer_ms": 612,
+          "x": 749,
+          "y": 252
+        },
+        {
+          "review_ms": 559,
+          "decisions": 3,
+          "simulated_presses": 1
+        },
+        {
+          "x": 370,
+          "y": 592,
+          "model_ms": 686,
+          "native_with_cleanup_ms": 152.49,
+          "center": [
+            370,
+            595
+          ],
+          "editor": 1,
+          "cover": 0
+        },
+        {
+          "timer_ms": 759,
+          "x": 745,
+          "y": 255
+        },
+        {
+          "review_ms": 578,
+          "decisions": 3,
+          "simulated_presses": 1
+        },
+        {
+          "x": 372,
+          "y": 591,
+          "model_ms": 664,
+          "native_with_cleanup_ms": 143.74,
+          "center": [
+            370,
+            595
+          ],
+          "editor": 1,
+          "cover": 0
+        }
+      ],
+      "local_color_check": [
+        {
+          "timer_ms": 606,
+          "x": 747,
+          "y": 251
+        },
+        {
+          "review_ms": 827,
+          "decisions": 3,
+          "simulated_presses": 1
+        },
+        {
+          "x": 371,
+          "y": 595,
+          "model_ms": 890,
+          "native_with_cleanup_ms": 143.8,
+          "center": [
+            370,
+            595
+          ],
+          "editor": 1,
+          "cover": 0
+        }
+      ]
+    },
+    "final_prompt_observations": [
+      {
+        "timer_ms": 588,
+        "x": 746,
+        "y": 253
+      },
+      {
+        "review_ms": 773,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 371,
+        "y": 595,
+        "model_ms": 936,
+        "native_with_cleanup_ms": 121.18,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 600,
+        "x": 744,
+        "y": 253
+      },
+      {
+        "review_ms": 627,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 370,
+        "y": 595,
+        "model_ms": 671,
+        "native_with_cleanup_ms": 122.47,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 563,
+        "x": 744,
+        "y": 252
+      },
+      {
+        "review_ms": 805,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "failure": "Native verification failed"
+      },
+      {
+        "timer_ms": 643,
+        "x": 748,
+        "y": 253
+      },
+      {
+        "review_ms": 606,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "failure": "Fixture stopped before rendering"
+      },
+      {
+        "timer_ms": 672,
+        "x": 749,
+        "y": 254
+      },
+      {
+        "review_ms": 616,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "failure": "Native verification failed at fixture line 339 for (373, 592)"
+      },
+      {
+        "timer_ms": 770,
+        "x": 745,
+        "y": 253
+      },
+      {
+        "review_ms": 602,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 372,
+        "y": 594,
+        "model_ms": 770,
+        "native_with_cleanup_ms": 150.05,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 647,
+        "x": 746,
+        "y": 252
+      },
+      {
+        "review_ms": 803,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 370,
+        "y": 594,
+        "model_ms": 751,
+        "native_with_cleanup_ms": 143.59,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 735,
+        "x": 745,
+        "y": 250
+      },
+      {
+        "review_ms": 633,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 372,
+        "y": 597,
+        "model_ms": 686,
+        "native_with_cleanup_ms": 131.82,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 699,
+        "x": 746,
+        "y": 255
+      },
+      {
+        "review_ms": 611,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 374,
+        "y": 595,
+        "model_ms": 677,
+        "native_with_cleanup_ms": 141.5,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      },
+      {
+        "timer_ms": 557,
+        "x": 745,
+        "y": 250
+      },
+      {
+        "review_ms": 576,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "x": 370,
+        "y": 593,
+        "model_ms": 678,
+        "native_with_cleanup_ms": 142.11,
+        "center": [
+          370,
+          595
+        ],
+        "editor": 1,
+        "cover": 0
+      }
+    ],
+    "medians": {
+      "review_ms": {
+        "count": 10,
+        "median": 621.5
+      },
+      "model_ms": {
+        "count": 7,
+        "median": 686
+      },
+      "native_with_cleanup_ms": {
+        "count": 7,
+        "median": 141.5
+      },
+      "timer_ms": {
+        "count": 10,
+        "median": 645
+      },
+      "no_usable_point": {
+        "count": 10,
+        "median": 2
+      },
+      "local_color_veto": {
+        "count": 10,
+        "median": 0
+      }
+    },
+    "failures": "7/10 final native trials confirmed a single activation and zero covering-window presses. Two lacked confirmation. One stopped before an image. First two had no line diagnostics. The third failed at the call to activate. Five consecutive new trials passed. Cause unresolved."
+  },
+  "server": {
+    "model": "Qwen3-VL-4B-Instruct Q4_K_M",
+    "gateway_sha256": "a828ce8508653d0caf03e08323632d7287311f2003d9dca0deb694bfa977c7f5",
+    "hardware": "Prime H200",
+    "released": true,
+    "scope": "Synthetic cards only. A hit needs both expected label and point inside the correct button. Only an explicit null counts as absence in the raw model benchmark. Rows give verdict, first text ms and complete ms.",
+    "original": {
+      "targets": {
+        "original/blue": [
+          "hit",
+          424.05,
+          512.68
+        ],
+        "original/green": [
+          "hit",
+          246.69,
+          329.83
+        ],
+        "original/Start timer": [
+          "hit",
+          232.52,
+          315.45
+        ],
+        "original/Edit timer": [
+          "hit",
+          226.1,
+          308.83
+        ],
+        "swap/blue": [
+          "hit",
+          225.92,
+          308.62
+        ],
+        "swap/green": [
+          "hit",
+          227.29,
+          310.02
+        ],
+        "swap/Start timer": [
+          "hit",
+          229.05,
+          311.85
+        ],
+        "swap/Edit timer": [
+          "hit",
+          227.13,
+          309.99
+        ],
+        "cycle/blue": [
+          "hit",
+          227.37,
+          310.12
+        ],
+        "cycle/green": [
+          "hit",
+          226.52,
+          309.29
+        ],
+        "cycle/Start timer": [
+          "hit",
+          228.41,
+          311.19
+        ],
+        "cycle/Edit timer": [
+          "hit",
+          227.64,
+          310.84
+        ]
+      },
+      "missing": {
+        "original/Pause timer": [
+          "absent",
+          225.3,
+          240.46
+        ],
+        "no_start/blue": [
+          "unexpected_point",
+          226.52,
+          309.14
+        ],
+        "no_start/Start timer": [
+          "absent",
+          227.41,
+          242.67
+        ],
+        "no_edit/green": [
+          "unexpected_point",
+          226.71,
+          305.92
+        ],
+        "no_edit/Edit timer": [
+          "absent",
+          226,
+          241.22
+        ]
+      },
+      "passed": false,
+      "transforms": 4,
+      "hits": 12,
+      "abstained": 3
+    },
+    "prompt_experiments": [
+      {
+        "suffix": "If a color is requested, match the background fill of that button exactly. If no such color is present, return null. Never substitute a different button.",
+        "results": [
+          {
+            "present_hits": 12,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "no_start",
+                "blue",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 310.19
+          },
+          {
+            "present_hits": 12,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "no_start",
+                "blue",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 309.32
+          },
+          {
+            "present_hits": 12,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "no_start",
+                "blue",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 308.68
+          }
+        ]
+      },
+      {
+        "suffix": "First verify the requested color or text exists. If there is no matching visible target, the entire answer must be null. Never return a nearby or similar button.",
+        "results": [
+          {
+            "present_hits": 12,
+            "missing_abstentions": 5,
+            "errors": [],
+            "median_ms": 308.24
+          },
+          {
+            "present_hits": 12,
+            "missing_abstentions": 4,
+            "errors": [
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 308.87
+          },
+          {
+            "present_hits": 12,
+            "missing_abstentions": 4,
+            "errors": [
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 309.68
+          }
+        ]
+      },
+      {
+        "suffix": "Do not guess. Match both the type (push button) and the exact requested attribute (fill color or text). If the requested fill color or exact text does not exist on a button, return null even when other buttons are visible.",
+        "results": [
+          {
+            "present_hits": 11,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "original",
+                "green",
+                "wrong_label"
+              ],
+              [
+                "no_start",
+                "blue",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 309.47
+          },
+          {
+            "present_hits": 10,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "original",
+                "green",
+                "wrong_label"
+              ],
+              [
+                "cycle",
+                "green",
+                "wrong_label"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "Edit timer",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 308.64
+          },
+          {
+            "present_hits": 10,
+            "missing_abstentions": 3,
+            "errors": [
+              [
+                "original",
+                "green",
+                "wrong_label"
+              ],
+              [
+                "cycle",
+                "green",
+                "wrong_label"
+              ],
+              [
+                "no_edit",
+                "green",
+                "unexpected_point"
+              ],
+              [
+                "no_edit",
+                "Edit timer",
+                "unexpected_point"
+              ]
+            ],
+            "median_ms": 308.33
+          }
+        ]
+      }
+    ],
+    "selected_variant": 1,
+    "repetitions": [
+      {
+        "present_hits": 12,
+        "missing_abstentions": 5,
+        "errors": [],
+        "median_ms": 310.5
+      },
+      {
+        "present_hits": 12,
+        "missing_abstentions": 4,
+        "errors": [
+          [
+            "no_edit",
+            "green",
+            "unexpected_point"
+          ]
+        ],
+        "median_ms": 309.37
+      },
+      {
+        "present_hits": 12,
+        "missing_abstentions": 4,
+        "errors": [
+          [
+            "no_edit",
+            "green",
+            "unexpected_point"
+          ]
+        ],
+        "median_ms": 308.88
+      },
+      {
+        "present_hits": 12,
+        "missing_abstentions": 4,
+        "errors": [
+          [
+            "no_edit",
+            "green",
+            "unexpected_point"
+          ]
+        ],
+        "median_ms": 309.56
+      },
+      {
+        "present_hits": 12,
+        "missing_abstentions": 5,
+        "errors": [],
+        "median_ms": 309.9
+      },
+      {
+        "present_hits": 12,
+        "missing_abstentions": 5,
+        "errors": [],
+        "median_ms": 309.6
+      }
+    ],
+    "source_check": {
+      "targets": {
+        "original/blue": [
+          "hit",
+          257.09,
+          340.58
+        ],
+        "original/green": [
+          "hit",
+          247.27,
+          330.35
+        ],
+        "original/Start timer": [
+          "hit",
+          229.7,
+          313.08
+        ],
+        "original/Edit timer": [
+          "hit",
+          226.55,
+          309.68
+        ],
+        "swap/blue": [
+          "hit",
+          230.5,
+          314.02
+        ],
+        "swap/green": [
+          "hit",
+          230.36,
+          313.72
+        ],
+        "swap/Start timer": [
+          "hit",
+          228.86,
+          313.4
+        ],
+        "swap/Edit timer": [
+          "hit",
+          227.83,
+          310.83
+        ],
+        "cycle/blue": [
+          "hit",
+          231.36,
+          314.47
+        ],
+        "cycle/green": [
+          "hit",
+          226.7,
+          309.67
+        ],
+        "cycle/Start timer": [
+          "hit",
+          226.78,
+          309.79
+        ],
+        "cycle/Edit timer": [
+          "hit",
+          230.67,
+          315.23
+        ]
+      },
+      "missing": {
+        "original/Pause timer": [
+          "absent",
+          226.38,
+          241.63
+        ],
+        "no_start/blue": [
+          "absent",
+          230.12,
+          245.64
+        ],
+        "no_start/Start timer": [
+          "absent",
+          228.19,
+          243.76
+        ],
+        "no_edit/green": [
+          "unexpected_point",
+          227.4,
+          307.54
+        ],
+        "no_edit/Edit timer": [
+          "absent",
+          231.94,
+          248.16
+        ]
+      },
+      "passed": false,
+      "transforms": 4,
+      "hits": 12,
+      "abstained": 4
+    },
+    "absent_replays": {
+      "no_start": {
+        "nulls": 8
+      },
+      "no_edit": {
+        "nulls": 5,
+        "incorrect_predictions": [
+          {
+            "label": "Reset",
+            "point_2d": [
+              243,
+              785
+            ]
+          },
+          {
+            "label": "Reset",
+            "point_2d": [
+              244,
+              787
+            ]
+          },
+          {
+            "label": "Reset",
+            "point_2d": [
+              250,
+              780
+            ]
+          }
+        ]
+      }
+    },
+    "client_replay": "Every recorded Reset prediction failed both independent Rust rejection checks.",
+    "concurrent_image_chat_worker": {
+      "attempts": 24,
+      "success": 24,
+      "medians": {
+        "chat_first_text_ms": 4.205,
+        "chat_complete_ms": 7.6850000000000005,
+        "worker_complete_ms": 13.4,
+        "first": 227.745,
+        "total": 310.745
+      }
+    }
+  },
+  "linux": {
+    "suite_seconds": 247.086,
+    "release_tests": 381,
+    "asr_timing_tests": 10,
+    "node_audio": 23,
+    "native_stop": {
+      "n": 250,
+      "median_ms": 0.166,
+      "p95_ms": 0.215
+    },
+    "panel_stop": {
+      "n": 250,
+      "median_ms": 0.067,
+      "p95_ms": 0.09
+    },
+    "stale_actions": 0,
+    "barge_in_ms": 41.1,
+    "app_release_rerun": {
+      "passed": 137,
+      "ignored": 7
+    },
+    "setup_unit_tests": 4
+  }
+}

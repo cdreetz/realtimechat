@@ -1,5 +1,36 @@
 # Desktop validation
 
+## Build 28 visual button review
+
+**December 18 UTC, development build.** [Setup](../packaging/macos/README.md#try-voice-on-this-development-mac) and [test record](build28-buttons.json). The Apple Silicon ZIP passed extraction, architecture, macOS 13 deployment target, ad hoc signature, entitlements, notices, preview, restart and Launch Services checks. Screen features require macOS 14 or newer. The installed Build 22 still passed both Accessibility probes. The separate Build 28 needs Accessibility and Screen Recording. The voice and setup shortcuts now select 28. Voice preflight caught two older app copies still running. They were left open. No Developer ID Application identity was available.
+
+### What actually ran
+
+- The [Mac check](../tests/mac_visual_button.py) sent an AppKit rendering of a temporary test window to the private H200. At the same location a second test app covered the target. The model supplied the location. The test-only host could press only a verified button in its own Editor child. **7 of 10** final trials confirmed exactly one Editor press and zero Cover presses. One fixture stopped before rendering. Two trials failed native verification, one at activation. Neither yielded a verified press count. The cause remains unresolved. The last five trials passed. All four local coordinate replays passed, including two at the previously failing point.
+- Separately, a native test rejected the wrong label, a moved button and a changed document, including a change between observation and model return. A Rust session test used a synthetic timer card and simulated activation to check three separate approvals. All ten final trials passed. Chromium exercised the review UI with simulated events, including expired or stale approvals and image removal.
+- These tests did not capture the user's display, record a microphone or play through the speakers. The actual packaged WebKit panel, ScreenCaptureKit, remote model and native press still need a combined test on a permissioned Mac. No release signing or notarization was attempted.
+
+### Model and latency
+
+On the H200, [the target benchmark](../tests/vision_targets.py) checked two labels and two colors in three layouts. The initial prompt found 12 of 12 targets but guessed on two of five absent targets. After three prompt variants, six repetitions of the chosen wording gave **72/72 hits and 27/30 correct abstentions**. A separate run of the checked-in script gave 12/12 and 4/5, failing its strict all-cases check. These are variations of one synthetic card. General desktop accuracy is unknown.
+
+In 16 additional missing-color requests, the model proposed the yellow Reset button three times for missing green. The client independently rejected every recorded prediction in a replay through both its label filter and its pixel check. All 20 missing-color requests in the separate Mac client trials stopped before press review. Those results had no usable point after parsing and label checks. None needed the local color veto.
+
+| Measured path | Samples | Median |
+| --- | ---: | ---: |
+| Mac session, Share to simulated press review | 10 | 621.5 ms |
+| Mac to H200, AppKit image to verified model point in successful trials | 7 | 686 ms |
+| Point delivered to native host through test process cleanup | 7 | 141.5 ms |
+| H200 loopback, visual answer alongside chat and worker | 24 | 310.7 ms |
+| Same runs, chat first text | 24 | 4.2 ms |
+| Same runs, worker complete | 24 | 13.4 ms |
+
+The Mac timings exclude human approval time. The last three rows use concurrent synthetic requests issued on the GPU host. Neither the foreground planner nor the worker waited for the full visual response. The GPU and Linux test sandboxes were released.
+
+### Regression checks
+
+The Linux suite completed in 247.1 seconds with 381 Rust release tests, ten additional timing tests including repeats, 23 Node audio tests and Chromium checks. There were zero stale actions in 500 scripted interruptions. Median audio clear was 0.166 ms through the native endpoint and 0.067 ms in the panel. A spoken interruption cleared playback in 41.1 ms on the Linux fixture. After adding the recorded color regression, the app release rerun passed 137 tests with seven opt-in tests skipped. All four setup shortcut tests and the app lint check passed.
+
 ## Build 27 private vision
 
 **December 18 UTC, Apple Silicon Mac and one Prime H200.** The [test record](build27-vision.json) contains the archive hashes, synthetic speech receipts, image checks and failures. The [Mac instructions](../packaging/macos/README.md#ask-about-the-screen) explain how to select the server, grant screen access and review one image. This is a development build.

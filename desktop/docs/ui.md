@@ -15,6 +15,17 @@ Use the session link printed by the Rust app. The token is in the URL fragment a
 
 The two approvals expire separately after 45 seconds. **Stop** or a new request clears a pending review. Once submitted, a request can’t be recalled. The image stays out of conversation history. A spoken question still goes to the configured recognizer.
 
+## Review a visible button
+
+In Build 28, choose full **Live control**, allow Accessibility and Screen Recording, and verify **Ready · Private vision**. The **Details** panel shows a button example when this feature is configured. It needs the packaged Mac app and the private vision profile.
+
+1. Put a labeled button on the main display. Say or type “Click the blue button on my screen.” For a specific label, try “Click the Start timer button on my screen.” Ask for one button at a time.
+2. Choose **Capture once**. The panel steps out of the image, so a window underneath it may be visible. Use **Expand preview** to check the whole image, including the edges. Decline if it contains anything you don’t want to share.
+3. **Share once** sends the image and request to the named private server. The Mac checks the suggested position and button label against the native window. An unsupported control, ambiguous match or changed window can stop the request.
+4. Verify the app and the exact button label. Only choose **Press once** if the effect is clear. The model can mistake a color or choose the wrong button. If unsure, decline and try the exact label. **Stop** cancels outstanding reviews. It cannot undo an action already delivered to the app.
+
+Each approval expires after at most 45 seconds. A press requests one native activation. Check what changed before retrying. An app can accept the press without completing the operation you expected.
+
 ## Try a question during a review
 
 1. Check **Details** to see whether online forecasts are on. In **Launch only** or **Live control** on a Mac, say “Find the latest email from Jeff and check the weather in Texas this weekend.”
