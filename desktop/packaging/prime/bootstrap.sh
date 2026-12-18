@@ -56,6 +56,10 @@ case ${RT_PRIVATE_VISION-0} in
         ;;
     *) fail 'Set RT_PRIVATE_VISION to 0 or 1.' ;;
 esac
+case ${RT_WHISPER_VARIANT-small.en} in
+    small.en|base.en) ;;
+    *) fail 'Set RT_WHISPER_VARIANT to small.en or base.en.' ;;
+esac
 export RT_GATEWAY_STATE_DIR="${RT_GATEWAY_STATE_DIR-$state/tasks}"
 export TMPDIR="$state" RT_GATEWAY_TOKEN_FILE="$state/gateway.token"
 export RT_LLAMA_SERVER="$bin/llama-server" RT_GATEWAY_BIN="$bin/rt-gateway"
@@ -97,26 +101,36 @@ except ConfigurationError as error:
     sys.exit(str(error))
 PY
 
+fresh=0
 if [[ ! -e $voice && ! -L $voice ]]; then
     "${clean[@]}" python3.10 -I -B -c 'import venv, ensurepip' 2>/dev/null ||
         fail 'Provision python3.10-venv before creating the voice environment.'
-    echo 'Provisioning the pinned CUDA voice environment.' >&2
-    "${clean[@]}" "$scripts/voice.sh" "$voice" >/dev/null ||
-        fail 'Voice setup failed. Inspect the incomplete voice directory before retrying.'
+    fresh=1
+else
+    private_dir "$voice"
 fi
-private_dir "$voice"
 export RT_PIPER_PYTHON="$voice/bin/python"
 nvidia="$voice/lib/python3.10/site-packages/nvidia"
 libs="$nvidia/cudnn/lib:$nvidia/cublas/lib:$nvidia/cuda_nvrtc/lib"
-# Validate voice.sh's exports as data. Never execute a cached environment file.
-[[ -x $RT_PIPER_PYTHON && -f $voice/voice.env && ! -L $voice/voice.env ]] ||
-    fail 'Incomplete voice installation. Expected voice.env and bin/python.'
-{
-    printf 'export RT_PIPER_PYTHON=%q\n' "$RT_PIPER_PYTHON"
-    printf 'export LD_LIBRARY_PATH=%q"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n' "$libs"
-} | cmp -s - "$voice/voice.env" || fail 'Voice environment does not match this installation.'
-export LD_LIBRARY_PATH="$libs:$LD_LIBRARY_PATH"
-"${clean[@]}" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" "$RT_PIPER_PYTHON" -I -B - <<'PY'
+printf -v expected 'export RT_PIPER_PYTHON=%q\nexport LD_LIBRARY_PATH=%q"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n' \
+    "$RT_PIPER_PYTHON" "$libs"
+
+# Keep the same PID and flock while supervising both installers. Only the
+# clean per-role environment reaches curl, pip and the CUDA validation probe.
+exec /usr/bin/python3 -I -B - "$scripts" "$bundled" "$fresh" "$expected" "$libs" \
+    "${clean[@]}" "RT_WHISPER_VARIANT=${RT_WHISPER_VARIANT-small.en}" "RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}" <<'PY'
+import ctypes, os, shutil, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+
+scripts, bundled, fresh, expected, libs, *clean, variant, vision = sys.argv[1:]
+sys.path.insert(0, scripts)
+from supervisor import shutdown
+
+voice = Path(os.environ["RT_PIPER_PYTHON"]).parent.parent
+state = voice.parent
+interpreter = voice / "bin/python"
+library_path = libs + ":" + os.environ["LD_LIBRARY_PATH"]
+probe = """
 import ctypes
 from pathlib import Path
 import onnxruntime as ort
@@ -125,20 +139,92 @@ from piper_tts import PiperConfig, PiperVoice
 if "CUDAExecutionProvider" not in ort.get_available_providers():
     raise SystemExit("The installed voice environment has no ONNX CUDA provider.")
 ctypes.CDLL(str(Path(ort.__file__).parent / "capi/libonnxruntime_providers_cuda.so"))
-PY
+"""
 
-exports=$(mktemp "$state/.models.XXXXXXXX")
-trap 'rm -f -- "$exports"' EXIT
-"${clean[@]}" "RT_WHISPER_VARIANT=${RT_WHISPER_VARIANT-small.en}" "RT_PRIVATE_VISION=${RT_PRIVATE_VISION-0}" \
-    "$scripts/models.sh" "$state/models" >"$exports" || fail 'Model download or checksum verification failed.'
-# Source only the fresh, successful output of the bundled verifier.
-source "$exports"
-rm -f -- "$exports"
-trap - EXIT
+def validate_voice():
+    # Compare exports as data, never execute a cached environment file.
+    path = voice / "voice.env"
+    if (not os.access(interpreter, os.X_OK) or path.is_symlink() or not path.is_file()
+            or path.stat().st_size != len(os.fsencode(expected)) or path.read_bytes() != os.fsencode(expected)):
+        sys.exit("Incomplete or mismatched voice installation. Check voice.env and bin/python.")
+
+stopping = 0
+def stop(sig, _):
+    # Never interrupt Popen between forking and recording the group leader.
+    global stopping
+    stopping = 128 + sig
+
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, stop)
+if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+    sys.exit("Linux installer supervision is unavailable.")
+
+children = {}
+def launch(role, command, **kwargs):
+    if stopping:
+        sys.exit(stopping)
+    children[role] = subprocess.Popen(command, env={}, stdin=subprocess.DEVNULL, start_new_session=True, **kwargs)
+
+# A successful verifier writes shell-quoted paths. Give it a private,
+# unlinked file so no interrupted invocation can leave a sourceable file.
+exports = tempfile.TemporaryFile(dir=state)
+reserved = None
+checking = ready = False
+started = time.monotonic()
+try:
+    if fresh == "1":
+        voice.mkdir(mode=0o700)
+        reserved = os.open(voice, os.O_DIRECTORY | os.O_NOFOLLOW)
+        print("Provisioning the pinned CUDA voice environment.", file=sys.stderr)
+        launch("voice", [*clean, f"RT_VOICE_RESERVED_FD={reserved}", scripts + "/voice.sh", voice],
+               pass_fds=(reserved,), stdout=subprocess.DEVNULL)
+    else:
+        validate_voice()
+    launch("models", [*clean, variant, vision, scripts + "/models.sh", state / "models"], stdout=exports)
+    while children:
+        if stopping:
+            sys.exit(stopping)
+        for role, proc in list(children.items()):
+            status = proc.poll()
+            if status is None:
+                continue
+            if status:
+                sys.exit(f"Failed to prepare {role} (status {status}).")
+            del children[role]
+            if role == "voice":
+                validate_voice()
+            else:
+                if role == "voice-CUDA":
+                    ready = True
+                print(f"Ready: {role} after {time.monotonic() - started:.2f}s.", file=sys.stderr)
+        if "voice" not in children and not checking:
+            launch("voice-CUDA", [*clean, "LD_LIBRARY_PATH=" + library_path,
+                                  interpreter, "-I", "-B", "-c", probe], stdout=subprocess.DEVNULL)
+            checking = True
+        if children:
+            time.sleep(0.025)
+finally:
+    if children:
+        shutdown(children)
+    if reserved is not None:
+        # Never remove a pre-existing venv or a replacement at the old path.
+        if not ready and os.path.samestat(os.fstat(reserved), voice.lstat()):
+            shutil.rmtree(voice)
+        os.close(reserved)
+
+if stopping:
+    sys.exit(stopping)
+exports.seek(0)
+os.dup2(exports.fileno(), 0)
+os.environ["LD_LIBRARY_PATH"] = library_path
+os.execv("/bin/bash", ["/bin/bash", "-peuc", """
+# Source only the successful verifier's private output, then close it.
+source /dev/stdin
+exec </dev/null
 echo 'Launching inference. Confirm readiness with authenticated /v1/health.' >&2
-if (( bundled )); then
-    # Same supervisor and working directory as serve.sh. Keep verification
-    # provenance off the ambient environment of custom service launches.
-    exec /usr/bin/python3 -I -B "$scripts/supervisor.py" --verified-weights "${RT_WHISPER_VARIANT-small.en}"
+if [[ $1 == 1 ]]; then
+    exec /usr/bin/python3 -I -B "$2/supervisor.py" --verified-weights "${RT_WHISPER_VARIANT-small.en}"
 fi
-exec "$scripts/serve.sh"
+exec "$2/serve.sh"
+""", "bootstrap", bundled, scripts])
+PY

@@ -14,6 +14,7 @@ unset RT_PRIME_TEAM_ID RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MOD
 cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/linux/test_verify.py
+python3 -IB tests/test_bootstrap.py
 python3 packaging/macos/test_acceptance.py
 python3 packaging/macos/test_signing.py
 python3 packaging/macos/test_connect.py

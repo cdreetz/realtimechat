@@ -15,9 +15,18 @@ python=$(command -v python3.10) || fail 'Install python3.10 and python3.10-venv 
 root=$(realpath -m -- "$1")
 [[ $root != *:* && $root != *';'* && $root != *'$'* && $root != *[[:cntrl:]]* ]] ||
     fail 'Use a directory name safe for LD_LIBRARY_PATH.'
-# venv embeds absolute paths, so create it in place. Never reuse an existing
-# directory or follow a destination symlink, including on a failed retry.
-mkdir -m 700 -- "$1" || fail 'Choose a new directory under an existing parent.'
+# venv embeds absolute paths, so create it in place. The concurrent bootstrap
+# reserves a new directory and passes its open descriptor for safe rollback.
+if [[ -v RT_VOICE_RESERVED_FD ]]; then
+    fd=$RT_VOICE_RESERVED_FD
+    [[ $fd =~ ^[0-9]+$ && -d $1 && ! -L $1 && -O $1 && $1 -ef /proc/self/fd/$fd ]] ||
+        fail 'Invalid voice reservation.'
+    exec {fd}<&-
+    (shopt -s dotglob nullglob; entries=("$1"/*); (( ! ${#entries[@]} ))) ||
+        fail 'Voice reservation is not empty.'
+else
+    mkdir -m 700 -- "$1" || fail 'Choose a new directory under an existing parent.'
+fi
 cd -P -- "$1"
 [[ $PWD == "$root" ]] || fail 'The installation path changed.'
 clean=(env -i "HOME=$root" PATH=/usr/bin:/bin LANG=C.UTF-8 PIP_CONFIG_FILE=/dev/null)
