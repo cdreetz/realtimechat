@@ -203,6 +203,42 @@ pub(crate) fn feedback(input: &str) -> bool {
         .is_some_and(|prefix| launch(prefix).is_some())
 }
 
+const ASK: &[&str] = &[
+    "what",
+    "why",
+    "where",
+    "when",
+    "who",
+    "which",
+    "how",
+    "explain",
+    "tell",
+    "describe",
+    "define",
+    "compare",
+    "summarize",
+    "answer",
+];
+
+/// A private decoder can replace a short launch prefix with a fragment
+/// missing the verb, then repeat it before the real app name arrives.
+/// Delay speculative chat only. A question or longer rewrite clears the
+/// hold, and a final is always routed normally.
+pub(super) fn launch_fragment(input: &str, previous: bool) -> bool {
+    let mut words = input.split_whitespace();
+    let Some(first) = words.next() else {
+        return previous;
+    };
+    let head = first.trim_matches(['.', ',', '?', '!', ';', ':']);
+    if head.eq_ignore_ascii_case("open") || head.eq_ignore_ascii_case("launch") {
+        return words.nth(2).is_none(); // verb plus at most two uncertain words
+    }
+    previous
+        && words.nth(1).is_none()
+        && !input.trim_end().ends_with('?')
+        && !ASK.iter().any(|word| head.eq_ignore_ascii_case(word))
+}
+
 /// Withholding only. Never infer an action or split a prompt using these
 /// tokens. A malformed or partial request with a recognizable app and
 /// question must not reach either the ordinary planner or prefix dispatch.
@@ -243,22 +279,6 @@ pub(crate) fn mixed(input: &str) -> bool {
         "application",
         "window",
         "windows",
-    ];
-    const ASK: &[&str] = &[
-        "what",
-        "why",
-        "where",
-        "when",
-        "who",
-        "which",
-        "how",
-        "explain",
-        "tell",
-        "describe",
-        "define",
-        "compare",
-        "summarize",
-        "answer",
     ];
     let mut desktop = false;
     let mut question = false;

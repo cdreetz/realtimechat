@@ -745,6 +745,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn brief_launch_rewrites_never_plan_before_the_pair_question() {
+        // The shifted recording retained only the shapes "open [?].",
+        // "Open [?] [?].", "[?], [?].". Exercise distinct replacements
+        // and a duplicate, giving every observation ample time to speculate.
+        for rewrite in ["Amber, amber.", "Amber, violet."] {
+            let (mut s, mut out, _frames) = fixture(false).await;
+            for text in ["open amber.", "Open amber violet.", rewrite, rewrite] {
+                hypothesis(&mut s, text);
+                s.clock -= Duration::from_millis(600);
+                s.drive(Input::Tick);
+                assert_eq!(s.turn.input, text);
+                assert!(s.plan.is_none() && s.active.is_none() && s.parallel.is_none());
+                assert_eq!(s.engine.stats().speculations, 0);
+                feed(&mut s, 10);
+            }
+            let id = begin_pair(&mut s);
+            s.handle(Event::Host {
+                id,
+                result: Ok("Tiled once".into()),
+            });
+            s.transcript(BOTH.into(), true);
+            assert!(s.turn.question_only && s.plan.is_some());
+            assert_eq!(s.turn.input, "explain gravity on Earth");
+            assert!(s.turn.results.is_empty() && s.history.is_empty());
+            let mut launches = 0;
+            let mut requests = 0;
+            while let Ok(Message::Text(raw)) = out.try_recv() {
+                let item: Value = serde_json::from_str(&raw).unwrap();
+                if item["type"] == "action" && item["status"] == "running" {
+                    launches += 1;
+                    assert_eq!(item["action"]["mode"], "pair");
+                    assert_eq!(item["early"], true);
+                }
+                if item["type"] == "metric" && item["label"] == "Model start" {
+                    requests += 1;
+                }
+            }
+            assert_eq!((launches, requests), (1, 1));
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
+    async fn short_launch_hold_releases_for_chat_finals_and_stop() {
+        for (prefix, chat) in [
+            (None, "Explain gravity."),
+            (Some("Open amber."), "Explain gravity."),
+            (Some("Launch amber."), "Tell me a story."),
+        ] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            if let Some(text) = prefix {
+                hypothesis(&mut s, text);
+                assert!(s.turn.launch_fragment);
+                feed(&mut s, 10);
+            }
+            hypothesis(&mut s, chat);
+            s.clock -= Duration::from_secs(1);
+            s.drive(Input::Tick);
+            assert!(s.plan.is_some() && !s.turn.launch_fragment, "{chat}");
+            assert_eq!(s.engine.stats().speculations, 1);
+            s.transcript(chat.into(), true);
+            assert_eq!(s.engine.stats().reused, 1);
+            s.client(Client::Stop);
+        }
+        let (mut s, _out, _frames) = fixture(false).await;
+        hypothesis(&mut s, "Open amber.");
+        hypothesis(&mut s, "Amber violet.");
+        assert!(s.turn.launch_fragment);
+        s.transcript("Explain gravity.".into(), true);
+        assert!(!s.turn.launch_fragment && s.plan.is_some());
+        s.client(Client::Stop);
+
+        let (mut s, _out, _frames) = fixture(false).await;
+        hypothesis(&mut s, "Open amber.");
+        hypothesis(&mut s, "Stop.");
+        assert!(!s.turn.launch_fragment && s.mic.is_none() && s.plan.is_none());
+    }
+
+    #[tokio::test]
     async fn pair_is_one_operation_in_either_receipt_order_and_never_a_pronoun_target() {
         for text in [PAIR, BOTH] {
             for timing in ["before", "after", "failure"] {

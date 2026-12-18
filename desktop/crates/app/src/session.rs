@@ -391,6 +391,7 @@ struct Turn {
     early_chrome: Option<EarlyChrome>,
     question_only: bool,
     withhold_speculation: bool,
+    launch_fragment: bool,
     decode_cutoff: Option<usize>,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
@@ -1146,6 +1147,10 @@ impl Session {
         }
         self.turn.input.clone_from(&text);
         self.turn.withhold_speculation = false;
+        self.turn.launch_fragment = self.cfg.remote
+            && self.turn.voice
+            && !done
+            && crate::parallel::launch_fragment(&text, self.turn.launch_fragment);
         self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
         // The scheduler owns this final even if recognition has changed
@@ -1775,8 +1780,11 @@ impl Session {
     }
 
     fn drive_at(&mut self, input: Input, now: u64) {
+        // A weak launch guess can defer planning, never change desktop
+        // evidence, bypass Stop, or suppress delivery of a transcript.
         if !self.controller_live()
-            || (self.turn.withhold_speculation && matches!(input, Input::Tick))
+            || (matches!(input, Input::Tick)
+                && (self.turn.withhold_speculation || self.turn.launch_fragment))
         {
             return;
         }
