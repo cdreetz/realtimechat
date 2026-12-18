@@ -11,8 +11,19 @@ use tokio::sync::mpsc::Sender;
 
 pub(super) const PLANNER_TIMEOUT: Duration = Duration::from_secs(25);
 
+// Metadata from Check server can rule out an unsupported request. It never
+// changes the endpoint, credentials or grants permission to send an image.
+#[derive(Clone, Copy)]
+enum ImageRoute {
+    Direct,
+    TextOnly,
+    Gateway,
+    Hosted,
+}
+
 #[derive(Clone)]
 pub struct Planner {
+    images: ImageRoute,
     client: reqwest::Client,
     gate: Option<crate::managed::Gate>,
     endpoint: String,
@@ -89,7 +100,19 @@ impl Planner {
     }
 
     pub fn remote(server: &crate::remote::Server) -> Result<Self, String> {
+        Self::via_gateway(server, env::var("RT_REMOTE_PROFILE").ok().as_deref())
+    }
+
+    pub(super) fn via_gateway(
+        server: &crate::remote::Server,
+        profile: Option<&str>,
+    ) -> Result<Self, String> {
         Ok(Self {
+            images: match profile {
+                Some("prime-small-en-v1" | "prime-base-en-v1") => ImageRoute::TextOnly,
+                Some("prime-hosted-small-en-v1" | "prime-hosted-base-en-v1") => ImageRoute::Hosted,
+                _ => ImageRoute::Gateway,
+            },
             gate: None,
             team_id: None,
             client: match server.planner_pool() {
@@ -105,6 +128,7 @@ impl Planner {
     #[cfg(test)]
     pub fn fixture(endpoint: String) -> Self {
         Self {
+            images: ImageRoute::Direct,
             client: reqwest::Client::new(),
             gate: None,
             team_id: None,
@@ -116,6 +140,7 @@ impl Planner {
 
     pub fn local(client: reqwest::Client, gate: crate::managed::Gate) -> Self {
         Self {
+            images: ImageRoute::TextOnly,
             client,
             endpoint: "http://localhost/v1/chat/completions".into(),
             key: None,
@@ -139,6 +164,7 @@ impl Planner {
             _ => return Ok(None),
         };
         Ok(Some(Self {
+            images: ImageRoute::Direct,
             gate: None,
             team_id,
             client: planner_client(team)?,
@@ -164,6 +190,7 @@ impl Planner {
         // Explicit worker URLs always have independent credentials and
         // header defaults, even when the two URLs happen to match.
         Ok(Self {
+            images: ImageRoute::TextOnly,
             client: planner_client(None)?,
             gate: None,
             team_id: None,
@@ -288,11 +315,22 @@ impl Planner {
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_else(|| "unknown host".into());
-        format!("{} ({host})", self.display_label())
+        let model = crate::pipeline::identifier(&self.model);
+        match self.images {
+            ImageRoute::Hosted => format!("Prime Inference · {model} via the gateway at {host}"),
+            ImageRoute::Gateway => {
+                format!("the gateway at {host} · {model} (may forward to another provider)")
+            }
+            ImageRoute::Direct if host == "api.pinference.ai" => {
+                format!("Prime Inference · {model} ({host})")
+            }
+            ImageRoute::Direct => format!("{} ({host})", self.display_label()),
+            ImageRoute::TextOnly => "text-only planner".into(),
+        }
     }
 
     pub(super) fn accepts_images(&self) -> bool {
-        self.gate.is_none()
+        !matches!(self.images, ImageRoute::TextOnly)
     }
 
     pub(super) async fn look(&self, question: String, jpeg: String) -> Result<String, String> {
@@ -1016,6 +1054,34 @@ mod tests {
             assert!(selection(bad, 12).is_err());
         }
         assert!(selection("17", 17).is_err());
+    }
+
+    #[test]
+    fn screen_review_names_hosted_model_and_blocks_known_text_only_gateways() {
+        for size in ["base", "small"] {
+            let mut server = crate::remote::Server::parse(
+                "http://127.0.0.1:9041/v1",
+                "fixture-token-123456".into(),
+                "qwen".into(),
+                false,
+            )
+            .unwrap();
+            let stock =
+                Planner::via_gateway(&server, Some(&format!("prime-{size}-en-v1"))).unwrap();
+            assert!(!stock.accepts_images());
+            server.model = "google/gemma-4-26b-a4b-it".into();
+            let hosted =
+                Planner::via_gateway(&server, Some(&format!("prime-hosted-{size}-en-v1"))).unwrap();
+            assert!(hosted.accepts_images());
+            let review = hosted.image_destination();
+            for label in ["Prime Inference", &server.model, "127.0.0.1"] {
+                assert!(review.contains(label));
+            }
+            assert!(!review.contains(&server.key));
+            let unknown = Planner::via_gateway(&server, None).unwrap();
+            assert_eq!(unknown.endpoint, hosted.endpoint);
+            assert!(unknown.image_destination().contains("may forward"));
+        }
     }
 
     #[test]

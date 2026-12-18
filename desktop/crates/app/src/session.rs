@@ -1488,7 +1488,9 @@ impl Session {
                     };
                     let approval = match &action {
                         Action::Look{question} if self.cfg.live => {
-                            if question.len() > 1024 || !self.cfg.chat.as_ref().is_some_and(model::Planner::accepts_images) {
+                            if self.cfg.chat.as_ref().is_some_and(|p| !p.accepts_images()) {
+                                Some(Err("This planner only accepts text. Choose a vision-capable planner for screen questions. No image was captured.".into()))
+                            } else if question.len() > 1024 || self.cfg.chat.is_none() {
                                 Some(Err("Configure a vision-capable planner and ask a short screen question.".into()))
                             } else {
                                 Some(Ok("Capture the main display once for local review? Check for private information. A separate approval is required to share the image.".into()))
@@ -2095,6 +2097,83 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn stock_gateway_denies_screen_questions_before_offering_capture() {
+        let server = crate::remote::Server::parse(
+            "http://127.0.0.1:9041/v1",
+            "fixture-token-only".into(),
+            "qwen".into(),
+            false,
+        )
+        .unwrap();
+        let planner = model::Planner::via_gateway(&server, Some("prime-small-en-v1")).unwrap();
+        let cfg =
+            crate::transport_tests::fixture_with_planner(true, false, true, true, Some(planner))
+                .await;
+        let (tx, mut rx) = mpsc::channel(64);
+        let (outbound, mut out) = mpsc::channel(128);
+        let mut s = Session::new(cfg, tx, outbound);
+        ask(&mut s, "What am I looking at?");
+        assert!(s.active.is_none() && rx.try_recv().is_err());
+        assert!(s.turn.output.contains("only accepts text"));
+        while let Ok(Message::Text(payload)) = out.try_recv() {
+            assert!(!payload.contains("approval") && !payload.contains("data:image"));
+        }
+    }
+
+    // cfg(test) capture can only return the bundled OLIVE test card. The
+    // production capture helper is absent from this binary.
+    #[tokio::test]
+    #[ignore = "opt-in billable image question against Prime Inference"]
+    async fn prime_reviewed_card() {
+        assert_eq!(
+            std::env::var("RT_CHAT_BASE_URL").as_deref(),
+            Ok("https://api.pinference.ai/api/v1")
+        );
+        assert_eq!(
+            std::env::var("RT_CHAT_MODEL").as_deref(),
+            Ok("google/gemma-4-26b-a4b-it")
+        );
+        let planner = model::Planner::from_env(None).unwrap().unwrap();
+        let cfg =
+            crate::transport_tests::fixture_with_planner(false, false, true, true, Some(planner))
+                .await;
+        let (tx, mut rx) = mpsc::channel(64);
+        let (outbound, _out) = mpsc::channel(128);
+        let mut s = Session::new(cfg, tx, outbound);
+        ask(&mut s, "What am I looking at?");
+        let capture = s.active.as_ref().unwrap().wire_id;
+        s.client(Client::Approve {
+            id: capture,
+            allow: true,
+        });
+        pump(&mut s, &mut rx).await;
+        let op = s.active.as_ref().unwrap();
+        let id = op.wire_id;
+        assert_ne!(id, capture);
+        assert_eq!(
+            op.frame.as_ref().unwrap(),
+            &crate::vision::capture().await.unwrap()
+        );
+        let start = Instant::now();
+        s.client(Client::Approve { id, allow: true });
+        s.handle(
+            tokio::time::timeout(Duration::from_secs(28), rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(s.active.is_none() && s.history.is_empty() && s.turn.results.is_empty());
+        assert!(
+            s.turn.output.to_ascii_uppercase().contains("OLIVE 748"),
+            "missing card code"
+        );
+        println!(
+            "Reviewed synthetic card verified in {} ms from share to answer",
+            start.elapsed().as_millis()
         );
     }
 

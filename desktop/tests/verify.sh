@@ -41,6 +41,7 @@ python3 tests/test_private_prompt_ab.py
 python3 tests/test_isolated_voice.py
 python3 tests/test_question_gate.py
 python3 tests/score_voice.py --self-test
+python3 -I -B tests/hosted_vision.py --self-test
 python3 tests/score_voice.py docs/acoustic-replay.jsonl
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p rt-host --target aarch64-apple-darwin --all-targets -- -D warnings

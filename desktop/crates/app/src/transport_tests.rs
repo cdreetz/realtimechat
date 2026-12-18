@@ -233,6 +233,16 @@ pub(super) async fn fixture_with_mode(
     live: bool,
     limited: bool,
 ) -> Arc<Config> {
+    fixture_with_planner(remote, voice_quiet_gate, live, limited, None).await
+}
+
+pub(super) async fn fixture_with_planner(
+    remote: bool,
+    voice_quiet_gate: bool,
+    live: bool,
+    limited: bool,
+    planner: Option<model::Planner>,
+) -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
@@ -246,7 +256,9 @@ pub(super) async fn fixture_with_mode(
         key: Some("fake".into()),
         #[cfg(feature = "local-asr")]
         recognizer: None,
-        chat: Some(model::Planner::fixture(format!("http://{authority}/chat"))),
+        chat: Some(
+            planner.unwrap_or_else(|| model::Planner::fixture(format!("http://{authority}/chat"))),
+        ),
         worker_label: None,
         inference: None,
         realtime_url: format!("ws://{authority}/speech"),
