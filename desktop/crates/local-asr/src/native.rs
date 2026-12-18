@@ -10,6 +10,28 @@ pub struct Recognizer {
     state: WhisperState,
     threads: i32,
     cuda: bool,
+    partial_context: PartialContext,
+}
+
+/// Right context for interim recognition. The standard path applies to
+/// every CPU decode and to every final, regardless of this setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PartialContext {
+    #[default]
+    Standard,
+    Wide,
+}
+
+impl PartialContext {
+    fn adjust(self, baseline: usize, samples: usize, done: bool, cuda: bool) -> usize {
+        // Count the actual 16 kHz snapshot after resampling, including
+        // buffered preroll. Wall time and the number of updates can vary.
+        if self == Self::Wide && cuda && !done && (24_000..=38_400).contains(&samples) {
+            384
+        } else {
+            baseline
+        }
+    }
 }
 
 // Keep the low-latency partial path independent of the final pass. Full
@@ -31,6 +53,26 @@ fn only_short_cuda_finals_take_the_full_window() {
     }
     assert_eq!(margin(6 * 16_000, true, false), 136);
     assert_eq!(margin(6 * 16_000, true, true), 1500);
+}
+
+#[test]
+fn wide_context_is_bounded_to_interim_cuda_snapshots() {
+    for samples in [
+        9_600, 23_999, 24_000, 30_000, 38_400, 38_401, 96_000, 96_001,
+    ] {
+        for done in [false, true] {
+            for cuda in [false, true] {
+                let base = margin(samples, done, cuda);
+                let standard = PartialContext::default().adjust(base, samples, done, cuda);
+                assert_eq!(standard, base);
+                let wide = PartialContext::Wide.adjust(base, samples, done, cuda);
+                match (cuda, done, samples) {
+                    (true, false, 24_000 | 30_000 | 38_400) => assert_eq!(wide, 384),
+                    _ => assert_eq!(wide, base),
+                }
+            }
+        }
+    }
 }
 
 impl Recognizer {
@@ -64,7 +106,15 @@ impl Recognizer {
             state,
             threads,
             cuda,
+            partial_context: PartialContext::default(),
         })
+    }
+
+    /// Select the partial policy once when constructing a worker.
+    #[must_use]
+    pub fn with_partial_context(mut self, context: PartialContext) -> Self {
+        self.partial_context = context;
+        self
     }
 
     /// Decode a complete 24 kHz mono hypothesis. The caller replaces the
@@ -121,6 +171,9 @@ impl Recognizer {
         // stop. A 64-frame margin often generated a loop or dropped the last
         // noun. A revised final still has to pass the normal commitment rules.
         let initial = margin(mono.len(), done, self.cuda);
+        let initial = self
+            .partial_context
+            .adjust(initial, mono.len(), done, self.cuda);
         let mut decode = |padding| self.decode(mono, padding, cancel);
         let text = decode(initial)?;
         if mono.len() <= 6 * 16_000 {

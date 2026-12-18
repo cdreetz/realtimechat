@@ -18,6 +18,34 @@ fn setup(rate: u32) -> String {
 }
 
 #[test]
+fn partial_context_requires_an_explicit_cuda_opt_in() {
+    use std::ffi::OsStr;
+    for cuda in [false, true] {
+        assert_eq!(partial_context(None, cuda), Ok(PartialContext::Standard));
+        for invalid in [
+            "",
+            "WIDE",
+            " wide",
+            "wide ",
+            "384",
+            "default",
+            "private-value",
+        ] {
+            let error = partial_context(Some(OsStr::new(invalid)), cuda).unwrap_err();
+            assert_eq!(error, "Use RT_ASR_PARTIAL_CONTEXT=wide or leave it unset.");
+        }
+    }
+    let wide = Some(OsStr::new("wide"));
+    assert_eq!(partial_context(wide, true), Ok(PartialContext::Wide));
+    assert!(partial_context(wide, false).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        assert!(partial_context(Some(OsStr::from_bytes(b"\xff")), true).is_err());
+    }
+}
+
+#[test]
 fn strict_handshake_and_segment_order() {
     let mut input = Input::default();
     let frame = Message::Binary(vec![0, 128, 255, 127, 255, 255].into());

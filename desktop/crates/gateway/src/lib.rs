@@ -3,7 +3,7 @@
 #![cfg(feature = "asr")]
 
 use axum::extract::ws::{Message, WebSocket};
-use rt_local_asr::{Recognizer, Segment};
+use rt_local_asr::{PartialContext, Recognizer, Segment};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -47,11 +47,22 @@ enum Fault {
     Inference,
 }
 
+fn partial_context(value: Option<&std::ffi::OsStr>, cuda: bool) -> Result<PartialContext, String> {
+    match value {
+        None => Ok(PartialContext::Standard),
+        Some(v) if v != "wide" => Err("Use RT_ASR_PARTIAL_CONTEXT=wide or leave it unset.".into()),
+        Some(_) if !cuda => Err("RT_ASR_PARTIAL_CONTEXT=wide requires a CUDA gateway.".into()),
+        Some(_) => Ok(PartialContext::Wide),
+    }
+}
+
 impl Asr {
     /// Load once before binding the authorized route. CUDA builds require an
     /// initializable NVIDIA device. CPU mode exists for development and tests.
     pub fn load(path: &str) -> Result<Self, String> {
-        let mut model = Recognizer::load_with_gpu(path, cfg!(feature = "cuda"))?;
+        let cuda = cfg!(feature = "cuda");
+        let context = partial_context(std::env::var_os("RT_ASR_PARTIAL_CONTEXT").as_deref(), cuda)?;
+        let mut model = Recognizer::load_with_gpu(path, cuda)?.with_partial_context(context);
         let service = Self::new(Box::new(move |segment, done, cancel| {
             model.decode_with_cancel(segment, done, Some(cancel))
         }));

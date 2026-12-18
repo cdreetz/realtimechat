@@ -4,6 +4,12 @@ Build the speech frontend on the inference server. The desktop streams signed li
 
 The H200 package uses small.en. For speech up to six seconds, CUDA uses Whisper's full 1,500-frame context only on the final decode. The smaller partial window keeps early commands responsive. CPU tests retain the short margin at commit. See the [paired speech experiment](../../docs/acoustic.md#h200-recognition-context) and [paced regression](../../docs/validation.md#full-context-on-short-finals).
 
+### Optional CUDA partial context
+
+For an isolated comparison, set `RT_ASR_PARTIAL_CONTEXT=wide` in the gateway process before startup. This changes the initial Whisper right margin from 136 to 384 encoder frames only for CUDA partials with 1,500–2,400 ms of cumulative PCM, including both endpoints and any preroll. The criterion uses the resampled snapshot length of 24,000–38,400 samples at 16 kHz. It uses no additional microphone audio and adds no timer. A wider window can change both recognition and decode time. Final decoding, retry rules, cancellation and the WebSocket contract stay the same.
+
+Leave the variable unset for the standard policy. Empty strings, other values and a request for `wide` on a CPU gateway fail startup. The packaged supervisor filters its environment. For a supervised test, put the export inside the isolated gateway wrapper shown below. Keep the baseline and candidate in separate runs with separate trace files. The [offline context probe](../../tests/asr_mid.py) compares fixed cuts. Follow it with paced action, correction, negation and Stop tests before drawing conclusions about live behavior.
+
 ## Reproduce the WebSocket test
 
 Start from the `desktop` directory with a current stable Rust toolchain and Cargo.lock. On an Ubuntu 22.04 host using the NVIDIA CUDA 12.8.1 development image, install these additional packages. The host driver must support the GPU and toolkit.
