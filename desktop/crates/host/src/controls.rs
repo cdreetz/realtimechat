@@ -36,7 +36,7 @@ pub(super) struct Scan<'a, I = Identity> {
     items: Vec<Control<I>>,
     name: Option<Name<'a>>,
     duplicate: bool,
-    pub truncated: bool,
+    pub incomplete: bool,
 }
 
 impl<'a, I> Scan<'a, I> {
@@ -45,7 +45,7 @@ impl<'a, I> Scan<'a, I> {
             items: Vec::new(),
             name: None,
             duplicate: false,
-            truncated: false,
+            incomplete: false,
         }
     }
 
@@ -54,6 +54,18 @@ impl<'a, I> Scan<'a, I> {
             name: Some(Name { app, label, role }),
             ..Self::new()
         }
+    }
+
+    pub fn requires_complete(&self) -> bool {
+        self.name.is_some()
+    }
+
+    /// Backends return Ok(None) for an unsupported feature or an ordinary
+    /// leaf. A failed read can hide another match. Keep scanning for the
+    /// planner, but never approve by name from an incomplete observation.
+    pub fn read<T, E>(&mut self, result: Result<T, E>) -> Option<T> {
+        self.incomplete |= result.is_err();
+        result.ok()
     }
 
     /// Only construct an identity (including retained native objects) for
@@ -71,7 +83,7 @@ impl<'a, I> Scan<'a, I> {
                 return;
             }
         } else if self.items.len() >= LIMIT {
-            self.truncated = true;
+            self.incomplete = true;
             return;
         }
         self.items.push(Control {
@@ -88,21 +100,21 @@ impl<'a, I> Scan<'a, I> {
         if self.duplicate {
             return true;
         }
-        let page_full = self.name.is_none() && self.items.len() >= LIMIT;
+        let page_full = !self.requires_complete() && self.items.len() >= LIMIT;
         let stop = expired || visited >= NODE_LIMIT || page_full;
-        self.truncated |= stop;
+        self.incomplete |= stop;
         stop
     }
 
     pub fn queue_capacity(&mut self, queued: usize, incoming: usize) -> usize {
         let room = NODE_LIMIT.saturating_sub(queued);
-        self.truncated |= incoming > room;
+        self.incomplete |= incoming > room;
         room
     }
 
     fn finish(self) -> Result<Vec<Control<I>>, String> {
-        if self.name.is_some() {
-            if self.truncated {
+        if self.requires_complete() {
+            if self.incomplete {
                 return Err(INCOMPLETE.into());
             }
             if self.duplicate {
@@ -362,12 +374,32 @@ mod tests {
             assert!(!scan.stop_before_node(i, false));
             scan.offer(i.to_string(), "button", || i);
         }
-        assert!(!scan.truncated);
+        assert!(!scan.incomplete);
         assert!(scan.stop_before_node(LIMIT, false));
-        assert!(scan.truncated);
+        assert!(scan.incomplete);
         let page = scan.finish().unwrap();
         assert_eq!(page.len(), 24);
         assert!(page.iter().enumerate().all(|(i, c)| i == c.identity));
+    }
+
+    #[test]
+    fn an_unreadable_branch_invalidates_only_named_lookup() {
+        for mut scan in [Scan::named(App::Notes, "File", None), Scan::new()] {
+            scan.offer("File".into(), "menu", || 1);
+            assert_eq!(scan.read(Ok::<_, ()>(None::<usize>)), Some(None));
+            assert!(!scan.incomplete);
+            assert_eq!(scan.read(Err::<usize, _>("private error")), None);
+            assert!(!scan.stop_before_node(2, false));
+            scan.offer("Edit".into(), "menu", || 2);
+            if scan.requires_complete() {
+                assert_eq!(selected(scan).unwrap_err(), INCOMPLETE);
+            } else {
+                let items = scan.finish().unwrap();
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].identity, 1);
+                assert_eq!(items[1].identity, 2);
+            }
+        }
     }
 
     #[test]

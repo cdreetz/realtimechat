@@ -53,7 +53,9 @@ const DOCUMENT: u32 = SHOWING | (1 << 7) | (1 << 8) | (1 << 17); // editable, en
 
 fn states(node: &Proxy<'_, &Connection>) -> Result<u32> {
     let (bits,): (Vec<u32>,) = node.method_call(ACCESSIBLE, "GetState", ())?;
-    Ok(bits.first().copied().unwrap_or_default())
+    bits.first()
+        .copied()
+        .ok_or_else(|| "Missing accessibility state".into())
 }
 
 fn document(conn: &Connection, pid: u32) -> Result<Node> {
@@ -224,6 +226,23 @@ fn context(
     Ok(key.hash_one((field, title)))
 }
 
+// A widget need not expose a label or the optional Action interface.
+// UnknownObject, NoReply and all other read failures are inconclusive.
+fn optional<T>(result: std::result::Result<T, dbus::Error>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => match error.name() {
+            Some(
+                "org.freedesktop.DBus.Error.UnknownMethod"
+                | "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.UnknownProperty"
+                | "org.freedesktop.DBus.Error.NotSupported",
+            ) => Ok(None),
+            _ => Err("Could not verify the control".into()),
+        },
+    }
+}
+
 fn button(
     node: &Proxy<'_, &Connection>,
     bits: u32,
@@ -242,13 +261,14 @@ fn button(
         "menu" => "menu",
         _ => return Ok(None),
     };
-    let name: String = node.get(ACCESSIBLE, "Name")?;
+    let Some(name): Option<String> = optional(node.get(ACCESSIBLE, "Name"))? else {
+        return Ok(None);
+    };
     if !safe_label(&name) {
         return Ok(None);
     }
-    let Ok((act,)): std::result::Result<(String,), _> =
-        node.method_call(ACTION, "GetName", (0i32,))
-    else {
+    let action = node.method_call(ACTION, "GetName", (0i32,));
+    let Some((act,)): Option<(String,)> = optional(action)? else {
         return Ok(None);
     };
     if !matches!(act.as_str(), "click" | "press" | "activate" | "toggle") {
@@ -281,11 +301,13 @@ pub(super) fn scan(
             continue;
         }
         let node = conn.with_proxy(owner.as_str(), path.clone(), TIMEOUT);
-        let Ok(bits) = states(&node) else { continue };
+        let Some(bits) = out.read(states(&node)) else {
+            continue;
+        };
         if &*path != ROOT && bits & SHOWING == 0 {
             continue;
         }
-        if let Ok(Some((role, label, action))) = button(&node, bits) {
+        if let Some(Some((role, label, action))) = out.read(button(&node, bits)) {
             out.offer(label, role, || Identity {
                 window,
                 pid,
@@ -298,9 +320,10 @@ pub(super) fn scan(
             });
             continue;
         }
-        let Ok((children,)): std::result::Result<(Vec<Node>,), _> =
-            node.method_call(ACCESSIBLE, "GetChildren", ())
-        else {
+        // Accessible.GetChildren is required, including on leaves where
+        // the result is an empty array. A missing reply is not a leaf.
+        let reply = node.method_call(ACCESSIBLE, "GetChildren", ());
+        let Some((children,)): Option<(Vec<Node>,)> = out.read(reply) else {
             continue;
         };
         let capacity = out.queue_capacity(queue.len(), children.len());
@@ -355,6 +378,30 @@ pub(super) fn press(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_interface_absence_does_not_mask_dbus_failure() {
+        let failure = |name| optional::<String>(Err(dbus::Error::new_custom(name, "private")));
+        for name in [
+            "org.freedesktop.DBus.Error.UnknownProperty",
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            "org.freedesktop.DBus.Error.UnknownInterface",
+            "org.freedesktop.DBus.Error.NotSupported",
+        ] {
+            assert_eq!(failure(name).unwrap(), None);
+        }
+        for name in [
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "org.freedesktop.DBus.Error.Disconnected",
+        ] {
+            assert_eq!(
+                failure(name).unwrap_err().to_string(),
+                "Could not verify the control"
+            );
+        }
+    }
 
     // Only tests compare cleartext. The worker caches a private fingerprint.
     #[test]

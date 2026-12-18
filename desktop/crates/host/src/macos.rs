@@ -2,7 +2,7 @@
 //! These APIs work from the action thread without running a Cocoa event loop.
 use super::{
     ax_policy,
-    controls::{safe_label, Control, Scan},
+    controls::{Control, Scan},
     Guard,
 };
 use super::{span, Action, App, APPS};
@@ -378,14 +378,28 @@ impl Element {
         Ok(window)
     }
 
-    fn require_member(&self, pid: i32, window: &Element) -> Result<()> {
-        if !ax_policy::belongs_to(
+    fn member(&self, pid: i32, window: &Element) -> Result<bool> {
+        let owner = self.pid()?;
+        if owner != pid {
+            return Ok(false);
+        }
+        let Some(parent) = self.optional_attribute("AXWindow")? else {
+            return Ok(false);
+        };
+        let Some(top) = self.optional_attribute("AXTopLevelUIElement")? else {
+            return Ok(false);
+        };
+        Ok(ax_policy::belongs_to(
             pid,
-            self.pid()?,
+            owner,
             &window.0,
-            &self.child("AXWindow")?.0,
-            &self.child("AXTopLevelUIElement")?.0,
-        ) {
+            &Self::new(parent)?.0,
+            &Self::new(top)?.0,
+        ))
+    }
+
+    fn require_member(&self, pid: i32, window: &Element) -> Result<()> {
+        if !self.member(pid, window)? {
             return Err("Element outside the target window".into());
         }
         Ok(())
@@ -555,13 +569,13 @@ impl Element {
     fn children(
         &self,
         attribute: &str,
-        truncated: Option<&mut bool>,
+        incomplete: Option<&mut bool>,
     ) -> Result<Option<Vec<Element>>> {
         let key = CFString::new(attribute);
         let mut raw = ptr::null();
         // During the scan probe one extra reference to distinguish a full
         // page from a clipped one. Never traverse or expose the 65th child.
-        let count = if truncated.is_some() { 65 } else { 64 };
+        let count = if incomplete.is_some() { 65 } else { 64 };
         // SAFETY: key and element are valid and the output is owned on success.
         let status = unsafe {
             AXUIElementCopyAttributeValues(
@@ -580,36 +594,37 @@ impl Element {
         }
         check(status, "Inspect children")?;
         if raw.is_null() {
-            return Ok(Some(Vec::new()));
+            return Err("Missing Accessibility children".into());
         }
         // SAFETY: the Create/Copy rule transfers the array and its elements
         // remain alive while the iterator takes its own retained references.
         let array: CFArray = unsafe { CFArray::wrap_under_create_rule(raw) };
-        if let Some(truncated) = truncated {
-            *truncated |= array.len() > 64;
+        let children: Vec<_> = array
+            .iter()
+            .take(64)
+            .filter_map(|v| {
+                if v.is_null() {
+                    return None;
+                }
+                let obj = unsafe { CFType::wrap_under_get_rule(*v) };
+                Element::new(obj).ok()
+            })
+            .collect();
+        if let Some(incomplete) = incomplete {
+            // Include a clipped page and any unreadable child reference.
+            *incomplete |= array.len() as usize != children.len();
         }
-        Ok(Some(
-            array
-                .iter()
-                .take(64)
-                .filter_map(|v| {
-                    if v.is_null() {
-                        return None;
-                    }
-                    let obj = unsafe { CFType::wrap_under_get_rule(*v) };
-                    Element::new(obj).ok()
-                })
-                .collect(),
-        ))
+        Ok(Some(children))
     }
 
     fn supports_press(&self) -> Result<bool> {
         let mut raw = ptr::null();
         // SAFETY: AX copies a retained array of CFString action names.
-        check(
-            unsafe { AXUIElementCopyActionNames(self.0.as_CFTypeRef(), &mut raw) },
-            "Read supported actions",
-        )?;
+        let status = unsafe { AXUIElementCopyActionNames(self.0.as_CFTypeRef(), &mut raw) };
+        if matches!(status, -25206 | -25212) {
+            return Ok(false); // ActionUnsupported or NoValue
+        }
+        check(status, "Read supported actions")?;
         if raw.is_null() {
             return Ok(false);
         }
@@ -622,9 +637,15 @@ impl Element {
         self.metadata(key).ok().flatten()
     }
 
-    fn button(&self, pid: i32, window: &Element, role: &str) -> Result<(String, Option<i32>)> {
-        self.require_member(pid, window)?;
-        if self.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
+    fn button(
+        &self,
+        pid: i32,
+        window: &Element,
+        role: &str,
+        strict_label: bool,
+    ) -> Result<Option<(String, Option<i32>)>> {
+        if !self.member(pid, window)?
+            || !self.optional_flag("AXEnabled")?
             || self.optional_flag("AXHidden")?
             || matches!(
                 self.metadata("AXSubrole")?.as_deref(),
@@ -632,17 +653,17 @@ impl Element {
             )
             || !self.supports_press()?
         {
-            return Err("Button is unavailable".into());
+            return Ok(None);
         }
-        let label = ["AXTitle", "AXDescription"]
-            .into_iter()
-            .filter_map(|k| self.name(k))
-            .find(|s| safe_label(s))
-            .ok_or("No usable button label")?;
+        let Some(label) = ax_policy::button_label(strict_label, |key| self.metadata(key))? else {
+            return Ok(None);
+        };
         // A menu's AXValue may contain a private selection. Only read
         // numeric or boolean state for controls whose press toggles it.
         let checked = if matches!(role, "checkbox" | "radio" | "switch") {
-            let value = self.attribute("AXValue")?;
+            let Some(value) = self.optional_attribute("AXValue")? else {
+                return Ok(None);
+            };
             Some(
                 value
                     .downcast::<CFNumber>()
@@ -657,7 +678,7 @@ impl Element {
         } else {
             None
         };
-        Ok((label, checked))
+        Ok(Some((label, checked)))
     }
 }
 
@@ -675,16 +696,17 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
         if out.stop_before_node(visited, Instant::now() >= deadline) {
             break;
         }
-        let Ok(Some(native_role)) = node.metadata("AXRole") else {
+        let Some(Some(native_role)) = out.read(node.metadata("AXRole")) else {
             continue;
         };
         if let Some(role) = ax_policy::press_role(&native_role) {
-            let Ok((label, checked)) = node.button(pid, &window, role) else {
+            let button = node.button(pid, &window, role, out.requires_complete());
+            let Some(Some((label, checked))) = out.read(button) else {
                 continue;
             };
             // A standalone button can be rebound without replacing its AX
             // object or changing its label. An absent AXIdentifier is valid.
-            let Ok(binding) = node.item_binding(&key, &native_role) else {
+            let Some(binding) = out.read(node.item_binding(&key, &native_role)) else {
                 continue;
             };
             out.offer(label, role, || Identity {
@@ -697,24 +719,28 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
                 key: key.clone(),
                 context: initial.clone(),
             });
-        } else if let Ok(Some((attribute, children))) =
-            ax_policy::children_for(&native_role, |k| node.children(k, Some(&mut out.truncated)))
-        {
+        } else {
+            let branch = ax_policy::children_for(&native_role, |k| {
+                node.children(k, Some(&mut out.incomplete))
+            });
+            let Some(Some((attribute, children))) = out.read(branch) else {
+                continue;
+            };
             if children.is_empty() {
                 continue;
             }
             let scoped = attribute != "AXChildren" || !path.is_empty();
             let binding = if scoped {
                 if path.len() >= 12 {
-                    out.truncated = true;
+                    out.incomplete = true;
                     continue;
                 }
-                if node.require_member(pid, &window).is_err()
-                    || node.optional_flag("AXHidden").unwrap_or(true)
+                if out.read(node.member(pid, &window)) != Some(true)
+                    || out.read(node.optional_flag("AXHidden")) != Some(false)
                 {
                     continue;
                 }
-                let Ok(binding) = node.item_binding(&key, &native_role) else {
+                let Some(binding) = out.read(node.item_binding(&key, &native_role)) else {
                     continue;
                 };
                 Some(binding)
@@ -783,7 +809,10 @@ pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>
     if ax_policy::press_role(&native_role) != Some(control.role) {
         return Err("Control changed. Inspect again".into());
     }
-    let (label, checked) = id.node.button(id.pid, &id.window, control.role)?;
+    let (label, checked) = id
+        .node
+        .button(id.pid, &id.window, control.role, true)?
+        .ok_or("Button is unavailable")?;
     if label != control.label || checked != id.checked {
         return Err("Control changed. Inspect again".into());
     }

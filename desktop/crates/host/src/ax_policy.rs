@@ -93,6 +93,23 @@ pub(super) fn press_role(role: &str) -> Option<&'static str> {
     })
 }
 
+/// Prefer the title. An absent or unusable title permits the description,
+/// but a failed read could hide a different name. Only a best-effort
+/// planner inspection can fall back after that failure.
+pub(super) fn button_label<E>(
+    strict: bool,
+    mut read: impl FnMut(&'static str) -> Result<Option<String>, E>,
+) -> Result<Option<String>, E> {
+    for key in ["AXTitle", "AXDescription"] {
+        match read(key) {
+            Ok(Some(label)) if super::controls::safe_label(&label) => return Ok(Some(label)),
+            Err(error) if strict => return Err(error),
+            _ => (),
+        }
+    }
+    Ok(None)
+}
+
 /// Prefer the viewport to the first page of an entire scrolling collection.
 /// Only an unsupported attribute permits fallback. An empty viewport and a
 /// failed read must never expose controls from the unfiltered children.
@@ -227,6 +244,29 @@ mod tests {
         for role in ["AXComboBox", "AXTextField", "AXLink", "AXRow", "AXCell"] {
             assert_eq!(press_role(role), None);
         }
+    }
+
+    #[test]
+    fn missing_and_unreadable_titles_have_different_fallback_rules() {
+        for title in [Ok(None), Ok(Some(String::new())), Err("timeout")] {
+            let read = |key| match key {
+                "AXTitle" => title.clone(),
+                "AXDescription" => Ok(Some("Save".to_owned())),
+                _ => unreachable!(),
+            };
+            let description = Ok(Some("Save".to_owned()));
+            assert_eq!(button_label(false, read), description);
+            let expected = title.clone().and(description);
+            assert_eq!(button_label(true, read), expected);
+        }
+        assert_eq!(button_label(true, |_| Ok::<_, ()>(None)), Ok(None));
+        assert_eq!(
+            button_label(true, |key| {
+                assert_eq!(key, "AXTitle");
+                Ok::<_, ()>(Some("Open".into()))
+            }),
+            Ok(Some("Open".into()))
+        );
     }
 
     #[test]
