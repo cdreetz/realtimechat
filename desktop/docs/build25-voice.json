@@ -1,0 +1,2475 @@
+{
+  "date_utc": "2026-12-18",
+  "hardware": {
+    "client": "arm64 macOS",
+    "server": "Prime H200, 4 vCPU, 12 GB RAM, 38 GB disk"
+  },
+  "inference_sha256": "35d3118949d706f263ca6bb5a04c34fc0882d9e4c93f8193cf40f5a52dd7ab20",
+  "linux_preview_helpers": {
+    "24": "d271a9a21c2e274e7c2278238cce4bd08aeee97fb028e64fd9ced63e3bbecc83",
+    "25": "5c12ba5784bd9f2fc9e532a9c6d2edacd870f69debaa5a9a6fd78bf983bc1679"
+  },
+  "direct_mac_synthetic_card": {
+    "provider": "Prime Inference",
+    "planner": "google/gemma-4-26b-a4b-it",
+    "share_to_correct_answer_ms": 357,
+    "screen_capture": false
+  },
+  "mac": {
+    "macPreview24": {
+      "reference": "Open Chrome and explain why the sky is blue during the day.",
+      "partials": [
+        [
+          798.43,
+          "Open Chrome."
+        ],
+        [
+          1117.53,
+          "Chrome and Chrome."
+        ],
+        [
+          1331.7,
+          "Open Chrome and [?]"
+        ],
+        [
+          1708.15,
+          "Open Chrome and Explain."
+        ],
+        [
+          1890.77,
+          "Open Chrome and explain why."
+        ],
+        [
+          2179.55,
+          "Open Chrome and explain why [?] is [?] [?] [?]."
+        ],
+        [
+          2382.06,
+          "Open Chrome and explain why the sky is [?] [?]."
+        ],
+        [
+          2566.01,
+          "Open chrome and explain why the sky is open."
+        ],
+        [
+          2736.82,
+          "Open Chrome and explain why the sky is"
+        ],
+        [
+          2943.25,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3144.05,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3471.5,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          3899.69,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          4161.17,
+          "Open Chrome and explain why the sky is blue during the day."
+        ]
+      ],
+      "model_starts_ms": [
+        4588.88
+      ],
+      "tts": true,
+      "input_ms": 3820,
+      "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+      "hearing_ms": 42.26,
+      "first_growth_ms": 2943.25,
+      "dispatch_ms": 2943.35,
+      "early": true,
+      "partials_at_dispatch": 10,
+      "growth_before_dispatch": true,
+      "receipt": "preview",
+      "done_ms": 2943.4,
+      "final_ms": 4588.74,
+      "transcript": "Open Chrome and explain why the sky is blue during the day.",
+      "recognized": true,
+      "first_reply_ms": 4764.51,
+      "reply_done_ms": 4966.53,
+      "answer_chars": 371,
+      "on_topic": true,
+      "first_pcm_ms": 5138.29,
+      "audible_pcm_ms": 5138.29,
+      "final_to_first_reply_ms": 175.77,
+      "final_to_first_pcm_ms": 549.55,
+      "final_to_audible_pcm_ms": 549.55,
+      "dispatch_before_final_ms": 1645.39,
+      "passed": true,
+      "confirmed_before_input_end_ms": 876.6
+    },
+    "macReal24": {
+      "reference": "Open Chrome and explain why the sky is blue during the day.",
+      "partials": [
+        [
+          920.16,
+          "Open Chrome."
+        ],
+        [
+          1158.53,
+          "Open Chrome and"
+        ],
+        [
+          1464.8,
+          "open Chrome and [?]."
+        ],
+        [
+          1630.51,
+          "Open Chrome and explain."
+        ],
+        [
+          1849.36,
+          "Open Chrome and explain the open Chrome."
+        ],
+        [
+          2072.3,
+          "Open Chrome and explain why [?] [?] [?] open."
+        ],
+        [
+          2243.92,
+          "Open Chrome and explain why the"
+        ],
+        [
+          2749.26,
+          "Open Chrome and explain why the sky is [?] [?]."
+        ],
+        [
+          2948.39,
+          "Open Chrome and explain why the sky is open."
+        ],
+        [
+          3126.35,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3329.11,
+          "Open Chrome and explain why the sky is blue, [?]"
+        ],
+        [
+          3579.18,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          3798.59,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          4028.24,
+          "Open Chrome and explain why the sky is blue during the day."
+        ]
+      ],
+      "model_starts_ms": [
+        4717.87
+      ],
+      "tts": true,
+      "input_ms": 3820,
+      "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+      "hearing_ms": 40.51,
+      "first_growth_ms": 2749.26,
+      "dispatch_ms": 2749.37,
+      "early": true,
+      "partials_at_dispatch": 8,
+      "growth_before_dispatch": true,
+      "receipt": "in_front",
+      "done_ms": 2932.4,
+      "final_ms": 4717.75,
+      "transcript": "Open Chrome and explain why the sky is blue during the day.",
+      "recognized": true,
+      "first_reply_ms": 4887.92,
+      "reply_done_ms": 5087.94,
+      "answer_chars": 487,
+      "on_topic": true,
+      "first_pcm_ms": 5261.93,
+      "audible_pcm_ms": 5261.93,
+      "final_to_first_reply_ms": 170.17,
+      "final_to_first_pcm_ms": 544.18,
+      "final_to_audible_pcm_ms": 544.18,
+      "dispatch_before_final_ms": 1968.38,
+      "passed": true,
+      "confirmed_before_input_end_ms": 887.6
+    },
+    "macReal25": {
+      "reference": "Open Chrome and explain why the sky is blue during the day.",
+      "partials": [
+        [
+          1187.48,
+          "Open Chrome and"
+        ],
+        [
+          1648.65,
+          "Open Chrome and Explain."
+        ],
+        [
+          2003.93,
+          "Open Chrome and explain why [?] is [?] open."
+        ],
+        [
+          2475.78,
+          "Open Chrome and explain why the sky is [?] [?]."
+        ],
+        [
+          2989.01,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3560.77,
+          "Open Chrome and explain why the sky is blue during the day."
+        ]
+      ],
+      "model_starts_ms": [
+        4562.3
+      ],
+      "tts": true,
+      "input_ms": 3820,
+      "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+      "hearing_ms": 42.31,
+      "first_growth_ms": 3560.77,
+      "dispatch_ms": 3560.8,
+      "early": true,
+      "partials_at_dispatch": 6,
+      "growth_before_dispatch": true,
+      "receipt": "already_in_front",
+      "done_ms": 3574.34,
+      "final_ms": 4562.17,
+      "transcript": "Open Chrome and explain why the sky is blue during the day.",
+      "recognized": true,
+      "first_reply_ms": 4773.75,
+      "reply_done_ms": 4946.33,
+      "answer_chars": 441,
+      "on_topic": true,
+      "first_pcm_ms": 5191.79,
+      "audible_pcm_ms": 5191.79,
+      "final_to_first_reply_ms": 211.58,
+      "final_to_first_pcm_ms": 629.62,
+      "final_to_audible_pcm_ms": 629.62,
+      "dispatch_before_final_ms": 1001.37,
+      "passed": true,
+      "confirmed_before_input_end_ms": 245.66
+    },
+    "macFocus25": {
+      "reference": "Open Chrome and explain why the sky is blue during the day.",
+      "partials": [
+        [
+          762.31,
+          "Open [?]."
+        ],
+        [
+          946.82,
+          "open chrome"
+        ],
+        [
+          1141.74,
+          "Open Chrome and"
+        ],
+        [
+          1374.23,
+          "Open Chrome and [?]"
+        ],
+        [
+          1951.62,
+          "Open Chrome and [?]."
+        ],
+        [
+          2231.65,
+          ""
+        ],
+        [
+          2428.18,
+          "Open Chrome and explain why the sky is [?] [?]."
+        ],
+        [
+          2606.09,
+          "Open Chrome and explain why the sky is open."
+        ],
+        [
+          2813.81,
+          "Open Chrome and explain why the sky is [?]."
+        ],
+        [
+          3013.09,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3210.99,
+          "Open Chrome and explain why the sky is blue."
+        ],
+        [
+          3453.74,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          3724.12,
+          "Open Chrome and explain why the sky is blue during the day."
+        ],
+        [
+          3974.12,
+          "Open Chrome and explain why the sky is blue during the day."
+        ]
+      ],
+      "model_starts_ms": [
+        4502.49
+      ],
+      "tts": true,
+      "input_ms": 3820,
+      "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+      "hearing_ms": 42.3,
+      "first_growth_ms": 3453.74,
+      "dispatch_ms": 3453.79,
+      "early": true,
+      "partials_at_dispatch": 12,
+      "growth_before_dispatch": true,
+      "receipt": "in_front",
+      "done_ms": 3602.79,
+      "final_ms": 4502.35,
+      "transcript": "Open Chrome and explain why the sky is blue during the day.",
+      "recognized": true,
+      "first_reply_ms": 4656.87,
+      "reply_done_ms": 4835.77,
+      "answer_chars": 443,
+      "on_topic": true,
+      "first_pcm_ms": 5039.33,
+      "audible_pcm_ms": 5039.33,
+      "final_to_first_reply_ms": 154.52,
+      "final_to_first_pcm_ms": 536.98,
+      "final_to_audible_pcm_ms": 536.98,
+      "dispatch_before_final_ms": 1048.56,
+      "passed": true,
+      "confirmed_before_input_end_ms": 217.21
+    },
+    "macCalc25": {
+      "calculator": "focused",
+      "accessibility": "granted",
+      "ms": {
+        "calculator": 60
+      },
+      "restrictions": {
+        "chrome": "blocked",
+        "focus_window": "blocked",
+        "place_window": "blocked",
+        "inspect_window": "blocked",
+        "press_control": "blocked",
+        "activate_control": "blocked",
+        "type_text": "blocked"
+      },
+      "passed": true
+    },
+    "macJob24": {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 78.93,
+      "ack_to_done_ms": 1197.83,
+      "reattach_ms": 230.7,
+      "timings": {
+        "preflight": {
+          "local_connect_ms": 0.55,
+          "get_to_headers_ms": 271.22,
+          "headers_to_snapshot_ms": 0.06
+        },
+        "submit": {
+          "launch_ms": 187.89,
+          "ws_open_ms": 10.62,
+          "ws_auth_ms": 0.26,
+          "ready_to_synced_ms": 154.63,
+          "local_connect_ms": 0.31,
+          "get_to_first_byte_ms": 154.69,
+          "get_response_to_synced_ms": 0.61,
+          "reused_connection": true,
+          "post_reconnect_ms": 0,
+          "extra_gets": 0,
+          "ws_send_ms": 0.15,
+          "ws_start_to_post_ms": 0.51,
+          "post_write_ms": 0,
+          "post_to_first_byte_ms": 77.96,
+          "post_response_ms": 0,
+          "response_to_first_update_ms": 0.45,
+          "first_update_to_ack_ms": 0.02,
+          "total_ms": 78.93
+        },
+        "forget": {
+          "launch_ms": 22.74,
+          "ws_open_ms": 1.61,
+          "ws_auth_ms": 0.37,
+          "ready_to_synced_ms": 205.4,
+          "local_connect_ms": 0.49,
+          "get_to_first_byte_ms": 204.98,
+          "get_response_to_synced_ms": 0.53,
+          "reused_connection": true,
+          "post_reconnect_ms": 0,
+          "extra_gets": 0,
+          "ws_send_ms": 0.12,
+          "ws_start_to_post_ms": 0.42,
+          "post_write_ms": 0,
+          "post_to_first_byte_ms": 78.04,
+          "post_response_ms": 0,
+          "response_to_first_update_ms": 0.37,
+          "first_update_to_ack_ms": 0,
+          "total_ms": 78.83
+        }
+      }
+    },
+    "macAudit24": {
+      "architecture": "arm64",
+      "build": "24",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "inventory": {
+        "dependencies": 138,
+        "files": 249,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "c5378611565b36aec0c03bf9b7461db8235872736cc78806dc3ba24e6db9e16d",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "macAudit25": {
+      "architecture": "arm64",
+      "build": "25",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "inventory": {
+        "dependencies": 138,
+        "files": 249,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "b5141a0b0b54c90777396d2701432c7ee0e0bbb6d185f33216eace4f2be2f4ae",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "stop24": [
+      {
+        "phrase": "Stop.",
+        "final": true,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.75,
+        "start_to_mic_enabled_ms": 0.57,
+        "attempt": 1,
+        "hearing_ms": 162.53,
+        "first_partial_ms": null,
+        "matched_ms": 1215.61,
+        "mic_off_ms": 1215.66,
+        "clear_ms": 1215.67,
+        "hearing_to_first_partial_ms": null,
+        "first_partial_to_match_ms": null,
+        "hearing_to_match_ms": 1053.09,
+        "match_to_mic_off_ms": 0.04,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Stop.",
+        "final": true,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.63,
+        "start_to_mic_enabled_ms": 0.42,
+        "attempt": 2,
+        "hearing_ms": 162.37,
+        "first_partial_ms": null,
+        "matched_ms": 1147.36,
+        "mic_off_ms": 1147.39,
+        "clear_ms": 1147.4,
+        "hearing_to_first_partial_ms": null,
+        "first_partial_to_match_ms": null,
+        "hearing_to_match_ms": 984.99,
+        "match_to_mic_off_ms": 0.03,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Stop now.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.36,
+        "start_to_mic_enabled_ms": 0.23,
+        "attempt": 1,
+        "hearing_ms": 162.3,
+        "first_partial_ms": 764.11,
+        "matched_ms": 1210.57,
+        "mic_off_ms": 1210.61,
+        "clear_ms": 1210.62,
+        "hearing_to_first_partial_ms": 601.82,
+        "first_partial_to_match_ms": 446.45,
+        "hearing_to_match_ms": 1048.27,
+        "match_to_mic_off_ms": 0.04,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Stop now.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.62,
+        "start_to_mic_enabled_ms": 0.41,
+        "attempt": 2,
+        "hearing_ms": 161.08,
+        "first_partial_ms": 802.44,
+        "matched_ms": 1036.16,
+        "mic_off_ms": 1036.2,
+        "clear_ms": 1036.21,
+        "hearing_to_first_partial_ms": 641.36,
+        "first_partial_to_match_ms": 233.72,
+        "hearing_to_match_ms": 875.08,
+        "match_to_mic_off_ms": 0.04,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Cancel.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 250.9,
+        "start_to_mic_enabled_ms": 0.55,
+        "attempt": 1,
+        "hearing_ms": 81.37,
+        "first_partial_ms": 765.97,
+        "matched_ms": 765.97,
+        "mic_off_ms": 766,
+        "clear_ms": 766.01,
+        "hearing_to_first_partial_ms": 684.6,
+        "first_partial_to_match_ms": 0,
+        "hearing_to_match_ms": 684.6,
+        "match_to_mic_off_ms": 0.03,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Cancel.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 251.85,
+        "start_to_mic_enabled_ms": 0.39,
+        "attempt": 2,
+        "hearing_ms": 82.43,
+        "first_partial_ms": 763.79,
+        "matched_ms": 763.79,
+        "mic_off_ms": 763.8,
+        "clear_ms": 763.81,
+        "hearing_to_first_partial_ms": 681.36,
+        "first_partial_to_match_ms": 0,
+        "hearing_to_match_ms": 681.36,
+        "match_to_mic_off_ms": 0.01,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Never mind.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 251.04,
+        "start_to_mic_enabled_ms": 0.65,
+        "attempt": 1,
+        "hearing_ms": 42.4,
+        "first_partial_ms": 857.4,
+        "matched_ms": 857.4,
+        "mic_off_ms": 857.43,
+        "clear_ms": 857.44,
+        "hearing_to_first_partial_ms": 815,
+        "first_partial_to_match_ms": 0,
+        "hearing_to_match_ms": 815,
+        "match_to_mic_off_ms": 0.03,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Never mind.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 251.61,
+        "start_to_mic_enabled_ms": 0.45,
+        "attempt": 2,
+        "hearing_ms": 42.32,
+        "first_partial_ms": 741.12,
+        "matched_ms": 741.12,
+        "mic_off_ms": 741.13,
+        "clear_ms": 741.14,
+        "hearing_to_first_partial_ms": 698.8,
+        "first_partial_to_match_ms": 0,
+        "hearing_to_match_ms": 698.8,
+        "match_to_mic_off_ms": 0.02,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrase": "Stop everything.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.13,
+        "start_to_mic_enabled_ms": 0.54,
+        "attempt": 1,
+        "hearing_ms": 162.38,
+        "first_partial_ms": 764.28,
+        "matched_ms": 1460.2,
+        "mic_off_ms": 1460.22,
+        "clear_ms": 1460.22,
+        "hearing_to_first_partial_ms": 601.89,
+        "first_partial_to_match_ms": 695.92,
+        "hearing_to_match_ms": 1297.82,
+        "match_to_mic_off_ms": 0.02,
+        "mic_off_to_clear_ms": 0
+      },
+      {
+        "phrase": "Stop everything.",
+        "final": false,
+        "reason_confirmed": true,
+        "exact_phrase": true,
+        "prepare_ms": 250,
+        "prepare_to_mic_enabled_ms": 252.59,
+        "start_to_mic_enabled_ms": 0.42,
+        "attempt": 2,
+        "hearing_ms": 162.35,
+        "first_partial_ms": 838.44,
+        "matched_ms": 1222.12,
+        "mic_off_ms": 1222.17,
+        "clear_ms": 1222.18,
+        "hearing_to_first_partial_ms": 676.09,
+        "first_partial_to_match_ms": 383.68,
+        "hearing_to_match_ms": 1059.77,
+        "match_to_mic_off_ms": 0.05,
+        "mic_off_to_clear_ms": 0.01
+      },
+      {
+        "phrases": 5,
+        "passed_twice": 5
+      },
+      {
+        "status": "passed"
+      }
+    ],
+    "macVisibility25": {
+      "chrome": "already_in_front",
+      "accessibility": "granted",
+      "ms": {
+        "chrome": 10
+      },
+      "restrictions": {
+        "chrome": "blocked",
+        "focus_window": "blocked",
+        "place_window": "blocked",
+        "inspect_window": "blocked",
+        "press_control": "blocked",
+        "activate_control": "blocked",
+        "type_text": "blocked"
+      },
+      "visibility": [
+        {
+          "question": "Can you see my desktop?",
+          "status": "done",
+          "ms": 1,
+          "listed": {
+            "chrome": true
+          },
+          "answer_ms": 1.31
+        },
+        {
+          "question": "Hey, can you see my desktop, please?",
+          "status": "done",
+          "ms": 0,
+          "listed": {
+            "chrome": true
+          },
+          "answer_ms": 1.17
+        }
+      ],
+      "passed": true
+    }
+  },
+  "linux": {
+    "vision24": [
+      {
+        "health_wait_ms": 73512.22,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 45.4,
+        "chat_complete_ms": 68.12,
+        "worker_complete_ms": 74.67,
+        "voice_first_pcm_ms": 276.02,
+        "voice_complete_ms": 276.25,
+        "voice_pcm_bytes": 91394,
+        "asr_commit_to_final_ms": 225.72,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.62,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 26.28,
+        "chat_complete_ms": 30.29,
+        "worker_complete_ms": 48.81,
+        "voice_first_pcm_ms": 389.6,
+        "voice_complete_ms": 389.84,
+        "voice_pcm_bytes": 89722,
+        "asr_commit_to_final_ms": 167.2,
+        "asr_partials": 4,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.55,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 19.3,
+        "chat_complete_ms": 35.58,
+        "worker_complete_ms": 13.02,
+        "voice_first_pcm_ms": 455.68,
+        "voice_complete_ms": 455.89,
+        "voice_pcm_bytes": 89722,
+        "asr_commit_to_final_ms": 161.03,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.48,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 25.51,
+        "chat_complete_ms": 28.2,
+        "worker_complete_ms": 10.77,
+        "voice_first_pcm_ms": 146.86,
+        "voice_complete_ms": 147.11,
+        "voice_pcm_bytes": 86380,
+        "asr_commit_to_final_ms": 155.57,
+        "asr_partials": 6,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.5,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.03,
+        "chat_complete_ms": 7.57,
+        "worker_complete_ms": 13.16,
+        "voice_first_pcm_ms": 146.93,
+        "voice_complete_ms": 147.15,
+        "voice_pcm_bytes": 90280,
+        "asr_commit_to_final_ms": 183.88,
+        "asr_partials": 8,
+        "asr_match": false,
+        "passed": false,
+        "stage": "asr"
+      }
+    ],
+    "sky24": [
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            667.24,
+            "Open [?]."
+          ],
+          [
+            852.73,
+            "open chrome"
+          ],
+          [
+            1064.5,
+            "Open Chrome and"
+          ],
+          [
+            1276.26,
+            "Open Chrome and [?]"
+          ],
+          [
+            1832.09,
+            "Open Chrome and [?]."
+          ],
+          [
+            2020.72,
+            "Open Chrome and explain why [?] [?] [?] open."
+          ],
+          [
+            2162.66,
+            "Open Chrome and explain why the"
+          ],
+          [
+            2434.45,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2637.88,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2820.0,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            2994.77,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3195.89,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3433.72,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3647.38,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3871.1,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            4084.63,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4397.67
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.64,
+        "first_growth_ms": 2434.45,
+        "dispatch_ms": 2434.51,
+        "early": true,
+        "partials_at_dispatch": 8,
+        "growth_before_dispatch": true,
+        "done_ms": 2434.57,
+        "final_ms": 4397.55,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4428.67,
+        "reply_done_ms": 4617.85,
+        "answer_chars": 421,
+        "on_topic": true,
+        "first_pcm_ms": 4753.48,
+        "audible_pcm_ms": 4753.48,
+        "final_to_first_reply_ms": 31.12,
+        "final_to_first_pcm_ms": 355.93,
+        "final_to_audible_pcm_ms": 355.93,
+        "dispatch_before_final_ms": 1963.04,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            665.13,
+            "Open [?]."
+          ],
+          [
+            852.09,
+            "open chrome"
+          ],
+          [
+            1064.15,
+            "Open Chrome and"
+          ],
+          [
+            1277.47,
+            "Open Chrome and [?]"
+          ],
+          [
+            1844.03,
+            "Open Chrome and [?]."
+          ],
+          [
+            2028.28,
+            "Open Chrome and explain why [?] [?] [?] open."
+          ],
+          [
+            2236.26,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2436.7,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2623.88,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2823.55,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3022.07,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3264.58,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3477.66,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3692.11,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3914.83,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            4140.94,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4398.78
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.49,
+        "first_growth_ms": 3264.58,
+        "dispatch_ms": 3264.65,
+        "early": true,
+        "partials_at_dispatch": 12,
+        "growth_before_dispatch": true,
+        "done_ms": 3264.72,
+        "final_ms": 4398.64,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4402.95,
+        "first_pcm_ms": 4608.34,
+        "audible_pcm_ms": 4608.34,
+        "reply_done_ms": 4616.06,
+        "answer_chars": 501,
+        "on_topic": true,
+        "final_to_first_reply_ms": 4.31,
+        "final_to_first_pcm_ms": 209.7,
+        "final_to_audible_pcm_ms": 209.7,
+        "dispatch_before_final_ms": 1133.99,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            664.34,
+            "Open [?]."
+          ],
+          [
+            852.62,
+            "open chrome"
+          ],
+          [
+            1065.11,
+            "Open Chrome and"
+          ],
+          [
+            1277.62,
+            "Open Chrome and [?]"
+          ],
+          [
+            1830.01,
+            "Open Chrome and [?]."
+          ],
+          [
+            2003.93,
+            "Open Chrome and explain why [?] [?] [?] open."
+          ],
+          [
+            2143.56,
+            "Open Chrome and explain why the"
+          ],
+          [
+            2408.1,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2594.87,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2794.55,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            2995.26,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3196.01,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3434.85,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3648.38,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3956.45,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4509.0
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.5,
+        "first_growth_ms": 2408.1,
+        "dispatch_ms": 2408.16,
+        "early": true,
+        "partials_at_dispatch": 8,
+        "growth_before_dispatch": true,
+        "done_ms": 2408.22,
+        "final_ms": 4508.88,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4514.68,
+        "reply_done_ms": 4698.9,
+        "answer_chars": 383,
+        "on_topic": true,
+        "first_pcm_ms": 4826.62,
+        "audible_pcm_ms": 4826.62,
+        "final_to_first_reply_ms": 5.8,
+        "final_to_first_pcm_ms": 317.74,
+        "final_to_audible_pcm_ms": 317.74,
+        "dispatch_before_final_ms": 2100.72,
+        "passed": true
+      }
+    ],
+    "sky25": [
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            665.44,
+            "Open [?]."
+          ],
+          [
+            850.9,
+            "open chrome"
+          ],
+          [
+            1065.2,
+            "Open Chrome and"
+          ],
+          [
+            1276.77,
+            "Open Chrome and [?]"
+          ],
+          [
+            1832.91,
+            "Open Chrome and [?]."
+          ],
+          [
+            2135.24,
+            "Open Chrome and explain why [?] is."
+          ],
+          [
+            2458.87,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2757.23,
+            "Open Chrome and explain why the sky is..."
+          ],
+          [
+            3088.42,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3468.55,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3682.3,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3906.78,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4522.78
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.53,
+        "first_growth_ms": 3088.42,
+        "dispatch_ms": 3468.62,
+        "early": true,
+        "partials_at_dispatch": 10,
+        "growth_before_dispatch": true,
+        "receipt": "preview",
+        "done_ms": 3468.68,
+        "final_ms": 4522.66,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4539.57,
+        "reply_done_ms": 4731.32,
+        "answer_chars": 381,
+        "on_topic": true,
+        "first_pcm_ms": 4855.83,
+        "audible_pcm_ms": 4855.83,
+        "final_to_first_reply_ms": 16.91,
+        "final_to_first_pcm_ms": 333.17,
+        "final_to_audible_pcm_ms": 333.17,
+        "dispatch_before_final_ms": 1054.04,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            664.99,
+            "Open [?]."
+          ],
+          [
+            852.41,
+            "open chrome"
+          ],
+          [
+            1065.18,
+            "Open Chrome and"
+          ],
+          [
+            1319.48,
+            "open Chrome and [?]"
+          ],
+          [
+            1573.49,
+            "Open Chrome and Explain."
+          ],
+          [
+            1883.33,
+            "Open Chrome and explain why [?] is [?] open."
+          ],
+          [
+            2200.33,
+            "Open Chrome and explain why the [?] is [?] [?]."
+          ],
+          [
+            2530.11,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2716.03,
+            "Open Chrome and explain why the sky is [?]."
+          ],
+          [
+            2920.79,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3197.27,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3522.48,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3850.88,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4543.95
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.44,
+        "first_growth_ms": 3522.48,
+        "dispatch_ms": 3522.56,
+        "early": true,
+        "partials_at_dispatch": 12,
+        "growth_before_dispatch": true,
+        "receipt": "preview",
+        "done_ms": 3522.62,
+        "final_ms": 4543.84,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4549.33,
+        "reply_done_ms": 4734.77,
+        "answer_chars": 331,
+        "on_topic": true,
+        "first_pcm_ms": 4869.38,
+        "audible_pcm_ms": 4869.38,
+        "final_to_first_reply_ms": 5.49,
+        "final_to_first_pcm_ms": 325.54,
+        "final_to_audible_pcm_ms": 325.54,
+        "dispatch_before_final_ms": 1021.28,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            799.72,
+            "Open Chrome."
+          ],
+          [
+            1027.03,
+            "Open Chrome and"
+          ],
+          [
+            1261.48,
+            "Open Chrome and [?]"
+          ],
+          [
+            1849.11,
+            "Open Chrome and [?]."
+          ],
+          [
+            2283.53,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2568.33,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2923.25,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3443.86,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3957.17,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4544.63
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.58,
+        "first_growth_ms": 3443.86,
+        "dispatch_ms": 3443.93,
+        "early": true,
+        "partials_at_dispatch": 8,
+        "growth_before_dispatch": true,
+        "receipt": "preview",
+        "done_ms": 3443.99,
+        "final_ms": 4544.52,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4550.19,
+        "reply_done_ms": 4835.56,
+        "answer_chars": 549,
+        "on_topic": true,
+        "first_pcm_ms": 4887.59,
+        "audible_pcm_ms": 4887.59,
+        "final_to_first_reply_ms": 5.67,
+        "final_to_first_pcm_ms": 343.07,
+        "final_to_audible_pcm_ms": 343.07,
+        "dispatch_before_final_ms": 1100.59,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            663.55,
+            "Open [?]."
+          ],
+          [
+            870.09,
+            "open chrome"
+          ],
+          [
+            1133.27,
+            "Open Chrome and [?] Chrome."
+          ],
+          [
+            1411.03,
+            "Open Chrome and [?]."
+          ],
+          [
+            1682.4,
+            "Open Chrome and explain."
+          ],
+          [
+            1942.03,
+            "Open Chrome and explain why [?] is [?] open."
+          ],
+          [
+            2115.2,
+            "Open Chrome and explain why [?] is."
+          ],
+          [
+            2420.14,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2714.28,
+            "Open Chrome and explain why the sky is [?]."
+          ],
+          [
+            2997.44,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3332.66,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3686.13,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            4047.59,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4440.79
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.66,
+        "first_growth_ms": 3332.66,
+        "dispatch_ms": 3332.74,
+        "early": true,
+        "partials_at_dispatch": 11,
+        "growth_before_dispatch": true,
+        "receipt": "preview",
+        "done_ms": 3332.8,
+        "final_ms": 4440.67,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4444.62,
+        "first_pcm_ms": 4650.2,
+        "audible_pcm_ms": 4650.2,
+        "reply_done_ms": 4671.65,
+        "answer_chars": 523,
+        "on_topic": true,
+        "final_to_first_reply_ms": 3.95,
+        "final_to_first_pcm_ms": 209.53,
+        "final_to_audible_pcm_ms": 209.53,
+        "dispatch_before_final_ms": 1107.93,
+        "passed": true
+      },
+      {
+        "reference": "Open Chrome and explain why the sky is blue during the day.",
+        "partials": [
+          [
+            665.46,
+            "Open [?]."
+          ],
+          [
+            851.87,
+            "open chrome"
+          ],
+          [
+            1064.62,
+            "Open Chrome and"
+          ],
+          [
+            1276.6,
+            "Open Chrome and [?]"
+          ],
+          [
+            1831.92,
+            "Open Chrome and [?]."
+          ],
+          [
+            2005.05,
+            "Open Chrome and explain why [?] [?] [?] open."
+          ],
+          [
+            2142.11,
+            "Open Chrome and explain why the"
+          ],
+          [
+            2408.18,
+            "Open Chrome and explain why the sky is [?] [?]."
+          ],
+          [
+            2594.31,
+            "Open Chrome and explain why the sky is open."
+          ],
+          [
+            2795.11,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            2994.3,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3195.84,
+            "Open Chrome and explain why the sky is blue."
+          ],
+          [
+            3434.4,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3647.23,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            3871.33,
+            "Open Chrome and explain why the sky is blue during the day."
+          ],
+          [
+            4084.77,
+            "Open Chrome and explain why the sky is blue during the day."
+          ]
+        ],
+        "model_starts_ms": [
+          4399.13
+        ],
+        "tts": true,
+        "input_ms": 3820,
+        "input_sha256": "667058993eab0cf9e92e75c91ff3080d1749ec290a39ebcbea1ecbfbec7108ee",
+        "hearing_ms": 40.6,
+        "first_growth_ms": 2408.18,
+        "dispatch_ms": 2408.25,
+        "early": true,
+        "partials_at_dispatch": 8,
+        "growth_before_dispatch": true,
+        "receipt": "preview",
+        "done_ms": 2408.31,
+        "final_ms": 4399.03,
+        "transcript": "Open Chrome and explain why the sky is blue during the day.",
+        "recognized": true,
+        "first_reply_ms": 4403.45,
+        "reply_done_ms": 4626.49,
+        "answer_chars": 519,
+        "on_topic": true,
+        "first_pcm_ms": 4719.23,
+        "audible_pcm_ms": 4719.23,
+        "final_to_first_reply_ms": 4.42,
+        "final_to_first_pcm_ms": 320.2,
+        "final_to_audible_pcm_ms": 320.2,
+        "dispatch_before_final_ms": 1990.78,
+        "passed": true
+      }
+    ],
+    "extended24": [
+      {
+        "model_starts": 0,
+        "mixed": true,
+        "extended": true,
+        "cold": {
+          "model_starts": 0,
+          "mixed": true,
+          "extended": true,
+          "input_sha256": "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff",
+          "input_ms": 9320,
+          "timing": {
+            "input_frames": 466,
+            "padding_frames": 45,
+            "max_send_lag_ms": 1.82,
+            "asr_bytes": 462720,
+            "asr_partials": 24,
+            "asr_commits": 1,
+            "asr_finals": 1,
+            "last_input_scheduled_ms": 9300.0,
+            "asr_first_pcm_ms": 40.55,
+            "asr_partial_ms": 692.79,
+            "last_input_sent_ms": 9300.61,
+            "first_padding_sent_ms": 9320.76,
+            "asr_commit_ms": 9620.27,
+            "asr_final_ms": 10206.54,
+            "helper_final_ms": 10206.74,
+            "helper_text_ms": 10251.87,
+            "speak_ms": 10251.79,
+            "gateway_pcm_ms": 10519.04,
+            "helper_pcm_ms": 10519.83,
+            "helper_pcm_packets": 62,
+            "audible_chunk_ms": 10519.83
+          },
+          "stages": {
+            "asr_first_pcm_to_asr_partial_ms": 652.24,
+            "last_input_sent_to_asr_commit_ms": 319.66,
+            "first_padding_sent_to_asr_commit_ms": 299.51,
+            "asr_commit_to_asr_final_ms": 586.27,
+            "asr_final_to_helper_final_ms": 0.2,
+            "helper_final_to_speak_ms": 45.05,
+            "speak_to_gateway_pcm_ms": 267.25,
+            "gateway_pcm_to_helper_pcm_ms": 0.78,
+            "first_padding_sent_to_helper_pcm_ms": 1199.07,
+            "helper_text_to_speak_ms": -0.08,
+            "helper_pcm_to_audible_chunk_ms": 0.0
+          },
+          "hearing_ms": 40.6,
+          "partial_ms": 692.97,
+          "final_ms": 10206.74,
+          "recognized": true,
+          "mail_recognized": true,
+          "mail_preview": true,
+          "final_to_mail_ms": 0.33,
+          "final_to_running_ms": 0.34,
+          "lookup_ms": 44,
+          "final_to_text_ms": 45.13,
+          "cities": 3,
+          "periods": 6,
+          "summary": true,
+          "final_to_pcm_ms": 313.09,
+          "final_to_last_pcm_ms": 1089.17,
+          "delivered_audio_ms": 11285.0,
+          "complete_phrases": 4
+        },
+        "repeat": {
+          "model_starts": 0,
+          "input_sha256": "057c71ee3577f63228d820803fd8b7ab95a9055ef98e60d3bced085f6f496642",
+          "input_ms": 2300,
+          "timing": {
+            "input_frames": 115,
+            "padding_frames": 24,
+            "max_send_lag_ms": 2.15,
+            "asr_bytes": 135360,
+            "asr_partials": 10,
+            "asr_commits": 1,
+            "asr_finals": 1,
+            "last_input_scheduled_ms": 2280.0,
+            "asr_first_pcm_ms": 60.62,
+            "asr_partial_ms": 456.33,
+            "last_input_sent_ms": 2280.62,
+            "first_padding_sent_ms": 2300.77,
+            "asr_commit_ms": 2580.51,
+            "asr_final_ms": 2774.87,
+            "helper_final_ms": 2775.06,
+            "helper_text_ms": 2775.23,
+            "speak_ms": 2775.15,
+            "gateway_pcm_ms": 3032.34,
+            "helper_pcm_ms": 3033.17,
+            "helper_pcm_packets": 1,
+            "audible_chunk_ms": 3033.17
+          },
+          "stages": {
+            "asr_first_pcm_to_asr_partial_ms": 395.7,
+            "last_input_sent_to_asr_commit_ms": 299.89,
+            "first_padding_sent_to_asr_commit_ms": 279.74,
+            "asr_commit_to_asr_final_ms": 194.36,
+            "asr_final_to_helper_final_ms": 0.18,
+            "helper_final_to_speak_ms": 0.1,
+            "speak_to_gateway_pcm_ms": 257.19,
+            "gateway_pcm_to_helper_pcm_ms": 0.83,
+            "first_padding_sent_to_helper_pcm_ms": 732.39,
+            "helper_text_to_speak_ms": -0.08,
+            "helper_pcm_to_audible_chunk_ms": 0.0
+          },
+          "hearing_ms": 60.52,
+          "partial_ms": 456.48,
+          "final_ms": 2775.06,
+          "recognized": true,
+          "final_to_running_ms": 0.16,
+          "lookup_ms": 0,
+          "final_to_text_ms": 0.18,
+          "cities": 3,
+          "periods": 6,
+          "summary": true,
+          "final_to_pcm_ms": 258.11,
+          "before_stop_audio_ms": 20.0
+        },
+        "stop": {
+          "model_starts": 0,
+          "timing": {
+            "input_frames": 31,
+            "padding_frames": 0,
+            "max_send_lag_ms": 1.04,
+            "asr_bytes": 32640,
+            "asr_partials": 1,
+            "asr_commits": 0,
+            "asr_finals": 0,
+            "last_input_scheduled_ms": 920.0,
+            "pcm_before_clear_bytes": 199104,
+            "asr_first_pcm_ms": 220.59,
+            "asr_partial_ms": 604.55,
+            "stop_match_ms": 604.78,
+            "mic_off_ms": 604.79,
+            "stop_clear_ms": 604.8
+          },
+          "stages": {
+            "asr_first_pcm_to_asr_partial_ms": 383.97,
+            "stop_match_to_mic_off_ms": 0.01,
+            "stop_match_to_stop_clear_ms": 0.02
+          },
+          "input_sha256": "b1cfe840615fab62028c14ed7c884f5338d37b20acaef7c0887fb6e735971256",
+          "barge_clear_ms": 220.55,
+          "mic_off_ms": 604.79,
+          "stop_clear_ms": 604.8,
+          "confirmed": true
+        },
+        "passed": true
+      }
+    ],
+    "warm24": [
+      {
+        "health_wait_ms": 1.59,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 26.8,
+        "chat_complete_ms": 29.71,
+        "worker_complete_ms": 12.15,
+        "voice_first_pcm_ms": 249.29,
+        "voice_complete_ms": 249.54,
+        "voice_pcm_bytes": 90838,
+        "asr_commit_to_final_ms": 160.59,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.49,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.06,
+        "chat_complete_ms": 7.6,
+        "worker_complete_ms": 13.23,
+        "voice_first_pcm_ms": 146.35,
+        "voice_complete_ms": 146.58,
+        "voice_pcm_bytes": 87494,
+        "asr_commit_to_final_ms": 172.53,
+        "asr_partials": 7,
+        "asr_match": false,
+        "passed": false,
+        "stage": "asr"
+      },
+      {
+        "health_wait_ms": 1.53,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.22,
+        "chat_complete_ms": 7.66,
+        "worker_complete_ms": 13.32,
+        "voice_first_pcm_ms": 149.87,
+        "voice_complete_ms": 150.14,
+        "voice_pcm_bytes": 91394,
+        "voice_pcm_sha256": "a29f063cb1c3e04fb9fe0c798e1fef77acedb01bb14791f06b52f6ed2fdcbe19",
+        "asr_commit_to_final_ms": 159.26,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.45,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.51,
+        "chat_complete_ms": 7.14,
+        "worker_complete_ms": 12.73,
+        "voice_first_pcm_ms": 148.79,
+        "voice_complete_ms": 149.01,
+        "voice_pcm_bytes": 88608,
+        "voice_pcm_sha256": "4af1c913d069fa92aba294eb9a439714a64ac236725edbf6f3157332265b32c4",
+        "asr_commit_to_final_ms": 167.05,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.46,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 5.47,
+        "chat_complete_ms": 7.52,
+        "worker_complete_ms": 13.21,
+        "voice_first_pcm_ms": 146.04,
+        "voice_complete_ms": 146.27,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "ac00592cec0c2bb736fbcb530cbb6f544a56fba73b9165d70a09880f6cc639c3",
+        "asr_commit_to_final_ms": 160.88,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.43,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.98,
+        "chat_complete_ms": 7.55,
+        "worker_complete_ms": 13.23,
+        "voice_first_pcm_ms": 145.21,
+        "voice_complete_ms": 145.49,
+        "voice_pcm_bytes": 87494,
+        "voice_pcm_sha256": "3021b1d5213355d4e54f9c34273dc3fd81110f93115bb85b7a56f5983d603616",
+        "asr_commit_to_final_ms": 155.64,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.46,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.84,
+        "chat_complete_ms": 7.47,
+        "worker_complete_ms": 13.13,
+        "voice_first_pcm_ms": 58.34,
+        "voice_complete_ms": 58.57,
+        "voice_pcm_bytes": 87494,
+        "voice_pcm_sha256": "32c709694b39137767c012c0449590c69b087eec4f05bcf052bec7da8638d717",
+        "asr_commit_to_final_ms": 155.96,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.43,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.0,
+        "chat_complete_ms": 7.56,
+        "worker_complete_ms": 13.17,
+        "voice_first_pcm_ms": 145.14,
+        "voice_complete_ms": 145.35,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "44fe657fd8c950921e7c91b8bd01d8ad3bc1d2f5aa7b02507b7f7f5ef12be984",
+        "asr_commit_to_final_ms": 167.04,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      }
+    ],
+    "diag24": [
+      {
+        "health_wait_ms": 1.47,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.45,
+        "chat_complete_ms": 7.07,
+        "worker_complete_ms": 12.67,
+        "voice_first_pcm_ms": 57.84,
+        "voice_complete_ms": 58.05,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "d9e533beb8428a66877494091a3b5cebe44a2931e2fd1c9198124577da30e010",
+        "asr_commit_to_final_ms": 166.03,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.44,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.73,
+        "chat_complete_ms": 5.95,
+        "worker_complete_ms": 14.7,
+        "voice_first_pcm_ms": 146.22,
+        "voice_complete_ms": 146.45,
+        "voice_pcm_bytes": 88052,
+        "voice_pcm_sha256": "2c16c03877a35c08b3e3cc945ae998f90bc78c58b3ae8d598e4c5d737e8e6e33",
+        "asr_commit_to_final_ms": 155.3,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.45,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.95,
+        "chat_complete_ms": 7.52,
+        "worker_complete_ms": 13.13,
+        "voice_first_pcm_ms": 58.07,
+        "voice_complete_ms": 58.36,
+        "voice_pcm_bytes": 88052,
+        "voice_pcm_sha256": "2a3994e01469061ffd926b8e7fe8e8f14f8b599d2d129b5cb86345e1eb540f1a",
+        "asr_commit_to_final_ms": 157.12,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.44,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.44,
+        "chat_complete_ms": 7.06,
+        "worker_complete_ms": 12.67,
+        "voice_first_pcm_ms": 145.73,
+        "voice_complete_ms": 145.93,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "384a2971cef389e6461c597d130a7e197f5f87c8d301423567971aa61d61a282",
+        "asr_commit_to_final_ms": 160.99,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.46,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.42,
+        "chat_complete_ms": 7.04,
+        "worker_complete_ms": 12.81,
+        "voice_first_pcm_ms": 145.49,
+        "voice_complete_ms": 145.75,
+        "voice_pcm_bytes": 90280,
+        "voice_pcm_sha256": "55f8bc3458c7fb204c1303deacc44055c2dd671b760bda034ad57b8b92623816",
+        "asr_commit_to_final_ms": 164.47,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.47,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.46,
+        "chat_complete_ms": 7.03,
+        "worker_complete_ms": 12.64,
+        "voice_first_pcm_ms": 145.63,
+        "voice_complete_ms": 145.86,
+        "voice_pcm_bytes": 88608,
+        "voice_pcm_sha256": "1c63794d1a77b730e07f5530cda127013d135e5b1204d70f13dffd4914de1daf",
+        "asr_commit_to_final_ms": 160.21,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.53,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.79,
+        "chat_complete_ms": 7.4,
+        "worker_complete_ms": 13.0,
+        "voice_first_pcm_ms": 147.76,
+        "voice_complete_ms": 148.06,
+        "voice_pcm_bytes": 90838,
+        "voice_pcm_sha256": "05407afdb41e91c207ccd8fd1ff0dea4e2fa35b17a9314a066e706c183f91d1f",
+        "asr_commit_to_final_ms": 160.47,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.48,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.96,
+        "chat_complete_ms": 7.58,
+        "worker_complete_ms": 13.17,
+        "voice_first_pcm_ms": 147.13,
+        "voice_complete_ms": 147.33,
+        "voice_pcm_bytes": 91952,
+        "voice_pcm_sha256": "f97ccf025937631de58e8eeab8a823011323bf18b0ca41142f35fa7aac81e00d",
+        "asr_commit_to_final_ms": 160.44,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.43,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.86,
+        "chat_complete_ms": 7.41,
+        "worker_complete_ms": 13.12,
+        "voice_first_pcm_ms": 146.04,
+        "voice_complete_ms": 146.27,
+        "voice_pcm_bytes": 88052,
+        "voice_pcm_sha256": "4ec281c74bce8515904fcccf428ac09ff0903c03125126ec330fba95ea6835ec",
+        "asr_commit_to_final_ms": 155.81,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.5,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.62,
+        "chat_complete_ms": 7.28,
+        "worker_complete_ms": 12.93,
+        "voice_first_pcm_ms": 146.13,
+        "voice_complete_ms": 146.35,
+        "voice_pcm_bytes": 90838,
+        "voice_pcm_sha256": "2005f6244eac4780b6ea7c86e360e4f1c26c0533e4ced4e45ef1d24edb95a269",
+        "asr_commit_to_final_ms": 161.23,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.54,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 6.83,
+        "chat_complete_ms": 9.49,
+        "worker_complete_ms": 12.05,
+        "voice_first_pcm_ms": 147.03,
+        "voice_complete_ms": 147.23,
+        "voice_pcm_bytes": 93066,
+        "voice_pcm_sha256": "a9f7098bb8b531e850966019e4cb4906ce24d1dc33b1533fb7f4d274d2f31bb9",
+        "asr_commit_to_final_ms": 171.37,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.41,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.93,
+        "chat_complete_ms": 7.5,
+        "worker_complete_ms": 13.12,
+        "voice_first_pcm_ms": 145.98,
+        "voice_complete_ms": 146.25,
+        "voice_pcm_bytes": 90280,
+        "voice_pcm_sha256": "77b43b4414562c09c9a8a45021a29dc1550f8f2d8e56a074c2a2a224fc483f41",
+        "asr_commit_to_final_ms": 166.85,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.48,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.04,
+        "chat_complete_ms": 7.55,
+        "worker_complete_ms": 13.14,
+        "voice_first_pcm_ms": 146.02,
+        "voice_complete_ms": 146.29,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "0786d7d20e845122ec3759a49bed4ca05af6516585db9a618c56af03ad557881",
+        "asr_commit_to_final_ms": 296.09,
+        "asr_partials": 6,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.5,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 7.82,
+        "chat_complete_ms": 10.47,
+        "worker_complete_ms": 13.61,
+        "voice_first_pcm_ms": 152.94,
+        "voice_complete_ms": 153.19,
+        "voice_pcm_bytes": 91952,
+        "voice_pcm_sha256": "684204cff890b39fcb8b402a088b2e45bb2630c6162881d2185d38fb65c572c2",
+        "asr_commit_to_final_ms": 262.89,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      }
+    ],
+    "replay24": [
+      {
+        "health_wait_ms": 1.41,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.9,
+        "chat_complete_ms": 8.17,
+        "worker_complete_ms": 14.03,
+        "voice_first_pcm_ms": 237.7,
+        "voice_complete_ms": 237.94,
+        "voice_pcm_bytes": 90838,
+        "voice_pcm_sha256": "5e4f5689c21d6803b90bd274677c7072cbaffe50a1e4339a7420a6643d70eee7",
+        "asr_commit_to_final_ms": 274.64,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.51,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 4.12,
+        "chat_complete_ms": 7.71,
+        "worker_complete_ms": 13.38,
+        "voice_first_pcm_ms": 146.58,
+        "voice_complete_ms": 146.8,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "94e9a1f46b609d08d8464783c022cc7bacd7ff6e614d619263d6ca7600059cd1",
+        "asr_commit_to_final_ms": 323.88,
+        "asr_partials": 6,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.47,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.4,
+        "chat_complete_ms": 7.08,
+        "worker_complete_ms": 12.69,
+        "voice_first_pcm_ms": 146.1,
+        "voice_complete_ms": 146.37,
+        "voice_pcm_bytes": 84708,
+        "voice_pcm_sha256": "f13b3e043d932c4350cd5c8747f8c0dfb5b5a32c300f369c40426c3c296f34b4",
+        "asr_commit_to_final_ms": 161.84,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.43,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.42,
+        "chat_complete_ms": 7.08,
+        "worker_complete_ms": 12.71,
+        "voice_first_pcm_ms": 146.7,
+        "voice_complete_ms": 146.92,
+        "voice_pcm_bytes": 87494,
+        "voice_pcm_sha256": "5f3ae4f270df94cb461877a1c18f29274762514a9e83c72f6bafab06e0cf2f6d",
+        "asr_commit_to_final_ms": 157.93,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.45,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 5.85,
+        "chat_complete_ms": 9.49,
+        "worker_complete_ms": 12.03,
+        "voice_first_pcm_ms": 146.6,
+        "voice_complete_ms": 146.86,
+        "voice_pcm_bytes": 90280,
+        "voice_pcm_sha256": "42959f6778c9031376b62e76a1bc8a00b1f5c0a571f167566bbbcd939b37e174",
+        "asr_commit_to_final_ms": 165.32,
+        "asr_partials": 8,
+        "asr_match": false,
+        "asr_words": [
+          "?",
+          "is",
+          "the",
+          "capital",
+          "of",
+          "france"
+        ],
+        "replays": [
+          {
+            "lead_ms": 120,
+            "asr_commit_to_final_ms": 169.75,
+            "asr_partials": 8,
+            "asr_match": false,
+            "asr_words": [
+              "?",
+              "is",
+              "the",
+              "capital",
+              "of",
+              "france"
+            ]
+          },
+          {
+            "lead_ms": 120,
+            "asr_commit_to_final_ms": 165.89,
+            "asr_partials": 8,
+            "asr_match": false,
+            "asr_words": [
+              "?",
+              "is",
+              "the",
+              "capital",
+              "of",
+              "france"
+            ]
+          },
+          {
+            "lead_ms": 240,
+            "asr_commit_to_final_ms": 155.53,
+            "asr_partials": 9,
+            "asr_match": true
+          }
+        ],
+        "passed": false,
+        "stage": "asr"
+      },
+      {
+        "health_wait_ms": 1.55,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.86,
+        "chat_complete_ms": 7.41,
+        "worker_complete_ms": 13.11,
+        "voice_first_pcm_ms": 146.13,
+        "voice_complete_ms": 146.4,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "86e9a3d73d380c80ca0b1689ba7d8a2027830ea717ed7d087dae37f394395468",
+        "asr_commit_to_final_ms": 165.75,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.44,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.87,
+        "chat_complete_ms": 7.47,
+        "worker_complete_ms": 13.17,
+        "voice_first_pcm_ms": 146.74,
+        "voice_complete_ms": 146.97,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "7bf2cfc34cdbc2b03cfb6078efc5feb1b29850a1f0fea7e9f48348b7b12609a1",
+        "asr_commit_to_final_ms": 160.11,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.42,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.94,
+        "chat_complete_ms": 7.55,
+        "worker_complete_ms": 13.17,
+        "voice_first_pcm_ms": 146.02,
+        "voice_complete_ms": 146.24,
+        "voice_pcm_bytes": 90838,
+        "voice_pcm_sha256": "a4624400c81b418a82baeccec0b8a3753dc919bdba4f947fd6ce517242183d5e",
+        "asr_commit_to_final_ms": 165.45,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.43,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 5.78,
+        "chat_complete_ms": 9.43,
+        "worker_complete_ms": 12.05,
+        "voice_first_pcm_ms": 145.71,
+        "voice_complete_ms": 145.92,
+        "voice_pcm_bytes": 88608,
+        "voice_pcm_sha256": "26965accc6ac837412c809dae95daa8420e84077e23900489bb155d837dd38ba",
+        "asr_commit_to_final_ms": 154.99,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.41,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.47,
+        "chat_complete_ms": 7.1,
+        "worker_complete_ms": 12.73,
+        "voice_first_pcm_ms": 146.56,
+        "voice_complete_ms": 146.84,
+        "voice_pcm_bytes": 90838,
+        "voice_pcm_sha256": "f42e936edeaf36617484ad8a8904f1892280b6ec4c74114bb36f03bd224b2ae8",
+        "asr_commit_to_final_ms": 167.05,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.45,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.94,
+        "chat_complete_ms": 7.54,
+        "worker_complete_ms": 13.18,
+        "voice_first_pcm_ms": 147.06,
+        "voice_complete_ms": 147.35,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "882d4cc2a4d41f030bf93b235f0f2072257522ed1e2b7e6c042909a196b80946",
+        "asr_commit_to_final_ms": 161.56,
+        "asr_partials": 8,
+        "asr_match": true,
+        "passed": true
+      },
+      {
+        "health_wait_ms": 1.46,
+        "chat_image_status": 400,
+        "worker_image_status": 400,
+        "chat_first_text_ms": 3.91,
+        "chat_complete_ms": 7.49,
+        "worker_complete_ms": 13.18,
+        "voice_first_pcm_ms": 145.49,
+        "voice_complete_ms": 145.7,
+        "voice_pcm_bytes": 84150,
+        "voice_pcm_sha256": "a21684e9f60f423812a769c6a35b20065bbb1ecdb432e64206d0689995a0b6fb",
+        "asr_commit_to_final_ms": 159.41,
+        "asr_partials": 7,
+        "asr_match": true,
+        "passed": true
+      }
+    ],
+    "paired24": [
+      {
+        "trial": 1,
+        "voice_first_pcm_ms": 146.27,
+        "voice_complete_ms": 146.48,
+        "voice_pcm_bytes": 86380,
+        "voice_pcm_sha256": "79d36805cafd043005c5268b63ba00b469851d65898bb8af9b6f0f2b0081a310",
+        "240": {
+          "asr_commit_to_final_ms": 166.88,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 154.59,
+          "asr_partials": 8,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 2,
+        "voice_first_pcm_ms": 146.04,
+        "voice_complete_ms": 146.27,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "d2cbc9e4f96f05256fbb0b2ca993fdb119a8aecd15c224845a6382f012820141",
+        "120": {
+          "asr_commit_to_final_ms": 161.72,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 156.47,
+          "asr_partials": 9,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 3,
+        "voice_first_pcm_ms": 145.83,
+        "voice_complete_ms": 146.02,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "3267ae54b0202ea21f5193b01adc36457dfec87dcf9d14e4aa4731daae6d19e4",
+        "240": {
+          "asr_commit_to_final_ms": 163.85,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 166.89,
+          "asr_partials": 8,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 4,
+        "voice_first_pcm_ms": 145.81,
+        "voice_complete_ms": 146.05,
+        "voice_pcm_bytes": 90280,
+        "voice_pcm_sha256": "5a6e5f80d02b1e75959d11f6580b9046eb83b61af5f58353f54d2dc1d26c8df5",
+        "120": {
+          "asr_commit_to_final_ms": 166.21,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 155.94,
+          "asr_partials": 9,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 5,
+        "voice_first_pcm_ms": 158.18,
+        "voice_complete_ms": 158.43,
+        "voice_pcm_bytes": 86936,
+        "voice_pcm_sha256": "b979d6ce1d0a734ffe80072eb04db9f1eac5812f791da022ddddc963fc8ad9d4",
+        "240": {
+          "asr_commit_to_final_ms": 164.7,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 154.92,
+          "asr_partials": 8,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 6,
+        "voice_first_pcm_ms": 153.2,
+        "voice_complete_ms": 153.42,
+        "voice_pcm_bytes": 85822,
+        "voice_pcm_sha256": "a3b67472278d495c538ed5a9da72a330a67f35f27231b5c2d22d89bf7bdb77be",
+        "120": {
+          "asr_commit_to_final_ms": 155.74,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 166.79,
+          "asr_partials": 7,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 7,
+        "voice_first_pcm_ms": 150.16,
+        "voice_complete_ms": 150.37,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "1195a7b011e2d6706518277343ea00dc8f98c09c31fbf43f1cc2ea12aeb6bc11",
+        "240": {
+          "asr_commit_to_final_ms": 155.36,
+          "asr_partials": 9,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 162.03,
+          "asr_partials": 8,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 8,
+        "voice_first_pcm_ms": 148.5,
+        "voice_complete_ms": 148.67,
+        "voice_pcm_bytes": 92510,
+        "voice_pcm_sha256": "b0e78ea49ad3048ac9dde818dc3504ee781b5e74f0c9a24eb8ec54e40a13a21f",
+        "120": {
+          "asr_commit_to_final_ms": 164.79,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 155.46,
+          "asr_partials": 9,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 9,
+        "voice_first_pcm_ms": 152.55,
+        "voice_complete_ms": 152.8,
+        "voice_pcm_bytes": 87494,
+        "voice_pcm_sha256": "d659f8fdea452e241a137fdef2a5c6c00a55a218911485174797efb13c38a7b8",
+        "240": {
+          "asr_commit_to_final_ms": 319.47,
+          "asr_partials": 5,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 172.97,
+          "asr_partials": 5,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 10,
+        "voice_first_pcm_ms": 261.4,
+        "voice_complete_ms": 261.51,
+        "voice_pcm_bytes": 86380,
+        "voice_pcm_sha256": "c0e6a76534ba8416341765a6856a218baf493ee7404e8e54b157639d3eae828c",
+        "120": {
+          "asr_commit_to_final_ms": 355.37,
+          "asr_partials": 6,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 199.97,
+          "asr_partials": 5,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 11,
+        "voice_first_pcm_ms": 309.13,
+        "voice_complete_ms": 309.22,
+        "voice_pcm_bytes": 89166,
+        "voice_pcm_sha256": "bf7bb4b067a0cd9ff5c4f127432568f8d2be7c72e3247b7b9f38dfb14a62a764",
+        "240": {
+          "asr_commit_to_final_ms": 580.4,
+          "asr_partials": 8,
+          "asr_match": true
+        },
+        "120": {
+          "asr_commit_to_final_ms": 446.65,
+          "asr_partials": 3,
+          "asr_match": true
+        }
+      },
+      {
+        "trial": 12,
+        "voice_first_pcm_ms": 408.95,
+        "voice_complete_ms": 411.7,
+        "voice_pcm_bytes": 89722,
+        "voice_pcm_sha256": "40aba79a7a94bfe5aa09c028e7e064442693551a352cbbb8dd4764abea6a8c2f",
+        "120": {
+          "asr_commit_to_final_ms": 305.01,
+          "asr_partials": 7,
+          "asr_match": true
+        },
+        "240": {
+          "asr_commit_to_final_ms": 291.94,
+          "asr_partials": 6,
+          "asr_match": true
+        }
+      }
+    ]
+  }
+}

@@ -111,6 +111,10 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 
 ## How overlap works
 
+Say “Open Chrome and explain why the sky is blue during the day.” The Mac can bring Chrome forward during the sentence. The launch must come first and two consecutive speech transcripts must agree on that launch while the separate question grows. An incomplete topic or a forecast without a supported location cannot trigger it. The planner gets the question at the end. A revision cancels pending work, but macOS may already have brought the window forward.
+
+This early Chrome path applies to plain activation only. A standalone Chrome command, new windows and tiling wait for the final request. See the [Mac and H200 measurements](docs/validation.md#build-25-voice-and-desktop-overlap).
+
 With a planner connected, try “Open Calculator and explain gravity.” On the final transcript the app can launch the named app and send just the independent question to the planner. The reply can finish before the launch. A follow-up question can also overlap an already committed launch. **Stop** cancels both. The app serializes desktop changes and recognizes a limited set of independent question forms. It cannot switch Spaces or minimize an entire desktop.
 
 Try “Find the latest email from Jeff and check the weather in Texas this weekend.” The Mac can offer a [Gmail sender search](docs/host.md#mac-launch-and-file-commands) while it checks Dallas, Austin and Houston in parallel. The forecast can finish before you decide. The app cannot identify the newest message, read the results or send a reply. A standalone launch such as “Open Chrome and check the weather in Dallas” can also overlap a forecast.

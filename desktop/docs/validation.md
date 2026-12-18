@@ -1,5 +1,35 @@
 # Desktop validation
 
+## Build 25 voice and desktop overlap
+
+**December 18 UTC, development builds.** The [test record](build25-voice.json) includes the signed ZIP hashes, 24 kHz clip digest, partial transcripts with unknown words masked, action receipts and timing samples. The laptop ran the Apple Silicon helper. A fresh Prime H200 ran the Linux archive beginning `35d31189` with Whisper small.en, private Qwen3 1.7B Q8_0 planner and worker, and Piper LJSpeech medium. The sandbox has been released.
+
+The [spoken launch probe](../tests/chrome_voice.py) paced a synthetic 3,820 ms recording of “Open Chrome and explain why the sky is blue during the day.” It required exactly one launch, a terminal receipt before transcription finished, a separate explanation mentioning blue-light scattering or wavelength, and reply audio. The helper connected to the real server over a private SSH tunnel. No microphone audio, speaker playback or user screen content was used.
+
+| Mac helper | Receipt | Confirmed before speech ended | First text after final | First audio after final |
+| --- | --- | ---: | ---: | ---: |
+| 24 preview | Simulated | 877 ms | 176 ms | 550 ms |
+| 24 launch only | Chrome in front | 888 ms | 170 ms | 544 ms |
+| 25 launch only | Chrome already in front | 246 ms | 212 ms | 630 ms |
+| 25 launch only after focusing Calculator | Chrome in front | 217 ms | 155 ms | 537 ms |
+
+These are single trials. Other tests shared the GPU during some runs. Build 25 adds conditions on incomplete speech, weather locations, revisions and pending Stop. In its last Mac trial the operating system confirmed the launch 149 ms after dispatch, 900 ms before the final transcript. The helper started the question only after finalization. On Linux five of five Build 25 previews launched early, with a median 1,101 ms lead over finalization. None of these tests measures how quickly the agent handles an arbitrary spoken instruction.
+
+### Interruption, concurrent work and recognition limits
+
+- On the Mac with the Build 24 helper, all ten [spoken Stop trials](../tests/remote_stop.py) muted the session, confirmed the reason and cleared audio. The five fixed clips each ran twice with a 250 ms preparatory connection. First input to clear took 741–1,460 ms with a 1,092 ms median. Recognition to clear took 0.04 ms median. Use a manual Stop for immediate interruption.
+- The [server task check](../tests/remote_tasks_preview.py) observed a running job after the first Mac helper exited. A new helper with a fresh profile retrieved the completed story and removed that test item. The server acknowledged submission in 79 ms and completion was observed another 1,198 ms later. This measures persistence across a client exit, not sandbox expiry.
+- The Linux [combined speech test](../tests/forecast_voice.py) recognized the long Chrome, sender search and Texas weekend request. Gmail stayed in preview. Three cities and six forecast periods arrived with zero planner starts. The first audio arrived 313 ms after the final transcript and 1,199 ms after the end of the input clip.
+- The [gateway test](../tests/gateway_vision.py) checked 39 dynamically synthesized questions over four runs. All 39 chat and 39 worker image requests were refused. **36 of 39** transcriptions matched exactly. On one miss the first word was wrong twice more with the same audio. An extra 120 ms of leading silence corrected that recording. All 12 new paired clips matched under both offsets. No production padding change was made. The first two misses predate audio hashes and masked word diagnostics. They remain unexplained.
+- The direct Prime Inference test returned the exact synthetic card code through Gemma in 357 ms after sharing. It bypassed the H200 gateway. Positive image forwarding through a deployed hosted gateway and real screen capture are still unverified. An environment OpenAI key returned HTTP 401 on model discovery. The user's app credentials were not read.
+- The Build 25 launch-only helper answered “Can you see my desktop?” in 1.31 ms and a polite variant in 1.17 ms. The [visibility check](../tests/launch_only.py) found Chrome in both window lists. It recorded no titles, other apps or screen pixels.
+
+The [Linux verification suite](../tests/verify.sh) finished in 206.2 seconds on a warm Prime CPU host. The release workspace and speech gateway passed 352 tests. The separate gateway timing configuration added ten passes including repeats. The Node audio suite passed 23 tests. The Chromium controller, restart, approvals, offline tasks and reconnect checks passed. Across 250 native and 250 panel Stop tests, median clear-audio times were 0.166 and 0.070 ms with zero stale actions. The separate Linux spoken barge-in check cleared in 40.7 ms. These measurements exclude physical speaker delay.
+
+### Installation state
+
+Build 25 passed the Mac ZIP audit including minimum macOS 13, native architecture, signatures, entitlements, 138 dependencies, WebKit startup, restart and Launch Services. The separately signed app did not pass full Accessibility under Launch Services. The permission check for Build 22 still passed for both app and helper. The tests above used launch-only helpers, which can focus Chrome without full control. Neither build is a notarized release.
+
 ## Build 23 on Apple Silicon
 
 **Build 22 passed live control from Finder after replacing the permission entry. Build 23 fixes Finder icon selection and passed preview.** The [Mac test record](build23-mac.json) keeps the two permission decisions separate. Build 22 remains the authorized copy on the test machine.

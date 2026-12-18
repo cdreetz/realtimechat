@@ -6,7 +6,7 @@ The [Mac connection guide](../../packaging/macos/README.md#connect-to-a-private-
 
 ## Start from the H200 archive
 
-**Screen questions need a vision-capable hosted planner.** The [tested H200 archive](../../docs/vision-gateway-h200.json) has SHA-256 `9ea3f20bf673358db3fad61537c1b418620d6a812112d3f2fd096a9c08739724`. It permits one user question and one inline JPEG up to 360 KiB after a system message. Only a streaming request without tools to a configured HTTPS foreground planner with a key is eligible. Background workers, history, external image URLs and the managed text-only runtime cannot receive this request. The total request limit remains 512 KiB.
+**Screen questions need a vision-capable hosted planner.** The [tested H200 archive](../../docs/validation.md#build-25-voice-and-desktop-overlap) has SHA-256 `35d3118949d706f263ca6bb5a04c34fc0882d9e4c93f8193cf40f5a52dd7ab20`. It permits one user question and one inline JPEG up to 360 KiB after a system message. Only a streaming request without tools to a configured HTTPS foreground planner with a key is eligible. Background workers, history, external image URLs and the managed text-only runtime cannot receive this request. The total request limit remains 512 KiB.
 
 The private `realtime-inference-linux-sm90.tar.gz` bundle contains the compiled Linux services, runtime scripts, checksums and dependency notices. It excludes tokens, weights and Python packages. Use the matching SHA-256 from a trusted source. The Mac app itself is in a separate ZIP.
 
@@ -132,6 +132,8 @@ echo $! >"$HOME/rt/service.pid"
 ```
 
 The supervisor requires an owner-only token file (0400 or 0600). The gateway binds to 127.0.0.1 on port 9041. The two private llama.cpp processes bind to loopback ports 8087 and 8088 with distinct, temporary credentials. The gateway requires CUDA for this launcher. Whisper initializes the device and Piper checks a real CUDA convolution before the gateway binds. The supervisor stops sibling processes on a crash and logs the failed role and exit status. The supervisor itself needs an external service manager for automatic restart.
+
+The supervisor checks each child’s loopback HTTP response without a token. It allows up to 180 seconds for startup, then stops the group after three consecutive failed probes. Each probe has a two-second deadline followed by a five-second interval. These checks detect a stalled HTTP listener. A model can still stall while its HTTP health endpoint responds. The launcher requires a fixed gateway port from 1 to 65535.
 
 Check readiness without exposing the credential in the process list.
 
