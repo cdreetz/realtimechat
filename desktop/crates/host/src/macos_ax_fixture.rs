@@ -248,6 +248,52 @@ fn button() -> Action {
 
 #[test]
 #[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn named_control_beyond_inspection_page() {
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut fixture = Fixture::launch(EDITOR);
+    fixture.wait_active(true);
+    let mut expected = fixture.call("keypad");
+    let app = App::Editor;
+    let cancelled = AtomicBool::new(false);
+    let named = |label: &str| crate::prepare_control(app, label, Some("button"), &cancelled);
+
+    let page = inspected();
+    assert_eq!(page.len(), 24);
+    assert!(page.iter().any(|c| c["label"] == "Count press"));
+    assert!(page.iter().all(|c| c["label"] != "Late key"));
+    let old = page[0]["handle"].as_str().unwrap();
+    let handle = named("late key").unwrap();
+    assert!(crate::describe_control(app, old).is_err());
+    assert_eq!(
+        crate::describe_control(app, &handle).unwrap(),
+        "Editor · button “Late key”"
+    );
+    let press = Action::ActivateControl { app, handle };
+    execute(&press).unwrap();
+    assert!(execute(&press).is_err());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while fixture.call("read")["late"] == 0 {
+        assert!(Instant::now() < deadline, "Late key press not delivered");
+        thread::sleep(Duration::from_millis(20));
+    }
+    expected["late"] = json!(1);
+    assert_eq!(fixture.call("read"), expected);
+
+    // An early toolbar match is no longer unique. A failed lookup must
+    // invalidate the previous approval just as a successful one does.
+    let prior = named("Count press").unwrap();
+    assert_eq!(fixture.call("duplicate"), expected);
+    assert_eq!(
+        named("Count press").unwrap_err(),
+        "More than one control matched. Be more specific."
+    );
+    assert!(crate::describe_control(app, &prior).is_err());
+    assert_eq!(fixture.call("read"), expected);
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
 fn nested_visible_controls() {
     assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
     let _session = session();

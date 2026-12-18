@@ -18,32 +18,78 @@ const STALE: &str = "Control unavailable or changed. Inspect the app again.";
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CACHE: Mutex<Option<Snapshot>> = Mutex::new(None);
 
-pub(super) struct Control {
+pub(super) struct Control<I = Identity> {
     pub label: String,
     pub role: &'static str,
-    pub identity: Identity,
+    pub identity: I,
 }
 
-/// Inspection may return a bounded prefix. A name alone cannot identify
-/// a unique target if any of the supported tree was skipped for budget.
-pub(super) struct Scan<T = Control> {
-    pub items: Vec<T>,
+struct Name<'a> {
+    app: App,
+    label: &'a str,
+    role: Option<&'a str>,
+}
+
+/// The planner sees a bounded prefix. Local lookup instead streams the
+/// supported tree, keeping only its first match until uniqueness is known.
+pub(super) struct Scan<'a, I = Identity> {
+    items: Vec<Control<I>>,
+    name: Option<Name<'a>>,
+    duplicate: bool,
     pub truncated: bool,
 }
 
-impl<T> Scan<T> {
-    pub fn new() -> Self {
+impl<'a, I> Scan<'a, I> {
+    fn new() -> Self {
         Self {
             items: Vec::new(),
+            name: None,
+            duplicate: false,
             truncated: false,
         }
+    }
+
+    fn named(app: App, label: &'a str, role: Option<&'a str>) -> Self {
+        Self {
+            name: Some(Name { app, label, role }),
+            ..Self::new()
+        }
+    }
+
+    /// Only construct an identity (including retained native objects) for
+    /// a control that will actually be kept. Never cache a second match.
+    pub fn offer(&mut self, label: String, role: &'static str, identity: impl FnOnce() -> I) {
+        if let Some(name) = &self.name {
+            if !safe_label(&label)
+                || name.role.is_some_and(|expected| role != expected)
+                || !label_matches(name.app, name.label, &label)
+            {
+                return;
+            }
+            if !self.items.is_empty() {
+                self.duplicate = true;
+                return;
+            }
+        } else if self.items.len() >= LIMIT {
+            self.truncated = true;
+            return;
+        }
+        self.items.push(Control {
+            label,
+            role,
+            identity: identity(),
+        });
     }
 
     /// Called only with a pending node. Finishing exactly at a limit is
     /// fine if the queue drained. A clipped branch remains clipped even
     /// as inspection continues over the rest of the retained queue.
     pub fn stop_before_node(&mut self, visited: usize, expired: bool) -> bool {
-        let stop = expired || visited >= NODE_LIMIT || self.items.len() >= LIMIT;
+        if self.duplicate {
+            return true;
+        }
+        let page_full = self.name.is_none() && self.items.len() >= LIMIT;
+        let stop = expired || visited >= NODE_LIMIT || page_full;
         self.truncated |= stop;
         stop
     }
@@ -54,9 +100,17 @@ impl<T> Scan<T> {
         room
     }
 
-    fn for_named_lookup(self) -> Result<Vec<T>, String> {
-        if self.truncated || self.items.len() > LIMIT {
-            return Err(INCOMPLETE.into());
+    fn finish(self) -> Result<Vec<Control<I>>, String> {
+        if self.name.is_some() {
+            if self.truncated {
+                return Err(INCOMPLETE.into());
+            }
+            if self.duplicate {
+                return Err("More than one control matched. Be more specific.".into());
+            }
+            if self.items.is_empty() {
+                return Err("No matching control found.".into());
+            }
         }
         Ok(self.items)
     }
@@ -104,27 +158,6 @@ fn label_matches(app: App, requested: &str, actual: &str) -> bool {
         })
 }
 
-fn unique_match<'a>(
-    app: App,
-    label: &str,
-    role: Option<&str>,
-    candidates: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Result<usize, String> {
-    let mut found = None;
-    for (index, (name, kind)) in candidates.enumerate() {
-        if !safe_label(name)
-            || role.is_some_and(|expected| kind != expected)
-            || !label_matches(app, label, name)
-        {
-            continue;
-        }
-        if found.replace(index).is_some() {
-            return Err("More than one control matched. Be more specific.".into());
-        }
-    }
-    found.ok_or_else(|| "No matching control found.".into())
-}
-
 /// Resolve a named control on the blocking host worker. No inspection
 /// payload leaves the host. The caller must still request approval for
 /// describe_control(app, handle) before activating that exact handle.
@@ -146,20 +179,13 @@ pub fn prepare_control(
             if !safe_label(label) || role.is_some_and(|r| !safe_label(r)) {
                 return Err("Invalid control request.".into());
             }
-            let scan = super::platform::scan(app, &guard);
+            let mut scan = Scan::named(app, label, role);
+            let result = super::platform::scan(app, &guard, &mut scan);
             guard.check()?;
-            let mut controls = scan
-                .map_err(|_| {
-                    "Could not inspect controls. Check accessibility and use one visible window."
-                })?
-                .for_named_lookup()?;
-            let index = unique_match(
-                app,
-                label,
-                role,
-                controls.iter().map(|c| (c.label.as_str(), c.role)),
-            )?;
-            Ok(vec![controls.swap_remove(index)])
+            result.map_err(|_| {
+                "Could not inspect controls. Check accessibility and use one visible window."
+            })?;
+            scan.finish()
         },
         |entries| match entries {
             [(handle, _)] => Ok(handle.clone()),
@@ -168,15 +194,15 @@ pub fn prepare_control(
     )
 }
 
-pub(super) fn inspect(
-    app: App,
-    guard: &Guard,
-    scan: impl FnOnce() -> Result<Scan, String>,
-) -> Result<String, String> {
+pub(super) fn inspect(app: App, guard: &Guard) -> Result<String, String> {
     snapshot(
         app,
         guard,
-        || Ok(scan()?.items),
+        || {
+            let mut scan = Scan::new();
+            super::platform::scan(app, guard, &mut scan)?;
+            scan.finish()
+        },
         |entries| {
             let exposed: Vec<_> = entries
                 .iter()
@@ -307,50 +333,104 @@ pub(super) fn expire_test_snapshot() {
 mod tests {
     use super::*;
 
-    fn full_page() -> Scan<(&'static str, &'static str)> {
-        let mut scan = Scan::new();
-        for i in 0..LIMIT {
-            assert!(!scan.stop_before_node(i, false));
-            let label = if i == 0 { "File" } else { "Other" };
-            scan.items.push((label, "menu"));
+    fn unique_match<'a>(
+        app: App,
+        label: &str,
+        role: Option<&str>,
+        candidates: impl Iterator<Item = (&'a str, &'static str)>,
+    ) -> Result<usize, String> {
+        let mut scan = Scan::named(app, label, role);
+        for (index, (name, kind)) in candidates.enumerate() {
+            if scan.stop_before_node(index, false) {
+                break;
+            }
+            scan.offer(name.into(), kind, || index);
         }
-        scan
+        selected(scan)
     }
 
-    fn find_file(scan: Scan<(&'static str, &'static str)>) -> Result<usize, String> {
-        let entries = scan.for_named_lookup()?;
-        unique_match(App::Notes, "File", Some("menu"), entries.into_iter())
+    fn selected(scan: Scan<'_, usize>) -> Result<usize, String> {
+        let items = scan.finish()?;
+        assert_eq!(items.len(), 1);
+        Ok(items[0].identity)
     }
 
     #[test]
-    fn exact_limit_is_complete_only_without_another_pending_node() {
-        assert_eq!(find_file(full_page()), Ok(0));
-        let mut duplicate = full_page();
-        duplicate.items[LIMIT - 1] = ("FILE", "menu");
-        assert_eq!(
-            find_file(duplicate).unwrap_err(),
-            "More than one control matched. Be more specific."
-        );
+    fn planner_inspection_still_returns_only_the_first_page() {
+        let mut scan = Scan::new();
+        for i in 0..LIMIT {
+            assert!(!scan.stop_before_node(i, false));
+            scan.offer(i.to_string(), "button", || i);
+        }
+        assert!(!scan.truncated);
+        assert!(scan.stop_before_node(LIMIT, false));
+        assert!(scan.truncated);
+        let page = scan.finish().unwrap();
+        assert_eq!(page.len(), 24);
+        assert!(page.iter().enumerate().all(|(i, c)| i == c.identity));
+    }
 
-        let mut clipped = full_page();
-        assert!(clipped.stop_before_node(LIMIT, false));
-        // Inspection still sees the original prefix. The next control
-        // could be a second File menu, so no name-only approval is safe.
-        assert_eq!(clipped.items.len(), LIMIT);
-        assert_eq!(find_file(clipped).unwrap_err(), INCOMPLETE);
+    #[test]
+    fn named_lookup_retains_only_one_match_even_beyond_the_planner_page() {
+        for first in [0, LIMIT, LIMIT + 1] {
+            let mut scan = Scan::named(App::Calculator, "seven", Some("button"));
+            for i in 0..NODE_LIMIT {
+                assert!(!scan.stop_before_node(i, false));
+                let (label, role) = if i == first {
+                    ("7", "button")
+                } else if i.is_multiple_of(2) {
+                    ("seven", "menu")
+                } else {
+                    ("Other", "button")
+                };
+                scan.offer(label.into(), role, || {
+                    assert_eq!(i, first, "built a nonmatching identity");
+                    i
+                });
+                assert!(scan.items.len() <= 1);
+            }
+            assert_eq!(selected(scan), Ok(first));
+        }
+    }
+
+    #[test]
+    fn late_alias_duplicate_cannot_be_approved_or_retained() {
+        for first in [0, LIMIT] {
+            let mut scan = Scan::named(App::Calculator, "7", Some("button"));
+            for i in 0..LIMIT + 2 {
+                assert!(!scan.stop_before_node(i, false));
+                let label = if i == first {
+                    "seven"
+                } else if i == LIMIT + 1 {
+                    "7"
+                } else {
+                    "Other"
+                };
+                scan.offer(label.into(), "button", || {
+                    assert_eq!(i, first);
+                    i
+                });
+            }
+            assert_eq!(scan.items.len(), 1);
+            assert!(scan.stop_before_node(LIMIT + 2, false));
+            assert_eq!(
+                selected(scan).unwrap_err(),
+                "More than one control matched. Be more specific."
+            );
+        }
     }
 
     #[test]
     fn a_single_match_before_the_node_time_or_queue_cutoff_is_inconclusive() {
         let one = || {
-            let mut scan = Scan::new();
-            scan.items.push(("File", "menu"));
+            let mut scan = Scan::named(App::Notes, "File", Some("menu"));
+            scan.offer("File".into(), "menu", || 0);
             scan
         };
         let mut exact = one();
         assert!(!exact.stop_before_node(NODE_LIMIT - 1, false));
         assert_eq!(exact.queue_capacity(NODE_LIMIT - 1, 1), 1);
-        assert_eq!(find_file(exact), Ok(0));
+        assert_eq!(selected(exact), Ok(0));
 
         let mut nodes = one();
         assert!(nodes.stop_before_node(NODE_LIMIT, false));
@@ -360,7 +440,7 @@ mod tests {
         assert_eq!(queue.queue_capacity(NODE_LIMIT - 1, 2), 1);
         assert!(!queue.stop_before_node(1, false));
         for partial in [nodes, expired, queue] {
-            assert_eq!(find_file(partial).unwrap_err(), INCOMPLETE);
+            assert_eq!(selected(partial).unwrap_err(), INCOMPLETE);
         }
     }
 

@@ -402,9 +402,9 @@ pub(super) fn commit(
     atspi::commit(app, text, expected, key, guard).map_err(|e| e.to_string())
 }
 
-pub(super) fn scan(app: App, guard: &Guard) -> std::result::Result<Scan, String> {
+pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> std::result::Result<(), String> {
     let (window, pid) = target(app).map_err(|e| e.to_string())?;
-    atspi::scan(app, window, pid, guard).map_err(|e| e.to_string())
+    atspi::scan(app, window, pid, guard, out).map_err(|e| e.to_string())
 }
 
 pub(super) fn press(

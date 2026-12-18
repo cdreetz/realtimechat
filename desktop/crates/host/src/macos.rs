@@ -661,12 +661,11 @@ impl Element {
     }
 }
 
-pub(super) fn scan(app: App, guard: &Guard) -> Result<Scan> {
+pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
     let (pid, window) = target(app)?;
     let key = RandomState::new();
     let initial = context(app, pid, &window, &key)?;
     let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::new())]);
-    let mut out = Scan::new();
     let deadline = Instant::now() + Duration::from_millis(650);
     for visited in 0.. {
         guard.check()?;
@@ -688,7 +687,7 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Scan> {
             let Ok(binding) = node.item_binding(&key, &native_role) else {
                 continue;
             };
-            let identity = Identity {
+            out.offer(label, role, || Identity {
                 pid,
                 window: window.clone(),
                 node,
@@ -697,11 +696,6 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Scan> {
                 path,
                 key: key.clone(),
                 context: initial.clone(),
-            };
-            out.items.push(Control {
-                label,
-                role,
-                identity,
             });
         } else if let Ok(Some((attribute, children))) =
             ax_policy::children_for(&native_role, |k| node.children(k, Some(&mut out.truncated)))
@@ -746,7 +740,7 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Scan> {
     if context(app, pid, &window, &key)? != initial {
         return Err("Document changed. Inspect again".into());
     }
-    Ok(out)
+    Ok(())
 }
 
 impl Identity {

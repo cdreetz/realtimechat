@@ -257,13 +257,18 @@ fn button(
     Ok(Some((role, name, act)))
 }
 
-pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<Scan> {
+pub(super) fn scan(
+    app: App,
+    window: Window,
+    pid: u32,
+    guard: &Guard,
+    out: &mut Scan<'_>,
+) -> Result<()> {
     let conn = bus()?;
     let (owner, root) = app_node(&conn, pid)?;
     let key = RandomState::new();
     let initial = context(&conn, app, window, pid, &key)
         .map_err(|_| "Could not verify the active document")?;
-    let mut out = Scan::new();
     let mut queue = std::collections::VecDeque::from([root]);
     let mut visited = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_millis(650);
@@ -281,7 +286,7 @@ pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<
             continue;
         }
         if let Ok(Some((role, label, action))) = button(&node, bits) {
-            let identity = Identity {
+            out.offer(label, role, || Identity {
                 window,
                 pid,
                 owner: owner.clone(),
@@ -290,11 +295,6 @@ pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<
                 toggled: bits & ((1 << 4) | (1 << 10) | (1 << 23)),
                 key: key.clone(),
                 context: initial,
-            };
-            out.items.push(Control {
-                label,
-                role,
-                identity,
             });
             continue;
         }
@@ -314,7 +314,7 @@ pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<
     if context(&conn, app, window, pid, &key).ok() != Some(initial) {
         return Err("Document changed. Inspect again".into());
     }
-    Ok(out)
+    Ok(())
 }
 
 pub(super) fn press(

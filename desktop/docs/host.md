@@ -33,22 +33,28 @@ The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting
 
 ## Inspecting and activating controls
 
-**If you know the label**, try “Press the seven button in Calculator.” On Linux with Mousepad, try “Click the File menu in Notes.” Wait for the final transcript. Preview displays the request without reading the desktop. Live mode scans the target app locally, keeps one matching control and asks for **Allow once** before pressing it. A missing label, a different role or multiple matches cancel the request. If a traversal limit cuts the search short, the helper refuses a named press. Narrow the view and try again. The app can still omit controls from its accessibility tree, so check the app and label before approving.
+**If you know the label**, try “Press the seven button in Calculator.” On Linux with Mousepad, try “Click the File menu in Notes.” Wait for the final transcript. Preview displays the request without reading the desktop. In live mode, check the app, role and label in the **Allow once** prompt before approving.
 
-Use “press” or “click”, a label of one to six ASCII words or numbers, an optional role and “in” followed by a supported app. Matching ignores ASCII case. Only Calculator treats a digit and its spoken name as equivalents. A recognized command needs no planner call. The local scan stays on the computer and the helper omits the command from later planner history, even after a failed earlier action. Remote speech recognition still receives audio. Other phrasing and incorrect transcripts may reach a configured planner.
+Use “press” or “click”, a label of one to six ASCII words or numbers, an optional role and “in” followed by a supported app. The label must match exactly after trimming its ends and ignoring ASCII case. A specified role must also match. Only Calculator treats a digit and its spoken English name as equivalents.
+
+**Named lookup can search past 24 controls.** The host scans locally in one pass, keeping only the first matching control. It can find a later key on a large keypad or reject a second match beyond the first 24. If no control matches, multiple controls match or a traversal limit cuts the search short, the host refuses the press. Try a more specific role or narrow the view.
+
+A recognized command needs no planner call. The local scan stays on the computer and the helper omits the command from later planner history, even after a failed earlier action. Remote speech recognition still receives audio. Other phrasing and incorrect transcripts may reach a configured planner.
 
 **If you need help finding a control**, try “Inspect the available controls in Calculator.” A planner that supports these tools can request two separate approvals.
 
-1. **Inspect** lets the planner see accessible button labels in the named app. The host returns up to 24 entries, each with a role, label of at most 96 UTF-8 bytes, and a random handle. Labels may include private or adversarial content. Decline if the app is sensitive. The host does not send screenshots or editable field values.
+1. **Inspect** shares up to 24 supported controls with the planner, in the order the host finds them. A scan that reaches a traversal limit can return a shorter list. Each entry includes a role, a label of at most 96 UTF-8 bytes and a random handle. Labels may include private or adversarial content. Decline if the app is sensitive. The host does not send screenshots or editable field values.
 2. **Activate** shows the app, role and exact label from the host's cached inspection. Check the proposed control and the actual app before approving. A button may commit a change, submit a form or initiate an external action. Deny ambiguous or unexpected requests.
 
-The host looks for buttons, checkboxes and radio buttons. Linux also recognizes toggle buttons and menus. Enumeration visits at most 256 accessibility objects with a 650 ms traversal budget, checked between objects. No supported controls may be available, for example in an app with a custom-drawn interface. On Linux the app must expose an AT-SPI tree and a verifiable process ID. Legacy xedit and xcalc support window actions only.
+Both types of control scan visit up to 256 accessibility objects and queue up to 256 at a time. The host checks a 650 ms traversal budget between objects. A named match is unique only among supported controls the host can read. An app can omit controls from its accessibility tree, and a failed read can skip a control or branch. Custom-drawn interfaces may expose no usable controls.
+
+The host looks for buttons, checkboxes and radio buttons. Linux also recognizes toggle buttons and menus. It requires a verifiable process ID and an AT-SPI tree with showing, enabled and sensitive controls. Legacy xedit and xcalc support window actions only.
 
 On macOS, inspection also includes switches and in-window menu and pop-up buttons that support `AXPress`. A press may open a menu. Selecting menu entries and traversing the system menu bar are outside this action. The host uses the button title or description as its label and does not read the menu's `AXValue`.
 
-Tables and outlines prefer visible rows. Lists, scroll areas and browsers prefer visible children. When a visibility attribute is unsupported the scan falls back to the next supported attribute, ultimately inspecting up to 64 ordinary children. An empty viewport or failed read stops that branch. For controls found through a visible collection, the host tracks up to 12 steps beneath that collection and rechecks membership before pressing. If the row has scrolled out or the control has changed role, inspect again.
+On macOS, tables and outlines prefer visible rows. Lists, scroll areas and browsers prefer visible children. When a visibility attribute is unsupported the scan falls back to the next supported attribute, ultimately to ordinary children. An empty viewport or failed read stops that branch. The host follows at most 64 children per collection and tracks up to 12 steps beneath a visible collection. If either limit cuts the search short, the host refuses a named press. It rechecks membership before pressing. If the row has scrolled out or the control has changed role, request the control again.
 
-Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label, toggle state and native object before the press. macOS retains the AX object and checks a keyed fingerprint of its role and optional Accessibility identifier, plus the visible path and available row identifiers or indices. Linux uses the accessibility bus owner and object path.
+Starting either scan invalidates earlier handles, even if the new lookup fails. Handles expire after 45 seconds or when the turn ends or is interrupted. Attempting activation with a valid handle consumes the entire result, even if the press fails. The worker rechecks the exact native target, app, window, role, label and toggle state. It never searches again by name after approval. macOS retains the AX object and checks a keyed fingerprint of its role and optional Accessibility identifier, plus the visible path and available row identifiers or indices. Linux rechecks the accessibility bus owner, object path and supported action.
 
 Some toolbars and menus survive a tab switch. The host compares document context before and after inspection and again before activation. A change requires another inspection. The comparison uses a fresh keyed fingerprint per inspection. On X11 it includes both window captions, capped at 4 KiB each. On macOS it includes the Accessibility title and document identifier when available, capped at 4,096 UTF-16 units each. Editor and Notes also require a unique visible editable document object on Linux or a focused element in the target window on macOS. The comparison stays local and does not read document text. Only approved control labels, roles and opaque handles go to the planner.
 
@@ -127,6 +133,12 @@ On the same disposable desktop, check the 65th row of a virtualized list. The te
 
 ```sh
 RT_TEST_AX=1 RT_DISPOSABLE_MAC=1 cargo test --locked -p rt-host --lib -- --ignored --exact platform::ax_fixture::nested_visible_controls
+```
+
+The keypad test uses the disposable Editor fixture. It checks that the planner's 24 entries exclude a nested key, then resolves that key by name and verifies exactly one press through AppKit. Renaming the key to match an earlier toolbar button must cause the next lookup to reject the duplicate and invalidate the previous handle.
+
+```sh
+RT_TEST_AX=1 RT_DISPOSABLE_MAC=1 cargo test --locked -p rt-host --lib -- --ignored --exact platform::ax_fixture::named_control_beyond_inspection_page
 ```
 
 The tests compile their fixtures on the test Mac and remove private temporary directories on normal return or test panic. Launch Services fallback is disabled during fixture control, including if Accessibility access is revoked. No real Editor, Notes or Calculator window is needed. These checks verify the AX host in a test binary. They do not grant or verify permissions for the signed launcher, exercise the WebView approval flow or prove how third-party editors report Accessibility metadata.

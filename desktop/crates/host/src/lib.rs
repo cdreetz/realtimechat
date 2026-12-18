@@ -72,8 +72,12 @@ mod platform {
     ) -> Result<(), String> {
         available()
     }
-    pub(super) fn scan(_: super::App, _: &super::Guard) -> Result<super::controls::Scan, String> {
-        available().map(|_| super::controls::Scan::new())
+    pub(super) fn scan(
+        _: super::App,
+        _: &super::Guard,
+        _: &mut super::controls::Scan<'_>,
+    ) -> Result<(), String> {
+        available()
     }
     pub(super) fn execute(_: &super::Action, _: &super::Guard) -> Result<String, String> {
         available().map(|_| String::new())
@@ -121,9 +125,7 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
     };
     guard.check()?;
     match action {
-        Action::InspectUi { app } => {
-            return controls::inspect(*app, &guard, || platform::scan(*app, &guard))
-        }
+        Action::InspectUi { app } => return controls::inspect(*app, &guard),
         Action::ActivateControl { app, handle } => return controls::activate(*app, handle, &guard),
         Action::PressNamedControl { .. } => {
             return Err("Select and approve a specific control first.".into())

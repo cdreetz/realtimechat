@@ -94,17 +94,48 @@
 @property(strong) SelectionEditor *other;
 @property(strong) ToolbarButton *toolbar;
 @property(strong) Viewport *list;
+@property(strong) NSButton *lateKey;
 @property NSUInteger presses;
 @property NSUInteger menuPresses;
+@property NSUInteger latePresses;
 @end
 
 @implementation Fixture
 - (void)pressed:(id)sender {
-    self.presses++;
+    if (sender == self.lateKey) self.latePresses++;
+    else self.presses++;
 }
 
 - (void)menuPressed:(id)sender {
     self.menuPresses++;
+}
+
+- (void)addKeypad {
+    [self.window setContentSize:NSMakeSize(380, 425)];
+    NSView *keys = [[NSView alloc] initWithFrame:NSMakeRect(10, 200, 360, 220)];
+    keys.accessibilityElement = YES;
+    keys.accessibilityRole = NSAccessibilityGroupRole;
+    for (int i = 0; i < 24; i++) {
+        NSRect frame = NSMakeRect((i % 4) * 90, (i / 4) * 30, 88, 28);
+        NSButton *key = [[NSButton alloc] initWithFrame:frame];
+        key.title = [NSString stringWithFormat:@"Key %d", i];
+        key.target = self;
+        key.action = @selector(pressed:);
+        [keys addSubview:key];
+    }
+    // Keep the final key one level deeper than every other key. Its
+    // breadth-first position does not depend on AppKit's sibling order.
+    NSView *group = [[NSView alloc] initWithFrame:NSMakeRect(0, 184, 180, 32)];
+    group.accessibilityElement = YES;
+    group.accessibilityRole = NSAccessibilityGroupRole;
+    self.lateKey = [[NSButton alloc] initWithFrame:group.bounds];
+    self.lateKey.title = @"Late key";
+    self.lateKey.target = self;
+    self.lateKey.action = @selector(pressed:);
+    [group addSubview:self.lateKey];
+    [keys addSubview:group];
+    [self.window.contentView addSubview:keys];
+    NSAccessibilityPostNotification(self.window, NSAccessibilityLayoutChangedNotification);
 }
 
 - (void)addList {
@@ -168,6 +199,11 @@
         self.other.selectedRange = NSMakeRange(3, 0);
     } else if ([op isEqual:@"list"]) {
         [self addList];
+    } else if ([op isEqual:@"keypad"]) {
+        [self addKeypad];
+    } else if ([op isEqual:@"duplicate"]) {
+        self.lateKey.title = self.toolbar.title;
+        NSAccessibilityPostNotification(self.lateKey, NSAccessibilityTitleChangedNotification);
     } else if ([op isEqual:@"scroll-out"] || [op isEqual:@"scroll-in"]) {
         self.list.scrolledAway = [op isEqual:@"scroll-out"];
         NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
@@ -187,7 +223,7 @@
     NSDictionary *snapshot = @{
         @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"document": self.window.documentID, @"presses": @(self.presses),
-        @"menus": @(self.menuPresses),
+        @"menus": @(self.menuPresses), @"late": @(self.latePresses),
         @"first": self.first.string, @"other": self.other.string,
         @"range": @[@(range.location), @(range.length)],
         @"focus": @(self.window.firstResponder == self.first ? 1 :
