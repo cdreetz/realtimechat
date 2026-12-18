@@ -557,6 +557,12 @@ import FoundationNetworking
     }
 
     static func main() throws {
+        for result: Bool? in [nil, true, false] {
+            precondition(ControlAccess(application: false, helper: result).nextStep.contains("allow this copy"))
+        }
+        precondition(ControlAccess(application: true, helper: nil).nextStep.contains("Apply live control"))
+        precondition(ControlAccess(application: true, helper: false).nextStep.contains("helper failed"))
+        precondition(ControlAccess(application: true, helper: true).nextStep.contains("passed"))
         checkMailDestination()
         checkWorkspaceLifecycle()
         checkHelperConfiguration()

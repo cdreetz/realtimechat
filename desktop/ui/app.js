@@ -147,7 +147,8 @@ function showPipeline() {
     : "Local window commands can start as you speak.") +
     (capabilities.gmail_search ? " Gmail searches require approval." : "") +
     (capabilities.screen_review ? " Review a screenshot before sharing it with your planner." :
-      capabilities.live ? " Screen questions need macOS 14, Screen Recording and a vision planner." : "") +
+      capabilities.live && capabilities.platform === "macos"
+        ? " Screen questions need macOS 14, Screen Recording and a vision planner." : "") +
     (capabilities.forecasts ? " Forecast requests send city coordinates to the National Weather Service." :
       " Online forecasts are off.");
   $("planner-tools").hidden = !config.planner || !!capabilities.limited;
@@ -260,7 +261,7 @@ function status() {
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
     (!capabilities.live ? "Your desktop won’t change." :
-      capabilities.limited ? "Launch only. I can open apps and list windows. New windows and movement require full control." :
+      capabilities.limited ? "Launch only. I can open apps and list windows. Moving them requires Live control." :
       "I can move windows and check controls." + (capabilities.screen_review ? " Screenshots need your approval." : "")) +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
@@ -544,6 +545,40 @@ function describe(action) {
     case "activate_control": return "Activate a control in " + app;
     case "describe_desktop": return "Check open windows";
     default: return "Desktop action";
+  }
+}
+
+// Window listing and a reviewed screenshot are separate capabilities.
+// Keep the starting instructions local and update only on session changes.
+function actionGuide(session) {
+  const example = $("action-example"), scope = $("action-scope"), next = $("action-next");
+  if (!session) {
+    example.textContent = socket ? "Checking desktop access…" : "Desktop disconnected";
+    scope.textContent = next.textContent = "";
+    return;
+  }
+  const mac = session.platform === "macos";
+  $("launch-app").textContent = mac ? "Open Chrome" : "Open the editor";
+  if (!session.live) {
+    example.textContent = "Preview “Open Calculator”";
+    scope.textContent = "See the steps without reading or changing your desktop.";
+    next.textContent = mac ? "To open apps, choose Launch only in Session settings."
+      : "Start a live session to open apps.";
+    return;
+  }
+  const list = "“List my windows” shows app names.";
+  const screen = session.screen_review
+    ? "“What’s on my screen?” asks before capture and sharing."
+    : "Screen questions are off.";
+  if (session.limited) {
+    example.textContent = mac ? "Try “Open Chrome”" : "Try “Open Calculator”";
+    scope.textContent = list + " " + screen;
+    next.textContent = mac ? "To move windows, choose Live control in Session settings."
+      : "Moving windows requires full live control.";
+  } else {
+    example.textContent = list;
+    scope.textContent = "Then try “Move window one left” or “Inspect window one”.";
+    next.textContent = screen;
   }
 }
 
@@ -1011,9 +1046,7 @@ function receive(event) {
       previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
       $("platform").textContent = m.platform;
-      $("waiting").querySelector("p").textContent = m.live
-        ? "Say or type “List my windows” to see which apps I can find."
-        : "Preview shows steps without reading or changing your desktop.";
+      actionGuide(m);
       setVoice(!!m.tts && preferVoice);
       break;
     case "heartbeat": echo(m.id); break;
@@ -1089,6 +1122,7 @@ function endSession(notify = false) {
     if (old.readyState < WebSocket.CLOSING) old.close();
   }
   capabilities = null;
+  actionGuide(null);
   clearModelStatus();
   micTransitions.length = 0;
   toggleTasks(false);
@@ -1172,6 +1206,7 @@ function connect() {
   const url = new URL("/ws", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   socket = new WebSocket(url);
+  actionGuide(null);
   socket.binaryType = "arraybuffer";
   const attempt = socket;
   handshake = setTimeout(() => {

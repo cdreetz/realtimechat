@@ -82,7 +82,7 @@
             <button disabled><svg aria-hidden="true"><use href="#monitor"/></svg>Open Calculator and move it to the top right<svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button disabled><svg aria-hidden="true"><use href="#panes"/></svg>Open the editor on the left and open Calculator<svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button disabled><svg aria-hidden="true"><use href="#keyboard"/></svg>Type in editor Hello from Realtime<svg aria-hidden="true"><use href="#arrow"/></svg></button>
-            <button data-launch hidden disabled><svg aria-hidden="true"><use href="#monitor"/></svg>Open Chrome<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            <button data-launch hidden disabled><svg aria-hidden="true"><use href="#monitor"/></svg><span id="launch-app">Open the editor</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button data-launch hidden disabled><svg aria-hidden="true"><use href="#panes"/></svg>List my windows<svg aria-hidden="true"><use href="#arrow"/></svg></button>
             <button data-launch hidden disabled><svg aria-hidden="true"><use href="#monitor"/></svg><span data-session-tip>Open Calculator</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
           </div>
@@ -120,14 +120,15 @@
         <button id="worker-result" aria-live="polite" hidden></button>
         <div id="tentative" aria-live="polite" hidden><h3>Proposed · waiting for intent</h3><p></p></div>
         <div id="actions" class="scroll">
-          <div id="waiting">
+          <div id="waiting" role="status" aria-atomic="true">
             <svg viewBox="0 0 100 72" aria-hidden="true">
               <rect x="8" y="6" width="68" height="47" rx="5"/>
               <path d="M8 17h68M16 12h.1M22 12h.1M28 12h.1" />
               <path class="pointer" d="M57 31l32 13-12 4 8 12-6 4-8-13-8 10z"/>
             </svg>
-            <strong>No actions yet</strong>
-            <p>Steps appear as the agent works.</p>
+            <strong id="action-example">Checking desktop access…</strong>
+            <p id="action-scope"></p>
+            <p id="action-next"></p>
           </div>
           <ol id="steps" aria-live="polite"></ol>
         </div>

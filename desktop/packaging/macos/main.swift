@@ -3,6 +3,36 @@ import ApplicationServices
 import AVFoundation
 import WebKit
 
+/// Use the same executable and environment as the live preflight. This
+/// command never launches a controller, reads credentials or changes focus.
+private func desktopProbe(_ helper: URL) -> Process {
+    let check = Process()
+    check.executableURL = helper
+    check.arguments = ["--check-host"]
+    check.environment = [:]
+    check.standardInput = FileHandle.nullDevice
+    check.standardOutput = FileHandle.nullDevice
+    check.standardError = FileHandle.nullDevice
+    return check
+}
+
+private func accessReport() -> Never {
+    let app = AXIsProcessTrusted()
+    let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
+    let check = desktopProbe(executable)
+    let finished = DispatchSemaphore(value: 0)
+    check.terminationHandler = { _ in finished.signal() }
+    do { try check.run() } catch { exit(2) }
+    guard finished.wait(timeout: .now() + 5) == .success else {
+        if check.isRunning { check.terminate() }
+        exit(2)
+    }
+    let passed = check.terminationReason == .exit && check.terminationStatus == 0
+    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
+    print("Build \(build) | Accessibility \(app ? "allowed" : "needed") | Helper \(passed ? "passed" : "unavailable")")
+    exit(app && passed ? 0 : 1)
+}
+
 /// Only the Test button may start a model-list request. This object has no
 /// session mutators, Keychain writer, private gateway token or custom URL.
 @MainActor
@@ -227,6 +257,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
     private var exiting = false
     private var helperTrusted: Bool?
+    private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
+    private var title: String { "Realtime Desktop · Build \(build)" }
+    private var controls: ControlAccess { ControlAccess(application: AXIsProcessTrusted(), helper: helperTrusted) }
     private var startupIssue: StartupIssue = .unknown
     private var lastFailure: String?
 
@@ -242,7 +275,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.minSize = NSSize(width: 620, height: 750)
-        window.title = "Realtime Desktop"
+        window.title = title
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
@@ -344,6 +377,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func accessibilitySettings() {
+        if !AXIsProcessTrusted() {
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        }
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
@@ -408,8 +444,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         @unknown default: permission = "Unknown"
         }
         let env = ProcessInfo.processInfo.environment
-        let appAccess = AXIsProcessTrusted() ? "Allowed" : "Needed to move windows and press buttons"
-        let childAccess = helperTrusted.map { $0 ? "Passed" : "Failed. Reopen the installed app after granting access." }
+        let access = controls
+        let appAccess = access.application ? "Allowed" : "Needed to move windows and press buttons"
+        let childAccess = access.helper.map { $0 ? "Passed" : "Failed" }
             ?? "Checked when enabling live control"
         let speech: String
         let voice: String
@@ -439,7 +476,6 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         case .disconnected, .invalid: server = "Disconnected"
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
         let screen: String
         if #available(macOS 14.0, *) {
             screen = CGPreflightScreenCaptureAccess() ? "Allowed. Requires a vision planner." : "Needs Screen Recording permission"
@@ -473,8 +509,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         report.isSelectable = true
         report.frame = NSRect(origin: .zero, size: report.fittingSize)
         let dialog = NSAlert()
-        dialog.messageText = "Check setup"
-        dialog.informativeText = "Use Session settings to choose speech or live control. This local summary excludes keys, session links, paths and conversation content. Select text to copy it."
+        dialog.messageText = "Check setup · Build \(build)"
+        dialog.informativeText = access.nextStep + " Choose Session settings to change modes."
         dialog.accessoryView = report
         dialog.addButton(withTitle: "Done")
         dialog.addButton(withTitle: "Accessibility…")
@@ -530,8 +566,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         func current() -> Bool { !self.exiting && self.lifecycle.accepts(id) }
         guard !test, current(), cancelSettings == nil else { return }
         let dialog = NSAlert()
-        dialog.messageText = "Session settings"
-        dialog.informativeText = "Applying restarts the session using the selected tab. Live control lets the agent open and move windows during speech. Some actions require review."
+        dialog.messageText = "Session settings · Build \(build)"
+        dialog.informativeText = controls.nextStep + " Live control can change windows during speech. Leave both modes off for preview."
         let apiTitle = helperConfig.managedModels ? "Use OpenAI for speech" : "Use OpenAI for planning and AI voice"
         let api = NSButton(checkboxWithTitle: apiTitle, target: nil, action: nil)
         api.state = apiKey == nil ? .off : .on
@@ -643,7 +679,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 continue
             }
             if host.state == .on && !AXIsProcessTrusted() {
-                alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
+                alert("Allow window control for Build \(build)", "I’ll show this copy in Finder and open Accessibility settings. Drag the selected app into the list if missing, switch it on, then reopen Session settings and apply live control.")
                 if current() { accessibilitySettings() }
                 return
             }
@@ -703,6 +739,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         guard !exiting, !lifecycle.requiresPreview else { return }
         shutDown()
         let id = generation
+        helperTrusted = nil
         state.stringValue = "Starting " + (live ? "live control…" : "preview…")
         state.toolTip = nil
         lastFailure = nil
@@ -725,13 +762,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // without keys or model configuration and without manipulating windows.
     private func checkHost(_ id: Int) {
         helperTrusted = nil
-        let check = Process()
-        check.executableURL = helper
-        check.arguments = ["--check-host"]
-        check.environment = [:]
-        check.standardInput = FileHandle.nullDevice
-        check.standardOutput = FileHandle.nullDevice
-        check.standardError = FileHandle.nullDevice
+        let check = desktopProbe(helper)
         state.stringValue = "Checking desktop access…"
         check.terminationHandler = { [weak self] child in
             let allowed = child.terminationReason == .exit && child.terminationStatus == 0
@@ -741,7 +772,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 self.helperTrusted = allowed
                 if !allowed {
                     self.live = false
-                    self.lastFailure = "The helper couldn’t access this desktop. Check Accessibility and reopen the installed app."
+                    self.lastFailure = self.controls.nextStep
                 }
                 self.launch(id)
             }
@@ -880,8 +911,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func refreshStatus() {
         guard connection == .ready, let panel = session?.panel else { return }
+        window.title = title + " · " + panel.mode
         if lastFailure != nil {
             state.stringValue = "Live access failed. Preview only. Check setup."
+        } else if panel.live && !panel.launchOnly && !AXIsProcessTrusted() {
+            failed("Window access lost. Open Check setup → Accessibility.")
+            return
         } else if !shortcut {
             state.stringValue = "Global shortcut unavailable. Use Stop here."
         } else if !panel.voice {
@@ -947,6 +982,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func retireController() {
+        window?.title = title
+        helperTrusted = nil
         clearSetupRequest()
         let child = service
         let control = input
@@ -1225,6 +1262,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 @main
 struct DesktopApplication {
     @MainActor static func main() {
+        if Array(CommandLine.arguments.dropFirst()) == ["--check-access"] { accessReport() }
         if CommandLine.arguments.dropFirst().contains("--reviewed-mail") {
             guard Array(CommandLine.arguments.dropFirst()) == ["--reviewed-mail"] else { exit(1) }
             ReviewedMail.run()

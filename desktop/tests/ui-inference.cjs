@@ -94,6 +94,22 @@ async function testInference(browser, url) {
     windows: [{number: 1, owner: "<i>Slack</i>", focused: true}, {number: 2, owner: "Notes", focused: false}] };
   const badge = page.locator("#model-toggle");
   const details = page.locator("#pipeline");
+  const guide = page.locator("#waiting");
+  async function checkGuide(expected, absent) {
+    await guide.waitFor();
+    assert.equal(await guide.getAttribute("role"), "status");
+    assert.equal(await guide.getAttribute("aria-atomic"), "true");
+    const copy = await guide.innerText();
+    for (const text of expected) assert.ok(copy.includes(text), "Missing guide text: " + text);
+    assert.doesNotMatch(copy, absent);
+    assert.equal(await guide.evaluate(el => {
+      const panel = el.parentElement;
+      const bounds = panel.getBoundingClientRect(), box = el.getBoundingClientRect();
+      return panel.scrollWidth <= panel.clientWidth && box.top >= bounds.top - 1 &&
+        box.bottom <= bounds.bottom + 1 && box.left >= 0 && box.right <= innerWidth &&
+        document.documentElement.scrollWidth <= innerWidth;
+    }), true, "The whole starting guide should fit in the desktop actions panel");
+  }
   const labels = { loading: "loading", warming: "warming up", restarting: "restarting",
     ready: "ready", failed: "failed", standby: "on standby" };
   async function update(foreground, background) {
@@ -117,6 +133,8 @@ async function testInference(browser, url) {
     await wire.close();
     await page.locator("#reconnect").waitFor();
     await empty();
+    assert.equal(await guide.locator("strong").textContent(), "Desktop disconnected");
+    assert.deepEqual(await guide.locator("p").allTextContents(), ["", ""]);
     assert.equal(await page.locator("#model").textContent(), "");
     assert.equal(await badge.isVisible(), false);
     assert.equal(await badge.getAttribute("aria-expanded"), "false");
@@ -136,6 +154,12 @@ async function testInference(browser, url) {
     await page.locator("#connection.online").waitFor();
     // A custom endpoint can also use the model name "local".
     await empty();
+    await checkGuide(["Preview “Open Calculator”", "without reading or changing your desktop"],
+      /Session settings|List my windows|on my screen/);
+    await reconnect("local", { platform: "macos" });
+    await checkGuide(["Preview “Open Calculator”", "Launch only in Session settings"],
+      /List my windows|on my screen/);
+    assert.deepEqual(requests, [], "Mode guidance must never issue commands");
     // A legacy helper supplies only the original plain badge.
     assert.equal(await badge.isDisabled(), true);
     assert.equal(await badge.innerText(), "local");
@@ -171,6 +195,7 @@ async function testInference(browser, url) {
     await page.locator("#text").fill("Open Calculator");
     await page.locator("#text").press("Enter");
     await page.locator("#steps li.done").filter({ hasText: "Open Calculator" }).waitFor();
+    assert.equal(await guide.isVisible(), false);
     assert.deepEqual(requests, [{ type: "text", text: "Open Calculator", final: true }]);
 
     const running = { type: "tasks", items: [{ id: 9, status: "running", objective: "Fixture", output: "" }] };
@@ -234,20 +259,33 @@ async function testInference(browser, url) {
     await reconnect("local", {live: true, limited: true, remote: true});
     assert.equal(await page.locator("#mode").textContent(), "Launch only");
     assert.match(await page.locator("#hint").innerText(), /Launch only/);
+    await checkGuide(["Open Calculator", "List my windows", "Screen questions are off"],
+      /Session settings|Chrome|Inspect window/);
+    assert.equal(await page.locator("#launch-app").textContent(), "Open the editor");
     const tip = page.locator("[data-session-tip]");
     assert.equal(await tip.textContent(), "Open Calculator");
-    await reconnect("local", {live: true, limited: true, gmail_search: true});
+    await reconnect("local", {platform: "macos", live: true, limited: true, gmail_search: true});
+    await checkGuide(["Open Chrome", "List my windows", "app names", "Screen questions are off",
+      "Live control in Session settings"], /Inspect window|on my screen/);
     assert.equal(await tip.textContent(), "Find the latest email from Jeff");
     await reconnect("local", {live: true, limited: true, forecasts: true});
     assert.equal(await tip.textContent(), "Open Calculator and check the weather in Austin");
-    await reconnect("local", {live: true, limited: true, remote: true, screen_review: true});
+    await reconnect("local", {platform: "macos", live: true, limited: true, remote: true, screen_review: true});
+    await checkGuide(["Open Chrome", "app names", "What’s on my screen?", "before capture and sharing",
+      "Live control in Session settings"], /Inspect window|Screen questions are off/);
     assert.deepEqual(await page.locator("#examples button:not([hidden])").allTextContents(),
       ["Open Chrome", "List my windows", "What’s on my screen?"]);
     await page.locator("#list-windows").click();
     await page.locator(".window-list").waitFor();
+    assert.equal(await guide.isVisible(), false);
     assert.equal(await page.locator(".window-list button").count(), 0);
     assert.doesNotMatch(await page.locator("#steps").innerText(), /Inspect window|Move window|In window/);
-    await reconnect("local", {live: true, remote: true});
+    await reconnect("local", {platform: "macos", live: true, remote: true, screen_review: true});
+    await checkGuide(["List my windows", "Move window one left", "Inspect window one", "What’s on my screen?",
+      "before capture and sharing"], /Session settings|Screen questions are off/);
+    await reconnect("local", {platform: "macos", live: true, remote: true});
+    await checkGuide(["List my windows", "app names", "Inspect window one", "Screen questions are off"],
+      /Session settings|on my screen/);
     assert.equal(await page.locator("#mode").textContent(), "Live control");
     assert.doesNotMatch(await page.locator("#hint").innerText(), /Launch only|No screenshots/);
     assert.match(await page.locator("#waiting").innerText(), /List my windows/);

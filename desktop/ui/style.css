@@ -308,13 +308,25 @@ h2 > span, #model {
 .entry-options:has(:checked) #typing-hint { font-weight: 600; color: var(--amber); }
 #typing-hint { text-align: right; }
 
-#waiting { margin: auto; padding: 16px; display: grid; justify-items: center; gap: 4px; text-align: center; font-size: 14px; }
+#waiting {
+  flex: none;
+  margin: auto;
+  padding: 16px 20px;
+  width: min(100%, 348px);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+  text-wrap: balance;
+}
 #waiting p { font-size: 13px; color: var(--quiet); }
+#waiting p:empty { display: none; }
+#waiting #action-next { color: var(--jade); font-weight: 500; }
 #list-windows, #steps .window-list button { background: #e8f7f0; color: var(--jade); font-size: 13px; padding: 5px 10px; border-radius: 7px; }
 #list-windows { margin-left: auto; margin-block: -5px; min-width: 0; white-space: normal; }
 #steps .window-list button { margin-left: 9px; font-size: 12px; }
 #list-windows:hover, #steps .window-list button:hover { background: #cff0e2; }
-#waiting svg { width: 88px; height: 64px; margin-bottom: 12px; color: #7e9990; stroke-width: 2; }
+#waiting svg { width: 76px; height: 56px; margin-bottom: 8px; color: #7e9990; stroke-width: 2; }
 .pointer { fill: #bcf2dc; stroke: var(--jade); }
 #tentative { font-size: 14px; padding: 10px 22px; background: #f2faf6; }
 #tentative p { margin-top: 3px; }
@@ -354,6 +366,8 @@ dd { text-align: right; font: 12px var(--mono); }
   #examples { padding-block: 12px; }
   #examples button { padding-block: 8px; }
   #compose { padding-block: 10px; }
+  #waiting svg { display: none; }
+  #waiting { padding-block: 10px; }
 }
 @media (max-width: 850px) {
   body { padding-inline: 14px; }
@@ -379,7 +393,7 @@ dd { text-align: right; font: 12px var(--mono); }
   .controls { flex-direction: column; width: 110px; gap: 7px; }
   .controls button { width: 100%; padding: 0; height: 38px; font-size: 13px; }
   main { gap: 10px; }
-  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 1.9fr) minmax(140px, 1fr); min-height: 410px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 1.9fr) minmax(156px, 1fr); min-height: 426px; }
   h2 { padding: 11px 16px; font-size: 14px; }
   h2 > span, #model { font-size: 11px; }
   #model-toggle:enabled { padding-inline: 7px; gap: 6px; }
@@ -388,7 +402,8 @@ dd { text-align: right; font: 12px var(--mono); }
   #examples p { margin-bottom: 5px; }
   #examples button { font-size: 13px; padding: 8px; gap: 8px; }
   #messages, #steps { padding: 0 15px; }
-  #waiting svg, #waiting strong { display: none; }
+  #waiting svg { display: none; }
+  #waiting { width: 100%; padding: 4px 10px; gap: 2px; font-size: 14px; line-height: 1.3; }
   #steps li { padding: 8px 0; }
   #metrics { padding: 8px 14px; }
   #metrics h3 { display: none; }

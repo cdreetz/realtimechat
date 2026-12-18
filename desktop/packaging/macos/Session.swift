@@ -557,6 +557,26 @@ struct HelperConfiguration {
     }
 }
 
+/// Keep the app's permission separate from the signed helper's check. An
+/// old successful preflight is not evidence for a new process or session.
+struct ControlAccess {
+    let application: Bool
+    let helper: Bool?
+
+    var nextStep: String {
+        if !application {
+            return "For window control, allow this copy of Realtime Desktop in Accessibility. Launch only can open apps without it."
+        }
+        if helper == false {
+            return "The app has permission, but its helper failed the desktop check. Unlock the Mac and reopen this copy."
+        }
+        if helper == nil {
+            return "Accessibility is allowed. Apply live control to check the helper."
+        }
+        return "The app and helper passed the desktop access checks."
+    }
+}
+
 /// Bind the initial panel check to what was actually launched. Never send
 /// the child environment, token or any user input through the WebKit probe.
 struct Panel {
