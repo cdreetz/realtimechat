@@ -248,6 +248,86 @@ import FoundationNetworking
         precondition(!preview.panel.matches(["Live control", "#keyboard", "false"]))
     }
 
+    static func checkGatewayProfile() throws {
+        let name = "RT_REMOTE_PROFILE"
+        let base = "https://private.example.test/v1"
+        let key = "first-test-token-only"
+        let second = "other-test-token-only"
+        let env = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": key, "RT_REMOTE_MODEL": "qwen"]
+        func config(_ values: [String: String], smoke: Bool = false) -> HelperConfiguration {
+            HelperConfiguration(environment: values, smokeTest: smoke, supportsWhisper: true)
+        }
+        func body(_ value: String) -> Data {
+            Data(#"{"status":"ready","model":"qwen","profile":\#(value)}"#.utf8)
+        }
+        for id in ["prime-small-en-v1", "prime-base-en-v1", "prime-hosted-small-en-v1", "prime-hosted-base-en-v1"] {
+            let reply = body("\"\(id)\"")
+            let (status, profile) = ServerHealth.checked(status: 200, data: reply, model: "qwen")
+            precondition(status == .ready && profile?.rawValue == id)
+            precondition(ServerHealth.checked(status: 200, data: reply, model: "other").1 == nil)
+            precondition(ServerHealth.checked(status: 403, data: reply, model: "qwen").1 == nil)
+            precondition(ServerHealth.checked(status: 200, data: reply, model: "qwen", serverTasks: true).1 == nil)
+
+            var expected = env
+            expected[name] = id
+            let setup = config(expected)
+            let current = setup.initialRemote!
+            precondition(setup.launch(live: false, apiKey: nil, whisper: nil, remote: current)?.environment == expected)
+            precondition(setup.launch(live: false, apiKey: nil, whisper: nil)!.environment[name] == nil)
+            precondition(setup.launch(live: false, apiKey: "api", whisper: "/local")!.environment[name] == nil)
+            precondition(config(expected, smoke: true).launch(live: false, apiKey: nil, whisper: nil,
+                                                              remote: current)!.environment[name] == nil)
+            let same = try RemoteInference(base: base + "/", token: "", model: "qwen", current: current)
+            precondition(same.environment == expected)
+            for changed in [
+                try RemoteInference(base: base, token: second, model: "qwen", current: current),
+                try RemoteInference(base: base, token: "", model: "other", current: current),
+                try RemoteInference(base: "https://other.example.test/v1", token: key, model: "qwen", current: current)
+            ] { precondition(changed.environment[name] == nil) }
+        }
+        for invalid in ["null", "false", "3", "[]", "{}", #""unknown""#, #""prime-base-en-v1 ""#] {
+            let (status, profile) = ServerHealth.checked(status: 200, data: body(invalid), model: "qwen")
+            precondition(status == .ready && profile == nil)
+        }
+        let earlier = ServerHealth.checked(status: 200, data: Data(#"{"status":"ready","model":"qwen"}"#.utf8), model: "qwen")
+        precondition(earlier.0 == .ready && earlier.1 == nil)
+        let stray = config([name: "prime-base-en-v1"])
+        precondition(stray.issue == nil && stray.initialRemote == nil)
+        precondition(stray.launch(live: false, apiKey: nil, whisper: nil)!.environment.isEmpty)
+        let invalid = config(env.merging([name: "bogus"]) { _, value in value })
+        precondition(invalid.issue == nil && invalid.initialRemote?.environment == env)
+
+        // Apply validates the exact checked inputs, even if a programmatic
+        // edit bypassed the normal cancellation and revision notification.
+        let active = config(env.merging([name: "prime-small-en-v1"]) { _, value in value }).initialRemote!
+        var draft = RemoteTokenDraft()
+        func selected(_ token: String, model: String = "qwen") throws -> RemoteInference {
+            try draft.value(base: base, token: token, model: model, current: active)
+        }
+        let inherited = try selected("")
+        precondition(inherited.environment[name] == "prime-small-en-v1")
+        draft.tokenEdited(base: base)
+        let checked = try selected(second)
+        precondition(checked.environment[name] == nil)
+        draft.received(.hostedBase, from: checked)
+        let applied = try selected(second)
+        precondition(applied.environment[name] == "prime-hosted-base-en-v1")
+        let changedModel = try selected(second, model: "other")
+        let blank = try selected("")
+        precondition(changedModel.environment[name] == nil && blank.environment == env)
+        draft.resetProfile()
+        let afterReset = try selected(second)
+        precondition(afterReset.environment[name] == nil)
+        draft.received(.base, from: checked)
+        draft.received(nil, from: checked)
+        let unprofiled = try selected(second)
+        precondition(unprofiled.environment[name] == nil)
+        draft.received(.base, from: checked)
+        draft.addressEdited()
+        let reverted = try selected("")
+        precondition(reverted.environment == env)
+    }
+
     static func checkRemote() throws {
         let base = "https://gpu.example.test:8443/v1"
         let key = "fixture-key-only"
@@ -433,6 +513,7 @@ import FoundationNetworking
         checkWorkspaceLifecycle()
         checkHelperConfiguration()
         try checkRemote()
+        try checkGatewayProfile()
         try checkHealth()
         checkOpenAIKey()
         let key = String(repeating: "Ab19", count: 10)

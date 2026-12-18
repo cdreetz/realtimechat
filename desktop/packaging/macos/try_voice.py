@@ -85,7 +85,14 @@ def run(client, existing=None, check_only=False):
         if not check_only:
             print("Keep this window open. Choose Start mic in Realtime Desktop. "
                   "Quit the app to disconnect.", flush=True)
-        return connect.main([sandbox] + (["--check-only"] if check_only else []))
+        args = [sandbox] + (["--check-only"] if check_only else [])
+        if owned:
+            # The original pinned archive predates the optional health
+            # profile. Its clean bootstrap verifies these exact weights.
+            # A borrowed server can advertise the same alias for any model.
+            print("Whisper small.en · Qwen3-1.7B Q8_0 · Piper LJSpeech medium", flush=True)
+            return connect.main(args, provisioned_profile="prime-small-en-v1")
+        return connect.main(args)
     finally:
         if owned:
             try:

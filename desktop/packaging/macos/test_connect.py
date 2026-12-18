@@ -1,6 +1,7 @@
 """Offline launcher tests. No Prime, GUI or network access."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import signal
@@ -102,7 +103,7 @@ class Transport(unittest.TestCase):
 
 class Launcher(unittest.TestCase):
     def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
-                platform="darwin", monitor_error=False):
+                platform="darwin", monitor_error=False, provisioned_profile=None):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -152,10 +153,11 @@ class Launcher(unittest.TestCase):
             stack.enter_context(patch.object(Path, "is_symlink", return_value=False))
             stack.enter_context(patch.object(os, "access", return_value=True))
             stack.enter_context(patch.dict(os.environ, {"HTTP_PROXY": "bad", "OPENAI_API_KEY": "bad",
-                                "RT_REMOTE_API_KEY": "bad", "RT_CHAT_BASE_URL": "bad"}, clear=True))
+                                "RT_REMOTE_API_KEY": "bad", "RT_CHAT_BASE_URL": "bad",
+                                "RT_REMOTE_PROFILE": "prime-base-en-v1"}, clear=True))
             stack.enter_context(contextlib.redirect_stdout(output))
             stack.enter_context(contextlib.redirect_stderr(output))
-            code = connect.main(list(args))
+            code = connect.main(list(args), provisioned_profile=provisioned_profile)
         self.assertNotIn(KEY, output.getvalue())
         self.assertEqual(self.blocks, int(action is not None))
         self.assertEqual(self.woke, action is not None)
@@ -210,6 +212,37 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_TASKS"], "server")
         self.assertEqual(self.run_cli("box", body=body), 0)
         self.assertNotIn("RT_REMOTE_TASKS", self.spawn.call_args.kwargs["env"])
+
+    def test_optional_profile_only_from_matching_authenticated_response(self):
+        def body(profile):
+            return json.dumps(dict(status="ready", model="qwen", profile=profile, server_tasks=True)).encode()
+
+        for profile in ("prime-small-en-v1", "prime-base-en-v1",
+                        "prime-hosted-small-en-v1", "prime-hosted-base-en-v1"):
+            self.assertEqual(self.run_cli("box", "--server-tasks", body=body(profile)), 0)
+            env = self.spawn.call_args.kwargs["env"]
+            self.assertEqual(env["RT_REMOTE_PROFILE"], profile)
+            self.assertEqual(env["RT_REMOTE_TASKS"], "server")
+        for profile in (None, [], {}, 1, True, KEY, "prime-small-en-v1\n", "prime-small-en-v2"):
+            self.assertEqual(self.run_cli("box", body=body(profile)), 0)
+            self.assertNotIn("RT_REMOTE_PROFILE", self.spawn.call_args.kwargs["env"])
+        for status, model in ((403, "qwen"), (200, "other")):
+            self.assertEqual(self.run_cli("box", "--model", model, status=status, body=body(connect.PROFILES[0])), 1)
+            self.assertEqual(self.spawn.call_count, 1)
+
+    def test_pinned_provision_fallback_only_after_verified_health(self):
+        args = dict(provisioned_profile="prime-small-en-v1")
+        self.assertEqual(self.run_cli("box", **args), 0)
+        self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_PROFILE"], "prime-small-en-v1")
+        body = b'{"model":"qwen","status":"ready","profile":"prime-hosted-base-en-v1"}'
+        self.assertEqual(self.run_cli("box", body=body, **args), 0)
+        self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_PROFILE"], "prime-hosted-base-en-v1")
+        self.assertEqual(self.run_cli("box", provisioned_profile="unrecognized"), 0)
+        self.assertNotIn("RT_REMOTE_PROFILE", self.spawn.call_args.kwargs["env"])
+        self.assertEqual(self.run_cli("box", status=401, **args), 1)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assertEqual(self.run_cli("box", "--provisioned-profile", "prime-small-en-v1"), 1)
+        self.spawn.assert_not_called()
 
     def test_invalid_inputs_never_spawn(self):
         for args in (("box;echo",), ("-L",), ("box", "--live"), ("box", "--check"),

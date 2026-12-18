@@ -34,7 +34,7 @@ class Trial(unittest.TestCase):
         self.client.wait_for_creation.assert_called_once_with(self.sandbox, max_attempts=90)
         self.provision.assert_called_once_with([self.sandbox, "--archive", str(voice.BUNDLE),
                                                 "--sha256", voice.EXPECTED])
-        self.connect.assert_called_once_with([self.sandbox])
+        self.connect.assert_called_once_with([self.sandbox], provisioned_profile="prime-small-en-v1")
         self.client.delete.assert_called_once_with(self.sandbox)
 
     def test_untrusted_archive_does_not_allocate(self):

@@ -134,6 +134,7 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
 
     @objc func reset() {
         revision += 1
+        draft.resetProfile()
         check?.cancel()
         check = nil
         status.stringValue = ""
@@ -163,10 +164,11 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
         status.stringValue = "Checking…"
         button.isEnabled = false
         let version = revision
-        check = server.checkServer { [weak self] result in
+        check = server.checkServer { [weak self] result, profile in
             DispatchQueue.main.async { [weak self] in
                 guard let self, version == self.revision else { return }
                 self.check = nil
+                self.draft.received(profile, from: server)
                 self.button.isEnabled = true
                 self.status.stringValue = result.rawValue
             }

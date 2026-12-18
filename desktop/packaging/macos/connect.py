@@ -18,6 +18,8 @@ APP = Path(__file__).resolve().parents[2] / "dist/Realtime Desktop.app/Contents/
 HOST = "127.0.0.1"
 CLOSED = "The private tunnel closed. Restart the connection."
 NO_MONITOR = "Cannot verify the private SSH process. Check the Prime CLI version and retry on macOS."
+PROFILES = ("prime-small-en-v1", "prime-base-en-v1",
+            "prime-hosted-small-en-v1", "prime-hosted-base-en-v1")
 
 # Fixed command for the Linux host. Check the same descriptor we read and
 # never follow a token symlink or block opening a FIFO. No secret in argv.
@@ -168,7 +170,8 @@ def health(process, monitor, port, key, model, server_tasks=False):
                 if isinstance(body, dict) and body.get("status") == "ready" and body.get("model") == model:
                     if server_tasks and body.get("server_tasks") is not True:
                         raise Failure("Server tasks unavailable. Check the gateway configuration.")
-                    return
+                    profile = body.get("profile")
+                    return profile if isinstance(profile, str) and profile in PROFILES else None
     except (ValueError, OSError, http.client.HTTPException):
         pass
     finally:
@@ -176,12 +179,14 @@ def health(process, monitor, port, key, model, server_tasks=False):
     raise Failure("The gateway is unavailable or the token or model did not match.")
 
 
-def launch(port, key, model, server_tasks=False):
+def launch(port, key, model, server_tasks=False, profile=None):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", RT_REMOTE_BASE_URL=f"http://{HOST}:{port}/v1",
                RT_REMOTE_API_KEY=key, RT_REMOTE_MODEL=model)
     if server_tasks:
         env["RT_REMOTE_TASKS"] = "server"
+    if isinstance(profile, str) and profile in PROFILES:
+        env["RT_REMOTE_PROFILE"] = profile
     return subprocess.Popen([str(APP)], env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -213,7 +218,7 @@ def close(process):
     print("Session shutdown timed out. Check the app and SSH session.", file=sys.stderr)
 
 
-def main(argv):
+def main(argv, *, provisioned_profile=None):
     stopping = 0
 
     def stop(sig, _frame):
@@ -247,13 +252,15 @@ def main(argv):
         key = read_token(ssh, interrupted, events)
         monitor = watch_ssh(ssh, events, cleanup) if sys.platform == "darwin" else None
         interrupted()
-        health(ssh, monitor, port, key, args.model, args.server_tasks)
+        profile = health(ssh, monitor, port, key, args.model, args.server_tasks)
         require_tunnel(ssh, monitor)
         interrupted()
         if args.check_only:
             print("Private gateway ready. Model matched.")
             return 0
-        app = launch(port, key, args.model, args.server_tasks)
+        # Only the pinned provisioning shortcut knows the profile of its own
+        # freshly created legacy gateway. Never infer it from the model name.
+        app = launch(port, key, args.model, args.server_tasks, profile or provisioned_profile)
         del key
         print("Connected in preview. Quit the app or press Control+C to disconnect.", flush=True)
         while True:

@@ -57,37 +57,66 @@ struct SessionLifecycle {
     }
 }
 
-/// Bind a newly typed token to its destination without storing another copy
-/// of the secret. Check and Apply both validate this binding, even if the
-/// URL changed programmatically without an AppKit edit notification.
+/// Optional display metadata only. Never let an untrusted health reply
+/// supply arbitrary environment values or choose a provider.
+enum GatewayProfile: String, Decodable, Sendable {
+    case small = "prime-small-en-v1"
+    case base = "prime-base-en-v1"
+    case hostedSmall = "prime-hosted-small-en-v1"
+    case hostedBase = "prime-hosted-base-en-v1"
+}
+
+/// Bind a newly typed token to its destination. Check and Apply both
+/// validate this binding, even after a programmatic URL change.
 struct RemoteTokenDraft {
     private var enteredAt: String?
+    private var checked: RemoteInference?
+    private var inheritProfile = true
 
     mutating func tokenEdited(base: String) {
+        resetProfile()
         if enteredAt == nil { enteredAt = base }
     }
 
     mutating func addressEdited() {
+        resetProfile()
         enteredAt = nil
+    }
+
+    mutating func resetProfile() {
+        inheritProfile = false
+        checked = nil
+    }
+
+    /// Held only until the next edit or dismissal. Never use a checked
+    /// draft as the source of a blank credential on Apply.
+    mutating func received(_ profile: GatewayProfile?, from server: RemoteInference) {
+        resetProfile()
+        guard let profile else { return }
+        checked = server
+        checked?.profile = profile
     }
 
     func value(base: String, token: String, model: String, current: RemoteInference?, serverTasks: Bool = false) throws -> RemoteInference {
         guard token.isEmpty || enteredAt == base else { throw RemoteInference.Issue.token }
-        return try RemoteInference(base: base.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   token: token,
-                                   model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   current: current, serverTasks: serverTasks)
+        var selected = try RemoteInference(base: base.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           token: token,
+                                           model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           current: current, serverTasks: serverTasks)
+        if !inheritProfile { selected.adoptProfile(from: checked) }
+        return selected
     }
 }
 
 /// A private inference server supplies all model services. A token entered
 /// here must not be read from Keychain or reused at a different destination.
-struct RemoteInference {
+struct RemoteInference: Sendable {
     let base: String
     let model: String
     let serverTasks: Bool
     private let token: String
     private let healthURL: URL
+    fileprivate var profile: GatewayProfile?
 
     enum Issue: String, Error {
         case address = "Use https://host/v1, or http://127.0.0.1:PORT/v1 for a local SSH tunnel. Omit credentials, parameters and fragments."
@@ -124,11 +153,17 @@ struct RemoteInference {
         self.base = url
         self.token = key
         self.model = model
+        adoptProfile(from: current)
+    }
+
+    fileprivate mutating func adoptProfile(from other: RemoteInference?) {
+        profile = other?.base == base && other?.model == model && other?.token == token ? other?.profile : nil
     }
 
     var environment: [String: String] {
         var result = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": token, "RT_REMOTE_MODEL": model]
         if serverTasks { result["RT_REMOTE_TASKS"] = "server" }
+        result["RT_REMOTE_PROFILE"] = profile?.rawValue
         return result
     }
 
@@ -153,7 +188,7 @@ struct RemoteInference {
         return config
     }
 
-    func checkServer(_ completion: @escaping @Sendable (ServerHealth) -> Void) -> URLSessionTask {
+    func checkServer(_ completion: @escaping @Sendable (ServerHealth, GatewayProfile?) -> Void) -> URLSessionTask {
         let request = healthRequest
         let delegate = HealthProbe(url: healthURL, model: model, serverTasks: serverTasks, completion: completion)
         let session = URLSession(configuration: Self.healthConfiguration, delegate: delegate, delegateQueue: nil)
@@ -311,6 +346,15 @@ enum ServerHealth: String, Sendable {
         guard reply.model == model else { return .mismatch }
         return serverTasks && reply.server_tasks != true ? .noQueue : .ready
     }
+
+    static func checked(status: Int, data: Data, model: String, serverTasks: Bool = false) -> (ServerHealth, GatewayProfile?) {
+        let health = result(status: status, data: data, model: model, serverTasks: serverTasks)
+        guard health == .ready else { return (health, nil) }
+        // Parse the optional field separately. Wrong types and unknown
+        // profiles must not make an otherwise valid gateway unavailable.
+        struct Metadata: Decodable { let profile: GatewayProfile }
+        return (health, (try? JSONDecoder().decode(Metadata.self, from: data))?.profile)
+    }
 }
 
 // URLSession invokes these delegates on its private serial queue. Bound
@@ -319,11 +363,11 @@ private final class HealthProbe: DirectRequest, URLSessionDataDelegate, @uncheck
     private let url: URL
     private let model: String
     private let serverTasks: Bool
-    private let completion: @Sendable (ServerHealth) -> Void
+    private let completion: @Sendable (ServerHealth, GatewayProfile?) -> Void
     private var data = Data()
     private var overflow = false
 
-    init(url: URL, model: String, serverTasks: Bool, completion: @escaping @Sendable (ServerHealth) -> Void) {
+    init(url: URL, model: String, serverTasks: Bool, completion: @escaping @Sendable (ServerHealth, GatewayProfile?) -> Void) {
         self.url = url
         self.serverTasks = serverTasks
         self.model = model
@@ -340,10 +384,11 @@ private final class HealthProbe: DirectRequest, URLSessionDataDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if overflow { return completion(.invalid) }
-        if let error { return completion((error as? URLError)?.code == .timedOut ? .timeout : .failed) }
-        guard let response = task.response as? HTTPURLResponse, response.url == url else { return completion(.invalid) }
-        completion(.result(status: response.statusCode, data: data, model: model, serverTasks: serverTasks))
+        if overflow { return completion(.invalid, nil) }
+        if let error { return completion((error as? URLError)?.code == .timedOut ? .timeout : .failed, nil) }
+        guard let response = task.response as? HTTPURLResponse, response.url == url else { return completion(.invalid, nil) }
+        let (health, profile) = ServerHealth.checked(status: response.statusCode, data: data, model: model, serverTasks: serverTasks)
+        completion(health, profile)
     }
 }
 
@@ -385,8 +430,10 @@ struct HelperConfiguration {
                 if initialWhisper != nil || providers.contains(where: { environment[$0] != nil }) {
                     problem = .mixed
                 } else if let base, let token, let model {
-                    do { remote = try RemoteInference(base: base, token: token, model: model, serverTasks: tasks == "server") }
-                    catch { problem = error as? RemoteInference.Issue ?? .partial }
+                    do {
+                        remote = try RemoteInference(base: base, token: token, model: model, serverTasks: tasks == "server")
+                        remote?.profile = environment["RT_REMOTE_PROFILE"].flatMap(GatewayProfile.init(rawValue:))
+                    } catch { problem = error as? RemoteInference.Issue ?? .partial }
                 } else {
                     problem = .partial
                 }
