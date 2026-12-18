@@ -2,6 +2,8 @@
 # Run on a disposable Linux build host. Optional LOCAL_MODEL is a path to
 # Whisper tiny.en. Set SPEECH_SAMPLE to override the repository WAV location.
 set -eu
+# The executable probes below load files directly from this directory.
+export CARGO_TARGET_DIR="$PWD/target"
 SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
 LOCAL_MODEL="${LOCAL_MODEL:-}"
 unset RT_PRIME_TEAM_ID RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
@@ -36,12 +38,16 @@ sh crates/host/tests/xvfb.sh
 if [ -n "$LOCAL_MODEL" ]; then
     cargo build --locked -p realtime-desktop --release --features local-asr
     cargo test --locked --release --workspace --exclude rt-gateway --all-features
+    # A restored source archive can predate the old executable. Rebuild the
+    # gateway even if Cargo considers every tracked source file fresh.
+    cargo clean --release -p rt-gateway
     cargo test --locked --release -p rt-gateway --features asr
     cargo test --locked --release -p rt-gateway --features asr-timing --lib
     cargo clippy --locked --release -p rt-gateway --features asr-timing --all-targets -- -D warnings
     cargo build --locked --release -p rt-gateway --features asr
     python3 tests/supervisor.py --cpu-gateway target/release/rt-gateway
     python3 tests/gateway.py target/release/rt-gateway "$LOCAL_MODEL"
+    python3 tests/gateway_stall.py target/release/rt-gateway "$LOCAL_MODEL"
     python3 tests/server_tasks.py target/release/rt-gateway "$LOCAL_MODEL"
     cargo clippy --locked --release -p rt-gateway --features asr --all-targets -- -D warnings
     cargo clippy --locked --release --workspace --exclude rt-gateway --all-features --all-targets -- -D warnings

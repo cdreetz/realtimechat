@@ -72,6 +72,9 @@ changes=$("${clean[@]}" git -C "$src" status --porcelain --ignored --untracked-f
 # that Cargo skips when compiling only the gateway on a fresh build host.
 host=$("${clean[@]}" rustc -vV | awk '/^host: / {print $2}')
 "${clean[@]}" cargo fetch --locked --target "$host"
+# Source archive mtimes can predate a cached executable. Preserve the costly
+# CUDA dependencies while rebuilding the gateway itself for this package.
+"${clean[@]}" cargo clean --release -p rt-gateway
 "${clean[@]}" cargo build --locked --release -p rt-gateway --features cuda
 [[ -x $build/bin/llama-server && -x $rust/release/rt-gateway ]] || fail 'Missing build output.'
 cp "$rust/release/rt-gateway" "$stage/rt-gateway"

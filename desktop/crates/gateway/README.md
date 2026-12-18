@@ -156,6 +156,8 @@ For an API planner behind the gateway, run the gateway binary directly with `RT_
 
 ## Verification
 
+The Linux suite also holds four HTTP clients open without reading their responses. It checks independent worker access, admission before the deadline and recovery of all four slots after 25 seconds. To repeat this one check on the isolated test host, run `python3 tests/gateway_stall.py target/release/rt-gateway /tmp/tiny.en.bin` from `desktop/`. Exit 1 means a capacity failure and exit 2 means an incomplete test.
+
 `sh tests/verify.sh` with `LOCAL_MODEL` set runs CPU integration, authentication, cancellation and supervisor failure tests on a disposable Linux host. A standard CUDA build can run its GPU transcription check with the paths below. Use a synthetic 24 kHz signed little-endian mono PCM speech file. Set `CARGO_TARGET_DIR` to the architecture-specific cache when using the packaged build script.
 
 ```bash
