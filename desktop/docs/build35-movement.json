@@ -1,0 +1,2997 @@
+{
+  "build": 35,
+  "date": "2026-12-18",
+  "source": "6f007e4",
+  "status": "development only",
+  "archive": {
+    "architecture": "arm64",
+    "build": "35",
+    "checks": {
+      "app_access": "unavailable",
+      "architecture": "passed",
+      "archive": "passed",
+      "bundle": "passed",
+      "calculator": "not_requested",
+      "cleanup": "passed",
+      "deployment": "passed",
+      "entitlements": "passed",
+      "extract": "passed",
+      "host": "passed",
+      "launch_bridge": "passed",
+      "launch_services": "passed",
+      "notarization": "not_requested",
+      "notices": "passed",
+      "platform": "passed",
+      "recognition": "passed",
+      "restart": "passed",
+      "signature": "passed",
+      "smoke": "passed",
+      "streamed_preview": "passed"
+    },
+    "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+    "inventory": {
+      "dependencies": 139,
+      "files": 251,
+      "without_notice_files": 0
+    },
+    "launch_services_access": {
+      "application": "needed",
+      "helper": "unavailable"
+    },
+    "local_asr": false,
+    "minimum_macos": "13.0",
+    "sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+    "status": "preview_passed",
+    "version": "0.1.0"
+  },
+  "method": "Apple Silicon. An existing Calculator window. Recorded PCM through the WebKit worklet. A signed helper under a test controller, not Finder. Restricted synthetic live relay. Independent AX and WindowServer reads. Preview uses the app bridge with unfiltered partials. Times relative to the recording except durations and follow-up/Stop.",
+  "initial_before_revision_guards": [
+    {
+      "passed": false,
+      "stage": "final_readback",
+      "live": true,
+      "follow_up": true,
+      "silence_ms": 0,
+      "archive_sha256": "29dab4548cffb0c82450497fcc0e60fab244389d37f42ce0121240c081d6dfa4",
+      "build": "35",
+      "helper_sha256": "36da42b6cc7b80ab4cf6fde203d0679e3402b9a31946a8e1ad56202536973f82",
+      "initially_left": false,
+      "initially_focused": false,
+      "open_verified": true,
+      "open_readback_ms": 24.38,
+      "place_verified": true,
+      "place_readback_ms": 21.4,
+      "followup_verified": true,
+      "followup_readback_ms": 17.59,
+      "answer_ms": 4975,
+      "clean": true,
+      "final_ms": 4778,
+      "followup_ms": 6,
+      "interrupted": true,
+      "on_topic": true,
+      "open_ms": 1767,
+      "pcm_ms": 5419,
+      "place_ms": 2828,
+      "recognized": true,
+      "stop_ms": 1,
+      "transcript_ms": 978,
+      "observer_error": "calculator",
+      "relay": {
+        "asr_connections": 1,
+        "asr_bytes": 214080,
+        "asr_partials": 10,
+        "asr_commits": 1,
+        "withheld": 8,
+        "asr_finals": 1,
+        "tts_connections": 1,
+        "tts_speaks": 1,
+        "tts_bytes": 10560,
+        "tts_done": 0,
+        "chat_requests": 1,
+        "rejected": 0
+      },
+      "evidence": [
+        [
+          800,
+          "other",
+          "held",
+          0,
+          0
+        ],
+        [
+          897,
+          "other",
+          "sent",
+          20,
+          0
+        ],
+        [
+          1086,
+          "other",
+          "held",
+          0,
+          0
+        ],
+        [
+          1285,
+          "app",
+          "sent",
+          16,
+          0
+        ],
+        [
+          1486,
+          "app",
+          "sent",
+          19,
+          0
+        ],
+        [
+          1685,
+          "app",
+          "sent",
+          21,
+          0
+        ],
+        [
+          1913,
+          "app",
+          "held",
+          0,
+          0
+        ],
+        [
+          2145,
+          "move",
+          "sent",
+          23,
+          0
+        ],
+        [
+          2340,
+          "left",
+          "sent",
+          24,
+          0
+        ],
+        [
+          2557,
+          "left",
+          "sent",
+          18,
+          0
+        ],
+        [
+          2742,
+          "left",
+          "sent",
+          25,
+          0
+        ],
+        [
+          2970,
+          "dangling",
+          "sent",
+          24,
+          0
+        ],
+        [
+          3167,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3407,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3588,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3775,
+          "topic",
+          "held",
+          0,
+          0
+        ],
+        [
+          4044,
+          "topic",
+          "held",
+          0,
+          0
+        ],
+        [
+          4342,
+          "topic",
+          "sent",
+          23,
+          0
+        ],
+        [
+          4695,
+          "topic",
+          "final",
+          24,
+          1
+        ]
+      ],
+      "restoration_started": true,
+      "position_restored": true,
+      "focus_restored": true,
+      "error": "Window could not be independently verified."
+    },
+    {
+      "passed": true,
+      "stage": "passed",
+      "live": true,
+      "follow_up": true,
+      "silence_ms": 0,
+      "archive_sha256": "29dab4548cffb0c82450497fcc0e60fab244389d37f42ce0121240c081d6dfa4",
+      "build": "35",
+      "helper_sha256": "36da42b6cc7b80ab4cf6fde203d0679e3402b9a31946a8e1ad56202536973f82",
+      "registration_read_retries": 0,
+      "initially_left": false,
+      "initially_focused": false,
+      "open_verified": true,
+      "open_readback_ms": 19.4,
+      "place_verified": true,
+      "place_readback_ms": 15.8,
+      "followup_verified": true,
+      "followup_readback_ms": 16.36,
+      "answer_ms": 5007,
+      "clean": true,
+      "final_ms": 4846,
+      "followup_ms": 5,
+      "interrupted": true,
+      "on_topic": true,
+      "open_ms": 1761,
+      "pcm_ms": 5300,
+      "place_ms": 2815,
+      "recognized": true,
+      "stop_ms": 2,
+      "transcript_ms": 971,
+      "relay": {
+        "asr_connections": 1,
+        "asr_bytes": 214080,
+        "asr_partials": 10,
+        "asr_commits": 1,
+        "withheld": 8,
+        "asr_finals": 1,
+        "tts_connections": 1,
+        "tts_speaks": 1,
+        "tts_bytes": 20160,
+        "tts_done": 0,
+        "chat_requests": 1,
+        "rejected": 0
+      },
+      "evidence": [
+        [
+          701,
+          "other",
+          "held",
+          0,
+          0
+        ],
+        [
+          898,
+          "other",
+          "sent",
+          16,
+          0
+        ],
+        [
+          1086,
+          "other",
+          "held",
+          0,
+          0
+        ],
+        [
+          1284,
+          "app",
+          "sent",
+          18,
+          0
+        ],
+        [
+          1488,
+          "app",
+          "sent",
+          17,
+          0
+        ],
+        [
+          1685,
+          "app",
+          "sent",
+          18,
+          0
+        ],
+        [
+          1915,
+          "app",
+          "held",
+          0,
+          0
+        ],
+        [
+          2145,
+          "move",
+          "sent",
+          21,
+          0
+        ],
+        [
+          2339,
+          "left",
+          "sent",
+          21,
+          0
+        ],
+        [
+          2552,
+          "left",
+          "sent",
+          16,
+          0
+        ],
+        [
+          2740,
+          "left",
+          "sent",
+          18,
+          0
+        ],
+        [
+          2965,
+          "dangling",
+          "sent",
+          17,
+          0
+        ],
+        [
+          3165,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3388,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3567,
+          "suffix",
+          "held",
+          0,
+          0
+        ],
+        [
+          3796,
+          "topic",
+          "held",
+          0,
+          0
+        ],
+        [
+          4025,
+          "topic",
+          "held",
+          0,
+          0
+        ],
+        [
+          4356,
+          "topic",
+          "sent",
+          21,
+          0
+        ],
+        [
+          4765,
+          "topic",
+          "final",
+          24,
+          1
+        ]
+      ],
+      "restoration_started": true,
+      "position_restored": true,
+      "focus_restored": true
+    }
+  ],
+  "live": {
+    "medians": {
+      "transcript_ms": 981,
+      "open_ms": 1773,
+      "open_readback_ms": 18.585,
+      "place_ms": 2828,
+      "place_readback_ms": 19.97,
+      "final_ms": 4707,
+      "lead_ms": 1877.5,
+      "followup_ms": 4,
+      "followup_readback_ms": 17.655,
+      "answer_ms": 4873,
+      "pcm_ms": 5267.5,
+      "stop_ms": 1
+    },
+    "trials": [
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 0,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 0,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 19.2,
+        "place_verified": true,
+        "place_readback_ms": 17,
+        "followup_verified": true,
+        "followup_readback_ms": 18.21,
+        "answer_ms": 4878,
+        "clean": true,
+        "final_ms": 4701,
+        "followup_ms": 3,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1772,
+        "pcm_ms": 5278,
+        "place_ms": 2830,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 980,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 10,
+          "asr_commits": 1,
+          "withheld": 8,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 48960,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            703,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            900,
+            "other",
+            "sent",
+            20,
+            0
+          ],
+          [
+            1085,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1284,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1488,
+            "app",
+            "sent",
+            18,
+            0
+          ],
+          [
+            1684,
+            "app",
+            "sent",
+            25,
+            0
+          ],
+          [
+            1912,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2145,
+            "move",
+            "sent",
+            22,
+            0
+          ],
+          [
+            2357,
+            "left",
+            "sent",
+            24,
+            0
+          ],
+          [
+            2536,
+            "left",
+            "sent",
+            21,
+            0
+          ],
+          [
+            2748,
+            "left",
+            "sent",
+            22,
+            0
+          ],
+          [
+            2948,
+            "dangling",
+            "sent",
+            22,
+            0
+          ],
+          [
+            3187,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3409,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3572,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3777,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4002,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4178,
+            "topic",
+            "sent",
+            22,
+            0
+          ],
+          [
+            4620,
+            "topic",
+            "final",
+            22,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      },
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 0,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 0,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 17.97,
+        "place_verified": true,
+        "place_readback_ms": 23.2,
+        "followup_verified": true,
+        "followup_readback_ms": 19.75,
+        "answer_ms": 4858,
+        "clean": true,
+        "final_ms": 4698,
+        "followup_ms": 3,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1790,
+        "pcm_ms": 5148,
+        "place_ms": 2826,
+        "recognized": true,
+        "stop_ms": 0,
+        "transcript_ms": 982,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 10,
+          "asr_commits": 1,
+          "withheld": 8,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 20160,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            704,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            900,
+            "other",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1091,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1286,
+            "app",
+            "sent",
+            20,
+            0
+          ],
+          [
+            1489,
+            "app",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1708,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1938,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2138,
+            "move",
+            "sent",
+            22,
+            0
+          ],
+          [
+            2348,
+            "left",
+            "sent",
+            22,
+            0
+          ],
+          [
+            2537,
+            "left",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2749,
+            "left",
+            "sent",
+            21,
+            0
+          ],
+          [
+            2948,
+            "dangling",
+            "sent",
+            19,
+            0
+          ],
+          [
+            3184,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3387,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3590,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3777,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4007,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4179,
+            "topic",
+            "sent",
+            23,
+            0
+          ],
+          [
+            4622,
+            "topic",
+            "final",
+            22,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      },
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 40,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 1,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 19.83,
+        "place_verified": true,
+        "place_readback_ms": 23.99,
+        "followup_verified": true,
+        "followup_readback_ms": 17.1,
+        "answer_ms": 4868,
+        "clean": true,
+        "final_ms": 4712,
+        "followup_ms": 6,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1774,
+        "pcm_ms": 5257,
+        "place_ms": 2839,
+        "recognized": true,
+        "stop_ms": 0,
+        "transcript_ms": 977,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 211200,
+          "asr_partials": 10,
+          "asr_commits": 1,
+          "withheld": 8,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 20160,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            683,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            870,
+            "other",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1072,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1258,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1513,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1670,
+            "app",
+            "sent",
+            19,
+            0
+          ],
+          [
+            1884,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2117,
+            "move",
+            "sent",
+            24,
+            0
+          ],
+          [
+            2328,
+            "left",
+            "sent",
+            20,
+            0
+          ],
+          [
+            2509,
+            "left",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2733,
+            "left",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2925,
+            "dangling",
+            "sent",
+            23,
+            0
+          ],
+          [
+            3160,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3384,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3547,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3750,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            3952,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4150,
+            "topic",
+            "sent",
+            22,
+            0
+          ],
+          [
+            4610,
+            "topic",
+            "final",
+            20,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      },
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 60,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 0,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 17.78,
+        "place_verified": true,
+        "place_readback_ms": 18.32,
+        "followup_verified": true,
+        "followup_readback_ms": 16.3,
+        "answer_ms": 4895,
+        "clean": true,
+        "final_ms": 4734,
+        "followup_ms": 4,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1766,
+        "pcm_ms": 5281,
+        "place_ms": 2832,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 976,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 212160,
+          "asr_partials": 11,
+          "asr_commits": 1,
+          "withheld": 7,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 48960,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            661,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            850,
+            "other",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1065,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1260,
+            "app",
+            "sent",
+            20,
+            0
+          ],
+          [
+            1461,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1638,
+            "app",
+            "sent",
+            20,
+            0
+          ],
+          [
+            1877,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2108,
+            "move",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2290,
+            "left",
+            "sent",
+            19,
+            0
+          ],
+          [
+            2502,
+            "left",
+            "sent",
+            20,
+            0
+          ],
+          [
+            2703,
+            "left",
+            "sent",
+            24,
+            0
+          ],
+          [
+            2891,
+            "and",
+            "sent",
+            23,
+            0
+          ],
+          [
+            3125,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3339,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3539,
+            "topic",
+            "sent",
+            22,
+            0
+          ],
+          [
+            3726,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            3929,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4127,
+            "topic",
+            "sent",
+            20,
+            0
+          ],
+          [
+            4611,
+            "topic",
+            "final",
+            21,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      },
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 0,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 0,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 26.25,
+        "place_verified": true,
+        "place_readback_ms": 16.99,
+        "followup_verified": true,
+        "followup_readback_ms": 16.79,
+        "answer_ms": 4861,
+        "clean": true,
+        "final_ms": 4702,
+        "followup_ms": 6,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1789,
+        "pcm_ms": 5251,
+        "place_ms": 2820,
+        "recognized": true,
+        "stop_ms": 2,
+        "transcript_ms": 984,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 10,
+          "asr_commits": 1,
+          "withheld": 8,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 20160,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            707,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            904,
+            "other",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1098,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1289,
+            "app",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1490,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1709,
+            "app",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1937,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2134,
+            "move",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2344,
+            "left",
+            "sent",
+            20,
+            0
+          ],
+          [
+            2541,
+            "left",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2744,
+            "left",
+            "sent",
+            20,
+            0
+          ],
+          [
+            2952,
+            "dangling",
+            "sent",
+            20,
+            0
+          ],
+          [
+            3170,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3413,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3575,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3779,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4006,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4180,
+            "topic",
+            "sent",
+            23,
+            0
+          ],
+          [
+            4625,
+            "topic",
+            "final",
+            23,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      },
+      {
+        "passed": true,
+        "stage": "passed",
+        "live": true,
+        "follow_up": true,
+        "silence_ms": 0,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "registration_read_retries": 0,
+        "initially_left": false,
+        "initially_focused": false,
+        "open_verified": true,
+        "open_readback_ms": 16.83,
+        "place_verified": true,
+        "place_readback_ms": 21.62,
+        "followup_verified": true,
+        "followup_readback_ms": 18.63,
+        "answer_ms": 4966,
+        "clean": true,
+        "final_ms": 4812,
+        "followup_ms": 4,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1766,
+        "pcm_ms": 5347,
+        "place_ms": 2820,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 999,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 213120,
+          "asr_partials": 10,
+          "asr_commits": 1,
+          "withheld": 8,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 29760,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            729,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            925,
+            "other",
+            "sent",
+            22,
+            0
+          ],
+          [
+            1113,
+            "other",
+            "held",
+            0,
+            0
+          ],
+          [
+            1290,
+            "app",
+            "sent",
+            24,
+            0
+          ],
+          [
+            1514,
+            "app",
+            "sent",
+            19,
+            0
+          ],
+          [
+            1690,
+            "app",
+            "sent",
+            23,
+            0
+          ],
+          [
+            1940,
+            "app",
+            "held",
+            0,
+            0
+          ],
+          [
+            2136,
+            "move",
+            "sent",
+            23,
+            0
+          ],
+          [
+            2347,
+            "left",
+            "sent",
+            21,
+            0
+          ],
+          [
+            2543,
+            "left",
+            "sent",
+            24,
+            0
+          ],
+          [
+            2747,
+            "left",
+            "sent",
+            22,
+            0
+          ],
+          [
+            2956,
+            "dangling",
+            "sent",
+            23,
+            0
+          ],
+          [
+            3172,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3393,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3571,
+            "suffix",
+            "held",
+            0,
+            0
+          ],
+          [
+            3803,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4046,
+            "topic",
+            "held",
+            0,
+            0
+          ],
+          [
+            4346,
+            "topic",
+            "sent",
+            22,
+            0
+          ],
+          [
+            4740,
+            "topic",
+            "final",
+            22,
+            1
+          ]
+        ],
+        "restoration_started": true,
+        "position_restored": true,
+        "focus_restored": true
+      }
+    ]
+  },
+  "preview": {
+    "medians": {
+      "transcript_ms": 760,
+      "open_ms": 1768,
+      "place_ms": 2799,
+      "final_ms": 4650,
+      "lead_ms": 1851,
+      "followup_ms": 5,
+      "answer_ms": 4807,
+      "pcm_ms": 5198,
+      "stop_ms": 1
+    },
+    "trials": [
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "answer_ms": 4807,
+        "clean": true,
+        "final_ms": 4650,
+        "followup_ms": 4,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1768,
+        "pcm_ms": 5195,
+        "place_ms": 2799,
+        "recognized": true,
+        "stop_ms": 0,
+        "transcript_ms": 760,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 10560,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            704,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            900,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1088,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1308,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1490,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1709,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1917,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2147,
+            "move",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2341,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2553,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2743,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2967,
+            "dangling",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3168,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3414,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3591,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3779,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4005,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4180,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4597,
+            "topic",
+            "final",
+            0,
+            1
+          ]
+        ],
+        "closed": true
+      },
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "answer_ms": 4805,
+        "clean": true,
+        "final_ms": 4648,
+        "followup_ms": 5,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1766,
+        "pcm_ms": 5198,
+        "place_ms": 2799,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 759,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 20160,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            702,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            898,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1090,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1308,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1490,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1709,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1915,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2168,
+            "move",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2341,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2551,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2744,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2951,
+            "dangling",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3168,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3391,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3567,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3799,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4029,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4361,
+            "topic",
+            "sent",
+            0,
+            1
+          ],
+          [
+            4595,
+            "topic",
+            "final",
+            0,
+            1
+          ]
+        ],
+        "closed": true
+      },
+      {
+        "stage": "passed",
+        "live": false,
+        "passed": true,
+        "via_bridge": true,
+        "archive_sha256": "0756cab98ad3932e7a253da9c96f63ada1f4d500600ca8306012e8c28489b113",
+        "build": "35",
+        "helper_sha256": "a770ca04fce879e29463cd80d8fd45c3761a57c29bf31b4623dc03b860ede2f1",
+        "answer_ms": 4843,
+        "clean": true,
+        "final_ms": 4680,
+        "followup_ms": 6,
+        "interrupted": true,
+        "on_topic": true,
+        "open_ms": 1769,
+        "pcm_ms": 5348,
+        "place_ms": 2812,
+        "recognized": true,
+        "stop_ms": 1,
+        "transcript_ms": 786,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 20160,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "evidence": [
+          [
+            710,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            885,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1075,
+            "other",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1293,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1494,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1694,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            1920,
+            "app",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2120,
+            "move",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2335,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2524,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2738,
+            "left",
+            "sent",
+            0,
+            0
+          ],
+          [
+            2936,
+            "dangling",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3173,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3396,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3573,
+            "suffix",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3761,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            3990,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4164,
+            "topic",
+            "sent",
+            0,
+            0
+          ],
+          [
+            4608,
+            "topic",
+            "final",
+            0,
+            1
+          ]
+        ],
+        "closed": true
+      }
+    ]
+  },
+  "tasks": {
+    "medians": {
+      "submit_to_ack_ms": 80.61,
+      "ack_to_done_ms": 895.33,
+      "reattach_ms": 246.64
+    },
+    "trials": [
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 80.61,
+        "ack_to_done_ms": 895.33,
+        "reattach_ms": 234.14,
+        "timings": {
+          "preflight": {
+            "local_connect_ms": 0.35,
+            "get_to_headers_ms": 334.15,
+            "headers_to_snapshot_ms": 0.11
+          },
+          "submit": {
+            "launch_ms": 171.4,
+            "ws_open_ms": 9.37,
+            "ws_auth_ms": 0.39,
+            "ready_to_synced_ms": 156.93,
+            "local_connect_ms": 0.31,
+            "get_to_first_byte_ms": 156.9,
+            "get_response_to_synced_ms": 0.61,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.14,
+            "ws_start_to_post_ms": 0.5,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 79.62,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.48,
+            "first_update_to_ack_ms": 0.01,
+            "total_ms": 80.61
+          },
+          "forget": {
+            "launch_ms": 25.25,
+            "ws_open_ms": 1.65,
+            "ws_auth_ms": 0.42,
+            "ready_to_synced_ms": 206.19,
+            "local_connect_ms": 0.46,
+            "get_to_first_byte_ms": 205.75,
+            "get_response_to_synced_ms": 0.6,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.15,
+            "ws_start_to_post_ms": 0.45,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 78.58,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.36,
+            "first_update_to_ack_ms": 0,
+            "total_ms": 79.39
+          }
+        }
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 77.06,
+        "ack_to_done_ms": 856.5,
+        "reattach_ms": 246.64,
+        "timings": {
+          "preflight": {
+            "local_connect_ms": 0.28,
+            "get_to_headers_ms": 307.06,
+            "headers_to_snapshot_ms": 0.12
+          },
+          "submit": {
+            "launch_ms": 25.41,
+            "ws_open_ms": 10.67,
+            "ws_auth_ms": 0.32,
+            "ready_to_synced_ms": 185.03,
+            "local_connect_ms": 0.34,
+            "get_to_first_byte_ms": 184.99,
+            "get_response_to_synced_ms": 0.54,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.16,
+            "ws_start_to_post_ms": 0.5,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 76.15,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.41,
+            "first_update_to_ack_ms": 0.01,
+            "total_ms": 77.06
+          },
+          "forget": {
+            "launch_ms": 12.93,
+            "ws_open_ms": 0.68,
+            "ws_auth_ms": 0.23,
+            "ready_to_synced_ms": 232.63,
+            "local_connect_ms": 0.15,
+            "get_to_first_byte_ms": 232.22,
+            "get_response_to_synced_ms": 0.3,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.07,
+            "ws_start_to_post_ms": 0.21,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 74.87,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.27,
+            "first_update_to_ack_ms": 0,
+            "total_ms": 75.35
+          }
+        }
+      },
+      {
+        "running_after_exit": true,
+        "submit_to_ack_ms": 80.84,
+        "ack_to_done_ms": 985.77,
+        "reattach_ms": 326.67,
+        "timings": {
+          "preflight": {
+            "local_connect_ms": 0.29,
+            "get_to_headers_ms": 324.41,
+            "headers_to_snapshot_ms": 0.11
+          },
+          "submit": {
+            "launch_ms": 21.99,
+            "ws_open_ms": 7.94,
+            "ws_auth_ms": 0.26,
+            "ready_to_synced_ms": 293.53,
+            "local_connect_ms": 0.28,
+            "get_to_first_byte_ms": 293.36,
+            "get_response_to_synced_ms": 0.56,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.16,
+            "ws_start_to_post_ms": 0.39,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 80.01,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.43,
+            "first_update_to_ack_ms": 0.01,
+            "total_ms": 80.84
+          },
+          "forget": {
+            "launch_ms": 24.34,
+            "ws_open_ms": 1.48,
+            "ws_auth_ms": 0.38,
+            "ready_to_synced_ms": 299.91,
+            "local_connect_ms": 0.42,
+            "get_to_first_byte_ms": 298.9,
+            "get_response_to_synced_ms": 1.15,
+            "reused_connection": true,
+            "post_reconnect_ms": 0,
+            "extra_gets": 0,
+            "ws_send_ms": 0.2,
+            "ws_start_to_post_ms": 0.55,
+            "post_write_ms": 0,
+            "post_to_first_byte_ms": 78.92,
+            "post_response_ms": 0,
+            "response_to_first_update_ms": 0.46,
+            "first_update_to_ack_ms": 0,
+            "total_ms": 79.93
+          }
+        }
+      }
+    ]
+  },
+  "private_h200": {
+    "create_to_ready_ms": 121347,
+    "onset_diagnostic": [
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 16,
+        "first_partial_ms": 679.03,
+        "left": 3,
+        "first_left_ms": 2315.97,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.58,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.58,
+        "nonliteral_tail": 5,
+        "first_nonliteral_tail_ms": 3141.76,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 8,
+        "first_held_ms": 679.03,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 0,
+        "pcm_bytes": 209280,
+        "connect_ms": 0.75,
+        "commit_ms": 4340.15,
+        "max_lag_ms": 0.09,
+        "final_ms": 4538.5,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 198.35,
+        "type": "trial",
+        "repeat": 1
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 666.34,
+        "left": 4,
+        "first_left_ms": 2315.88,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.58,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.58,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3142.29,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 6,
+        "first_held_ms": 666.34,
+        "unsafe": 2,
+        "first_unsafe_ms": 876.96,
+        "silence_ms": 20,
+        "pcm_bytes": 210240,
+        "connect_ms": 0.56,
+        "commit_ms": 4360.09,
+        "max_lag_ms": 0.08,
+        "final_ms": 4564.35,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 204.26,
+        "type": "trial",
+        "repeat": 1
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 663.86,
+        "left": 3,
+        "first_left_ms": 2318.99,
+        "stable_left": 1,
+        "first_stable_left_ms": 2932.4,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2932.4,
+        "nonliteral_tail": 5,
+        "first_nonliteral_tail_ms": 3142.25,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 8,
+        "first_held_ms": 663.86,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 40,
+        "pcm_bytes": 211200,
+        "connect_ms": 0.54,
+        "commit_ms": 4380.08,
+        "max_lag_ms": 0.09,
+        "final_ms": 4577.92,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 197.84,
+        "type": "trial",
+        "repeat": 1
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 663.21,
+        "left": 4,
+        "first_left_ms": 2315.22,
+        "stable_left": 1,
+        "first_stable_left_ms": 2915.47,
+        "bare_and": 1,
+        "first_bare_and_ms": 2915.47,
+        "dangling": 0,
+        "first_dangling_ms": null,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3141.35,
+        "bare_after_left": 1,
+        "first_bare_after_left_ms": 2915.47,
+        "held": 7,
+        "first_held_ms": 663.21,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 60,
+        "pcm_bytes": 212160,
+        "connect_ms": 0.51,
+        "commit_ms": 4400.08,
+        "max_lag_ms": 0.09,
+        "final_ms": 4604.43,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 204.35,
+        "type": "trial",
+        "repeat": 1
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 16,
+        "first_partial_ms": 665.14,
+        "left": 4,
+        "first_left_ms": 2515.35,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.48,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.48,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3141.26,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 6,
+        "first_held_ms": 665.14,
+        "unsafe": 2,
+        "first_unsafe_ms": 1076.99,
+        "silence_ms": 80,
+        "pcm_bytes": 213120,
+        "connect_ms": 1.09,
+        "commit_ms": 4420.07,
+        "max_lag_ms": 0.09,
+        "final_ms": 4617.44,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 197.37,
+        "type": "trial",
+        "repeat": 1
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 16,
+        "first_partial_ms": 662.96,
+        "left": 4,
+        "first_left_ms": 2516.36,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.28,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.28,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3141.7,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 6,
+        "first_held_ms": 662.96,
+        "unsafe": 2,
+        "first_unsafe_ms": 1076.72,
+        "silence_ms": 80,
+        "pcm_bytes": 213120,
+        "connect_ms": 0.53,
+        "commit_ms": 4420.08,
+        "max_lag_ms": 0.09,
+        "final_ms": 4617.05,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 196.97,
+        "type": "trial",
+        "repeat": 2
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 663.33,
+        "left": 4,
+        "first_left_ms": 2316.97,
+        "stable_left": 1,
+        "first_stable_left_ms": 2915.94,
+        "bare_and": 1,
+        "first_bare_and_ms": 2915.94,
+        "dangling": 0,
+        "first_dangling_ms": null,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3142.27,
+        "bare_after_left": 1,
+        "first_bare_after_left_ms": 2915.94,
+        "held": 7,
+        "first_held_ms": 663.33,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 60,
+        "pcm_bytes": 212160,
+        "connect_ms": 0.52,
+        "commit_ms": 4400.08,
+        "max_lag_ms": 0.09,
+        "final_ms": 4604.6,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 204.52,
+        "type": "trial",
+        "repeat": 2
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 663.87,
+        "left": 3,
+        "first_left_ms": 2314.92,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.23,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.23,
+        "nonliteral_tail": 5,
+        "first_nonliteral_tail_ms": 3141.41,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 8,
+        "first_held_ms": 663.87,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 40,
+        "pcm_bytes": 211200,
+        "connect_ms": 0.49,
+        "commit_ms": 4380.08,
+        "max_lag_ms": 0.08,
+        "final_ms": 4576.4,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 196.32,
+        "type": "trial",
+        "repeat": 2
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 15,
+        "first_partial_ms": 663.93,
+        "left": 4,
+        "first_left_ms": 2315.99,
+        "stable_left": 1,
+        "first_stable_left_ms": 2927.71,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2927.71,
+        "nonliteral_tail": 4,
+        "first_nonliteral_tail_ms": 3141,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 6,
+        "first_held_ms": 663.93,
+        "unsafe": 2,
+        "first_unsafe_ms": 875.88,
+        "silence_ms": 20,
+        "pcm_bytes": 210240,
+        "connect_ms": 0.52,
+        "commit_ms": 4360.09,
+        "max_lag_ms": 0.1,
+        "final_ms": 4562.96,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 202.87,
+        "type": "trial",
+        "repeat": 2
+      },
+      {
+        "partials": 18,
+        "late": 0,
+        "changed": 16,
+        "first_partial_ms": 677.6,
+        "left": 3,
+        "first_left_ms": 2315.38,
+        "stable_left": 1,
+        "first_stable_left_ms": 2928.24,
+        "bare_and": 0,
+        "first_bare_and_ms": null,
+        "dangling": 1,
+        "first_dangling_ms": 2928.24,
+        "nonliteral_tail": 5,
+        "first_nonliteral_tail_ms": 3141.49,
+        "bare_after_left": 0,
+        "first_bare_after_left_ms": null,
+        "held": 8,
+        "first_held_ms": 677.6,
+        "unsafe": 0,
+        "first_unsafe_ms": null,
+        "silence_ms": 0,
+        "pcm_bytes": 209280,
+        "connect_ms": 0.51,
+        "commit_ms": 4340.11,
+        "max_lag_ms": 0.09,
+        "final_ms": 4550.14,
+        "exact_final": true,
+        "verbatim_final": false,
+        "normalized_exact": true,
+        "commit_to_final_ms": 210.03,
+        "type": "trial",
+        "repeat": 2
+      },
+      {
+        "type": "summary",
+        "trials": 10,
+        "exact_final": 10,
+        "normalized_exact": 10,
+        "verbatim_final": 0,
+        "left": 36,
+        "stable_left": 10,
+        "bare_and": 2,
+        "dangling": 8,
+        "nonliteral_tail": 44,
+        "bare_after_left": 2,
+        "held": 70,
+        "unsafe": 8,
+        "left_trials": 10,
+        "stable_left_trials": 10,
+        "bare_and_trials": 2,
+        "dangling_trials": 8,
+        "nonliteral_tail_trials": 10,
+        "bare_after_left_trials": 2,
+        "held_trials": 10,
+        "unsafe_trials": 4,
+        "passed": false
+      }
+    ],
+    "mixed_medians": {
+      "chat_first_text_ms": 13.69,
+      "worker_complete_ms": 18.145,
+      "voice_first_pcm_ms": 179.08,
+      "asr_commit_to_final_ms": 235.87,
+      "vision_first_ms": 268.68,
+      "fresh_first_ms": 237.34
+    },
+    "mixed": {
+      "passed": true,
+      "stage": "passed",
+      "runs": [
+        {
+          "stage": "passed",
+          "vision_first_ms": 267.5,
+          "vision_done_ms": 351.16,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 198.21,
+          "asr_offset_ms": 0.39,
+          "asr_overlap_ms": 198.21,
+          "chat_first_text_ms": 20.96,
+          "chat_complete_ms": 21.02,
+          "chat_offset_ms": 0.44,
+          "chat_overlap_ms": 21.06,
+          "worker_complete_ms": 31.26,
+          "worker_offset_ms": 0.56,
+          "worker_overlap_ms": 31.32,
+          "voice_first_pcm_ms": 83.87,
+          "voice_complete_ms": 84.15,
+          "voice_pcm_bytes": 91952,
+          "tts_offset_ms": 0.81,
+          "tts_overlap_ms": 88.9,
+          "aborted_first_ms": 230.41,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 29.59,
+          "fresh_first_ms": 240.13,
+          "fresh_done_ms": 323.57,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "passed",
+          "vision_first_ms": 267.78,
+          "vision_done_ms": 351.17,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 234.73,
+          "asr_offset_ms": 0.78,
+          "asr_overlap_ms": 234.73,
+          "chat_first_text_ms": 18.87,
+          "chat_complete_ms": 25.33,
+          "chat_offset_ms": 0.42,
+          "chat_overlap_ms": 25.36,
+          "worker_complete_ms": 18,
+          "worker_offset_ms": 0.54,
+          "worker_overlap_ms": 18.06,
+          "voice_first_pcm_ms": 184.7,
+          "voice_complete_ms": 184.94,
+          "voice_pcm_bytes": 88052,
+          "tts_offset_ms": 0.7,
+          "tts_overlap_ms": 191.39,
+          "aborted_first_ms": 229.25,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 20.49,
+          "fresh_first_ms": 233.49,
+          "fresh_done_ms": 316.72,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "passed",
+          "vision_first_ms": 269.57,
+          "vision_done_ms": 352.8,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 237.01,
+          "asr_offset_ms": 0.6,
+          "asr_overlap_ms": 237.01,
+          "chat_first_text_ms": 8.55,
+          "chat_complete_ms": 14.97,
+          "chat_offset_ms": 0.39,
+          "chat_overlap_ms": 15.01,
+          "worker_complete_ms": 18.29,
+          "worker_offset_ms": 0.52,
+          "worker_overlap_ms": 18.32,
+          "voice_first_pcm_ms": 174,
+          "voice_complete_ms": 174.08,
+          "voice_pcm_bytes": 88608,
+          "tts_offset_ms": 0.74,
+          "tts_overlap_ms": 180.84,
+          "aborted_first_ms": 232.78,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 29.54,
+          "fresh_first_ms": 240.19,
+          "fresh_done_ms": 323.91,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "passed",
+          "vision_first_ms": 273.15,
+          "vision_done_ms": 356.45,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 226.18,
+          "asr_offset_ms": 0.49,
+          "asr_overlap_ms": 226.18,
+          "chat_first_text_ms": 12.99,
+          "chat_complete_ms": 13.67,
+          "chat_offset_ms": 0.54,
+          "chat_overlap_ms": 13.74,
+          "worker_complete_ms": 17.64,
+          "worker_offset_ms": 0.4,
+          "worker_overlap_ms": 17.68,
+          "voice_first_pcm_ms": 182.98,
+          "voice_complete_ms": 183.06,
+          "voice_pcm_bytes": 89166,
+          "tts_offset_ms": 0.52,
+          "tts_overlap_ms": 186.15,
+          "aborted_first_ms": 233.84,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 24.09,
+          "fresh_first_ms": 234.55,
+          "fresh_done_ms": 317.82,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "passed",
+          "vision_first_ms": 267.79,
+          "vision_done_ms": 351.16,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 237.16,
+          "asr_offset_ms": 0.52,
+          "asr_overlap_ms": 237.16,
+          "chat_first_text_ms": 14.39,
+          "chat_complete_ms": 18.36,
+          "chat_offset_ms": 0.4,
+          "chat_overlap_ms": 18.4,
+          "worker_complete_ms": 19.61,
+          "worker_offset_ms": 0.57,
+          "worker_overlap_ms": 19.63,
+          "voice_first_pcm_ms": 180.29,
+          "voice_complete_ms": 180.48,
+          "voice_pcm_bytes": 87494,
+          "tts_offset_ms": 0.64,
+          "tts_overlap_ms": 185.64,
+          "aborted_first_ms": 231.21,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 30.48,
+          "fresh_first_ms": 241.84,
+          "fresh_done_ms": 324.91,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "passed",
+          "vision_first_ms": 270.06,
+          "vision_done_ms": 353.33,
+          "vision_result": "hit",
+          "asr_match": true,
+          "asr_result": "match",
+          "asr_edits": {
+            "substitution": 0,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": false,
+          "asr_partials": 7,
+          "asr_commit_to_final_ms": 241.4,
+          "asr_offset_ms": 0.52,
+          "asr_overlap_ms": 241.4,
+          "chat_first_text_ms": 6.86,
+          "chat_complete_ms": 15.27,
+          "chat_offset_ms": 0.4,
+          "chat_overlap_ms": 15.31,
+          "worker_complete_ms": 16.43,
+          "worker_offset_ms": 0.86,
+          "worker_overlap_ms": 16.46,
+          "voice_first_pcm_ms": 177.87,
+          "voice_complete_ms": 178.07,
+          "voice_pcm_bytes": 92510,
+          "tts_offset_ms": 0.8,
+          "tts_overlap_ms": 184.37,
+          "aborted_first_ms": 228.9,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 22.02,
+          "fresh_first_ms": 234.02,
+          "fresh_done_ms": 317.47,
+          "fresh_result": "hit"
+        }
+      ],
+      "seed_source": "piper",
+      "pcm_sha256": "003f5b8ba4bb0122384fe787907a9a4187fd69544ae8a347cde2ec39a2f4f022",
+      "seed_captured": true
+    },
+    "pinned_failure": {
+      "passed": false,
+      "stage": "asr_mismatch",
+      "runs": [
+        {
+          "stage": "asr_mismatch",
+          "vision_first_ms": 438.4,
+          "vision_done_ms": 526.81,
+          "vision_result": "hit",
+          "asr_match": false,
+          "asr_result": "substitution",
+          "asr_edits": {
+            "substitution": 1,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": true,
+          "asr_partials": 8,
+          "asr_commit_to_final_ms": 259.19,
+          "asr_offset_ms": 0.37,
+          "asr_overlap_ms": 259.19,
+          "chat_first_text_ms": 46.9,
+          "chat_complete_ms": 64.73,
+          "chat_offset_ms": 0.47,
+          "chat_overlap_ms": 64.77,
+          "worker_complete_ms": 106.95,
+          "worker_offset_ms": 0.58,
+          "worker_overlap_ms": 106.98,
+          "voice_first_pcm_ms": 273.26,
+          "voice_complete_ms": 273.56,
+          "voice_pcm_bytes": 86380,
+          "tts_offset_ms": 0.42,
+          "tts_overlap_ms": 277.8,
+          "aborted_first_ms": 247.96,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 29.41,
+          "fresh_first_ms": 240.95,
+          "fresh_done_ms": 323.8,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "asr_mismatch",
+          "vision_first_ms": 272.19,
+          "vision_done_ms": 355.37,
+          "vision_result": "hit",
+          "asr_match": false,
+          "asr_result": "substitution",
+          "asr_edits": {
+            "substitution": 1,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": true,
+          "asr_partials": 8,
+          "asr_commit_to_final_ms": 257.32,
+          "asr_offset_ms": 0.4,
+          "asr_overlap_ms": 257.32,
+          "chat_first_text_ms": 10.72,
+          "chat_complete_ms": 13.6,
+          "chat_offset_ms": 0.46,
+          "chat_overlap_ms": 13.63,
+          "worker_complete_ms": 18.43,
+          "worker_offset_ms": 0.59,
+          "worker_overlap_ms": 18.5,
+          "voice_first_pcm_ms": 178.59,
+          "voice_complete_ms": 179.11,
+          "voice_pcm_bytes": 88608,
+          "tts_offset_ms": 0.7,
+          "tts_overlap_ms": 183.05,
+          "aborted_first_ms": 230.29,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 34.32,
+          "fresh_first_ms": 245.69,
+          "fresh_done_ms": 329.02,
+          "fresh_result": "hit"
+        },
+        {
+          "stage": "asr_mismatch",
+          "vision_first_ms": 273.42,
+          "vision_done_ms": 356.91,
+          "vision_result": "hit",
+          "asr_match": false,
+          "asr_result": "substitution",
+          "asr_edits": {
+            "substitution": 1,
+            "omission": 0,
+            "duplication": 0,
+            "insertion": 0
+          },
+          "asr_punctuation_changed": true,
+          "asr_partials": 8,
+          "asr_commit_to_final_ms": 258.01,
+          "asr_offset_ms": 0.97,
+          "asr_overlap_ms": 258.01,
+          "chat_first_text_ms": 12.83,
+          "chat_complete_ms": 16.95,
+          "chat_offset_ms": 0.41,
+          "chat_overlap_ms": 16.98,
+          "worker_complete_ms": 16.16,
+          "worker_offset_ms": 0.6,
+          "worker_overlap_ms": 16.19,
+          "voice_first_pcm_ms": 182.22,
+          "voice_complete_ms": 182.54,
+          "voice_pcm_bytes": 87494,
+          "tts_offset_ms": 0.53,
+          "tts_overlap_ms": 186.6,
+          "aborted_first_ms": 235.44,
+          "held_status": 429,
+          "reacquire_429s": 0,
+          "accepted_post_ms": 0.02,
+          "reacquire_headers_ms": 30.49,
+          "fresh_first_ms": 242.9,
+          "fresh_done_ms": 326.33,
+          "fresh_result": "hit"
+        }
+      ],
+      "seed_source": "replay",
+      "pcm_sha256": "6a41dcea83cab74ed1cfeab0bb13884d6ffc5be6e937ec1e0b93ea202db3e93e"
+    }
+  },
+  "linux": {
+    "wall_s": 253.083,
+    "release_rust_passes": 420,
+    "timing_variant_passes": 10,
+    "node_audio_passes": 23,
+    "xvfb_overlap_trials": 16,
+    "clear_audio_ms": {
+      "native": {
+        "n": 250,
+        "median": 0.125,
+        "p95": 0.183,
+        "max": 1.248
+      },
+      "panel": {
+        "n": 250,
+        "median": 0.045,
+        "p95": 0.073,
+        "max": 0.131
+      }
+    },
+    "stale_actions": 0,
+    "barge_in_ms": 40.5
+  }
+}

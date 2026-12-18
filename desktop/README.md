@@ -4,7 +4,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-The [Build 34 test record](docs/validation.md#build-34-speech-and-real-calculator-movement) covers the panel, an existing Calculator window, a spoken question and a typed follow-up. The window moved, but the timing depended on when speech began. The [Build 33 checks](docs/validation.md#build-33-mac-launch-and-private-inference) cover app startup and recovery after a disconnect. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+The [Build 35 test record](docs/validation.md#build-35-early-movement) covers early motion of an existing Calculator window, an answer during the same turn, a typed follow-up and Stop. It explains which speech offsets failed and why the recorded test leaves live microphone behavior unverified. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
 
 | Where | What runs there |
 | --- | --- |
@@ -137,7 +137,7 @@ The previous [speech server](../server/main.py) started recognition at a pause a
 | [Coordinator](crates/app/) | Loopback server, authentication, bounded channels, streaming model adapters, session history and turn lifetimes |
 | [Protocol](crates/protocol/) and [host](crates/host/) | Fixed capabilities, OS-specific app identities, placement and guarded dictation |
 
-Two different partial hypotheses must agree on a supported action and the newer one must contain a clause boundary. A correction can replace a pending layout or request a compensating snap. Free-form model tool calls wait for a final transcript. Dictation always needs review. A new utterance drops old planning and playback work. The host serializes mutations while the mic, model and speech tasks continue. See [engine details](docs/engine.md) and [measured results](docs/validation.md).
+Usually two different partial hypotheses must agree on an action and the newer one must include a clause boundary. Private voice sessions can also [move a verified app](docs/engine.md#a-stable-move-after-a-verified-launch) after three identical placement instructions while the speaker continues talking. A correction can replace a pending layout or request a compensating snap. Free-form model tool calls wait for a final transcript. Dictation always needs review. A new utterance drops old planning and playback work. The host serializes mutations while the mic, model and speech tasks continue. See [engine details](docs/engine.md) and [measured results](docs/validation.md).
 
 For experiments, start the Rust helper with `--voice-quiet-gate` to reserve the second prediction for a pause of at least 100 ms or the end of speech. The first prediction can still start immediately when eligible. Reuse requires an exact final transcript match. The Mac launcher leaves this option off.
 

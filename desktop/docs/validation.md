@@ -1,5 +1,34 @@
 # Desktop validation
 
+## Build 35 early movement
+
+**Development only.** [Trial data, both build hashes and failures](build35-movement.json). The revised archive passed all six scheduled Mac trials. A separate synthetic speech diagnostic rejected four of ten partial sequences. Treat both findings as specific to the recordings and the test conditions.
+
+On December 18 the same recorded command as Build 34 ran through the WebKit worklet. A test controller started the signed helper and restricted its input to reviewed phrases. Calculator was already open on the Mac. The harness verified focus, the early left move, a spoken answer about gravity, a typed top-right move and Stop. Independent reads confirmed the original position and focus were restored six times. One registration read needed a retry. No move was retried.
+
+| Median from start of recording | Live controller, 6 runs | App bridge preview, 3 runs |
+| --- | ---: | ---: |
+| First transcript | 981 ms | 760 ms |
+| Launch dispatch | 1,773 ms | 1,768 ms |
+| Left dispatch | 2,828 ms | 2,799 ms |
+| Final transcript | 4,707 ms | 4,650 ms |
+| Paired lead of left dispatch over final | 1,877.5 ms | 1,851 ms |
+| First synthesized PCM | 5,267.5 ms | 5,198 ms |
+
+Four live trials used the original onset. One each added 40 and 60 ms. The independent left readback took a median 19.97 ms. The preview passed unfiltered partials through the signed bridge with writes disabled. Neither path exercises physical mic capture or confirms Finder-launched permissions. The first, superseded archive had two additional trials. Both restored the window and focus, but one failed the last observer check. The exact cause is unknown.
+
+### Limits
+
+- Whisper returned all ten normalized finals correctly in a separate five-offset sweep. At 20 and 80 ms both repetitions produced unsupported intermediate guesses, so those offsets were excluded from live writes. This sample cannot estimate success with arbitrary speech.
+- The repeated-phrase optimization in this archive measures local speech progress. Delayed partials can arrive during newer speech. It needs a decoder position check. A correction with a question can also leave a completed early move in effect. A launch receipt alone cannot identify the intended document after a same-app focus change.
+- Fresh mixed H200 trials passed 6/6, including synthetic vision cancellation and a new request. The pinned Piper recording had a one-word substitution in all three replays. The isolated failures in Build 34 show competing streams are unnecessary for that error.
+
+### Independent checks
+
+On the private H200, median first chat text took 13.69 ms, first synthesized PCM 179.08 ms, ASR commit to final 235.87 ms and first vision output 268.68 ms. These component measurements exclude the Mac audio pipeline. Three background tasks continued after client exit and reattached in a median 246.64 ms.
+
+The Prime Linux verification script completed in 253.08 seconds. It recorded 420 release Rust passes, 10 passes in the gateway timing configuration and 23 Node audio passes. Across 500 interruptions no stale model or approval action was observed. Median Stop to clear-audio event took 0.125 ms for native input and 0.045 ms for the panel. Voice barge-in took 40.5 ms. These are client event timings, excluding physical speaker latency.
+
 ## Build 34 speech and real Calculator movement
 
 **Development build. Two of nine live attempts passed every check.** [Measurements and failures](build34-panel.json) · [Mac test instructions](../packaging/macos/README.md#check-a-real-window-through-the-conversation-panel) · [Speech replay](../packaging/prime/README.md#reproduce-a-speech-error-during-image-inference).
