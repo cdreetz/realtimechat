@@ -5,7 +5,9 @@
 
 The second command makes one billable hosted image request after checking
 the private worker. Only the pinned synthetic card can be sent. Run after
-bootstrap. No provider key, display access or third-party packages required.
+bootstrap with the managed Gemma foreground and private Qwen worker. The
+test reads only the gateway token, never the provider key. No display access
+or third-party packages required. Neither requests nor answers are printed.
 """
 import base64
 from contextlib import contextmanager
@@ -59,8 +61,8 @@ def request(token, messages=None, stream=False):
         if messages is None:
             conn.request("GET", "/v1/health", headers=auth)
         else:
-            body = dict(model=MODEL, messages=messages, stream=stream,
-                        max_completion_tokens=768 if stream else 64)
+            # The rejected and permitted image envelopes differ only in stream.
+            body = dict(model=MODEL, messages=messages, stream=stream, max_completion_tokens=768)
             conn.request("POST", "/v1/chat/completions", json.dumps(body),
                          {**auth, "Content-Type": "application/json"})
         with conn.getresponse() as response:
@@ -69,41 +71,98 @@ def request(token, messages=None, stream=False):
         conn.close()
 
 
+def check_worker(reply):
+    # The gateway accepts only the foreground alias on input. Its pinned
+    # non-streaming route must replace that alias with the local worker's.
+    # A correct answer from the hosted model would not establish isolation.
+    assert reply.get("error") is None and reply["model"] == "qwen"
+    choice, = reply["choices"]
+    assert choice.get("error") is None and choice["finish_reason"] == "stop"
+    message = choice["message"]
+    assert message.get("error") is None and message["role"] == "assistant"
+    assert not message.get("tool_calls") and message.get("function_call") is None
+    assert re.search(r"\btokyo\b", message["content"], re.I)
+
+
+def check_delta(event, stopped):
+    # Match the Mac decoder's trailers. An empty or repeated finish marker
+    # cannot supply a second answer, cover up an error or request a tool.
+    assert event.get("error") is None and event.get("model") != "qwen"
+    choices = event["choices"]
+    if choices == []:
+        metadata = (set(event) == {"id", "model", "created", "object", "choices"}
+                    and event["object"] == "chat.completion.chunk"
+                    and isinstance(event["id"], str) and isinstance(event["model"], str)
+                    and type(event["created"]) is int and event["created"] >= 0)
+        assert isinstance(event.get("usage"), dict) or (
+            stopped and (metadata or isinstance(event.get("system_fingerprint"), str)))
+        return "", stopped
+    assert isinstance(choices, list) and len(choices) == 1
+    choice = choices[0]
+    index = choice.get("index")
+    assert index is None or (type(index) is int and index == 0)
+    assert choice.get("error") is None and choice.get("finish_reason") in (None, "stop")
+    delta = choice.get("delta")
+    if stopped:
+        assert choice.get("finish_reason") == "stop" and isinstance(delta, dict)
+        assert set(delta) <= {"role", "content"} and delta.get("content") in ("", None)
+        assert delta.get("role", "assistant") == "assistant"
+        return "", True
+    if delta is None:
+        delta = {}
+    assert isinstance(delta, dict) and delta.get("role") in (None, "assistant")
+    assert delta.get("error") is None and delta.get("tool_calls") in (None, [])
+    assert delta.get("function_call") is None
+    text = delta.get("content")
+    assert text is None or isinstance(text, str)
+    return text or "", choice.get("finish_reason") == "stop"
+
+
 def read_answer(response, start):
     first, answer, stopped = None, "", False
+    remaining = 4 * 1024 * 1024
     for _ in range(4096):
         line = response.readline(65536)
-        assert line and len(line) < 65536
+        remaining -= len(line)
+        assert line and len(line) < 65536 and remaining >= 0
         if not line.startswith(b"data:"):
             continue
         data = line[5:].strip()
         if data == b"[DONE]":
             assert stopped and first is not None
             assert re.search(r"\bolive\s+748\b", answer, re.I)
-            return {"first_text_ms": first, "complete_ms": ms(start)}
-        event = json.loads(data)
-        assert "error" not in event
-        # Empty choices can carry provider metadata or token usage after stop.
-        for choice in event["choices"]:
-            assert not stopped and choice.get("index", 0) == 0
-            delta = choice.get("delta") or {}
-            assert not delta.get("tool_calls") and not delta.get("function_call")
-            text = delta.get("content") or ""
-            if first is None and text.strip():
-                first = ms(start)
-            answer += text
-            assert len(answer.encode()) <= 4096
-            assert choice.get("finish_reason") in (None, "stop")
-            stopped = choice.get("finish_reason") == "stop"
+            return {"first_text_ms": first, "complete_ms": ms(start), "card_match": True}
+        text, stopped = check_delta(json.loads(data), stopped)
+        if first is None and text.strip():
+            first = ms(start)
+        answer += text
+        assert len(answer.encode()) <= 4096
     raise AssertionError
 
 
 def self_test():
     card()
+    reply = {"model": "qwen", "choices": [{"finish_reason": "stop",
+             "message": {"role": "assistant", "content": "Tokyo"}}]}
+    check_worker(reply)
+    for invalid in (dict(reply, model=MODEL), dict(reply, error="failed")):
+        try:
+            check_worker(invalid)
+        except AssertionError:
+            continue
+        raise AssertionError
     sample = (FIXTURES / "vision-answer.sse").read_bytes()
     read_answer(BytesIO(sample), monotonic())
+    stop = b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}'
+    assert sample.count(stop) == 1
+    read_answer(BytesIO(sample.replace(stop, stop + b"\n\n" + stop)), monotonic())
     for bad in (sample.split(b"data: [DONE]")[0],
                 sample.replace(b'"OL"', b'"XX"'),
+                sample.replace(b'"model": "fixture"', b'"model": "qwen"'),
+                sample.replace(b'"role": "assistant"', b'"error": "failed"'),
+                sample.replace(b'"index": 0', b'"index": 0, "error": "failed"', 1),
+                sample.replace(stop, stop + b'\n\ndata: {"choices": []}'),
+                sample.replace(stop, stop + b"\n\n" + stop.replace(b'{}', b'{"content":"more"}')),
                 sample.replace(b'"role": "assistant"', b'"tool_calls": [{}]')):
         try:
             read_answer(BytesIO(bad), monotonic())
@@ -137,6 +196,7 @@ def main():
             health = json.loads(response.read(4096))
             assert health["status"] == "ready" and health["model"] == MODEL
             assert health["profile"] in ("prime-hosted-small-en-v1", "prime-hosted-base-en-v1")
+            metrics["managed_hosted"] = True
         stage = "worker_image"
         with request(token, image) as response:
             metrics["worker_image_status"] = response.status
@@ -146,9 +206,10 @@ def main():
         messages = [{"role": "system", "content": "Reply with only the city name."},
                     {"role": "user", "content": "What is the capital of Japan?"}]
         with request(token, messages) as response:
-            assert response.status == 200
-            choice = json.loads(response.read(65536))["choices"][0]
-            assert choice["finish_reason"] == "stop" and "tokyo" in choice["message"]["content"].lower()
+            metrics["worker_text_status"] = response.status
+            assert response.status == 200 and response.headers.get_content_type() == "application/json"
+            check_worker(json.loads(response.read(65536)))
+            metrics["worker_qwen"] = True
             metrics["worker_text_ms"] = ms(start)
         stage = "hosted_image"
         start = monotonic()

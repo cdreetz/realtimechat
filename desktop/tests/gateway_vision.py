@@ -5,11 +5,14 @@ From desktop/ on its Linux host, use a Python 3.10+ venv with websockets>=15:
 
 Waits up to four minutes for bootstrap. No environment credentials, external
 URLs, personal data, audio devices, real screenshots or persisted jobs.
+With --diagnose-asr, replay a mismatch on fresh sockets at two offsets. A
+match on replay never changes the outcome of the measured first attempt.
 """
 from array import array
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import json
 import logging
@@ -168,13 +171,16 @@ def voice(auth, metrics):
         samples.byteswap()
     assert sum(abs(v) >= 256 for v in samples) >= 240
     metrics["voice_pcm_bytes"] = len(pcm)
+    # Piper can render different audio from identical prompts. Recognizer
+    # comparisons need the exact input, even on a failed round trip.
+    metrics["voice_pcm_sha256"] = sha256(pcm).hexdigest()
     return bytes(pcm)
 
 
-def transcribe(auth, pcm, metrics):
+def transcribe(auth, pcm, metrics, *, lead=6):
     # Re-use the actual synthesized question. Pace the exact PCM at real
     # time to stay within the bounded two-second pending audio buffer.
-    audio = bytes(6 * FRAME) + pcm + bytes((-len(pcm)) % FRAME + 12 * FRAME)
+    audio = bytes(lead * FRAME) + pcm + bytes((-len(pcm)) % FRAME + 12 * FRAME)
     with speech(auth, "intent=transcription") as ws:
         ws.send(json.dumps({"type": "session.update", "session": {
             "type": "transcription", "audio": {"input": {
@@ -194,14 +200,21 @@ def transcribe(auth, pcm, metrics):
             if event["final"]:
                 metrics["asr_commit_to_final_ms"] = ms(commit)
                 metrics["asr_partials"] = index
-                words = re.findall("[a-z]+", event["text"].lower().replace("what's", "what is"))
-                metrics["asr_match"] = words == re.findall("[a-z]+", QUESTION.lower())
+                words = re.findall("[a-z]+", event["text"].lower().replace("’", "'").replace("what's", "what is"))
+                expected = re.findall("[a-z]+", QUESTION.lower())
+                metrics["asr_match"] = words == expected
+                if not metrics["asr_match"]:
+                    # Preserve omissions and repetitions without publishing
+                    # arbitrary server text or weakening exact-match scoring.
+                    metrics["asr_words"] = [word if word in expected else "?" for word in words[:24]]
                 assert metrics["asr_match"]
                 return
     raise AssertionError
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--diagnose-asr"]):
+        sys.exit("Run gateway_vision.py [--diagnose-asr].")
     logging.disable(logging.CRITICAL)
     metrics = {}
     stage = "health"
@@ -223,7 +236,20 @@ def main():
         stage = "voice"
         pcm = voice(auth, metrics)
         stage = "asr"
-        transcribe(auth, pcm, metrics)
+        try:
+            transcribe(auth, pcm, metrics)
+        except AssertionError:
+            if sys.argv[1:] and metrics.get("asr_match") is False:
+                metrics["replays"] = []
+                for lead in (6, 6, 12):
+                    replay = {"lead_ms": 20 * lead}
+                    metrics["replays"].append(replay)
+                    try:
+                        transcribe(auth, pcm, replay, lead=lead)
+                    except AssertionError:
+                        if replay.get("asr_match") is not False:
+                            raise
+            raise
     except (Exception, KeyboardInterrupt):
         print(json.dumps(dict(metrics, passed=False, stage=stage)))
         return 1
