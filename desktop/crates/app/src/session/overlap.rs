@@ -154,7 +154,12 @@ impl Session {
             self.parallel.as_mut().unwrap().placement = after;
             return;
         }
-        self.spawn_parallel(next.clone(), false, after, true);
+        let source = if done == 1 {
+            self.engine.confirmed_window_source(*app)
+        } else {
+            None
+        };
+        self.spawn_parallel(next.clone(), false, after, true, source);
     }
 
     // A new conversation while a confirmed placement is still running
@@ -190,10 +195,16 @@ impl Session {
         self.parallel.as_mut().unwrap().placement = after;
     }
 
-    pub(super) fn place_after_launch(&mut self, app: App, layout: Layout) {
+    pub(super) fn place_after_launch(&mut self, app: App, layout: Layout, wire: u64) {
         // No pending receipt or approval may be replaced by a follow-up.
         // Don't attribute a previous question's first action to a newer turn.
-        self.spawn_parallel(Action::SnapWindow { app, layout }, false, None, false);
+        self.spawn_parallel(
+            Action::SnapWindow { app, layout },
+            false,
+            None,
+            false,
+            Some(rt_engine::WindowSource::Parallel(wire)),
+        );
     }
 }
 

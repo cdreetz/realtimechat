@@ -3,6 +3,7 @@
 mod local;
 mod overlap;
 mod point;
+mod tracking;
 use crate::{
     model,
     realtime::{self, Audio},
@@ -181,6 +182,11 @@ pub enum Event {
         detail: String,
         windows: rt_host::WindowSession,
     },
+    TrackedHost {
+        id: u64,
+        detail: String,
+        pin: Option<rt_host::WindowPin>,
+    },
     Host {
         id: u64,
         result: Result<String, String>,
@@ -291,6 +297,7 @@ impl SpeechWorker {
 }
 
 enum Observation {
+    Tracked(Option<rt_host::WindowPin>),
     Windows(rt_host::WindowSession),
     Controls(rt_host::WindowControls),
 }
@@ -468,6 +475,7 @@ struct Session {
     parallel: Option<Operation>,
     mail: Option<local::Mail>,
     pending_city: Option<(Instant, crate::weather::When)>,
+    pins: tracking::Pins<rt_host::WindowPin>,
     windows: rt_host::WindowSession,
     controls: Option<rt_host::WindowControls>,
     history: Vec<Value>,
@@ -511,6 +519,7 @@ impl Session {
             parallel: None,
             mail: None,
             pending_city: None,
+            pins: tracking::Pins::default(),
             windows: rt_host::WindowSession::default(),
             controls: None,
             history: Vec::new(),
@@ -632,6 +641,7 @@ impl Session {
 
     fn disconnect(&mut self) {
         self.disconnected = true;
+        self.pins = tracking::Pins::default();
         self.active.take();
         self.parallel.take();
         self.mail.take();
@@ -671,6 +681,7 @@ impl Session {
         if !self.controller_live() {
             return;
         }
+        self.pins.expire();
         if self
             .recovery
             .deadline
@@ -1065,6 +1076,7 @@ impl Session {
                 self.windows = windows;
                 self.finish_action(Ok(detail), false)
             }
+            Event::TrackedHost { id, detail, pin } => self.tracked_result(id, detail, pin),
             Event::Host { id, result }
                 if self.parallel.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
             {
@@ -1084,7 +1096,7 @@ impl Session {
                 self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
                 drop(op);
                 if let Some((app, layout)) = next {
-                    self.place_after_launch(app, layout);
+                    self.place_after_launch(app, layout, wire);
                 }
                 let following = self.parallel.as_ref().map(|op| op.wire_id);
                 self.engine.parallel_result(wire, verified, following, at);
@@ -1495,7 +1507,7 @@ impl Session {
             }
             return;
         }
-        self.spawn_parallel(action, early, None, true);
+        self.spawn_parallel(action, early, None, true, None);
     }
 
     fn spawn_parallel(
@@ -1504,6 +1516,7 @@ impl Session {
         early: bool,
         placement: Option<(rt_protocol::App, rt_protocol::Layout)>,
         count_start: bool,
+        source: Option<rt_engine::WindowSource>,
     ) {
         if !self.controller_live() || self.stop_pending() {
             return;
@@ -1543,8 +1556,13 @@ impl Session {
                 "A launch is still in progress. Try again after it finishes.",
             ));
         } else {
+            let target = if matches!(op.action, Action::SnapWindow { .. }) {
+                tracking::Target::Follow(source)
+            } else {
+                tracking::Target::Direct
+            };
             self.active = Some(op);
-            self.dispatch_with_metrics(count_start);
+            self.dispatch_with_metrics(count_start, target);
             self.parallel = self.active.take();
         }
     }
@@ -1669,6 +1687,7 @@ impl Session {
                 }
                 Effect::Interrupted => {
                     self.pending_city = None;
+                    self.pins = tracking::Pins::default();
                     self.cancel_mail();
                     if let Some(op) = self.parallel.take() {
                         op.cancelled.store(true, Ordering::Release);
@@ -2168,10 +2187,17 @@ impl Session {
     }
 
     fn dispatch(&mut self) {
-        self.dispatch_with_metrics(true)
+        let target = self
+            .active
+            .as_ref()
+            .and_then(|op| self.engine.placement_source(op.id))
+            .map_or(tracking::Target::Direct, |key| {
+                tracking::Target::Follow(Some(key))
+            });
+        self.dispatch_with_metrics(true, target)
     }
 
-    fn dispatch_with_metrics(&mut self, count_start: bool) {
+    fn dispatch_with_metrics(&mut self, count_start: bool, window_target: tracking::Target) {
         if !self.controller_live() {
             return;
         }
@@ -2205,12 +2231,18 @@ impl Session {
             self.windows = rt_host::WindowSession::default();
         }
         let windows = action.uses_window_session().then(|| self.windows.clone());
+        let tracked = (live && !self.cfg.limited && tracking::app(&action).is_some())
+            .then(|| self.pins.claim(&action, window_target));
         let task = self.cfg.lifetime.spawn(async move {
             let result = if live {
                 // Acquire before spawn_blocking. Move the permit into the actual
                 // call so cancellation never lets two host mutations overlap.
                 let flag = cancelled.clone();
                 let work = async move {
+                    // A missing receipt cannot be fixed by waiting for the
+                    // desktop permit. In particular, never fall through to
+                    // a fresh named lookup after a failed native capture.
+                    let tracked = tracked.transpose()?;
                     // An early command must not sit behind a previous,
                     // cancelled host operation while the user revises it.
                     let permit = if early {
@@ -2225,6 +2257,10 @@ impl Session {
                         let _permit = permit;
                         if flag.load(Ordering::Acquire) || heartbeat.expired() {
                             return Err("Operation cancelled.".into());
+                        }
+                        if let Some(prior) = tracked {
+                            return rt_host::execute_tracked(&action, prior, &flag)
+                                .map(|(detail, pin)| (detail, Some(Observation::Tracked(pin))));
                         }
                         if let Some(windows) = windows {
                             if let Action::InspectWindow { target, .. } = &action {
@@ -2268,6 +2304,9 @@ impl Session {
                 Ok(("Preview only. No desktop changes.".into(), None))
             };
             let event = match result {
+                Ok((detail, Some(Observation::Tracked(pin)))) => {
+                    Event::TrackedHost { id, detail, pin }
+                }
                 Ok((_, Some(Observation::Controls(controls)))) => Event::Controls { id, controls },
                 Ok((detail, Some(Observation::Windows(windows)))) => Event::WindowResult {
                     id,
@@ -2324,7 +2363,11 @@ impl Session {
             }
         }
         self.emit(update);
-        if !self.engine.private_input() && !op.action.local_only() {
+        // A partial can finish moving a window before the final grammar
+        // marks the turn private. Keep that receipt out of speculation, too.
+        let early_move =
+            self.cfg.live && op.early && matches!(op.action, Action::SnapWindow { .. });
+        if !early_move && !self.engine.private_input() && !op.action.local_only() {
             self.turn
                 .results
                 .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
@@ -3260,6 +3303,88 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn missing_native_identity_cannot_become_a_fresh_lookup() {
+        for path in [
+            "same",
+            "pronoun",
+            "split",
+            "already_open",
+            "adopted",
+            "stop",
+        ] {
+            let (mut s, mut rx, _out) = live_fixture(false).await;
+            // No test command can acquire this gate. A fallthrough would
+            // produce a different error and cannot reach the desktop.
+            s.cfg.lifetime.host.close();
+            let launch = "Open Calculator";
+            let together = "Open Calculator and move it left";
+            let mixed = "Open Calculator and move it left and explain gravity";
+            let unpinned = |id| Event::TrackedHost {
+                id,
+                detail: "Launch verified".into(),
+                pin: None,
+            };
+            match path {
+                "same" => ask(&mut s, together),
+                "split" => ask(&mut s, mixed),
+                "already_open" | "adopted" => {
+                    s.client(Client::Text {
+                        text: launch.into(),
+                        done: false,
+                    });
+                    s.client(Client::Text {
+                        text: "Open Calculator and".into(),
+                        done: false,
+                    });
+                }
+                _ => ask(&mut s, launch),
+            }
+            let id = s.active.as_ref().or(s.parallel.as_ref()).unwrap().id;
+            if path == "stop" {
+                s.client(Client::Stop);
+                s.handle(unpinned(id));
+                assert!(s.active.is_none() && s.parallel.is_none());
+                continue;
+            }
+            if path == "adopted" {
+                ask(&mut s, mixed);
+                assert_eq!(s.parallel.as_ref().unwrap().id, id);
+            }
+            s.handle(unpinned(id));
+            match path {
+                "pronoun" => ask(&mut s, "Move it left"),
+                "already_open" => ask(&mut s, mixed),
+                _ => (),
+            }
+            let op = s.active.as_ref().or(s.parallel.as_ref()).unwrap();
+            assert!(matches!(
+                op.action,
+                Action::SnapWindow {
+                    app: App::Calculator,
+                    ..
+                }
+            ));
+            let movement = op.id;
+            assert_ne!(movement, id);
+            // A late second launch result cannot satisfy the new action.
+            s.handle(unpinned(id));
+            let error = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(event) = rx.recv().await {
+                    if let Event::Host { id, result } = event {
+                        if id == movement {
+                            return result.unwrap_err();
+                        }
+                    }
+                }
+                panic!("missing host result for {path}");
+            })
+            .await
+            .unwrap();
+            assert_eq!(error, rt_host::WINDOW_CHANGED_MESSAGE, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn only_a_confirmed_launch_releases_the_exact_followup() {
         for scenario in ["ok", "failure", "stop", "stop_after", "limited"] {
             let (mut s, mut rx, _out) = live_fixture(scenario == "limited").await;
@@ -3589,6 +3714,11 @@ mod tests {
                 id,
                 result: Ok("Verified.".into()),
             });
+            assert!(!s
+                .turn
+                .results
+                .iter()
+                .any(|item| item["action"]["kind"] == "snap_window"));
             s.handle(receive("Open Calculator and move it left and..."));
             s.handle(Event::Transcript {
                 generation,
