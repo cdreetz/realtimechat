@@ -46,7 +46,7 @@ Changes require a current list revision. **If a receipt is missing, check the re
 
 The owner saves a running marker before dispatch. When the desktop helper shuts down, its local queue stops admitting new model requests. A draft returned after shutdown begins cannot start a review. On restart, an unfinished local job appears as **Interrupted**. A job accepted by the private gateway keeps running there.
 
-Cancellation suppresses pending passes and late results, but a provider can still finish or bill an in-flight request. Retry repeats both passes and can repeat charges.
+As soon as the owner accepts a cancellation, the worker stops waiting for a slot or drops its provider request, even if another task is saving its answer. The receipt waits for the queue to save the cancellation. An upstream provider can still finish or bill an in-flight request. Retry repeats both passes and can repeat charges.
 
 ## Worker routing and storage
 

@@ -1,0 +1,205 @@
+{
+  "date_utc": "2026-12-18",
+  "macos": "27.2.1",
+  "build22": {
+    "session": "Finder-launched Live control with keyboard-only input and speech disabled after replacing permission entry",
+    "archive_audit": {
+      "architecture": "arm64",
+      "build": "22",
+      "checks": {
+        "app_access": "passed",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "passed",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "inventory": {
+        "dependencies": 138,
+        "files": 249,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "allowed",
+        "helper": "passed"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "566ead8857fb5762d97c0743276ca77be5ea857367d69b49b3b61c15e4654c0c",
+      "status": "calculator_passed",
+      "version": "0.1.0"
+    },
+    "toolbar_global_shortcut": false,
+    "concurrent_older_copy": true,
+    "action_receipts_ms": [
+      [
+        "Open the calculator.",
+        107
+      ],
+      [
+        "Move it to the top right.",
+        11
+      ],
+      [
+        "Move it left.",
+        22
+      ],
+      [
+        "Move it to the top right.",
+        23
+      ],
+      [
+        "Open a new Chrome window.",
+        518
+      ],
+      [
+        "Open two new Chrome windows side by side.",
+        561
+      ]
+    ],
+    "blank_chrome_tabs_created": 3,
+    "blank_chrome_tabs_closed": 3,
+    "original_tab_set_verified": true,
+    "top_right_file": {
+      "status": "failed",
+      "ms": 17,
+      "reason": "No desktop icon in that corner of the main display."
+    }
+  },
+  "build23": {
+    "build_source": "3de6e35",
+    "signature": "ad hoc",
+    "build_jobs": 2,
+    "build_seconds": 41.57,
+    "peak_rss_bytes": 877559808,
+    "archive_audit": {
+      "architecture": "arm64",
+      "build": "23",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+      "inventory": {
+        "dependencies": 138,
+        "files": 249,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "99901458d8a8530be0b147321f0b8885635ffc766de994b600116ce49ecdb5cc",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "helper_under_test_launcher": {
+      "desktop_icons_detected": 3,
+      "unchanged_binding_verified": true,
+      "review": {
+        "decline_review_ms": 21.58,
+        "stop_review_ms": 2.36
+      },
+      "file_opened": false,
+      "typed_question_first": {
+        "mixed_cold": {
+          "review_ms": 0.22,
+          "running_ms": 0.23,
+          "lookup_ms": 111,
+          "available": true,
+          "answer_ms": 112.17,
+          "cities": 3,
+          "periods": 6,
+          "declined": true
+        },
+        "direct_repeat": {
+          "running_ms": 0.23,
+          "lookup_ms": 0,
+          "available": true,
+          "answer_ms": 0.25,
+          "cities": 3,
+          "periods": 6
+        },
+        "stopped": true,
+        "question_first": true,
+        "same_forecast": true,
+        "calculator": {
+          "transcript_ms": 0.48,
+          "launch_start_ms": 0.5,
+          "running_ms": 0.51,
+          "order": [
+            "forecast",
+            "answer",
+            "launch"
+          ],
+          "forecast_receipt_ms": 0.55,
+          "lookup_ms": 0,
+          "first_text_ms": 0.56,
+          "cities": 3,
+          "periods": 6,
+          "answer_ms": 0.57,
+          "same_forecast": true,
+          "receipt_ms": 2.14,
+          "launch_ms": 1,
+          "launch": "already_in_front"
+        },
+        "passed": true
+      },
+      "mail_opened": false
+    }
+  },
+  "linux": {
+    "suite_commit": "db79140",
+    "elapsed_s": 286.608,
+    "debug_rust": 306,
+    "release_rust": 341,
+    "asr_timing_tests": 10,
+    "node_audio": 23,
+    "chromium": "passed",
+    "interruptions": {
+      "native_trials": 250,
+      "native_median_ms": 0.161,
+      "native_p95_ms": 0.243,
+      "panel_trials": 250,
+      "panel_median_ms": 0.074,
+      "panel_p95_ms": 0.088,
+      "stale_model_or_approval_actions": 0
+    },
+    "soak": {
+      "completed": 120,
+      "stopped": 60,
+      "abandoned": 20
+    },
+    "additional_finder_policy_tests_after_fix": 4
+  }
+}

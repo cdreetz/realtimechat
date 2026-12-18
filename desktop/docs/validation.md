@@ -1,12 +1,35 @@
 # Desktop validation
 
+## Build 23 on Apple Silicon
+
+**Build 22 passed live control from Finder after replacing the permission entry. Build 23 fixes Finder icon selection and passed preview.** The [Mac test record](build23-mac.json) keeps the two permission decisions separate. Build 22 remains the authorized copy on the test machine.
+
+| Typed request in the Build 22 app | Action time | Observation |
+| --- | ---: | --- |
+| Open the calculator. | 107 ms | App brought Calculator forward |
+| Move it to the top right. | 11 ms | Confirmed position |
+| Move it left. | 22 ms | Moved the same window |
+| Move it to the top right. | 23 ms | Moved back from the left edge |
+| Open a new Chrome window. | 518 ms | One new window in an already running browser |
+| Open two new Chrome windows side by side. | 561 ms | Two more new windows with verified left and right frames |
+
+The test closed only its three new blank tabs and verified that the original set of tab IDs was unchanged. It used no microphone. Global Stop was unavailable while an older copy was running. A fresh Build 22 ZIP extraction passed the revised `--live-calculator` audit, including the app's own helper under Launch Services.
+
+**Finder.** Build 22 failed the top-right file request in 17 ms. Finder exposed a single full-screen group containing three icons. Build 23 checks the individual icon positions in that layout and rejects mixed or incomplete trees. The native test bound the same file twice. The packaged helper under the test process reached review in 21.58 ms and 2.36 ms on consecutive attempts. Decline and Stop both cancelled. No file was opened. The app launched via Finder still needs a separate grant for Build 23.
+
+**Speech and background work.** The Build 23 helper under the test launcher received a real three-city forecast in 112 ms during a Gmail sender review. The test declined the search. A subsequent typed forecast-first request delivered its cached answer before the Calculator receipt. The app tests used simulated speech output and held the desktop worker to verify both clause orders. The task tests used local HTTP servers to verify that cancellation drops an incomplete review and a silent request even when a separate disk write is stalled.
+
+**Build and release limits.** The two-job arm64 build from `3de6e35` took 41.57 seconds. Its ad hoc archive passed preview, silent audio, Stop and simulated restart. The shortcut retry and return from Settings passed Swift state tests. A real shortcut conflict followed by recovery, physical microphone and speaker operation, opening a reviewed file, screen sharing, actual Gmail navigation, sleep, Developer ID signing and notarization remain unverified.
+
+**Prime Linux.** The [suite](../tests/verify.sh) for `db79140` passed in 286.61 seconds with 341 Rust release tests, ten more in the timing configuration, 23 Node audio tests and Chromium checks. No stale model or approval actions appeared across 500 scripted interruptions. Median and p95 audio-clear event delivery were 0.161 and 0.243 ms through the native endpoint and 0.074 and 0.088 ms through the panel. The subsequent Finder change separately passed four file policy tests and Mac-target Clippy.
+
 ## Build 22 on Apple Silicon
 
-**The Finder-launched app opened Calculator in Launch only. Full control from the app remains blocked.** On macOS 27.2.1 the switch for Realtime Desktop was on, yet a fresh Launch Services check returned `Build 22 | Accessibility needed | Helper unavailable`. The same packaged helper passed under the test process. The cause of the permission discrepancy is unconfirmed. The [Mac results](build22-mac.json) separate those launch paths.
+**Initial test before the permission refresh.** On macOS 27.2.1 the switch for Realtime Desktop was on, yet a fresh Launch Services check returned `Build 22 | Accessibility needed | Helper unavailable`. The same packaged helper passed under the test process. The [initial results](build22-mac.json) separate those launch paths. See [the successful retest above](#build-23-on-apple-silicon).
 
 - **App opened from Finder.** A typed “Open the calculator” completed in 75 ms. “Move it to the top right” explained that movement requires full control. No microphone recording or screen sharing was involved.
 - **Test process with Accessibility.** Build 21 could report Calculator in front during a Space transition and fail immediate placement. Build 22 waited for the same window to settle. “Open Calculator and move it left” took 421 ms, including 119 ms for focus. The follow-up moved it to the top right in 24 ms. Independent WindowServer observations confirmed the same 230 × 408 point window at (0, 33) and (1282, 33) on a 1512-point-wide display.
-- **Package.** The two-job build from `f83d2b4` took 67.71 seconds. The ad hoc arm64 archive passed preview, silent WebKit audio, Stop and simulated restart. A separate direct helper probe inspected Calculator controls without pressing them. The revised [archive audit](../packaging/macos/README.md) checks the app and its child through Launch Services before allowing a live pass. The archive still qualifies only for preview here. The 18 offline audit tests passed on Prime Linux.
+- **Package.** The two-job build from `f83d2b4` took 67.71 seconds. The ad hoc arm64 archive passed preview, silent WebKit audio, Stop and simulated restart. A separate direct helper probe inspected Calculator controls without pressing them. The revised [archive audit](../packaging/macos/README.md) checks the app and its child through Launch Services before allowing a live pass. The 18 offline audit tests passed on Prime Linux.
 
 ### Speech with the Mac helper
 

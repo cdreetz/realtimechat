@@ -14,11 +14,11 @@ Choose **Details** beside the planner name to see the configured transcription, 
 
 On an unlocked Mac, open **Session settings**, select **Launch only**, leave full live control off and choose **Apply and restart**. Try “Open Calculator” and “Open Chrome” by typing. These use the local helper. No API key is needed. With a planner connected, try “Open Calculator and explain gravity.” The action receipt and answer arrive independently.
 
-For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. [Build 22 measurements](../../docs/validation.md#build-22-on-apple-silicon) distinguish real movement by the test helper from access through the installed app.
+For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. [Mac measurements](../../docs/validation.md#build-23-on-apple-silicon) include the retest in the Finder-launched app.
 
 For a second test, ask “Find the latest email from Jeff and check the weather in Texas this weekend.” The forecast can finish while the search waits for your approval. Choose **Decline** to leave Gmail closed. See [the review walkthrough](../../docs/ui.md#try-a-question-during-a-review).
 
-“Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command. The new window workflow awaits a live Accessibility test.
+“Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command. Both commands passed with an existing Chrome session on the test Mac.
 
 ### Ask about the screen
 
@@ -106,10 +106,10 @@ With **Save and run background tasks on this server** or `RT_REMOTE_TASKS=server
 
 ## Enable live control
 
-1. Open **Check setup → Accessibility…** in the intended build. This opens **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). If the app lacks access, Finder selects the bundle. Add that copy if missing. If an older development build is already enabled but the app still reports access needed, remove only the Realtime Desktop entry, add the selected copy and enable it. Reopen the app if macOS requires it. In **Session settings**, keep the intended provider tab selected, turn off **Launch only**, select **Enable live desktop control for this session** and apply. Verify **Accessibility — Allowed** and **Helper access — Passed** in **Check setup**.
+1. In Build 23 choose **Check setup → Window access… → Open Settings**. Build 22 calls the button **Accessibility…**. Finder selects the actual app. Drag that app into **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). If the switch is already on but access is denied, remove only the Realtime Desktop entry before adding this copy. Enable the switch. Return to the app and reopen if prompted. In **Session settings**, keep the intended provider tab selected, turn off **Launch only**, select **Enable live desktop control for this session** and apply. In **Check setup**, verify the app is allowed and the helper passed.
 2. The launcher checks the bundled helper with `--check-host`. If the helper lacks access, the app falls back to preview. Confirm **Live control** in the panel before expecting real actions.
 3. Say “Open Calculator”. In live control, actions can begin while you speak. Review control labels and destinations before approving inspection, activation or dictation.
-4. Choose **Stop** in the toolbar or press Control+Command+period to stop the foreground turn, microphone, voice replies and pending approvals. The toolbar reports shortcut conflicts. Escape works in the panel. Actions already handed to macOS may finish. Cancel independent background work from its own **Tasks** row.
+4. Choose **Stop** in the toolbar or press Control+Command+period to stop the foreground turn, microphone, voice replies and pending approvals. If the toolbar reports a shortcut conflict, use the button. Close any older copy when safe. Build 23 retries the shortcut when you return or use **Check setup**. Escape works in the panel. Actions already handed to macOS may finish. Cancel independent background work from its own **Tasks** row.
 5. **Restart preview** returns to simulated desktop actions while keeping the current provider settings. Close the window or quit to end the Mac helper. The app installs no login item or background service.
 
 ## Check setup privately
