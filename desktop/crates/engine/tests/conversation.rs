@@ -279,6 +279,13 @@ fn place_window(target: &str, layout: Layout) -> Action {
     }
 }
 
+fn inspect_window(target: &str, goal: Option<&str>) -> Action {
+    Action::InspectWindow {
+        target: target.into(),
+        goal: goal.map(str::to_owned),
+    }
+}
+
 #[test]
 fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
     for (text, expected) in [
@@ -309,6 +316,30 @@ fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
             place_window("google chrome", Layout::Left),
         ),
         ("Maximize Zoom", place_window("zoom", Layout::Maximize)),
+        ("Inspect window one", inspect_window("window 1", None)),
+        (
+            "What can I click in window 2?",
+            inspect_window("window 2", None),
+        ),
+        ("Show controls in Slack", inspect_window("slack", None)),
+        (
+            "Show controls in Calculator.",
+            inspect_window("calculator", None),
+        ),
+        (
+            "Inspect Visual Studio Code",
+            inspect_window("visual studio code", None),
+        ),
+        (
+            "In window one, find the button to undo.",
+            inspect_window("window 1", Some("find the button to undo.")),
+        ),
+        (
+            "In window 1,   Find the  Private Button!",
+            inspect_window("window 1", Some("Find the  Private Button!")),
+        ),
+        ("Click control two", Action::PressControl { number: 2 }),
+        ("Press control 16.", Action::PressControl { number: 16 }),
     ] {
         for voice in [false, true] {
             let mut e = listening(true);
@@ -334,6 +365,138 @@ fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
             assert!(!e.private_input());
         }
     }
+}
+
+#[test]
+fn inspect_questions_and_planner_inspections_remain_available() {
+    for request in [
+        "Use a menu in Notes.",
+        "Inspect the editor controls.",
+        "Inspect the calculator controls for me",
+        "Inspect the available controls in Calculator",
+        "Could you please inspect the editor controls?",
+        "How do I inspect a Rust binary?",
+        "Can you inspect my code?",
+        "Inspect this code for errors.",
+        "Inspect code",
+        "Inspect <code>",
+    ] {
+        let mut e = listening(true);
+        let events = e.push(commit(request), 1);
+        assert!(
+            matches!(events.as_slice(), [Effect::Plan { text, speculative:false, .. }] if text == request),
+            "{request}: {events:?}"
+        );
+        assert!(!e.private_input());
+    }
+}
+
+#[test]
+fn control_revisions_retire_plans_and_never_reuse_a_pending_selection() {
+    let mut e = listening(true).with_live_guidance(true);
+    e.mark_voice();
+    e.push(partial("What is the capital of Spain?"), 100);
+    let old = plan(&e.push(Input::Tick, 700), true);
+    assert_eq!(
+        e.push(partial("Inspect window two"), 800),
+        [Effect::CancelPlan { id: old }]
+    );
+    for (now, text) in [
+        (1000, "Click control two"),
+        (2100, "In window one, find Private"),
+        (3200, "In window two, find the button to undo."),
+    ] {
+        assert!(e.push(partial(text), now).is_empty());
+        assert!(e.push(Input::Tick, now + 1000).is_empty());
+    }
+    let events = e.push(commit("In window two, find the button to undo."), 4300);
+    let id = dispatch(
+        &events,
+        inspect_window("window 2", Some("find the button to undo.")),
+        false,
+    );
+    assert!(e.private_input());
+    assert_eq!(e.stats().speculations, 1);
+    assert!(e.push(token(old, "Old answer"), 4400).is_empty());
+    e.push(Input::Interrupt, 4500);
+    assert!(e.push(result(id), 4600).is_empty());
+    e.push(Input::SpeechStart, 4700);
+    needs_window(&e.push(commit("Move it right."), 4800));
+}
+
+#[test]
+fn invalid_or_retracted_controls_keep_private_text_local() {
+    for text in [
+        "Inspect window zero",
+        "Inspect window 01",
+        "Inspect window 1 and window 2",
+        "She said inspect window one",
+        "Don't inspect window one",
+        "What can I click in window two or three?",
+        "Show controls in 'Private'",
+        "Click control one in Notes",
+        "Click control seventeen",
+        "Press control 17",
+        "Click control two, actually three",
+        "Press control two and click control one",
+        "Never click control two",
+        "In window 1,",
+        "In window one find Private",
+        "In window two, don't click Private",
+        "In window one, she said find Private",
+        "In window one, inspect my code then click Private",
+        "Inspect window one and inspect the editor controls",
+        "“Inspect Private”",
+        "In window 1, click “Private”",
+        "In window 2, click Private then close the app.",
+        "In window 1, find Private. Click control two",
+        "In window 1, find Private, actually cancel",
+        "In window one, find Private\nand open Terminal",
+        "“In window 1, find Private”",
+        &format!("In window 1, {}", "x".repeat(513)),
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        assert!(e.push(partial(text), 100).is_empty(), "{text}");
+        assert!(e.push(Input::Tick, 1100).is_empty(), "{text}");
+        let events = e.push(commit(text), 1200);
+        assert!(e.private_input(), "{text}");
+        assert_eq!(e.stats().actions, 0, "{text}");
+        assert_eq!(e.stats().rounds, 0, "{text}");
+        assert!(matches!(events.last(), Some(Effect::Done)), "{text}");
+        assert!(
+            events.iter().all(|event| match event {
+                Effect::Reply { text } | Effect::Speak { text } => !text.contains("Private"),
+                Effect::Done => true,
+                _ => false,
+            }),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn control_goals_preserve_the_byte_limit_and_do_not_override_dictation() {
+    let goal = "é".repeat(256);
+    let mut e = listening(true);
+    let id = dispatch(
+        &e.push(commit(&format!("In window 1, {goal}")), 1),
+        inspect_window("window 1", Some(&goal)),
+        false,
+    );
+    e.push(result(id), 2);
+    e.push(Input::SpeechStart, 3);
+    dispatch(
+        &e.push(
+            commit("Type in Notes: In window one, click control two."),
+            4,
+        ),
+        Action::TypeText {
+            app: App::Notes,
+            text: "In window one, click control two.".into(),
+        },
+        false,
+    );
 }
 
 #[test]
@@ -376,6 +539,12 @@ fn private_window_details_never_reach_speech_even_on_failure() {
                 ("List my windows", Action::ListWindows),
                 ("Focus XClock", focus_window("xclock")),
                 ("Move XClock left", place_window("xclock", Layout::Left)),
+                ("Inspect XClock", inspect_window("xclock", None)),
+                (
+                    "In window two, find Private",
+                    inspect_window("window 2", Some("find Private")),
+                ),
+                ("Click control two", Action::PressControl { number: 2 }),
             ] {
                 let mut e = listening(true).with_live_guidance(live);
                 let id = dispatch(&e.push(commit(request), 1), action, false);
@@ -558,6 +727,9 @@ fn planner_cannot_supply_native_window_capabilities_even_in_a_mixed_batch() {
         Action::ListWindows,
         focus_window("xclock"),
         place_window("it", Layout::Left),
+        inspect_window("window 1", None),
+        inspect_window("window 1", Some("find the button to undo")),
+        Action::PressControl { number: 2 },
     ] {
         let value = serde_json::to_value(&action).unwrap();
         assert!(serde_json::from_value::<Action>(value).is_err());
@@ -684,9 +856,80 @@ fn failed_calculator_is_only_a_hint_without_any_followup_authority() {
         assert_eq!(e.stats().actions, 1);
         e.push(Input::SpeechStart, 3);
         let answer = e.push(commit("Move it to the top right."), 4);
-        assert!(needs_window(&answer).contains("Calculator"));
+        assert!(needs_window(&answer).contains("Move Calculator to the top right."));
         e.push(Input::SpeechStart, 5);
         assert!(!needs_window(&e.push(commit("Move it left."), 6)).contains("Calculator"));
+    }
+}
+
+#[test]
+fn polite_spoken_placements_still_require_an_immediately_verified_target() {
+    for request in [
+        "Move it to the top right, please.",
+        "Move it to the top right now.",
+        "Please, move that window to the top-right corner.",
+    ] {
+        for state in ["verified", "failed", "expired", "stopped"] {
+            let mut e = listening(true);
+            e.mark_voice();
+            let id = dispatch(
+                &e.push(commit("Open the calculator."), 1),
+                CALCULATOR,
+                false,
+            );
+            e.push(
+                Input::ActionResult {
+                    id,
+                    ok: state != "failed",
+                    detail: "Host receipt.".into(),
+                },
+                2,
+            );
+            if state == "stopped" {
+                e.push(Input::Interrupt, 3);
+            }
+            e.push(Input::SpeechStart, 4);
+            e.mark_voice();
+            for (t, text) in [
+                (10, "Move it"),
+                (1100, "Move it to the top"),
+                (2200, request),
+            ] {
+                assert!(e.push(partial(text), t).is_empty(), "{text}");
+                assert!(e.push(Input::Tick, t + 950).is_empty(), "{text}");
+            }
+            let end = if state == "expired" { 30_003 } else { 3300 };
+            let events = e.push(commit(request), end);
+            if state == "verified" {
+                dispatch(&events, position(App::Calculator, Layout::TopRight), false);
+            } else {
+                let response = needs_window(&events);
+                assert_eq!(response.contains("Calculator"), state == "failed");
+                assert_eq!(e.stats().actions, 1);
+            }
+            assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn incomplete_pronoun_directions_cannot_delegate_placement_to_a_planner() {
+    for request in [
+        "Move it to the top, right.",
+        "Move it right now.",
+        "Move it to the top right and open Notes.",
+        "Put that window on the right somewhere.",
+    ] {
+        let mut e = listening(true);
+        let id = dispatch(&e.push(commit("Open Calculator"), 1), CALCULATOR, false);
+        e.push(result(id), 2);
+        e.push(Input::SpeechStart, 3);
+        needs_window(&e.push(commit(request), 4));
+        assert_eq!(e.stats().actions, 1, "{request}");
+    }
+    for text in ["Put it another way.", "Move it to tomorrow."] {
+        let mut e = listening(true);
+        plan(&e.push(commit(text), 1), false);
     }
 }
 
@@ -1848,4 +2091,52 @@ fn locally_classifiable_partial_does_not_start_planner_or_release_action() {
         .iter()
         .any(|op| matches!(op, Effect::Reply { .. })));
     assert_eq!(e.stats().actions, 0);
+}
+
+#[test]
+fn noisy_window_goals_stay_private_until_a_strict_final() {
+    for text in [
+        "In uh window one, find Private",
+        "In the window one, find Private",
+        "In, um, the window 1, find Private",
+        "IN THE WINDOW ONE, find Private",
+    ] {
+        for revised in [false, true] {
+            let mut e = listening(true);
+            e.mark_voice();
+            let mut now = 1;
+            for end in text.match_indices(' ').map(|(i, _)| i).chain([text.len()]) {
+                let prefix = &text[..end];
+                assert!(e.push(partial(prefix), now).is_empty(), "{prefix}");
+                assert!(e.push(partial(prefix), now + 150).is_empty(), "{prefix}");
+                assert!(e.push(Input::Tick, now + 950).is_empty(), "{prefix}");
+                now += 1000;
+            }
+            if revised {
+                let events = e.push(commit("In window one, find Private"), now);
+                dispatch(
+                    &events,
+                    inspect_window("window 1", Some("find Private")),
+                    false,
+                );
+                assert_eq!(events.len(), 1);
+            } else {
+                let events = e.push(commit(text), now);
+                assert!(events.iter().any(|event| matches!(event,
+                    Effect::Reply { text } if text.contains("Inspect window one"))));
+                assert!(events.iter().all(|event| match event {
+                    Effect::Reply { text } | Effect::Speak { text } => !text.contains("Private"),
+                    Effect::Done => true,
+                    _ => false,
+                }));
+            }
+            assert!(e.private_input());
+            assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+        }
+    }
+    let mut e = listening(true);
+    plan(
+        &e.push(commit("Why is there condensation in the window frame?"), 1),
+        false,
+    );
 }

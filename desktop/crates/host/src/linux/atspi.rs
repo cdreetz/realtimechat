@@ -1,6 +1,6 @@
 //! Target the document object directly. Global key events could land in a
 //! terminal or browser if focus changed while the user approved a proposal.
-use super::{safe_label, App, Control, Guard, Result, Scan, Window};
+use super::{safe_label, App, Control, Guard, Result, Scan, VisibleWindow, Window};
 use dbus::{
     blocking::{stdintf::org_freedesktop_dbus::Properties, Connection, Proxy},
     Path,
@@ -23,11 +23,15 @@ pub(super) fn bus() -> Result<Connection> {
     Ok(Connection::new_address(&address)?)
 }
 
-fn app_node(conn: &Connection, pid: u32) -> Result<Node> {
+fn app_node(conn: &Connection, pid: u32, unique: bool) -> Result<Node> {
     let registry = conn.with_proxy("org.a11y.atspi.Registry", ROOT, TIMEOUT);
     let (apps,): (Vec<Node>,) = registry.method_call(ACCESSIBLE, "GetChildren", ())?;
+    if unique && apps.len() > 256 {
+        return Err("Too many accessibility applications".into());
+    }
     let dbus = conn.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
     let deadline = Instant::now() + Duration::from_millis(350);
+    let mut matched = None;
     for (name, path) in apps.into_iter().take(256) {
         if Instant::now() >= deadline {
             return Err("Accessibility process lookup timed out".into());
@@ -40,11 +44,21 @@ fn app_node(conn: &Connection, pid: u32) -> Result<Node> {
             "GetConnectionUnixProcessID",
             (name.as_str(),),
         );
+        if unique && id.is_err() {
+            return Err("Could not check accessibility owner".into());
+        }
         if matches!(id, Ok((id,)) if id == pid) {
-            return Ok((name, path));
+            if !unique {
+                return Ok((name, path));
+            }
+            if matched.replace((name, path)).is_some() {
+                return Err("Multiple accessibility applications".into());
+            }
         }
     }
-    Err("App has no AT-SPI accessibility tree. Enable accessibility and try again".into())
+    matched.ok_or_else(|| {
+        "App has no AT-SPI accessibility tree. Enable accessibility and try again".into()
+    })
 }
 
 // State indices are defined in atspi-constants.h, AtspiStateType.
@@ -59,9 +73,21 @@ fn states(node: &Proxy<'_, &Connection>) -> Result<u32> {
 }
 
 fn document(conn: &Connection, pid: u32) -> Result<Node> {
-    let (name, root) = app_node(conn, pid)?;
+    document_in(conn, app_node(conn, pid, false)?, None)?
+        .ok_or_else(|| "No unique visible, editable document".into())
+}
+
+// Only examine object identities and states. For a selected window, an
+// optional editable document can change under a persistent toolbar. Also
+// prove that a cached control is still reachable through this visible tree.
+fn document_in(
+    conn: &Connection,
+    (name, root): Node,
+    required: Option<&Path<'static>>,
+) -> Result<Option<Node>> {
     let mut stack = vec![root];
     let mut target = None;
+    let mut found = required.is_none();
     let deadline = Instant::now() + Duration::from_millis(300);
     let mut remaining = 512;
     while let Some(path) = stack.pop() {
@@ -71,6 +97,7 @@ fn document(conn: &Connection, pid: u32) -> Result<Node> {
         remaining -= 1;
         let node = conn.with_proxy(name.as_str(), path.clone(), TIMEOUT);
         let state = states(&node)?;
+        found |= state & SHOWING != 0 && required == Some(&path);
         if state & DOCUMENT == DOCUMENT {
             let (role,): (String,) = node.method_call(ACCESSIBLE, "GetRoleName", ())?;
             if matches!(role.as_str(), "text" | "document text") {
@@ -93,9 +120,10 @@ fn document(conn: &Connection, pid: u32) -> Result<Node> {
             }
         }
     }
-    target
-        .map(|path| (name, path))
-        .ok_or_else(|| "No unique visible, editable document".into())
+    if !found {
+        return Err("Control no longer in the same window".into());
+    }
+    Ok(target.map(|path| (name, path)))
 }
 
 #[derive(PartialEq, Eq)]
@@ -196,6 +224,45 @@ pub(super) fn commit(
 
 const ACTION: &str = "org.a11y.atspi.Action";
 
+#[derive(Clone, Copy)]
+pub(super) enum Surface<'a> {
+    Known(App),
+    Selected(&'a VisibleWindow),
+}
+
+impl Surface<'_> {
+    fn target(self) -> Result<(Window, u32)> {
+        match self {
+            Self::Known(app) => super::target(app),
+            Self::Selected(target) => Ok((target.id, target.pid)),
+        }
+    }
+
+    fn root(self, conn: &Connection, pid: u32) -> Result<Node> {
+        if matches!(self, Self::Known(_)) {
+            return app_node(conn, pid, false);
+        }
+        // AT-SPI does not guarantee an XID attribute. Never guess which
+        // top-level object corresponds to one of several windows.
+        let (owner, path) = app_node(conn, pid, true)?;
+        let root = conn.with_proxy(owner.as_str(), path, TIMEOUT);
+        let (mut children,): (Vec<Node>,) = root.method_call(ACCESSIBLE, "GetChildren", ())?;
+        if children.len() != 1 {
+            return Err("Expected one accessible window".into());
+        }
+        let (name, frame) = children.remove(0);
+        let node = conn.with_proxy(owner.as_str(), frame.clone(), TIMEOUT);
+        let (role,): (String,) = node.method_call(ACCESSIBLE, "GetRoleName", ())?;
+        if name != owner
+            || !matches!(role.as_str(), "frame" | "dialog" | "window")
+            || states(&node)? & SHOWING == 0
+        {
+            return Err("Expected one visible accessible window".into());
+        }
+        Ok((name, frame))
+    }
+}
+
 pub(crate) struct Identity {
     window: Window,
     pid: u32,
@@ -211,19 +278,28 @@ pub(crate) struct Identity {
 // editor object as well as the caption. No field text is requested here.
 fn context(
     conn: &Connection,
-    app: App,
+    surface: Surface<'_>,
     window: Window,
     pid: u32,
     key: &RandomState,
-) -> Result<u64> {
-    let field = if matches!(app, App::Editor | App::Notes) {
-        let (owner, path) = document(conn, pid)?;
-        Some(key.hash_one((owner, &*path)))
-    } else {
-        None
+    required: Option<&Path<'static>>,
+) -> Result<(Node, u64)> {
+    let root = surface.root(conn, pid)?;
+    let field = match surface {
+        Surface::Known(App::Editor | App::Notes) => Some(
+            document_in(conn, root.clone(), None)
+                .ok()
+                .flatten()
+                .ok_or("Could not verify the active document")?,
+        ),
+        Surface::Known(_) => None,
+        Surface::Selected(_) => document_in(conn, root.clone(), required)?,
     };
-    let title = caption(&super::Display::connect()?, window, key)?;
-    Ok(key.hash_one((field, title)))
+    let title = super::Display::connect()
+        .and_then(|display| caption(&display, window, key))
+        .map_err(|_| "Could not verify the active document")?;
+    let signature = key.hash_one((&root, field, title));
+    Ok((root, signature))
 }
 
 // A widget need not expose a label or the optional Action interface.
@@ -277,18 +353,11 @@ fn button(
     Ok(Some((role, name, act)))
 }
 
-pub(super) fn scan(
-    app: App,
-    window: Window,
-    pid: u32,
-    guard: &Guard,
-    out: &mut Scan<'_>,
-) -> Result<()> {
+pub(super) fn scan(surface: Surface<'_>, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
+    let (window, pid) = surface.target()?;
     let conn = bus()?;
-    let (owner, root) = app_node(&conn, pid)?;
     let key = RandomState::new();
-    let initial = context(&conn, app, window, pid, &key)
-        .map_err(|_| "Could not verify the active document")?;
+    let ((owner, root), initial) = context(&conn, surface, window, pid, &key, None)?;
     let mut queue = std::collections::VecDeque::from([root]);
     let mut visited = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_millis(650);
@@ -308,6 +377,11 @@ pub(super) fn scan(
             continue;
         }
         if let Some(Some((role, label, action))) = out.read(button(&node, bits)) {
+            // Applications can report a push button but offer a toggle action.
+            if matches!(surface, Surface::Selected(_)) && action == "toggle" {
+                out.incomplete = true;
+                continue;
+            }
             out.offer(label, role, || Identity {
                 window,
                 pid,
@@ -334,23 +408,33 @@ pub(super) fn scan(
         }
     }
     guard.check()?;
-    if context(&conn, app, window, pid, &key).ok() != Some(initial) {
+    if context(&conn, surface, window, pid, &key, None)
+        .ok()
+        .map(|(_, hash)| hash)
+        != Some(initial)
+    {
         return Err("Document changed. Inspect again".into());
     }
     Ok(())
 }
 
 pub(super) fn press(
-    app: App,
+    surface: Surface<'_>,
     control: &Control,
     verify: &dyn Fn() -> std::result::Result<(), String>,
 ) -> Result<()> {
     let id = &control.identity;
     let conn = bus()?;
-    let (name, _) = app_node(&conn, id.pid)?;
-    if name != id.owner || super::target(app)? != (id.window, id.pid) {
+    let frame = surface.root(&conn, id.pid)?;
+    if frame.0 != id.owner || surface.target()? != (id.window, id.pid) {
         return Err("The target app changed. Inspect again".into());
     }
+    verify()?;
+    let current = context(&conn, surface, id.window, id.pid, &id.key, Some(&id.path));
+    if current.ok().map(|(_, hash)| hash) != Some(id.context) {
+        return Err("Document changed. Inspect again".into());
+    }
+    // Re-read semantic details after the potentially slow tree walk.
     let node = conn.with_proxy(id.owner.as_str(), id.path.clone(), TIMEOUT);
     let bits = states(&node)?;
     let Some((role, label, action)) = button(&node, bits)? else {
@@ -364,13 +448,12 @@ pub(super) fn press(
         return Err("The control changed. Inspect again".into());
     }
     verify()?;
-    if context(&conn, app, id.window, id.pid, &id.key).ok() != Some(id.context) {
-        return Err("Document changed. Inspect again".into());
-    }
-    verify()?;
     let (done,): (bool,) = node.method_call(ACTION, "DoAction", (0i32,))?;
     if !done {
         return Err("The app declined this control".into());
+    }
+    if matches!(surface, Surface::Selected(_)) && surface.root(&conn, id.pid)? != frame {
+        return Err("The accessible window changed after activation".into());
     }
     Ok(())
 }

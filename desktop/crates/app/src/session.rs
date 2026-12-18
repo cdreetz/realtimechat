@@ -141,6 +141,14 @@ pub enum Event {
         result: Result<Destination, String>,
     },
     TaskError(String),
+    Controls {
+        id: u64,
+        controls: rt_host::WindowControls,
+    },
+    Selection {
+        id: u64,
+        result: Result<u8, String>,
+    },
     WindowResult {
         id: u64,
         detail: String,
@@ -255,6 +263,11 @@ impl SpeechWorker {
     }
 }
 
+enum Observation {
+    Windows(rt_host::WindowSession),
+    Controls(rt_host::WindowControls),
+}
+
 struct Operation {
     id: u64,
     wire_id: u64,
@@ -264,6 +277,8 @@ struct Operation {
     work: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
     destination: Option<Box<rt_host::Insertion>>,
+    press: Option<Box<rt_host::WindowPress>>,
+    sharing: bool,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -274,6 +289,18 @@ impl Drop for Operation {
     }
 }
 impl Operation {
+    fn next_wire_id() -> Option<u64> {
+        static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
+        NEXT_WIRE_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < (1 << 53)).then_some(n + 1)
+            })
+            .ok()
+    }
+    fn expired(&self) -> bool {
+        self.start.elapsed() >= Duration::from_secs(45)
+            || self.press.as_ref().is_some_and(|p| p.remaining().is_zero())
+    }
     fn update(&self, status: &str, detail: &str) -> Value {
         let action = match &self.action {
             Action::ActivateControl { app, .. } | Action::PressNamedControl { app, .. } => {
@@ -392,6 +419,7 @@ struct Session {
     plan: Option<(u64, JoinHandle<()>)>,
     active: Option<Operation>,
     windows: rt_host::WindowSession,
+    controls: Option<rt_host::WindowControls>,
     history: Vec<Value>,
     turn: Turn,
 }
@@ -427,6 +455,7 @@ impl Session {
             plan: None,
             active: None,
             windows: rt_host::WindowSession::default(),
+            controls: None,
             history: Vec::new(),
             turn: Turn::default(),
         }
@@ -605,9 +634,22 @@ impl Session {
             self.fail_mic("Speech completion timed out. Start the mic to reconnect.");
         }
         if self
+            .controls
+            .as_ref()
+            .is_some_and(rt_host::WindowControls::expired)
+        {
+            self.controls = None;
+            if self.active.as_ref().is_some_and(|op| op.sharing) {
+                self.finish_action(
+                    Err("Controls expired. Inspect the window again.".into()),
+                    true,
+                );
+            }
+        }
+        if self
             .active
             .as_ref()
-            .is_some_and(|op| op.work.is_none() && op.start.elapsed() >= Duration::from_secs(45))
+            .is_some_and(|op| op.work.is_none() && op.expired())
         {
             self.finish_action(Err("Approval expired.".into()), true);
         }
@@ -764,14 +806,14 @@ impl Session {
                     .as_ref()
                     .is_some_and(|op| op.wire_id == id && op.work.is_none())
                 {
-                    if self
-                        .active
-                        .as_ref()
-                        .is_some_and(|op| op.start.elapsed() >= Duration::from_secs(45))
-                    {
+                    if self.active.as_ref().is_some_and(Operation::expired) {
                         self.finish_action(Err("Approval expired.".into()), true)
                     } else if allow {
-                        self.dispatch()
+                        if self.active.as_ref().is_some_and(|op| op.sharing) {
+                            self.choose_control()
+                        } else {
+                            self.dispatch()
+                        }
                     } else {
                         self.finish_action(Err("Declined.".into()), true)
                     }
@@ -876,6 +918,13 @@ impl Session {
                 let message = op.update("approval", &detail);
                 self.emit(message);
             }
+            Event::Controls { id, controls } if self.current_control_job(id, false) => {
+                self.review_controls(controls)
+            }
+            Event::Selection { id, result } if self.current_control_job(id, true) => match result {
+                Err(error) => self.finish_action(Err(error), false),
+                Ok(number) => self.review_press(number, true),
+            },
             Event::WindowResult {
                 id,
                 detail,
@@ -1188,6 +1237,9 @@ impl Session {
         self.cancel_plan();
         self.drop_voice();
         if let Some(op) = self.active.take() {
+            if op.action.uses_window_controls() {
+                self.controls = None;
+            }
             op.cancelled.store(true, Ordering::Release);
             self.emit(op.update(
                 "cancelled",
@@ -1228,6 +1280,7 @@ impl Session {
                     self.prepare_voice();
                 }
                 Effect::Interrupted => {
+                    self.controls = None;
                     self.windows = rt_host::WindowSession::default();
                     if self.turn.voice && self.mic.is_some() {
                         self.disable_mic(rt_engine::stop_phrase(&self.turn.input));
@@ -1283,12 +1336,7 @@ impl Session {
                     // Engine counters restart on reconnect. An approval from a
                     // previous panel must not match a new operation. IDs remain
                     // exact JS integers, and exhaustion fails closed.
-                    static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
-                    let Ok(wire_id) =
-                        NEXT_WIRE_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                            (n < (1 << 53)).then_some(n + 1)
-                        })
-                    else {
+                    let Some(wire_id) = Operation::next_wire_id() else {
                         self.disconnected = true;
                         return;
                     };
@@ -1302,6 +1350,13 @@ impl Session {
                         Action::ActivateControl{app,handle} => Some(rt_host::describe_control(*app,handle)),
                         _ => None,
                     };
+                    let control = match &action {
+                        Action::PressControl { number } => Some(*number),
+                        _ => {
+                            self.controls = None;
+                            None
+                        }
+                    };
                     let op = Operation {
                         id,
                         wire_id,
@@ -1311,6 +1366,8 @@ impl Session {
                         work: None,
                         cancelled,
                         destination: None,
+                        press: None,
+                        sharing: false,
                     };
                     let reserve = match &op.action {
                         Action::TypeText { app, .. } => Some((*app, None)),
@@ -1327,6 +1384,10 @@ impl Session {
                             Err("Window commands require an explicit final request.".into()),
                             true,
                         );
+                        continue;
+                    }
+                    if let Some(number) = control.filter(|_| self.cfg.live) {
+                        self.review_press(number, false);
                         continue;
                     }
                     if let Some((app, control)) = reserve.filter(|_| self.cfg.live && !early) {
@@ -1439,6 +1500,139 @@ impl Session {
         }));
     }
 
+    fn current_control_job(&mut self, id: u64, sharing: bool) -> bool {
+        self.cfg.live
+            && !self.stop_pending()
+            && self.controller_live()
+            && self.active.as_ref().is_some_and(|op| {
+                op.id == id
+                    && op.sharing == sharing
+                    && op.work.is_some()
+                    && matches!(op.action, Action::InspectWindow { .. })
+                    && !op.cancelled.load(Ordering::Acquire)
+            })
+    }
+
+    fn review_controls(&mut self, controls: rt_host::WindowControls) {
+        let op = self.active.as_mut().unwrap();
+        let summary = controls.summary();
+        if !matches!(op.action, Action::InspectWindow { goal: Some(_), .. }) {
+            self.controls = Some(controls);
+            return self.finish_action(Ok(summary), false);
+        }
+        if !controls.has_choices() {
+            return self.finish_action(Err(summary), false);
+        }
+        let Some(model) = self.cfg.chat.as_ref() else {
+            return self.finish_action(
+                Err(
+                    "No planner configured. Inspect the window and choose a control by number."
+                        .into(),
+                ),
+                false,
+            );
+        };
+        op.work = None;
+        op.sharing = true;
+        op.start = Instant::now();
+        let mut update = op.update(
+            "approval",
+            &format!(
+                "Share the goal and these labels from {} with {} to suggest one control?",
+                controls.owner(),
+                model.display_label()
+            ),
+        );
+        update["controls"] = controls.rows();
+        update["owner"] = json!(controls.owner());
+        self.controls = Some(controls);
+        self.emit(update);
+    }
+
+    fn choose_control(&mut self) {
+        if !self.controller_live() || self.stop_pending() {
+            return;
+        }
+        let Some(op) = &mut self.active else { return };
+        let Action::InspectWindow {
+            goal: Some(goal), ..
+        } = &op.action
+        else {
+            return;
+        };
+        if !op.sharing || op.work.is_some() || op.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(controls) = self.controls.as_ref().filter(|c| c.has_choices()) else {
+            return self.finish_action(
+                Err("Controls expired. Inspect the window again.".into()),
+                true,
+            );
+        };
+        let Some(model) = self.cfg.chat.clone() else {
+            return self.finish_action(Err("No planner configured.".into()), false);
+        };
+        let rows = controls.rows();
+        let goal = goal.clone();
+        let id = op.id;
+        let flag = op.cancelled.clone();
+        let heartbeat = self.heartbeat.clone();
+        let tx = self.tx.clone();
+        op.start = Instant::now();
+        let update = op.update("running", "Checking which control matches your goal.");
+        op.work = Some(self.cfg.lifetime.spawn(async move {
+            if flag.load(Ordering::Acquire) || heartbeat.expired() {
+                return;
+            }
+            let result = model.choose_control(goal, rows).await;
+            let _ = tx.send(Event::Selection { id, result }).await;
+        }));
+        self.emit(update);
+        self.metric("Model start");
+    }
+
+    fn review_press(&mut self, number: u8, proposed: bool) {
+        let Some(controls) = self.controls.take() else {
+            return self.finish_action(
+                Err("Inspect the window first to get current control numbers.".into()),
+                false,
+            );
+        };
+        let press = match controls.select(number) {
+            Ok(press) => press,
+            Err(error) => return self.finish_action(Err(error), false),
+        };
+        let Some(op) = self.active.as_mut() else {
+            return;
+        };
+        let completed = if proposed {
+            let Some(next) = Operation::next_wire_id() else {
+                self.disconnect();
+                return;
+            };
+            // A repeated Allow for disclosure must never approve activation.
+            let message = op.update(
+                "done",
+                &format!("Suggested control {number}. Review before pressing."),
+            );
+            op.wire_id = next;
+            op.action = Action::PressControl { number };
+            op.work = None;
+            op.sharing = false;
+            Some(message)
+        } else {
+            None
+        };
+        op.start = Instant::now();
+        let mut update = op.update("approval", &press.description());
+        update["remaining_ms"] = json!(press.remaining().as_millis());
+        op.press = Some(Box::new(press));
+        if let Some(message) = completed {
+            self.emit(message);
+        }
+        self.emit(update);
+    }
+
     fn dispatch(&mut self) {
         if !self.controller_live() {
             return;
@@ -1448,6 +1642,7 @@ impl Session {
             return;
         }
         let target = op.destination.take();
+        let press = op.press.take();
         let action = op.action.clone();
         let id = op.id;
         let cancelled = op.cancelled.clone();
@@ -1492,9 +1687,20 @@ impl Session {
                             return Err("Operation cancelled.".into());
                         }
                         if let Some(windows) = windows {
-                            return windows
-                                .execute(&action, &flag)
-                                .map(|(detail, state)| (detail, Some(state)));
+                            if let Action::InspectWindow { target, .. } = &action {
+                                let controls = windows.inspect(target, &flag)?;
+                                return Ok((
+                                    controls.summary(),
+                                    Some(Observation::Controls(controls)),
+                                ));
+                            }
+                            if let Action::PressControl { .. } = &action {
+                                let press = press.ok_or("No reviewed control.")?;
+                                return press.activate(&flag).map(|detail| (detail, None));
+                            }
+                            return windows.execute(&action, &flag).map(|(detail, state)| {
+                                (detail, Some(Observation::Windows(state)))
+                            });
                         }
                         if matches!(action, Action::TypeText { .. }) {
                             let target = target.ok_or("Insertion point was not verified.")?;
@@ -1518,7 +1724,8 @@ impl Session {
                 Ok(("Preview only. No desktop changes.".into(), None))
             };
             let event = match result {
-                Ok((detail, Some(windows))) => Event::WindowResult {
+                Ok((_, Some(Observation::Controls(controls)))) => Event::Controls { id, controls },
+                Ok((detail, Some(Observation::Windows(windows)))) => Event::WindowResult {
                     id,
                     detail,
                     windows,
@@ -1561,6 +1768,16 @@ impl Session {
         );
         if self.cfg.live && ok && matches!(op.action, Action::ListWindows) {
             update["windows"] = self.windows.rows();
+        }
+        if op.action.uses_window_controls() {
+            if ok && matches!(op.action, Action::InspectWindow { goal: None, .. }) {
+                if let Some(controls) = &self.controls {
+                    update["owner"] = json!(controls.owner());
+                    update["controls"] = controls.rows();
+                }
+            } else {
+                self.controls = None;
+            }
         }
         self.emit(update);
         if !self.engine.private_input() && !op.action.uses_window_session() {
@@ -2315,6 +2532,11 @@ mod tests {
     fn local_window_commands_are_outbound_only() {
         for action in [
             Action::ListWindows,
+            Action::InspectWindow {
+                target: "window 1".into(),
+                goal: Some("find undo".into()),
+            },
+            Action::PressControl { number: 1 },
             Action::FocusWindow {
                 target: "window 2".into(),
             },

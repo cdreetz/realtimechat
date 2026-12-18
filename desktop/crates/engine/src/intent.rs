@@ -17,7 +17,8 @@ pub(crate) struct Intent {
 pub(crate) enum Question {
     Help,
     Visibility,
-    WhichApp,
+    WhichApp(Option<Layout>),
+    WindowControls,
 }
 
 /// The host keeps native identity. No window name or list index survives
@@ -219,6 +220,20 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         }
         return result;
     }
+    // A malformed or revised control request may already contain a private
+    // goal. Neither it nor the target may fall through to the general planner.
+    // Check literal dictation first so a payload cannot become an instruction.
+    if window_control_request(text, is_final) {
+        result.complete = true;
+        if is_final {
+            if let Some(action) = window_control(text) {
+                result.actions.push(action);
+            } else {
+                result.question = Some(Question::WindowControls);
+            }
+        }
+        return result;
+    }
     // Most hypotheses are ordinary conversation. Reject those before
     // normalizing or allocating a word list for the full transcript.
     let first = text
@@ -391,14 +406,25 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
     }
     // Only an entire placement command can borrow a previous turn's app.
     // Never expose the previous app to the general clause or correction parser.
+    let followup = match words {
+        ["|", rest @ ..] if tokens.starts_with(&["please", "|"]) => rest,
+        _ => words,
+    };
     if let [verb @ ("move" | "put" | "snap" | "maximize"), "it", tail @ ..]
-    | [verb @ ("move" | "put" | "snap" | "maximize"), "that", "window", tail @ ..] = words
+    | [verb @ ("move" | "put" | "snap" | "maximize"), "that", "window", tail @ ..] = followup
     {
         if !is_final {
             result.complete = true;
             return result;
         }
-        let tail = tail.strip_suffix(&["please"]).unwrap_or(tail);
+        // ASR may punctuate a polite ending. Only strip that exact suffix,
+        // never punctuation between directions or an additional clause.
+        // "Move it right now" need not mean moving a window to the right.
+        let tail = match tail {
+            ["right", "now"] => tail,
+            [rest @ .., "|", "please" | "now"] | [rest @ .., "please" | "now"] => rest,
+            _ => tail,
+        };
         let layout = if *verb == "maximize" {
             tail.is_empty().then_some(Layout::Maximize)
         } else {
@@ -414,8 +440,27 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
                     target: "it".into(),
                     layout,
                 }),
-                None => result.question = Some(Question::WhichApp),
+                None => result.question = Some(Question::WhichApp(Some(layout))),
             }
+        } else if followup.get(1) == Some(&"that")
+            || tail.iter().any(|word| {
+                matches!(
+                    *word,
+                    "left"
+                        | "right"
+                        | "top-left"
+                        | "top-right"
+                        | "bottom-left"
+                        | "bottom-right"
+                        | "maximized"
+                        | "screen"
+                )
+            })
+        {
+            // A direction without an exact placement is not permission to
+            // guess a layout or ask a planner to infer the app from history.
+            result.complete = true;
+            result.question = Some(Question::WhichApp(None));
         }
         return result;
     }
@@ -456,19 +501,176 @@ fn native_window(words: &[&str]) -> Option<Action> {
     })
 }
 
-fn window_name(words: &[&str]) -> Option<String> {
+fn exact_number(number: &str, max: u8) -> Option<u8> {
     const NUMBERS: &[&str] = &[
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
         "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
     ];
-    if let ["window", number] = words {
-        if let Some(index) = NUMBERS.iter().position(|word| word == number) {
-            return Some(format!("window {}", index + 1));
+    let id = if let Some(index) = NUMBERS.iter().position(|&word| word == number) {
+        (index + 1) as u8
+    } else {
+        if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
-        let id = number.parse::<u8>().ok()?;
-        return ((1..=99).contains(&id) && id.to_string() == *number).then(|| words.join(" "));
+        number.parse::<u8>().ok()?
+    };
+    (1..=max).contains(&id).then_some(id)
+}
+
+fn control_words<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
+    let words = match words {
+        ["can" | "could" | "would", "you", rest @ ..] => rest,
+        _ => words,
+    };
+    words.strip_prefix(&["please"]).unwrap_or(words)
+}
+
+// "Inspect Slack" is local. Explanations about inspection, code review
+// and the existing planner's "Inspect the editor controls" are separate.
+// Explicit numbered references are protected independently below.
+fn direct_inspection(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let tokens: Vec<_> = lower
+        .trim_matches(['"', '\'', '“', '”', '‘', '’', '«', '»', '.', '?', '!'])
+        .split_whitespace()
+        .collect();
+    let ["inspect", target @ ..] = control_words(&tokens) else {
+        return false;
+    };
+    let target = target.strip_prefix(&["the"]).unwrap_or(target);
+    !matches!(
+        target,
+        [
+            "this" | "these" | "my" | "our" | "your" | "code" | "source" | "a" | "an",
+            ..
+        ]
+    ) && !target.contains(&"controls")
+        && !text.contains(['<', '>', '{', '}', '='])
+}
+
+// A permissive detector can only *withhold* requests, including negated,
+// quoted or reported instructions. Authorization requires the entire strict
+// command below. Scan without allocating on the normal speech path.
+fn window_control_request(text: &str, is_final: bool) -> bool {
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let mut has_inspect = false;
+    while let Some(word) = words.next() {
+        let starts = |expected: &[&str]| {
+            let mut rest = words.clone();
+            expected
+                .iter()
+                .all(|s| rest.next().is_some_and(|w| w.eq_ignore_ascii_case(s)))
+        };
+        let inspect = word.eq_ignore_ascii_case("inspect");
+        has_inspect |= inspect;
+        // ASR can insert an article or hesitation before "window" and
+        // remove it on revision. Never normalize the actual command this
+        // way. Only withhold the possible numbered goal from the planner.
+        if word.eq_ignore_ascii_case("in") {
+            let mut rest = words.clone().skip_while(|w| {
+                ["the", "uh", "um", "er", "ah", "hmm"]
+                    .iter()
+                    .any(|filler| w.eq_ignore_ascii_case(filler))
+            });
+            if rest
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("window"))
+                && (starts(&["window"])
+                    || !is_final
+                    || rest.next().is_some_and(|number| {
+                        exact_number(&number.to_ascii_lowercase(), 99).is_some()
+                    }))
+            {
+                return true;
+            }
+        }
+        if (inspect && (starts(&["window"]) || starts(&["the", "window"])))
+            || ((word.eq_ignore_ascii_case("show") || word.eq_ignore_ascii_case("list"))
+                && (starts(&["controls"]) || starts(&["the", "controls"])))
+            || ((word.eq_ignore_ascii_case("click") || word.eq_ignore_ascii_case("press"))
+                && (starts(&["control"]) || starts(&["the", "control"])))
+            || (word.eq_ignore_ascii_case("what")
+                && (starts(&["can", "i", "click"])
+                    || (!is_final && starts(&["can", "i"]) && words.clone().nth(2).is_none())))
+        {
+            return true;
+        }
     }
-    if matches!(words, [number] if NUMBERS.contains(number)) {
+    has_inspect && direct_inspection(text)
+}
+
+fn window_control(text: &str) -> Option<Action> {
+    if text.contains(['"', '\'', '“', '”', '‘', '’', '«', '»', '|', '\u{60}'])
+        || text.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let (command, goal) = match text.split_once(',') {
+        Some((prefix, goal)) => (prefix, Some(goal.trim())),
+        None => (text, None),
+    };
+    let lower = command.to_ascii_lowercase();
+    let command = if goal.is_some() {
+        lower.as_str()
+    } else {
+        lower.strip_suffix(['.', '?', '!']).unwrap_or(&lower)
+    };
+    let tokens: Vec<_> = command.split_whitespace().collect();
+    let words = control_words(&tokens);
+    if veto(words) {
+        return None;
+    }
+    if let Some(goal) = goal {
+        let ["in", "window", number] = words else {
+            return None;
+        };
+        if goal.len() > 512 || !goal.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        let body = goal.strip_suffix(['.', '?', '!']).unwrap_or(goal);
+        let normalized = body.to_ascii_lowercase();
+        let terms: Vec<_> = normalized.split_whitespace().collect();
+        if body.contains([',', ';', '.', '?', '!'])
+            || veto(&terms)
+            || terms
+                .iter()
+                .any(|w| matches!(*w, "and" | "then" | "while" | "also"))
+        {
+            return None;
+        }
+        return Some(Action::InspectWindow {
+            target: format!("window {}", exact_number(number, 99)?),
+            goal: Some(goal.to_owned()),
+        });
+    }
+    let words = words.strip_suffix(&["please"]).unwrap_or(words);
+    let target = match words {
+        ["press" | "click", "control", number] | ["press" | "click", "the", "control", number] => {
+            return Some(Action::PressControl {
+                number: exact_number(number, 16)?,
+            });
+        }
+        ["inspect", target @ ..]
+        | ["what", "can", "i", "click", "in", target @ ..]
+        | ["show" | "list", "controls", "in", target @ ..]
+        | ["show" | "list", "the", "controls", "in", target @ ..] => target,
+        _ => return None,
+    };
+    let target = target.strip_prefix(&["the"]).unwrap_or(target);
+    let target = match target {
+        [name] if app(name).is_some() => (*name).to_owned(),
+        _ => window_name(target)?,
+    };
+    Some(Action::InspectWindow { target, goal: None })
+}
+
+fn window_name(words: &[&str]) -> Option<String> {
+    if let ["window", number] = words {
+        return Some(format!("window {}", exact_number(number, 99)?));
+    }
+    if matches!(words, [number] if exact_number(number, 99).is_some()) {
         return None;
     }
     // No implicit "it", inferred article, clause boundary, embedded verb,
@@ -764,7 +966,7 @@ fn clauses(
             ["that", "window", tail @ ..] | ["it", tail @ ..] if !opening => {
                 if result.actions.iter().any(|a| target(a) != previous_app) {
                     result.complete = true;
-                    result.question = Some(Question::WhichApp);
+                    result.question = Some(Question::WhichApp(None));
                     return result;
                 }
                 (previous_app, tail)

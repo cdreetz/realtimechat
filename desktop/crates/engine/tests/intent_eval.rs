@@ -184,9 +184,55 @@ fn visibility_is_final_only_and_grounded_in_the_host_result() {
                 if text.contains(detail) && text.contains("screen contents"))));
             assert!(reply.iter().any(|e| matches!(e, Effect::Speak {text}
                 if !text.contains("Slack") && !text.contains("Calculator") && text.contains("screen contents"))));
+            for event in &reply {
+                if let Effect::Reply { text } | Effect::Speak { text } = event {
+                    assert!(
+                        text.ends_with(" Say “Inspect window one” to check available controls.")
+                    );
+                }
+            }
             assert!(!reply
                 .iter()
                 .any(|e| matches!(e, Effect::Plan { .. } | Effect::Execute { .. })));
+        }
+    }
+}
+
+#[test]
+fn no_control_hint_without_a_populated_live_window_list() {
+    for (live, detail) in [
+        (true, "No visible app windows found."),
+        (false, "Preview only."),
+    ] {
+        let mut engine = Engine::new(true).with_live_guidance(live);
+        engine.push(Input::SpeechStart, 0);
+        let events = engine.push(
+            Input::Transcript {
+                text: "Can you see my desktop?".into(),
+                is_final: true,
+            },
+            1,
+        );
+        let [Effect::Execute {
+            id,
+            action: Action::ListWindows,
+            ..
+        }] = events[..]
+        else {
+            panic!("{events:?}");
+        };
+        let reply = engine.push(
+            Input::ActionResult {
+                id,
+                ok: true,
+                detail: detail.into(),
+            },
+            2,
+        );
+        for event in reply {
+            if let Effect::Reply { text } | Effect::Speak { text } = event {
+                assert!(!text.contains("Inspect window"));
+            }
         }
     }
 }

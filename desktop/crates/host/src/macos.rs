@@ -1,7 +1,7 @@
 //! WindowServer for discovery and direct Accessibility messages for changes.
 //! These APIs work from the action thread without running a Cocoa event loop.
 use super::{
-    ax_policy::{self, bundle, Frame},
+    ax_policy::{self, bundle, Frame, Read, VerifiedWrite},
     controls::{Control, Scan},
     Action, App, Guard, Layout, VisibleWindow,
 };
@@ -72,14 +72,20 @@ fn identify(pid: i32) -> Option<App> {
 /// Read current keyboard focus directly on this action thread. Cached
 /// NSRunningApplication properties can require a main run-loop iteration.
 fn foreground_pid() -> Option<i32> {
-    if trusted() {
-        // SAFETY: AXUIElementCreateSystemWide hands us an owned element.
-        let system = owned(unsafe { AXUIElementCreateSystemWide() }).ok()?;
-        return Element::new(system)
-            .and_then(|system| system.child("AXFocusedApplication"))
-            .and_then(|app| app.pid())
-            .ok();
-    }
+    let ax = trusted()
+        .then(|| {
+            // SAFETY: AXUIElementCreateSystemWide hands us an owned element.
+            let system = owned(unsafe { AXUIElementCreateSystemWide() }).ok()?;
+            Element::new(system)
+                .and_then(|system| system.child("AXFocusedApplication"))
+                .and_then(|app| app.pid())
+                .ok()
+        })
+        .flatten();
+    ax_policy::focus_pid(ax, process_manager_pid)
+}
+
+fn process_manager_pid() -> Option<i32> {
     // Open and describe are available before granting Accessibility. Query
     // Process Manager without prompting. Never infer focus from z-order.
     let mut psn = [0_u32; 2];
@@ -194,6 +200,8 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         Action::ListWindows
         | Action::FocusWindow { .. }
         | Action::PlaceWindow { .. }
+        | Action::InspectWindow { .. }
+        | Action::PressControl { .. }
         | Action::InspectUi { .. }
         | Action::PressNamedControl { .. }
         | Action::ActivateControl { .. } => unreachable!(),
@@ -226,12 +234,21 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
             }
             let target = Element::app(pid)?;
             guard.check()?;
-            target.set("AXFrontmost", &CFBoolean::true_value())?;
-            wait_for_front(app, Some(pid), guard)?;
+            VerifiedWrite::Frontmost.apply(
+                |key| target.set_status(key, &CFBoolean::true_value()),
+                || wait_for_front(app, Some(pid), guard),
+            )?;
             Ok(format!("Focused {app:?}"))
         }
         Action::SnapWindow { layout, .. } => {
-            let window = Element::app(pid)?.standard_window(pid)?;
+            let owner = Element::app(pid)?;
+            if app == App::Calculator {
+                if matching.any(|&(_, other)| other != pid) {
+                    return Err(WINDOW_CHANGED.into());
+                }
+                return place_calculator(&owner, pid, *layout, guard);
+            }
+            let window = owner.standard_window(pid)?;
             place(&window, app, pid, *layout, guard)
         }
         _ => unreachable!(),
@@ -333,15 +350,19 @@ fn visible_row(
         .then_some((id, pid, frame))
 }
 
+fn display_bounds() -> Result<Vec<CGRect>> {
+    Ok(CGDisplay::active_displays()
+        .map_err(|_| WINDOW_CHANGED)?
+        .into_iter()
+        .map(|id| CGDisplay::new(id).bounds())
+        .collect())
+}
+
 /// Collect all eligible windows in front-to-back order. A clipped list
 /// must never make an ambiguous name or frame look unique.
 fn snapshot(guard: &Guard, only: Option<u32>) -> Result<Vec<Snapshot>> {
     guard.check()?;
-    let screens: Vec<_> = CGDisplay::active_displays()
-        .map_err(|_| WINDOW_CHANGED)?
-        .into_iter()
-        .map(|id| CGDisplay::new(id).bounds())
-        .collect();
+    let screens = display_bounds()?;
     let list = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         0,
@@ -511,11 +532,7 @@ fn verify_visible(
     }
 }
 
-pub(super) fn operate_visible(
-    target: &VisibleWindow,
-    layout: Option<Layout>,
-    guard: &Guard,
-) -> Result<()> {
+fn visible_owner(target: &VisibleWindow, guard: &Guard) -> Result<(i32, Element)> {
     guard.check()?;
     let pid = i32::try_from(target.pid).map_err(|_| WINDOW_CHANGED)?;
     if target.id == 0
@@ -523,7 +540,15 @@ pub(super) fn operate_visible(
     {
         return Err(WINDOW_CHANGED.into());
     }
-    let owner = Element::app(pid)?;
+    Ok((pid, Element::app(pid)?))
+}
+
+pub(super) fn operate_visible(
+    target: &VisibleWindow,
+    layout: Option<Layout>,
+    guard: &Guard,
+) -> Result<()> {
+    let (pid, owner) = visible_owner(target, guard)?;
     let window = resolve_visible(&owner, target, guard)?;
     let verify = |after_write| verify_visible(&window, target, guard, after_write);
     if let Some(layout) = layout {
@@ -539,25 +564,29 @@ pub(super) fn operate_visible(
         unsafe { AXUIElementPerformAction(window.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },
         "Raise window",
     )?;
-    if foreground_pid() != Some(pid) {
-        verify(None)?;
-        owner.set("AXFrontmost", &CFBoolean::true_value())?;
-    }
-    let cutoff = (Instant::now() + Duration::from_millis(1500)).min(guard.deadline);
-    loop {
-        guard.check()?;
-        if foreground_pid() == Some(pid)
-            && owner
-                .optional_attribute("AXFocusedWindow")?
-                .is_some_and(|focused| focused == window.0)
-        {
-            return verify(None);
+    let confirm = || {
+        let cutoff = (Instant::now() + Duration::from_millis(1500)).min(guard.deadline);
+        loop {
+            guard.check()?;
+            if foreground_pid() == Some(pid)
+                && matches!(owner.read_attribute("AXFocusedWindow")?, Read::Value(focused) if focused == window.0)
+            {
+                return verify(None);
+            }
+            if Instant::now() >= cutoff {
+                return Err("Could not verify focus on the selected window.".into());
+            }
+            thread::sleep(Duration::from_millis(15));
         }
-        if Instant::now() >= cutoff {
-            return Err("Could not verify focus on the selected window.".into());
-        }
-        thread::sleep(Duration::from_millis(15));
+    };
+    if foreground_pid() == Some(pid) {
+        return confirm();
     }
+    verify(None)?;
+    VerifiedWrite::Frontmost.apply(
+        |key| owner.set_status(key, &CFBoolean::true_value()),
+        confirm,
+    )
 }
 
 /// Read NSScreen's usable bounds in points. The primary screen is the
@@ -598,6 +627,55 @@ fn work_area() -> Result<Frame> {
         area
     };
     area.ok_or_else(|| invalid.into())
+}
+
+/// A cold Calculator launch may have an on-Space window before AX exports
+/// it. Pin its WindowServer number first. Never switch to a new PID,
+/// another window or a different AX object while waiting for readiness.
+fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
+    let cutoff = (Instant::now() + Duration::from_millis(400)).min(guard.deadline);
+    let initial = snapshot(guard, Some(pid as u32))?;
+    let [selected] = initial.as_slice() else {
+        return Err(WINDOW_CHANGED.into());
+    };
+    let target = &selected.window;
+    let mut retained = None;
+    loop {
+        guard.check()?;
+        if identify(pid) != Some(App::Calculator) || owner.pid()? != pid {
+            return Err(WINDOW_CHANGED.into());
+        }
+        if retained.is_none() {
+            retained =
+                ax_policy::placement_candidate(owner.read_attribute("AXFocusedWindow")?, || {
+                    owner.read_attribute("AXMainWindow")
+                })?
+                .map(Element::new)
+                .transpose()?;
+        }
+        if let Some(window) = &retained {
+            window.require_standard(pid)?;
+            guard.check()?;
+            if window.read_frame()?.is_some() {
+                let verify = |after_write| {
+                    if identify(pid) != Some(App::Calculator) {
+                        return Err(WINDOW_CHANGED.into());
+                    }
+                    verify_visible(window, target, guard, after_write)
+                };
+                return place_checked(window, layout, guard, true, "Calculator", &verify);
+            }
+        }
+        if Instant::now() >= cutoff {
+            return Err("Calculator is visible but its window is not ready. Try again.".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+        let current = snapshot(guard, Some(pid as u32))?;
+        if current.len() != 1 {
+            return Err(WINDOW_CHANGED.into());
+        }
+        selected_frame(&current, target)?;
+    }
 }
 
 fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
@@ -662,13 +740,25 @@ fn place_checked(
     let point = owned(unsafe { AXValueCreate(1, ptr::from_ref(&position).cast()) })?;
     verify((!fixed).then_some(actual))?;
     guard.check()?;
-    window.set("AXPosition", &point)?;
-    let cutoff = Instant::now() + Duration::from_millis(500);
-    loop {
-        guard.check()?;
-        if window.frame()?.agrees(goal) {
-            verify(Some(goal))?;
-            guard.check()?;
+    VerifiedWrite::Position.apply(
+        |key| window.set_status(key, &point),
+        || {
+            let cutoff = (Instant::now() + Duration::from_millis(500)).min(guard.deadline);
+            loop {
+                guard.check()?;
+                if window
+                    .read_frame()?
+                    .is_some_and(|actual| actual.agrees(goal))
+                {
+                    verify(Some(goal))?;
+                    guard.check()?;
+                    break;
+                }
+                if Instant::now() >= cutoff {
+                    return Err(format!("Could not verify {name} {placement}."));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
             let suffix = if fixed {
                 " without resizing"
             } else if !goal.agrees(tile) {
@@ -676,13 +766,9 @@ fn place_checked(
             } else {
                 ""
             };
-            return Ok(format!("Placed {name} {placement}{suffix}."));
-        }
-        if Instant::now() >= cutoff {
-            return Err(format!("Could not verify {name} {placement}."));
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
+            Ok(format!("Placed {name} {placement}{suffix}."))
+        },
+    )
 }
 
 pub(super) fn preflight() -> Result<()> {
@@ -700,7 +786,7 @@ fn trusted() -> bool {
 fn check(status: i32, operation: &str) -> Result<()> {
     match status {
         0 => Ok(()),
-        -25204 => Err(format!(
+        ax_policy::CANNOT_COMPLETE => Err(format!(
             "{operation} timed out. Check the window before retrying"
         )),
         _ => Err(format!(
@@ -722,8 +808,17 @@ fn owned(value: CFTypeRef) -> Result<CFType> {
 struct Element(CFType);
 impl Element {
     fn frame(&self) -> Result<Frame> {
-        let point = self.attribute("AXPosition")?;
-        let size = self.attribute("AXSize")?;
+        self.read_frame()?
+            .ok_or_else(|| "Cannot verify the window frame".into())
+    }
+
+    fn read_frame(&self) -> Result<Option<Frame>> {
+        let Read::Value(point) = self.read_attribute("AXPosition")? else {
+            return Ok(None);
+        };
+        let Read::Value(size) = self.read_attribute("AXSize")? else {
+            return Ok(None);
+        };
         let mut origin = CGPoint::new(0.0, 0.0);
         let mut extent = CGSize::new(0.0, 0.0);
         // SAFETY: verify both CF types. AXValueGetValue checks the requested
@@ -743,7 +838,7 @@ impl Element {
         if !decoded || !frame.valid() {
             return Err("Cannot verify the window frame".into());
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     fn size_settable(&self) -> Result<bool> {
@@ -788,6 +883,16 @@ impl Element {
     }
 
     fn optional_attribute(&self, name: &str) -> Result<Option<CFType>> {
+        match self.read_attribute(name)? {
+            Read::Value(value) => Ok(Some(value)),
+            Read::Absent => Ok(None),
+            Read::Pending => Err(format!(
+                "{name} timed out. Check the window before retrying"
+            )),
+        }
+    }
+
+    fn read_attribute(&self, name: &str) -> Result<Read<CFType>> {
         let mut value = ptr::null();
         let key = CFString::new(name);
         // SAFETY: self is checked by new(), key and output slot outlive the call.
@@ -799,12 +904,15 @@ impl Element {
             )
         };
         // Only AttributeUnsupported and NoValue represent absent metadata.
-        // A timeout or invalid object must invalidate the observation.
+        // Only explicitly bounded readback paths can wait on Pending.
         if matches!(status, -25205 | -25212) {
-            return Ok(None);
+            return Ok(Read::Absent);
+        }
+        if status == ax_policy::CANNOT_COMPLETE {
+            return Ok(Read::Pending);
         }
         check(status, name)?;
-        owned(value).map(Some)
+        owned(value).map(Read::Value)
     }
 
     fn metadata(&self, name: &str) -> Result<Option<String>> {
@@ -892,18 +1000,19 @@ impl Element {
     }
 
     fn set(&self, name: &str, value: &impl TCFType) -> Result<()> {
+        check(self.set_status(name, value), name)
+    }
+
+    fn set_status(&self, name: &str, value: &impl TCFType) -> i32 {
         let key = CFString::new(name);
         // SAFETY: all three references remain valid until the call returns.
-        check(
-            unsafe {
-                AXUIElementSetAttributeValue(
-                    self.0.as_CFTypeRef(),
-                    key.as_concrete_TypeRef(),
-                    value.as_CFTypeRef(),
-                )
-            },
-            name,
-        )
+        unsafe {
+            AXUIElementSetAttributeValue(
+                self.0.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                value.as_CFTypeRef(),
+            )
+        }
     }
 
     fn decode_range(value: &CFType) -> Result<(CFIndex, CFIndex)> {
@@ -983,6 +1092,7 @@ extern "C" {
 // title could target a replacement control after the user approves.
 pub(super) struct Identity {
     pid: i32,
+    selected: Option<VisibleWindow>,
     window: Element,
     node: Element,
     binding: u64,
@@ -1005,17 +1115,69 @@ struct VisibleEdge {
     binding: u64,
     key: &'static str,
     child: Element,
+    viewport: Option<Frame>,
+}
+
+#[derive(Clone, Copy)]
+enum ControlScope<'a> {
+    Builtin(App),
+    Selected(&'a VisibleWindow, &'a Guard<'a>),
+}
+
+impl<'a> ControlScope<'a> {
+    fn selected(self) -> Option<&'a VisibleWindow> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Selected(selected, _) => Some(selected),
+        }
+    }
+
+    fn resolve(self) -> Result<(i32, Element)> {
+        match self {
+            Self::Builtin(app) => target(app),
+            Self::Selected(selected, guard) => {
+                let (pid, owner) = visible_owner(selected, guard)?;
+                let window = resolve_visible(&owner, selected, guard)?;
+                verify_visible(&window, selected, guard, None)?;
+                Ok((pid, window))
+            }
+        }
+    }
+}
+
+struct ControlArea {
+    window: Frame,
+    screens: Vec<CGRect>,
+}
+
+impl ControlArea {
+    fn new(window: &Element) -> Result<Self> {
+        Ok(Self {
+            window: window.frame()?,
+            screens: display_bounds()?,
+        })
+    }
+
+    fn contains(&self, button: Frame) -> bool {
+        let center = CGPoint::new(
+            button.x + button.width / 2.0,
+            button.y + button.height / 2.0,
+        );
+        self.window.contains_center(button) && self.screens.iter().any(|s| s.contains(&center))
+    }
 }
 
 // A toolbar may be retained while a tab or note changes. Check the active
 // editor object and a keyed fingerprint of bounded, local window metadata.
 fn context(
-    app: App,
+    scope: ControlScope<'_>,
     pid: i32,
     window: &Element,
     key: &RandomState,
 ) -> Result<(u64, Option<CFType>)> {
-    let field = if matches!(app, App::Editor | App::Notes) {
+    // A selected window may be in the background. An application-wide
+    // focused field could belong to an entirely different document.
+    let field = if matches!(scope, ControlScope::Builtin(App::Editor | App::Notes)) {
         let node = Element::app(pid)?.child("AXFocusedUIElement")?;
         node.require_member(pid, window)?;
         Some(node.0)
@@ -1172,10 +1334,25 @@ impl Element {
 }
 
 pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
-    let (pid, window) = target(app)?;
+    scan_controls(ControlScope::Builtin(app), guard, out)
+}
+
+pub(super) fn scan_visible(
+    target: &VisibleWindow,
+    guard: &Guard,
+    out: &mut Scan<'_>,
+) -> Result<()> {
+    scan_controls(ControlScope::Selected(target, guard), guard, out)
+}
+
+fn scan_controls(scope: ControlScope<'_>, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
+    guard.check()?;
+    let (pid, window) = scope.resolve()?;
+    let selected = scope.selected();
+    let area = selected.map(|_| ControlArea::new(&window)).transpose()?;
     let key = RandomState::new();
-    let initial = context(app, pid, &window, &key)?;
-    let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::new())]);
+    let initial = context(scope, pid, &window, &key)?;
+    let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::<VisibleEdge>::new())]);
     let deadline = Instant::now() + Duration::from_millis(650);
     for visited in 0.. {
         guard.check()?;
@@ -1188,8 +1365,39 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
         let Some(Some(native_role)) = out.read(node.metadata("AXRole")) else {
             continue;
         };
+        let is_root = node.0 == window.0;
+        if selected.is_some() {
+            if ax_policy::press_role(&native_role).is_none()
+                && !ax_policy::control_container(&native_role)
+            {
+                continue;
+            }
+            if is_root != (native_role == "AXWindow")
+                || out.read(node.optional_flag("AXProtectedContent")) != Some(false)
+            {
+                continue;
+            }
+        }
         if let Some(role) = ax_policy::press_role(&native_role) {
-            let button = node.button(pid, &window, role, out.requires_complete());
+            if let Some(area) = &area {
+                let Some(bounds) = out.read(node.frame()) else {
+                    continue;
+                };
+                if !area.contains(bounds)
+                    || path
+                        .iter()
+                        .filter_map(|e| e.viewport)
+                        .any(|frame| !frame.contains_center(bounds))
+                {
+                    continue;
+                }
+            }
+            let button = node.button(
+                pid,
+                &window,
+                role,
+                selected.is_some() || out.requires_complete(),
+            );
             let Some(Some((label, checked))) = out.read(button) else {
                 continue;
             };
@@ -1200,6 +1408,7 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
             };
             out.offer(label, role, || Identity {
                 pid,
+                selected: selected.cloned(),
                 window: window.clone(),
                 node,
                 binding,
@@ -1209,6 +1418,22 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
                 context: initial.clone(),
             });
         } else {
+            // For arbitrary targets, pin the full path from the selected
+            // root, not just the suffix below a scrolling collection.
+            if selected.is_some()
+                && ((!is_root && out.read(node.member(pid, &window)) != Some(true))
+                    || out.read(node.optional_flag("AXHidden")) != Some(false))
+            {
+                continue;
+            }
+            let viewport = if selected.is_some() && ax_policy::viewport(&native_role) {
+                let Some(bounds) = out.read(node.frame()) else {
+                    continue;
+                };
+                Some(bounds)
+            } else {
+                None
+            };
             let branch = ax_policy::children_for(&native_role, |k| {
                 node.children(k, Some(&mut out.incomplete))
             });
@@ -1218,14 +1443,15 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
             if children.is_empty() {
                 continue;
             }
-            let scoped = attribute != "AXChildren" || !path.is_empty();
+            let scoped = selected.is_some() || attribute != "AXChildren" || !path.is_empty();
             let binding = if scoped {
                 if path.len() >= 12 {
                     out.incomplete = true;
                     continue;
                 }
-                if out.read(node.member(pid, &window)) != Some(true)
-                    || out.read(node.optional_flag("AXHidden")) != Some(false)
+                if selected.is_none()
+                    && (out.read(node.member(pid, &window)) != Some(true)
+                        || out.read(node.optional_flag("AXHidden")) != Some(false))
                 {
                     continue;
                 }
@@ -1245,6 +1471,7 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
                         binding,
                         key: attribute,
                         child: child.clone(),
+                        viewport,
                     });
                 }
                 queue.push_back((child, branch));
@@ -1252,39 +1479,79 @@ pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> Result<()> {
         }
     }
     guard.check()?;
-    if context(app, pid, &window, &key)? != initial {
+    if context(scope, pid, &window, &key)? != initial {
         return Err("Document changed. Inspect again".into());
     }
-    Ok(())
+    if let Some(selected) = selected {
+        verify_visible(&window, selected, guard, None)?;
+    }
+    guard.check()
 }
 
 impl Identity {
     fn verify_path(&self, verify: &dyn Fn() -> Result<()>) -> Result<()> {
+        let button = if self.selected.is_some() {
+            let bounds = self.node.frame()?;
+            if self
+                .path
+                .first()
+                .is_none_or(|edge| edge.parent.0 != self.window.0)
+                || self
+                    .path
+                    .last()
+                    .is_none_or(|edge| edge.child.0 != self.node.0)
+                || !ControlArea::new(&self.window)?.contains(bounds)
+                || self.node.optional_flag("AXProtectedContent")?
+            {
+                return Err("Control no longer visible. Inspect again".into());
+            }
+            Some(bounds)
+        } else {
+            None
+        };
         for edge in &self.path {
             verify()?;
-            edge.parent.require_member(self.pid, &self.window)?;
-            if edge.parent.optional_flag("AXHidden")?
-                || !edge
-                    .parent
-                    .children(edge.key, None)?
-                    .is_some_and(|nodes| nodes.iter().any(|n| n.0 == edge.child.0))
-            {
+            if edge.parent.0 != self.window.0 {
+                edge.parent.require_member(self.pid, &self.window)?;
+            }
+            if edge.parent.optional_flag("AXHidden")? {
                 return Err("Control no longer visible. Inspect again".into());
             }
             let role = edge.parent.metadata("AXRole")?.ok_or("Missing item role")?;
             if edge.parent.item_binding(&self.key, &role)? != edge.binding {
                 return Err("Control changed. Inspect again".into());
             }
+            if let Some(bounds) = button {
+                if !ax_policy::control_container(&role)
+                    || edge.parent.optional_flag("AXProtectedContent")?
+                    || (ax_policy::viewport(&role) && !edge.parent.frame()?.contains_center(bounds))
+                {
+                    return Err("Control no longer visible. Inspect again".into());
+                }
+            }
+            // An app can start publishing a filtered viewport after the
+            // first scan. Do not reuse a now-unfiltered AXChildren list.
+            let branch = ax_policy::children_for(&role, |k| edge.parent.children(k, None))?;
+            if !branch.is_some_and(|(key, nodes)| {
+                key == edge.key && nodes.iter().any(|n| n.0 == edge.child.0)
+            }) {
+                return Err("Control no longer visible. Inspect again".into());
+            }
         }
         Ok(())
     }
 
-    fn verify_target(&self, app: App) -> Result<()> {
-        let (pid, window) = target(app)?;
+    fn verify_target(&self, scope: ControlScope<'_>) -> Result<()> {
+        match (&self.selected, scope.selected()) {
+            (None, None) => (),
+            (Some(a), Some(b)) if a.id == b.id && a.pid == b.pid && a.owner == b.owner => (),
+            _ => return Err(WINDOW_CHANGED.into()),
+        }
+        let (pid, window) = scope.resolve()?;
         if pid != self.pid || self.window.0 != window.0 {
             return Err("Window changed. Inspect again".into());
         }
-        if context(app, pid, &window, &self.key)? != self.context {
+        if context(scope, pid, &window, &self.key)? != self.context {
             return Err("Document changed. Inspect again".into());
         }
         Ok(())
@@ -1292,8 +1559,32 @@ impl Identity {
 }
 
 pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>) -> Result<()> {
+    press_control(ControlScope::Builtin(app), control, verify)
+}
+
+pub(super) fn press_visible(
+    target: &VisibleWindow,
+    control: &Control,
+    verify: &dyn Fn() -> Result<()>,
+    guard: &Guard,
+) -> Result<()> {
+    let check = || {
+        guard.check()?;
+        verify()?;
+        guard.check()
+    };
+    press_control(ControlScope::Selected(target, guard), control, &check)
+}
+
+fn press_control(
+    scope: ControlScope<'_>,
+    control: &Control,
+    verify: &dyn Fn() -> Result<()>,
+) -> Result<()> {
     let id = &control.identity;
-    id.verify_target(app)?;
+    verify()?;
+    id.verify_target(scope)?;
+    verify()?;
     let native_role = id.node.metadata("AXRole")?.ok_or("Missing control role")?;
     if ax_policy::press_role(&native_role) != Some(control.role) {
         return Err("Control changed. Inspect again".into());
@@ -1315,7 +1606,7 @@ pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>
         return Err("Control changed. Inspect again".into());
     }
     verify()?;
-    id.verify_target(app)?;
+    id.verify_target(scope)?;
     verify()?;
     // SAFETY: dispatch only the fixed action to the retained, rechecked object.
     check(

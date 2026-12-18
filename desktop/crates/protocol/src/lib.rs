@@ -52,6 +52,16 @@ pub enum Action {
         target: String,
         layout: Layout,
     },
+    #[serde(skip_deserializing)]
+    InspectWindow {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal: Option<String>,
+    },
+    #[serde(skip_deserializing)]
+    PressControl {
+        number: u8,
+    },
     InspectUi {
         app: App,
     },
@@ -74,10 +84,15 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn uses_window_controls(&self) -> bool {
+        matches!(self, Self::InspectWindow { .. } | Self::PressControl { .. })
+    }
+
     pub fn uses_window_session(&self) -> bool {
-        matches!(
-            self,
-            Self::ListWindows | Self::FocusWindow { .. } | Self::PlaceWindow { .. }
-        )
+        self.uses_window_controls()
+            || matches!(
+                self,
+                Self::ListWindows | Self::FocusWindow { .. } | Self::PlaceWindow { .. }
+            )
     }
 }

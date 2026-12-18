@@ -271,6 +271,102 @@ fn visible_window_is_bound_to_the_same_child() {
 
 #[test]
 #[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn visible_control_requires_the_retained_window_and_path() {
+    use crate::controls::Scan;
+    use std::cell::Cell;
+
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let mut cover = Fixture::launch(COVER);
+    cover.wait_active(true);
+    let other = cover.call("read");
+    let cancelled = AtomicBool::new(false);
+    let guard = || crate::Guard {
+        cancelled: &cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    let windows = super::visible(&guard()).unwrap();
+    assert_eq!(windows.len(), 1);
+    let selected = &windows[0];
+    assert_eq!(selected.pid, editor.child.id());
+    assert!(!selected.focused);
+    let inspect = |label: &str| {
+        let mut scan = Scan::new();
+        super::scan_visible(selected, &guard(), &mut scan).unwrap();
+        let controls = scan.finish().unwrap();
+        for item in &controls {
+            for private in ["A🙂B", "private", "rt-ax-test", "Disposable AX test"] {
+                assert!(!item.label.contains(private));
+            }
+        }
+        let mut matches = controls.into_iter().filter(|c| c.label == label);
+        let found = matches.next().expect("Missing fixture control");
+        assert!(matches.next().is_none());
+        found
+    };
+    let press =
+        |control: &super::Control| super::press_visible(selected, control, &|| Ok(()), &guard());
+
+    // The app with a matching button in front must not become the target.
+    let before = editor.call("read");
+    let item = inspect("Count press");
+    let mut stale = selected.clone();
+    stale.owner = "Other owner".into();
+    assert!(super::press_visible(&stale, &item, &|| Ok(()), &guard()).is_err());
+    assert!(super::press(App::Editor, &item, &|| Ok(())).is_err());
+    let checks = Cell::new(0);
+    let expire = || {
+        checks.set(checks.get() + 1);
+        if checks.get() > 2 {
+            Err("Expired".into())
+        } else {
+            Ok(())
+        }
+    };
+    assert_eq!(
+        super::press_visible(selected, &item, &expire, &guard()).unwrap_err(),
+        "Expired"
+    );
+    assert_eq!(editor.call("rebind-button"), before);
+    assert!(press(&item).is_err());
+    assert_eq!(editor.call("read"), before);
+
+    // The document changes while checking AXEnabled on the approved object.
+    let item = inspect("Count press");
+    editor.call("switch-on-check");
+    assert!(press(&item).is_err());
+    assert_eq!(editor.call("read")["presses"], 0);
+    editor.call("reset");
+    editor.call("list");
+    let menu = inspect("Row options");
+    editor.call("scroll-out");
+    assert!(press(&menu).is_err());
+    editor.call("scroll-in");
+    let menu = inspect("Row options");
+    editor.call("rebind");
+    assert!(press(&menu).is_err());
+    assert_eq!(editor.call("read"), before);
+    cover.wait_active(true);
+
+    // A fresh approval can press the retained button in the selected
+    // window. Verify the event via the fixture's private pipe.
+    let fresh = inspect("Count press");
+    press(&fresh).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while editor.call("read")["presses"] == 0 {
+        assert!(Instant::now() < deadline, "Button action not delivered");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut expected = before;
+    expected["presses"] = json!(1);
+    assert_eq!(editor.call("read"), expected);
+    assert_eq!(cover.call("read"), other);
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
 fn verified_corner_placement() {
     use crate::Layout;
     assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));

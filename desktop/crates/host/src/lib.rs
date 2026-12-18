@@ -8,6 +8,7 @@ mod insertion;
 mod lifetime;
 mod windows;
 pub use controls::{clear_controls, describe_control, prepare_control, summarize_inspection};
+pub use controls::{WindowControls, WindowPress};
 pub use insertion::{insert_approved, prepare_insertion, Insertion};
 pub use lifetime::{process_revoked, revoke_process};
 use std::{
@@ -61,6 +62,21 @@ mod platform {
         available()
     }
     pub(super) struct Identity;
+    pub(super) fn scan_visible(
+        _: &super::VisibleWindow,
+        _: &super::Guard,
+        _: &mut super::controls::Scan<'_>,
+    ) -> Result<(), String> {
+        available()
+    }
+    pub(super) fn press_visible(
+        _: &super::VisibleWindow,
+        _: &super::controls::Control,
+        _: &dyn Fn() -> Result<(), String>,
+        _: &super::Guard,
+    ) -> Result<(), String> {
+        available()
+    }
     pub(super) struct Destination;
     pub(super) fn reserve(
         _: super::App,
@@ -138,7 +154,11 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
     };
     guard.check()?;
     match action {
-        Action::ListWindows | Action::FocusWindow { .. } | Action::PlaceWindow { .. } => {
+        Action::ListWindows
+        | Action::FocusWindow { .. }
+        | Action::PlaceWindow { .. }
+        | Action::InspectWindow { .. }
+        | Action::PressControl { .. } => {
             return Err("Window commands require a foreground controller.".into())
         }
         Action::InspectUi { app } => return controls::inspect(*app, &guard),

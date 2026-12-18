@@ -1,6 +1,7 @@
 use super::{platform::Identity, App, Guard};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs::File,
     io::Read,
     sync::{
@@ -18,6 +19,154 @@ const STALE: &str = "Control unavailable or changed. Inspect the app again.";
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CACHE: Mutex<Option<Snapshot>> = Mutex::new(None);
 
+/// A controller owns this snapshot exclusively. Neither the model nor a
+/// second session receives native identities or stable object references.
+pub struct WindowControls {
+    window: super::VisibleWindow,
+    made: Instant,
+    entries: Vec<Control>,
+    partial: bool,
+}
+
+pub struct WindowPress {
+    window: super::VisibleWindow,
+    made: Instant,
+    item: Control,
+}
+
+const EXPIRED: &str = "Controls expired. Inspect the window again.";
+const PAGE: usize = 16;
+
+fn shareable(label: &str) -> bool {
+    if !safe_label(label) || label.trim() != label {
+        return false;
+    }
+    // Do not use URI, location or email labels as control names. A label
+    // can still be sensitive, so the panel shows the actual payload first.
+    let lower = label.to_ascii_lowercase();
+    !label.contains(['/', '\\', '@'])
+        && ![
+            "www.",
+            "mailto:",
+            "file:",
+            "data:",
+            "javascript:",
+            "https:",
+            "http:",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+}
+
+impl WindowControls {
+    pub(super) fn capture(window: &super::VisibleWindow, guard: &Guard) -> Result<Self, String> {
+        guard.check()?;
+        let mut scan = Scan::numbered();
+        super::platform::scan_visible(window, guard, &mut scan)?;
+        guard.check()?;
+        let mut partial = scan.incomplete;
+        let mut entries = scan.finish()?;
+        let total = entries.len();
+        entries.truncate(PAGE);
+        partial |= total != entries.len();
+        Ok(Self {
+            window: window.clone(),
+            made: Instant::now(),
+            entries,
+            partial,
+        })
+    }
+
+    pub fn expired(&self) -> bool {
+        self.made.elapsed() >= LIFETIME
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.window.owner
+    }
+
+    pub fn summary(&self) -> String {
+        let count = self.entries.len();
+        if count == 0 {
+            return "No supported controls found in this window.".into();
+        }
+        format!(
+            "Found {count} control{} in {}.{} Choose a number within 45 seconds.",
+            if count == 1 { "" } else { "s" },
+            self.window.owner,
+            if self.partial {
+                " Some controls were omitted."
+            } else {
+                ""
+            }
+        )
+    }
+
+    pub fn rows(&self) -> Value {
+        Value::Array(
+            self.entries
+                .iter()
+                .enumerate()
+                .map(|(i, item)| json!({"number": i + 1, "label": item.label, "role": item.role}))
+                .collect(),
+        )
+    }
+
+    pub fn has_choices(&self) -> bool {
+        !self.entries.is_empty() && !self.expired()
+    }
+
+    // Consuming the list prevents approval of a sibling after decline,
+    // attempted activation, a rejected model choice or a stale index.
+    pub fn select(mut self, number: u8) -> Result<WindowPress, String> {
+        if self.expired() {
+            return Err(EXPIRED.into());
+        }
+        let index = usize::from(number)
+            .checked_sub(1)
+            .filter(|&i| i < self.entries.len())
+            .ok_or("Choose a control from a fresh inspection.")?;
+        Ok(WindowPress {
+            window: self.window,
+            made: self.made,
+            item: self.entries.swap_remove(index),
+        })
+    }
+}
+
+impl WindowPress {
+    pub fn description(&self) -> String {
+        format!(
+            "{} · {} “{}”",
+            self.window.owner, self.item.role, self.item.label
+        )
+    }
+
+    pub fn remaining(&self) -> Duration {
+        LIFETIME.saturating_sub(self.made.elapsed())
+    }
+
+    pub fn activate(self, cancelled: &AtomicBool) -> Result<String, String> {
+        let guard = Guard {
+            cancelled,
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        let verify = || {
+            guard.check()?;
+            if self.remaining().is_zero() {
+                return Err(EXPIRED.to_owned());
+            }
+            Ok(())
+        };
+        verify()?;
+        super::platform::press_visible(&self.window, &self.item, &verify, &guard)?;
+        Ok(format!(
+            "Activated a {} in {}.",
+            self.item.role, self.window.owner
+        ))
+    }
+}
+
 pub(super) struct Control<I = Identity> {
     pub label: String,
     pub role: &'static str,
@@ -30,22 +179,43 @@ struct Name<'a> {
     role: Option<&'a str>,
 }
 
+// Compare as rendered in the panel, retaining the exact label for approval
+// and native revalidation. The control number alone cannot distinguish two
+// same-named buttons belonging to different rows.
+fn button_key(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// The planner sees a bounded prefix. Local lookup instead streams the
 /// supported tree, keeping only its first match until uniqueness is known.
 pub(super) struct Scan<'a, I = Identity> {
     items: Vec<Control<I>>,
     name: Option<Name<'a>>,
     duplicate: bool,
+    // Numbered inspection only. True means that label was seen twice.
+    buttons: Option<HashMap<String, bool>>,
     pub incomplete: bool,
 }
 
 impl<'a, I> Scan<'a, I> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             items: Vec::new(),
             name: None,
             duplicate: false,
+            buttons: None,
             incomplete: false,
+        }
+    }
+
+    fn numbered() -> Self {
+        Self {
+            buttons: Some(HashMap::new()),
+            ..Self::new()
         }
     }
 
@@ -82,6 +252,24 @@ impl<'a, I> Scan<'a, I> {
                 self.duplicate = true;
                 return;
             }
+        } else if let Some(buttons) = &mut self.buttons {
+            // An index and label cannot convey the current state or effect
+            // of a switch, checkbox or other stateful control.
+            if role != "button" || !shareable(&label) {
+                self.incomplete = true;
+                return;
+            }
+            let key = button_key(&label);
+            if let Some(repeated) = buttons.get_mut(&key) {
+                *repeated = true;
+                self.incomplete = true;
+                return;
+            }
+            if self.items.len() >= LIMIT {
+                self.incomplete = true;
+                return;
+            }
+            buttons.insert(key, false);
         } else if self.items.len() >= LIMIT {
             self.incomplete = true;
             return;
@@ -100,7 +288,9 @@ impl<'a, I> Scan<'a, I> {
         if self.duplicate {
             return true;
         }
-        let page_full = !self.requires_complete() && self.items.len() >= LIMIT;
+        // Keep checking for duplicate button labels beyond the retained
+        // page, within the same node and time limits.
+        let page_full = self.name.is_none() && self.buttons.is_none() && self.items.len() >= LIMIT;
         let stop = expired || visited >= NODE_LIMIT || page_full;
         self.incomplete |= stop;
         stop
@@ -112,7 +302,7 @@ impl<'a, I> Scan<'a, I> {
         room
     }
 
-    fn finish(self) -> Result<Vec<Control<I>>, String> {
+    pub(super) fn finish(mut self) -> Result<Vec<Control<I>>, String> {
         if self.requires_complete() {
             if self.incomplete {
                 return Err(INCOMPLETE.into());
@@ -123,6 +313,10 @@ impl<'a, I> Scan<'a, I> {
             if self.items.is_empty() {
                 return Err("No matching control found.".into());
             }
+        }
+        if let Some(buttons) = self.buttons {
+            self.items
+                .retain(|c| buttons.get(&button_key(&c.label)) == Some(&false));
         }
         Ok(self.items)
     }
@@ -345,6 +539,25 @@ pub(super) fn expire_test_snapshot() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn private_locations_and_hidden_characters_are_not_control_labels() {
+        for name in [
+            " /file",
+            "https://site",
+            "Help WWW.example.org",
+            "user@org",
+            "A\u{200b}B",
+            "C:\\File",
+            "MailTo:hello",
+            "data:secret",
+            "a\nb",
+            "   ",
+        ] {
+            assert!(!shareable(name));
+        }
+        assert!(shareable("Turn on Wi-Fi"));
+    }
+
     fn unique_match<'a>(
         app: App,
         label: &str,
@@ -365,6 +578,40 @@ mod tests {
         let items = scan.finish()?;
         assert_eq!(items.len(), 1);
         Ok(items[0].identity)
+    }
+
+    #[test]
+    fn numbered_controls_keep_only_unambiguous_ordinary_buttons() {
+        let mut numbered = Scan::numbered();
+        let mut planner = Scan::new();
+        for role in [
+            "checkbox",
+            "switch",
+            "toggle",
+            "radio",
+            "menu",
+            "menu button",
+            "pop-up button",
+        ] {
+            numbered.offer(role.into(), role, || panic!("retained {role}"));
+            planner.offer(role.into(), role, || 1);
+            let mut named = Scan::named(App::Editor, role, Some(role));
+            named.offer(role.into(), role, || 1);
+            assert_eq!(selected(named), Ok(1));
+        }
+        assert_eq!(planner.finish().unwrap().len(), 7);
+        numbered.offer("file:/hidden".into(), "button", || unreachable!());
+        numbered.offer("Delete row".into(), "button", || 0);
+        for i in 1..LIMIT {
+            numbered.offer(format!("Item {i}"), "button", || i);
+        }
+        assert!(!numbered.stop_before_node(LIMIT + 8, false));
+        numbered.offer("Delete  ROW".into(), "button", || unreachable!());
+        numbered.offer("Later".into(), "button", || panic!("exceeded the cap"));
+        assert!(numbered.stop_before_node(NODE_LIMIT, false));
+        let buttons = numbered.finish().unwrap();
+        assert_eq!(buttons.len(), LIMIT - 1);
+        assert!(buttons.iter().enumerate().all(|(i, c)| c.identity == i + 1));
     }
 
     #[test]

@@ -163,6 +163,32 @@ impl WindowSession {
             .ok_or_else(|| STALE.into())
     }
 
+    fn current(guard: &Guard) -> Result<Vec<VisibleWindow>, String> {
+        guard.check()?;
+        let mut windows = platform::visible(guard)?;
+        guard.check()?;
+        windows.retain(VisibleWindow::valid);
+        let mut seen = std::collections::HashSet::new();
+        if windows.iter().any(|w| !seen.insert(w.id)) {
+            return Err("The window list changed. Try again.".into());
+        }
+        Ok(windows)
+    }
+
+    pub fn inspect(
+        &self,
+        name: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<super::WindowControls, String> {
+        let guard = Guard {
+            cancelled,
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        let windows = Self::current(&guard)?;
+        let window = self.resolve(name, &windows, Instant::now())?;
+        super::WindowControls::capture(window, &guard)
+    }
+
     /// Runs under the existing host gate. The controller adopts the new
     /// snapshot only if this operation is still current at completion.
     pub fn execute(
@@ -175,17 +201,11 @@ impl WindowSession {
             deadline: Instant::now() + Duration::from_secs(3),
         };
         guard.check()?;
-        if !action.uses_window_session() {
+        if !action.uses_window_session() || action.uses_window_controls() {
             return Err("Not a visible window command.".into());
         }
         clear_controls();
-        let mut windows = platform::visible(&guard)?;
-        guard.check()?;
-        windows.retain(VisibleWindow::valid);
-        let mut seen = std::collections::HashSet::new();
-        if windows.iter().any(|w| !seen.insert(w.id)) {
-            return Err("The window list changed. Try again.".into());
-        }
+        let windows = Self::current(&guard)?;
         let now = Instant::now();
         let (name, layout) = match action {
             Action::ListWindows => return Ok((self.remember_list(windows, now), self)),

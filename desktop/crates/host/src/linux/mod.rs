@@ -221,7 +221,12 @@ impl Display {
             .collect())
     }
 
-    fn visible_clients(&self, only: Option<Window>, guard: &Guard) -> Result<Vec<VisibleWindow>> {
+    fn visible_clients(
+        &self,
+        only: Option<Window>,
+        guard: &Guard,
+        require_xres: bool,
+    ) -> Result<Vec<VisibleWindow>> {
         guard.check()?;
         let ids = self.stacking()?;
         if ids.len() > 256 {
@@ -246,6 +251,13 @@ impl Display {
             Err(ConnectionError::UnsupportedExtension) => false,
             Err(e) => return Err(e.into()),
         };
+        if require_xres && !xres {
+            return Err("X-Resource 1.2 is required for control access".into());
+        }
+        enum PidSource<S, H> {
+            Server(S),
+            Hint(H),
+        }
         let mut pending = Vec::new();
         for id in ids
             .into_iter()
@@ -260,12 +272,19 @@ impl Display {
             let class =
                 conn.get_property(false, id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)?;
             let pid = if xres {
-                Ok(conn.res_query_client_ids(&[ClientIdSpec {
+                PidSource::Server(conn.res_query_client_ids(&[ClientIdSpec {
                     client: id,
                     mask: ClientIdMask::LOCAL_CLIENT_PID,
                 }])?)
             } else {
-                Err(conn.get_property(false, id, a._NET_WM_PID, AtomEnum::CARDINAL, 0, 1)?)
+                PidSource::Hint(conn.get_property(
+                    false,
+                    id,
+                    a._NET_WM_PID,
+                    AtomEnum::CARDINAL,
+                    0,
+                    1,
+                )?)
             };
             pending.push((id, attrs, desktop, kind, class, pid));
         }
@@ -297,7 +316,7 @@ impl Display {
                 continue;
             };
             let pid = match pid {
-                Ok(request) => {
+                PidSource::Server(request) => {
                     let reply = request.reply()?;
                     let [client] = reply.ids.as_slice() else {
                         continue;
@@ -307,7 +326,7 @@ impl Display {
                     };
                     *pid
                 }
-                Err(property) => one_value(&property.reply()?).unwrap_or(0),
+                PidSource::Hint(property) => one_value(&property.reply()?).unwrap_or(0),
             };
             if pid > 0 && pid <= i32::MAX as u32 {
                 windows.push(VisibleWindow {
@@ -323,7 +342,7 @@ impl Display {
     }
 
     fn verify(&self, target: &VisibleWindow, guard: &Guard) -> Result<()> {
-        let current = self.visible_clients(Some(target.id), guard)?;
+        let current = self.visible_clients(Some(target.id), guard, false)?;
         if !matches!(current.as_slice(), [w] if w.pid == target.pid && w.owner == target.owner) {
             return Err(
                 "That window is no longer available. Say list my windows to refresh.".into(),
@@ -453,6 +472,8 @@ impl Display {
             | Action::ListWindows
             | Action::FocusWindow { .. }
             | Action::PlaceWindow { .. }
+            | Action::InspectWindow { .. }
+            | Action::PressControl { .. }
             | Action::InspectUi { .. } => unreachable!(),
             Action::DescribeDesktop => {
                 let active = self.active()?;
@@ -517,7 +538,7 @@ pub fn available() -> std::result::Result<(), String> {
 
 pub(super) fn visible(guard: &Guard) -> std::result::Result<Vec<VisibleWindow>, String> {
     guard.check()?;
-    let result = Display::connect().and_then(|d| d.visible_clients(None, guard));
+    let result = Display::connect().and_then(|d| d.visible_clients(None, guard, false));
     guard.check()?;
     result
         .map_err(|_| "Could not verify the visible windows. Say list my windows to refresh.".into())
@@ -595,8 +616,7 @@ pub(super) fn commit(
 }
 
 pub(super) fn scan(app: App, guard: &Guard, out: &mut Scan<'_>) -> std::result::Result<(), String> {
-    let (window, pid) = target(app).map_err(|e| e.to_string())?;
-    atspi::scan(app, window, pid, guard, out).map_err(|e| e.to_string())
+    atspi::scan(atspi::Surface::Known(app), guard, out).map_err(|e| e.to_string())
 }
 
 pub(super) fn press(
@@ -604,7 +624,53 @@ pub(super) fn press(
     control: &Control,
     verify: &dyn Fn() -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
-    atspi::press(app, control, verify).map_err(|e| e.to_string())
+    atspi::press(atspi::Surface::Known(app), control, verify).map_err(|e| e.to_string())
+}
+
+// X11 focus can legitimately move to the approval panel. Require one
+// viewable window owned by this exact client, independently of focus.
+fn verify_visible(target: &VisibleWindow, guard: &Guard) -> std::result::Result<(), String> {
+    const CHANGED: &str = "Use one visible window of that app. Inspect it again.";
+    guard.check()?;
+    let windows = Display::connect()
+        .and_then(|d| d.visible_clients(None, guard, true))
+        .map_err(|_| CHANGED)?;
+    let mut owned = windows.iter().filter(|w| w.pid == target.pid);
+    if !owned
+        .next()
+        .is_some_and(|w| w.id == target.id && w.owner == target.owner)
+        || owned.next().is_some()
+    {
+        return Err(CHANGED.into());
+    }
+    guard.check()
+}
+
+pub(super) fn scan_visible(
+    target: &VisibleWindow,
+    guard: &Guard,
+    out: &mut Scan<'_>,
+) -> std::result::Result<(), String> {
+    verify_visible(target, guard)?;
+    atspi::scan(atspi::Surface::Selected(target), guard, out)
+        .map_err(|_| "Could not verify a unique accessible window. Inspect it again.")?;
+    verify_visible(target, guard)
+}
+
+pub(super) fn press_visible(
+    target: &VisibleWindow,
+    control: &Control,
+    verify: &dyn Fn() -> std::result::Result<(), String>,
+    guard: &Guard,
+) -> std::result::Result<(), String> {
+    let check = || {
+        verify_visible(target, guard)?;
+        verify()
+    };
+    check()?;
+    atspi::press(atspi::Surface::Selected(target), control, &check)
+        .map_err(|_| "Could not confirm that control. Check the window before retrying.")?;
+    check().map_err(|_| "Control sent. Check the app before retrying.".into())
 }
 
 #[cfg(test)]

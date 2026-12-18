@@ -378,13 +378,14 @@ impl Engine {
         let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.target);
         let next = intent::parse(text, is_final, self.turn.voice, recent);
         if is_final {
-            self.private_input = next.actions.iter().any(|action| {
-                action.uses_window_session()
-                    || matches!(
-                        action,
-                        Action::PressNamedControl { .. } | Action::TypeText { .. }
-                    )
-            });
+            self.private_input = matches!(next.question, Some(intent::Question::WindowControls))
+                || next.actions.iter().any(|action| {
+                    action.uses_window_session()
+                        || matches!(
+                            action,
+                            Action::PressNamedControl { .. } | Action::TypeText { .. }
+                        )
+                });
         }
         // Only early actions can be active while listening. A revision can
         // invalidate one even when the replacement is still incomplete.
@@ -638,6 +639,8 @@ impl Engine {
                     .all(|a| intent::window_ref(a) == Some(window.target))
         });
         let mut response = self.turn.last_result.take().unwrap_or_default();
+        let populated = !response.is_empty() && response != "No visible app windows found.";
+        const INSPECT_HINT: &str = " Say “Inspect window one” to check available controls.";
         if !self.turn.failed {
             match self.turn.intent.question {
                 Some(intent::Question::Help) => {
@@ -656,16 +659,38 @@ impl Engine {
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
                     response = format!("I can list visible windows and check focus. I can’t see screen contents. {response}");
+                    if populated {
+                        response.push_str(INSPECT_HINT);
+                    }
                 }
-                Some(intent::Question::WhichApp) => {
+                Some(intent::Question::WindowControls) => {
+                    response = "Please specify one window or control. Try “Inspect window one” or “Click control two.”".into();
+                }
+                Some(intent::Question::WhichApp(layout)) => {
                     response = match self.turn.previous_window {
                         Some(WindowResult {
                             target: intent::WindowRef::App(app),
                             ok: false,
                             ..
-                        }) if self.turn.attempted.is_empty() => format!(
-                            "I couldn’t complete the last command for {app:?}. Which app should I move?"
-                        ),
+                        }) if self.turn.attempted.is_empty() => {
+                            use rt_protocol::Layout;
+                            let side = match layout {
+                                Some(Layout::TopLeft) => Some("top left"),
+                                Some(Layout::TopRight) => Some("top right"),
+                                Some(Layout::BottomLeft) => Some("bottom left"),
+                                Some(Layout::BottomRight) => Some("bottom right"),
+                                Some(Layout::Left) => Some("left"),
+                                Some(Layout::Right) => Some("right"),
+                                Some(Layout::Maximize) | None => None,
+                            };
+                            let hint = match side {
+                                Some(side) => {
+                                    format!("If it’s visible, say “Move {app:?} to the {side}.”")
+                                }
+                                None => "Give the app name and position together.".into(),
+                            };
+                            format!("I couldn’t confirm {app:?}. Which app should I move? {hint}")
+                        }
                         _ => "Which app should I move?".into(),
                     };
                 }
@@ -714,12 +739,28 @@ impl Engine {
                     "I listed the visible windows. Choose one by name or number."
                 }
                 Action::FocusWindow { .. } => "Focused that window.",
+                Action::InspectWindow { goal: None, .. } => {
+                    "Check the panel for available controls."
+                }
+                Action::InspectWindow { goal: Some(_), .. } => {
+                    "The result of your request is in the panel."
+                }
+                Action::PressControl { .. } => "Pressed that control.",
                 _ => "Positioned that window.",
             };
+            let mut speech = spoken.to_owned();
+            if !self.turn.failed
+                && self.live
+                && populated
+                && matches!(
+                    self.turn.intent.question,
+                    Some(intent::Question::Visibility)
+                )
+            {
+                speech.push_str(INSPECT_HINT);
+            }
             out.push(Effect::Reply { text: response });
-            out.push(Effect::Speak {
-                text: spoken.into(),
-            });
+            out.push(Effect::Speak { text: speech });
         } else {
             self.reply(response, out);
             self.turn.phrases.flush(out);

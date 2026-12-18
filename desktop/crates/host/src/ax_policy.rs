@@ -47,6 +47,62 @@ pub(super) fn identify(path: &str) -> Option<App> {
     })
 }
 
+/// A valid Accessibility PID is authoritative even if it is not our
+/// target. Ask Process Manager only when AX cannot report a process.
+pub(super) fn focus_pid(ax: Option<i32>, fallback: impl FnOnce() -> Option<i32>) -> Option<i32> {
+    ax.filter(|&pid| pid > 0)
+        .or_else(fallback)
+        .filter(|&pid| pid > 0)
+}
+
+pub(super) const CANNOT_COMPLETE: i32 = -25204;
+
+/// kAXErrorCannotComplete leaves delivery indeterminate. Only focus and
+/// position have independent, guarded readback. Never replay the write.
+pub(super) enum VerifiedWrite {
+    Frontmost,
+    Position,
+}
+
+impl VerifiedWrite {
+    pub(super) fn apply<T>(
+        self,
+        write: impl FnOnce(&'static str) -> i32,
+        readback: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let key = match self {
+            Self::Frontmost => "AXFrontmost",
+            Self::Position => "AXPosition",
+        };
+        match write(key) {
+            0 | CANNOT_COMPLETE => readback(),
+            error => Err(format!("{key} unavailable (Accessibility error {error})")),
+        }
+    }
+}
+
+pub(super) enum Read<T> {
+    Value(T),
+    Absent,
+    Pending,
+}
+
+/// A timeout is not evidence that the focused window is absent. Retry
+/// only the observation, never redirect this read to the main window.
+pub(super) fn placement_candidate<T>(
+    focused: Read<T>,
+    main: impl FnOnce() -> Result<Read<T>, String>,
+) -> Result<Option<T>, String> {
+    let candidate = match focused {
+        Read::Absent => main()?,
+        other => other,
+    };
+    Ok(match candidate {
+        Read::Value(window) => Some(window),
+        Read::Pending | Read::Absent => None,
+    })
+}
+
 /// WindowServer z-order can include an inactive floating panel ahead of
 /// the app receiving input. Require a visible row for the native focus PID.
 pub(super) struct Foreground {
@@ -191,6 +247,17 @@ impl Frame {
             && (self.width - expected.width).abs() <= 1.0
             && (self.height - expected.height).abs() <= 1.0
     }
+
+    /// AX objects can remain in a window's child array when scrolled
+    /// out of view. Require a usable control center within the viewport.
+    pub(super) fn contains_center(self, control: Self) -> bool {
+        let x = control.x + control.width / 2.0;
+        let y = control.y + control.height / 2.0;
+        self.valid()
+            && control.valid()
+            && (self.x..self.x + self.width).contains(&x)
+            && (self.y..self.y + self.height).contains(&y)
+    }
 }
 
 /// Window numbers are session-unique. The owner's name is for display and
@@ -260,6 +327,38 @@ pub(super) fn press_role(role: &str) -> Option<&'static str> {
     })
 }
 
+/// General window inspection traverses only native UI containers.
+/// Treat document, web, text, menu, link and unknown subtrees as opaque.
+pub(super) fn control_container(role: &str) -> bool {
+    matches!(
+        role,
+        "AXWindow"
+            | "AXGroup"
+            | "AXToolbar"
+            | "AXTabGroup"
+            | "AXSplitGroup"
+            | "AXRadioGroup"
+            | "AXLayoutArea"
+            | "AXLayoutItem"
+            | "AXGrid"
+            | "AXScrollArea"
+            | "AXTable"
+            | "AXOutline"
+            | "AXList"
+            | "AXBrowser"
+            | "AXCell"
+            | "AXRow"
+            | "AXColumn"
+    )
+}
+
+pub(super) fn viewport(role: &str) -> bool {
+    matches!(
+        role,
+        "AXScrollArea" | "AXTable" | "AXOutline" | "AXList" | "AXBrowser"
+    )
+}
+
 /// Prefer the title. An absent or unusable title permits the description,
 /// but a failed read could hide a different name. Only a best-effort
 /// planner inspection can fall back after that failure.
@@ -324,6 +423,135 @@ pub(super) fn agreed_caret(first: (isize, isize), latest: (isize, isize)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_focus_is_a_fallback_only_when_ax_has_no_pid() {
+        for missing in [None, Some(-1), Some(0)] {
+            assert_eq!(focus_pid(missing, || Some(42)), Some(42));
+            assert_eq!(focus_pid(missing, || Some(0)), None);
+        }
+        assert_eq!(focus_pid(Some(99), || panic!("already known")), Some(99));
+        let mut front = Foreground::new(focus_pid(Some(99), || Some(42)));
+        front.observe(42, Some(App::Calculator));
+        assert!(!front.matches(App::Calculator, Some(42)));
+    }
+
+    #[test]
+    fn indeterminate_delivery_requires_independent_readback_and_never_replays() {
+        for status in [0, CANNOT_COMPLETE] {
+            let mut writes = 0;
+            let result = VerifiedWrite::Position.apply(
+                |key| {
+                    writes += 1;
+                    assert_eq!(key, "AXPosition");
+                    status
+                },
+                || Ok(42),
+            );
+            assert_eq!(result, Ok(42));
+            assert_eq!(writes, 1);
+            for reason in ["cancelled", "wrong PID", "not focused"] {
+                let result: Result<(), String> = VerifiedWrite::Frontmost.apply(
+                    |key| {
+                        assert_eq!(key, "AXFrontmost");
+                        status
+                    },
+                    || Err(reason.into()),
+                );
+                assert_eq!(result.unwrap_err(), reason);
+            }
+        }
+        for hard in [-25201, -25202, -25205, -25211, -25212] {
+            let result: Result<(), String> = VerifiedWrite::Position.apply(
+                |_| hard,
+                || panic!("a hard rejection must not be converted into success"),
+            );
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn cold_window_observation_never_redirects_a_timed_out_focus_query() {
+        let main = || Ok(Read::Value(8));
+        assert_eq!(placement_candidate(Read::Value(7), main), Ok(Some(7)));
+        assert_eq!(placement_candidate(Read::Absent, main), Ok(Some(8)));
+        assert_eq!(
+            placement_candidate::<i32>(Read::Pending, || panic!("unsafe fallback")),
+            Ok(None)
+        );
+        for unavailable in [Read::Absent, Read::Pending] {
+            assert_eq!(
+                placement_candidate::<i32>(Read::Absent, || Ok(unavailable)),
+                Ok(None)
+            );
+        }
+        assert!(placement_candidate::<i32>(Read::Absent, || Err("invalid".into())).is_err());
+    }
+
+    #[test]
+    fn window_scan_stays_out_of_documents_and_editable_fields() {
+        for role in [
+            "AXWebArea",
+            "AXDocument",
+            "AXLink",
+            "AXStaticText",
+            "AXTextArea",
+            "AXTextField",
+            "AXSecureTextField",
+            "AXComboBox",
+            "AXMenu",
+            "AXMenuItem",
+            "AXSheet",
+            "AXDrawer",
+            "AXImage",
+            "AXUnknown",
+        ] {
+            assert!(!control_container(role), "{role}");
+            assert_eq!(press_role(role), None, "{role}");
+        }
+        for role in ["AXWindow", "AXToolbar", "AXGroup", "AXTabGroup"] {
+            assert!(control_container(role));
+            assert!(!viewport(role));
+            assert_eq!(press_role(role), None);
+        }
+        for role in [
+            "AXList",
+            "AXScrollArea",
+            "AXTable",
+            "AXOutline",
+            "AXBrowser",
+        ] {
+            assert!(control_container(role));
+            assert!(viewport(role));
+        }
+    }
+
+    #[test]
+    fn viewport_rejects_offscreen_or_empty_controls() {
+        let area = Frame {
+            x: -400.0,
+            y: 50.0,
+            width: 400.0,
+            height: 100.0,
+        };
+        let button = Frame {
+            x: -340.0,
+            y: 80.0,
+            width: 64.0,
+            height: 20.0,
+        };
+        assert!(area.contains_center(button));
+        assert!(!area.contains_center(Frame { y: 140.0, ..button }));
+        assert!(!area.contains_center(Frame { x: -2.0, ..button }));
+        assert!(!area.contains_center(Frame {
+            width: 0.0,
+            ..button
+        }));
+        assert!(!area.contains_center(Frame {
+            height: f64::NAN,
+            ..button
+        }));
+    }
 
     #[test]
     fn general_owner_rejects_self_launcher_and_private_or_invalid_labels() {
