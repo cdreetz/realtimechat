@@ -22,6 +22,7 @@ python3 tests/test_compare_continuous.py
 python3 tests/test_compare_corrections.py
 python3 tests/test_compare_quiet.py
 python3 tests/test_asr_onsets.py
+python3 tests/test_asr_alignment.py
 python3 tests/test_private_prompt_ab.py
 python3 tests/test_isolated_voice.py
 python3 tests/test_question_gate.py
