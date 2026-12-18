@@ -1,5 +1,23 @@
 # Continuous local voice test
 
+## Managed session
+
+A 12-vCPU Prime Linux sandbox ran the packaged x86-64-v3 service with Whisper base.en, the local Piper voice and two app-managed Qwen3 1.7B servers. The executable SHA-256 was `613c6074ee8daa7b65fcbe85fb6f264d1b4e7fc7569929796920bc16b083e359`. Each session submitted six background jobs and played the same 18 arithmetic questions, six numeric follow-ups and six interrupted stories. All answers, interruptions and jobs passed those checks. The first session failed the separate memory limit.
+
+| Condition | Both models ready | Final to first PCM p50 / p95 | App + voice RSS growth | Result |
+| --- | ---: | ---: | ---: | --- |
+| [Ordinary package](managed-30-first.jsonl) | 24.61 s | 271 / 1,026 ms | 96.56 MiB | Failed 96 MiB limit |
+| [Instrumented, arena disabled](managed-allocator.jsonl) | 23.64 s | 357 / 1,092 ms | 63.88 MiB | Passed |
+| [Instrumented, default arena](managed-allocator.jsonl) | 9.06 s | 267 / 1,023 ms | 55.32 MiB | Passed |
+
+The first session lasted 78.7 seconds after startup. The launcher authenticated at 731 ms. The foreground service spent about 4.97 s warming fixed prompts. Three of six interrupted generations had estimated audio still to play. The median time from detected recovery speech onset to the clear event was 40.61 ms. This does not include hardware playback buffers.
+
+The Rust app accounted for 0.49 MiB of the first run's growth and Piper for 96.07 MiB. The largest jumps followed longer story synthesis. In the same run the two separate model servers peaked at approximately 4,079 and 2,790 MiB, with a combined 10.74 MiB for their monitors. The 96 MiB gate applies only to growth in the app and voice process. It does not cap total memory. Two passing repeats do not establish a bound or settle how much variability is due to synthesis length, host cache state or the allocator.
+
+To instrument a repeat use `python3 tests/piper_retention.py session --managed --turns 30` and optionally append `--no-arena`. The interpreter wrapper adds timing and process sampling only for the test. See [Piper retention](piper.md#does-memory-keep-growing-with-sentence-length) for the separate synthetic phrase comparison.
+
+## Running the test
+
 Run this test on an isolated Linux model host with a release build of the desktop service, Python 3 with `websockets`, eSpeak NG, SoX and a readable `/proc`. Use the [local inference setup](inference.md) for Whisper tiny.en or base.en, Piper and two local Qwen servers. Keep both model servers running across the entire session. They should serve the weights directly, with no network forwarding.
 
 Set absolute paths for `RT_WHISPER_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL`. The following example assumes the Qwen alias and loopback ports from the guide. The default binary is `target/release/realtime-desktop`. Pass `--binary` to test an unpacked release. Choose 20 to 60 turns in blocks of five.
@@ -11,6 +29,8 @@ python3 tests/continuous_voice.py --turns 20 --binary target/release/realtime-de
 ```
 
 The harness rejects non-loopback endpoints and requires different foreground and worker ports in the default mode. It passes only the local model settings and a temporary home and task directory to the service. It launches `--launcher` without API or live flags, verifies preview and local recognition, and fails on any desktop action. It uses neither a physical microphone nor a playback device. The test sends no credentials and starts no paid providers.
+
+To include model startup, use the [managed GGUF setup](inference.md#let-the-app-run-the-local-models), without chat or worker URLs. Run `python3 tests/continuous_voice.py --managed --turns 30`. The harness records panel and model readiness from launch in `managed_startup_ms`. It begins paced audio when both roles are ready and fails if either subsequently degrades. The ordinary turn timings exclude this startup interval. The approximate server and monitor RSS samples in `rss_mib.managed` are separate from the app and Piper memory check. Summing process RSS can count shared pages more than once.
 
 For a control run, append `--no-workers`. This omits all task submissions, ignores worker endpoint settings and rejects any observed job. Use the same binary, server configuration, number of turns and speech fixtures. Alternate the order across paired runs to reduce warm-up bias. A server can retain state between sessions. The comparison measures behavior under these conditions and cannot isolate a particular scheduler or cache effect. Run `python3 tests/test_continuous_voice.py` to check the timing logic with simulated events.
 

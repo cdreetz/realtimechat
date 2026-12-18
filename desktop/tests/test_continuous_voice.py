@@ -1,9 +1,13 @@
 """Deterministic timing checks for the continuous speech harness. No models or sockets."""
+import asyncio
 import json
 import os
 from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import continuous_voice as voice
 
@@ -20,6 +24,98 @@ def ordinary(number=1):
 
 
 class ContinuousVoiceTests(unittest.TestCase):
+    def test_managed_is_explicit_and_excludes_credentials_and_other_routes(self):
+        path = str(Path(__file__).resolve())
+        files = dict(RT_WHISPER_MODEL=path, RT_PIPER_PYTHON=sys.executable,
+                     RT_PIPER_MODEL=path, RT_LLAMA_SERVER=sys.executable, RT_GGUF_MODEL=path)
+        env = dict(files, OPENAI_API_KEY="secret", RT_CHAT_API_KEY="secret",
+                   RT_WORKER_API_KEY="secret", HTTP_PROXY="private", RT_CHAT_MODEL="unused")
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(voice.Check, "RT_CHAT_BASE_URL"):
+                voice.local_env(".")
+            self.assertEqual(voice.local_env(".", managed=True), dict(files, HOME=".", RT_STATE_DIR="tasks"))
+            for key in ("RT_LLAMA_SERVER", "RT_GGUF_MODEL"):
+                with patch.dict(os.environ, {key: "relative"}), self.assertRaisesRegex(voice.Check, key):
+                    voice.local_env(".", managed=True)
+            for key in ("RT_CHAT_BASE_URL", "RT_WORKER_BASE_URL"):
+                with patch.dict(os.environ, {key: "http://127.0.0.1:8087/v1"}):
+                    with self.assertRaisesRegex(voice.Check, key):
+                        voice.local_env(".", workers=False, managed=True)
+            os.environ["RT_CHAT_BASE_URL"] = "http://127.0.0.1:8087/v1"
+            external = voice.local_env(".", workers=False)
+            self.assertNotIn("RT_LLAMA_SERVER", external)
+            self.assertNotIn("RT_GGUF_MODEL", external)
+
+    def test_managed_waits_for_both_models_and_rejects_later_degradation(self):
+        events = [dict(type="tasks", items=[]),
+                  dict(type="inference", foreground="loading", background="ready"),
+                  dict(type="inference", foreground="warming", background="ready"),
+                  dict(type="inference", foreground="ready", background="ready")]
+        ws = SimpleNamespace(recv=AsyncMock(side_effect=[json.dumps(e) for e in events]))
+        probe = voice.Probe(ws, 0, managed=True, workers=False)
+        with patch.object(voice, "monotonic", side_effect=[2, 2.1, 2.2, 2.5, 3.0]):
+            asyncio.run(probe.wait_models(1))
+        self.assertEqual(probe.startup, dict(launch_to_panel=1000, launch_to_foreground=2000,
+                                             launch_to_background=1200, launch_to_both=2000,
+                                             panel_to_both=1000, observed_warming=500))
+        event(probe, 4, type="inference", foreground="ready", background="ready")
+        for role in ("foreground", "background"):
+            for phase in ("loading", "warming", "restarting", "failed"):
+                states = dict(foreground="ready", background="ready")
+                states[role] = phase
+                with self.assertRaisesRegex(voice.Check, role):
+                    event(probe, 5, type="inference", **states)
+
+    def test_managed_startup_never_bypasses_errors_or_missing_status(self):
+        for update in (dict(type="inference", foreground="failed", background="loading"),
+                       dict(type="inference", foreground="ready"),
+                       dict(type="tasks", items=[dict(id=1, status="running")]),
+                       dict(type="error", message="model failed")):
+            ws = SimpleNamespace(recv=AsyncMock(return_value=json.dumps(update)))
+            probe = voice.Probe(ws, 0, managed=True, workers=False)
+            with self.assertRaises(voice.Check):
+                asyncio.run(probe.wait_models(1))
+            self.assertIsNone(probe.startup)
+
+    def test_managed_proc_tree_separates_piper_monitors_and_servers(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(voice.os, "sysconf", return_value=4096):
+            proc = Path(folder)
+
+            def process(pid, mib, children="", argv=()):
+                root = proc / str(pid)
+                task = root / "task" / str(pid)
+                task.mkdir(parents=True)
+                (task / "children").write_text(children)
+                (root / "statm").write_text(f"0 {mib * 256} 0")
+                (root / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+
+            process(1, 140, "2 3")
+            thread = proc / "1/task/8"
+            thread.mkdir()
+            (thread / "children").write_text("4")
+            process(2, 200, argv=(b"python", b"-I", b"-u", b"-c", b"RTPIPER1"))
+            process(3, 4, "5", (b"app", b"--local-model-child", b"fg"))
+            process(4, 6, "6", (b"app", b"--local-model-child", b"bg"))
+            process(5, 1100)
+            process(6, 900)
+            turn = ordinary()
+            turn.memory = voice.rss(1, managed=True, proc=proc)
+            self.assertEqual(turn.memory, (140, 200, 1100, 900, 10))
+            first = turn.row(3, voice.WorkerClock())
+            turn.memory = (141, 201, 1400, 1100, 11)
+            last = turn.row(3, voice.WorkerClock())
+            summary = voice.memory_summary([first] * 8 + [last] * 4)
+            self.assertEqual(summary["growth"], 2)
+            self.assertEqual(summary["managed"]["foreground"]["growth"], 300)
+            self.assertEqual(summary["managed"]["background"]["growth"], 200)
+            self.assertEqual(summary["managed"]["monitors"]["growth"], 1)
+            (proc / "4/task/4/children").write_text("")
+            with self.assertRaisesRegex(voice.Check, "one server"):
+                voice.rss(1, managed=True, proc=proc)
+            (proc / "1/task/1/children").write_text("2")
+            (thread / "children").write_text("")
+            self.assertEqual(voice.rss(1, proc=proc), (140, 200))
+
     def test_job_submitted_between_turns_does_not_leak_into_previous_turn(self):
         probe = voice.Probe(None, 0)
         probe.active = ordinary()

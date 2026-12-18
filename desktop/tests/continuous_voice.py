@@ -40,14 +40,22 @@ def report(**fields):
     print(json.dumps(fields, separators=(",", ":")), flush=True)
 
 
-def local_env(home, workers=True):
+def local_env(home, workers=True, managed=False):
     # Explicit positive allowlist. No inherited API keys, proxy, task store
-    # or desktop session. Both HTTP clients must use literal loopback IPs.
+    # or desktop session. Managed inference must not mix in provider URLs.
     env = {"HOME": home, "RT_STATE_DIR": str(Path(home) / "tasks")}
-    for key in ("RT_WHISPER_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL"):
+    files = ("RT_WHISPER_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL")
+    if managed:
+        for key in ("RT_CHAT_BASE_URL", "RT_WORKER_BASE_URL"):
+            require(key not in os.environ, "unset " + key + " for --managed")
+        files += ("RT_LLAMA_SERVER", "RT_GGUF_MODEL")
+    for key in files:
         path = Path(os.getenv(key, ""))
         require(path.is_absolute() and path.is_file(), "set an absolute path for " + key)
         env[key] = str(path)
+    if managed:
+        require(os.access(env["RT_LLAMA_SERVER"], os.X_OK), "RT_LLAMA_SERVER must be executable")
+        return env
     for kind in (("CHAT", "WORKER") if workers else ("CHAT",)):
         base = f"RT_{kind}_BASE_URL"
         model = f"RT_{kind}_MODEL"
@@ -73,24 +81,47 @@ def audio(text):
     return [pcm[i:i + FRAME] for i in range(0, len(pcm), FRAME)]
 
 
-def rss(pid):
-    # Only the service and its one Piper subprocess belong to this test.
-    # The pre-existing llama.cpp daemons have independent process lifetimes.
-    root = Path("/proc") / str(pid)
+def child_pids(root):
     children = set()
     for path in root.glob("task/*/children"):
         try:
             children.update(path.read_text().split())
         except FileNotFoundError:
             pass  # A completed short-lived task may vanish during enumeration.
-    require(len(children) == 1, "expected a single Piper process")
+    return children
+
+
+def rss(pid, managed=False, proc=Path("/proc")):
+    # Traverse only descendants of our preview launcher. RSS can include
+    # shared pages. Keep both managed servers outside the app + Piper gate.
+    children = child_pids(proc / str(pid))
     page_kib = os.sysconf("SC_PAGE_SIZE") // 1024
 
     def mib(process):
-        pages = int((Path("/proc") / str(process) / "statm").read_text().split()[1])
+        pages = int((proc / str(process) / "statm").read_text().split()[1])
         return round(pages * page_kib / 1024, 2)
 
-    return mib(pid), mib(children.pop())
+    if not managed:
+        require(len(children) == 1, "expected a single Piper process")
+        return mib(pid), mib(children.pop())
+
+    piper, servers, monitors = [], {}, 0
+    for child in children:
+        # Never log argv. Only inspect known launcher signatures and roles.
+        argv = (proc / child / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        if argv[1:2] == [b"--local-model-child"]:
+            role = argv[-1]
+            require(role in (b"fg", b"bg") and role not in servers, "invalid model monitor role")
+            owned = child_pids(proc / child)
+            require(len(owned) == 1, "expected one server per model monitor")
+            servers[role] = mib(owned.pop())
+            monitors += mib(child)
+        elif len(argv) >= 5 and argv[1:4] == [b"-I", b"-u", b"-c"] and b"RTPIPER1" in argv[4]:
+            piper.append(child)
+        else:
+            raise Check("unknown preview subprocess")
+    require(len(piper) == 1 and len(servers) == 2, "incomplete managed process tree")
+    return mib(pid), mib(piper[0]), servers[b"fg"], servers[b"bg"], round(monitors, 2)
 
 
 def ms(start, end):
@@ -172,6 +203,8 @@ class Turn:
             "token_to_pcm": workers.overlap_ms(self.token, waited_pcm),
         }
         memory = dict(zip(("app", "piper"), self.memory)) if self.memory else None
+        if len(self.memory) > 2:
+            memory["managed"] = dict(zip(("foreground", "background", "monitors"), self.memory[2:]))
         hit = None
         diagnostics = {}
         if self.expected:
@@ -200,17 +233,34 @@ class Turn:
 
 
 class Probe:
-    def __init__(self, ws, pid, workers=True):
+    def __init__(self, ws, pid, workers=True, managed=False):
         self.ws, self.pid = ws, pid
         self.active = self.pending = None
         self.rows = []
         self.workers = workers
+        self.managed = managed
+        self.model_ready = {}
+        self.warming = 0
+        self.startup = None
         self.worker_clock = WorkerClock()
         self.jobs = {}
         self.mic = self.stopping = self.stopped = False
 
     async def send(self, **message):
         await self.ws.send(json.dumps(message))
+
+    async def wait_models(self, launched):
+        panel = monotonic()
+        # The server may send the initial task snapshot before model status.
+        # Use the normal receiver so errors and unexpected jobs are not lost.
+        while len(self.model_ready) < 2:
+            self.update(await self.ws.recv())
+        ready = max(self.model_ready.values())
+        self.startup = dict(launch_to_panel=ms(launched, panel),
+                            launch_to_foreground=ms(launched, self.model_ready["foreground"]),
+                            launch_to_background=ms(launched, self.model_ready["background"]),
+                            launch_to_both=ms(launched, ready), panel_to_both=ms(panel, ready),
+                            observed_warming=ms(self.warming, self.model_ready["foreground"]))
 
     def finish(self, when):
         if self.active:
@@ -232,6 +282,20 @@ class Probe:
             return
         event = json.loads(raw)
         kind = event["type"]
+        if kind == "inference":
+            require(self.managed, "unexpected managed inference status")
+            for role in ("foreground", "background"):
+                phase = event.get(role)
+                require(phase in ("loading", "warming", "ready", "restarting", "failed"),
+                        "invalid managed inference status")
+                require(phase != "failed", "managed " + role + " failed")
+                require(role not in self.model_ready or phase == "ready",
+                        "managed " + role + " degraded after readiness")
+                if role == "foreground" and phase == "warming":
+                    self.warming = self.warming or now
+                if phase == "ready":
+                    self.model_ready.setdefault(role, now)
+            return
         if kind == "error":
             # Never log server-provided error text, paths or credentials.
             message = event["message"].lower()
@@ -291,6 +355,7 @@ class Probe:
             self.update(await self.ws.recv())
 
     async def drive(self, fixtures, turns):
+        require(not self.managed or self.startup is not None, "managed inference not ready")
         await self.send(type="tts", enabled=True)
         await self.send(type="mic", enabled=True)
         deadline = monotonic() + 3
@@ -325,7 +390,7 @@ class Probe:
             # End its overlap window before submitting anything for the next.
             turn.fixture_end = monotonic()
             if not turn.interrupt:
-                turn.memory = rss(self.pid)
+                turn.memory = rss(self.pid, self.managed)
 
         deadline = monotonic() + 12
         expected = turns // 5 if self.workers else 0
@@ -370,8 +435,13 @@ def memory_summary(rows):
         return dict(warm=round(warm, 2), tail=round(tail, 2), growth=round(tail - warm, 2),
                     peak=round(max(samples), 2))
 
-    return dict(**blocks([a + b for a, b in zip(app, piper)]), app_peak=max(app),
-                piper_peak=max(piper), app=blocks(app), piper=blocks(piper))
+    summary = dict(**blocks([a + b for a, b in zip(app, piper)]), app_peak=max(app),
+                   piper_peak=max(piper), app=blocks(app), piper=blocks(piper))
+    if any("managed" in row["rss_mib"] for row in rows):
+        require(all("managed" in row["rss_mib"] for row in rows), "missing managed RSS samples")
+        summary["managed"] = {role: blocks([row["rss_mib"]["managed"][role] for row in rows])
+                              for role in ("foreground", "background", "monitors")}
+    return summary
 
 
 def summarize(probe, turns, started):
@@ -391,7 +461,8 @@ def summarize(probe, turns, started):
     speculative = sum(row["speculative_attempts"] for row in ordinary)
     answered = sum(row["hit"] for row in direct)
     followed = sum(row["hit"] for row in context)
-    report(summary=True, turns=turns, seconds=round(monotonic() - started, 2),
+    startup = {"managed_startup_ms": probe.startup} if probe.managed else {}
+    report(summary=True, turns=turns, seconds=round(monotonic() - started, 2), **startup,
            arithmetic=[answered, len(direct)], context=[followed, len(context)],
            interrupted_streams=[completed, len(interruptions)],
            interrupted_with_pending_pcm=sum(row["pcm_remaining_ms"] > 0 for row in interruptions),
@@ -422,8 +493,11 @@ def summarize(probe, turns, started):
 async def session(args):
     require(Path("/proc/self/statm").is_file(), "use a Linux host with /proc")
     with tempfile.TemporaryDirectory() as home:
-        env = local_env(home, workers=not args.no_workers)
+        # piper_retention.py also calls this helper in external-server mode.
+        managed = getattr(args, "managed", False)
+        env = local_env(home, workers=not args.no_workers, managed=managed)
         fixtures = {name: audio(prompt) for name, prompt in PROMPTS.items()}
+        launched = monotonic()
         app = await asyncio.create_subprocess_exec(
             str(Path(args.binary).resolve()), "--launcher", env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -437,12 +511,17 @@ async def session(args):
             os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
             async with websockets.connect("ws" + origin[4:] + "/ws", origin=origin,
                                           open_timeout=5, close_timeout=2) as ws:
-                probe = Probe(ws, app.pid, workers=not args.no_workers)
+                probe = Probe(ws, app.pid, workers=not args.no_workers, managed=managed)
                 await probe.send(type="auth", token=token)
                 ready = json.loads(await asyncio.wait_for(ws.recv(), 5))
                 require(ready.get("type") == "ready" and ready["live"] is False
                         and all(ready[key] for key in ("local_asr", "voice", "agent", "tts"))
                         and (args.no_workers or ready["tasks"]), "missing preview capabilities")
+                if managed:
+                    try:
+                        await asyncio.wait_for(probe.wait_models(launched), 95)
+                    except asyncio.TimeoutError:
+                        raise Check("managed inference readiness timeout") from None
                 started = monotonic()
                 await asyncio.wait_for(probe.run(fixtures, args.turns), 20 + 6 * args.turns)
                 summarize(probe, args.turns, started)
@@ -467,9 +546,11 @@ async def session(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--binary", default="target/release/realtime-desktop")
     parser.add_argument("--turns", type=int, choices=range(20, 61, 5), default=20)
+    parser.add_argument("--managed", action="store_true",
+                        help="use local RT_LLAMA_SERVER + RT_GGUF_MODEL and wait for both roles")
     parser.add_argument("--no-workers", action="store_true",
                         help="omit task submissions and reject any observed worker jobs")
     try:

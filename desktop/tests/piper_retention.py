@@ -218,10 +218,13 @@ def main():
     parser.add_argument("--binary", default="target/release/realtime-desktop")
     parser.add_argument("--turns", type=int, choices=range(20, 61, 5), default=30)
     parser.add_argument("--no-workers", action="store_true")
+    parser.add_argument("--managed", action="store_true", help="session only, start private local models")
     parser.add_argument("--blocks", type=int, choices=range(1, 9), default=3)
     parser.add_argument("--order", choices=["flat", "ramp", "long-first"], default="ramp")
     parser.add_argument("--split", action="store_true", help="replay only, split long stories")
     args = parser.parse_args()
+    if args.managed and args.mode != "session":
+        parser.error("Use --managed only with session")
     if not 0 <= args.trim_ms <= 60000 or (args.split and args.mode != "replay"):
         parser.error("Choose --trim-ms from 0 to 60000 and use --split only for replay")
     for key in ("RT_PIPER_PYTHON", "RT_PIPER_MODEL"):
