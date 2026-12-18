@@ -69,6 +69,37 @@ class Pins(unittest.TestCase):
         with self.assertRaises(c.base.Rejected):
             c.Segment(FOLLOW, True).append(c.SILENCE * 16 + TONE)
 
+    def test_motion_diagnostic_keeps_no_words_or_hashes(self):
+        for ok in ("Move it right.", "MOVE IT RIGHT", "move it right!"):
+            self.assertTrue(c.exact_motion(ok))
+        for wrong in ("Move it, right.", "Move it right...", "Move it right now", "Move it write.",
+                      "Don't move it right.", "Move it left.", ""):
+            self.assertFalse(c.exact_motion(wrong))
+        seg = c.Segment(FOLLOW, True)
+        seg.start = 100.0
+        seg.append(c.SILENCE * 12 + FOLLOW)
+        with patch.object(c, "ms", side_effect=[970, 1110, 1360]), \
+                patch.object(c, "monotonic", return_value=101.30):
+            seg.observe("private unrecognized words", 24000)
+            seg.observe("Move it right.", 28800)
+            seg.append(c.SILENCE * 18)
+            seg.finish()
+            seg.observe("Move it right.", 33600)
+        row = dict(last_audible_sent_ms=920.35)
+        seg.report(row)
+        self.assertEqual(row["preroll_ms"], 240)
+        self.assertEqual(row["commit_ms"], 1300)
+        self.assertEqual(row["audio_end_to_commit_ms"], 379.65)
+        trace = row["gateway_trace"]
+        self.assertEqual([p["crossed_commit"] for p in trace], [False, False, True])
+        self.assertEqual([p["exact"] for p in trace], [False, True, True])
+        self.assertEqual(trace[-1], dict(elapsed_ms=1360, exact=True, decoded_samples=33600,
+                                       advance_samples=4800, sent_samples=37440, lag_ms=160,
+                                       crossed_commit=True))
+        self.assertNotIn("private", json.dumps(row))
+        self.assertNotIn("right", json.dumps(row).lower())
+        self.assertNotIn("sha", json.dumps(row))
+
 
 class ObserverTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -152,27 +183,37 @@ class TwoTurns(Wire):
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, spoken="Move it right.", action=None):
+    async def exercise(self, spoken="Move it right.", action=None, *, native_receipts=False, **hooks):
         forecast = [event for event in stream() if event[0] <= 5420]
+        left = "Opened a new Google Chrome window. Placed Google Chrome on the left."
+        right = "Placed Google Chrome on the right." if native_receipts else c.early.PREVIEW
+        if native_receipts:
+            for _, packet in forecast:
+                if isinstance(packet, dict) and packet.get("status") == "done":
+                    packet["detail"] = left
+            hooks.update(left=left, right=right)
         target = action or c.layout.RIGHT
         ws = TwoTurns(forecast + [
             (60, dict(type="clear_audio")), (60, dict(type="state", state="hearing")),
             (810, dict(type="transcript", text="Move it", final=False)),
             (1320, dict(type="transcript", text=spoken, final=True)),
             (1321, dict(type="state", state="thinking")),
-            (1322, step("running", False, target, 2)), (1324, step("done", False, target, 2)),
-            (1324, dict(type="reply", text=c.early.PREVIEW, final=False)),
-            (1325, dict(type="reply", text=c.early.PREVIEW, final=True)),
+            (1322, step("running", False, target, 2)),
+            (1324, dict(step("done", False, target, 2), detail=right)),
+            (1324, dict(type="reply", text=right, final=False)),
+            (1325, dict(type="reply", text=right, final=True)),
             (1325, dict(type="state", state="listening")),
             (1450, TONE), (1460, c.SILENCE),
             (1490, dict(type="mic", enabled=False)), (1490, dict(type="clear_audio")),
             (1490, dict(type="state", state="idle")), (1491, dict(type="heartbeat", id=1)),
         ])
+        follow_segment = c.Segment(FOLLOW, True)
+        follow_segment.partials, follow_segment.commit_to_final_ms = 1, 90
         relay = SimpleNamespace(index=0, _reply=ANSWER, voices=[], failed=asyncio.Event(),
                                 stream_done=True, segments=[SimpleNamespace(partials=3, commit_to_final_ms=130),
-                                                            SimpleNamespace(partials=1, commit_to_final_ms=90)])
+                                                            follow_segment])
         relay.next_turn = lambda: setattr(relay, "index", 1)
-        for reply, data in [(ANSWER, c.SILENCE + TONE), (c.early.PREVIEW, TONE + c.SILENCE)]:
+        for reply, data in [(ANSWER, c.SILENCE + TONE), (right, TONE + c.SILENCE)]:
             voice = c.Voice()
             voice.observe(text(dict(type="speak", text=reply)), True)
             voice.observe(audio(data), False)
@@ -181,7 +222,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         row = {}
         with patch.object(c.early, "feed", ws.feed), patch.object(c.early, "ms", lambda _: ws.now), \
                 patch.object(c, "ms", lambda _: ws.now):
-            await c.conversation(ws, relay, PCM, FOLLOW, row)
+            await c.conversation(ws, relay, PCM, FOLLOW, row, **hooks)
         self.assertEqual(ws.events, [])
         self.assertEqual(ws.sent, [dict(type="stop"), dict(type="heartbeat", id=1)])
         self.assertNotIn("transcript", json.dumps(row))
@@ -190,9 +231,31 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row[turn]["audio_ms"], 40)
             self.assertTrue(row[turn]["complete"])
         self.assertEqual(row["follow"]["final_to_dispatch_ms"], 2)
+        self.assertEqual(row["follow"]["panel_trace"], [dict(elapsed_ms=810, exact=False)])
 
     async def test_uninterrupted_mic_and_both_replies_drained(self):
         await self.exercise()
+
+    async def test_only_ordered_native_receipts_allow_observer_to_continue(self):
+        seen = []
+        async def left():
+            seen.append("left")
+
+        async def right():
+            seen.append("right")
+
+        async def reject():
+            raise c.Check("Observation refused.")
+
+        await self.exercise(native_receipts=True, after_left=left, after_right=right)
+        self.assertEqual(seen, ["left", "right"])
+        seen.clear()
+        with self.assertRaises(c.Check):
+            await self.exercise(native_receipts=True, after_left=reject, after_right=right)
+        self.assertFalse(seen)
+        with self.assertRaises(c.Check):
+            await self.exercise(native_receipts=True, action=c.layout.NEW, after_left=left, after_right=right)
+        self.assertEqual(seen, ["left"])
 
     async def test_wrong_followup_and_sibling_launch_rejected(self):
         with self.assertRaises(c.Check):

@@ -5,6 +5,9 @@ python3 -IB tests/chrome_conversation.py --sandbox ID --binary /path/to/realtime
 
 One controller, one mic grant and one ASR socket. Neither the input nor
 the reply PCM goes through a device. Times are from each clip's first frame.
+Follow-up cursors include VAD preroll. Lag is buffered PCM at the local relay,
+not GPU elapsed time. crossed_commit refers to the relay seeing the outbound
+commit before the returning partial. Panel delivery is observed separately.
 """
 import argparse
 import asyncio
@@ -34,6 +37,12 @@ HELPERS = {
     "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a": 42,
 }
 RIGHT_SHA = "5980be15842c6a59d16f601622e330db98a904335bf404031b49c7131ea3a490"
+
+
+def exact_motion(text):
+    # Diagnostic only. Do not treat an embedded punctuation boundary,
+    # incomplete ellipsis or similar-sounding word as a stable command.
+    return bool(re.fullmatch(r"Move it right[.!]?", text, re.I | re.ASCII))
 
 
 def read_follow(path):
@@ -68,11 +77,34 @@ class Segment:
     """Check outgoing audio bytes, allowing up to 300 ms of prior silent VAD history."""
     def __init__(self, clip, follow):
         head = 15 if follow else 0
+        self.head_bytes = head * 960
         self.offsets = list(range(0, (head + 1) * 960, 960))
         self.audio = SILENCE * head + clip + SILENCE * 60
         self.end = head * 960 + len(clip)
         self.sent = self.decoded = self.partials = 0
         self.commit = None
+        self.start = None
+        self.trace = []
+
+    def observe(self, text, count):
+        base.require(type(count) is int and self.decoded < count <= self.sent // 2
+                     and self.partials < 64, "progress")
+        if self.start is not None:
+            self.trace.append(dict(elapsed_ms=ms(self.start), exact=exact_motion(text),
+                                   decoded_samples=count, advance_samples=count - self.decoded,
+                                   sent_samples=self.sent // 2, lag_ms=round((self.sent // 2 - count) / 24, 2),
+                                   crossed_commit=self.commit is not None))
+        self.decoded = count
+        self.partials += 1
+
+    def report(self, row):
+        row["gateway_trace"] = self.trace
+        if self.commit is not None:
+            row["commit_ms"] = round((self.commit - self.start) * 1000, 2)
+            if "last_audible_sent_ms" in row:
+                row["audio_end_to_commit_ms"] = round(row["commit_ms"] - row["last_audible_sent_ms"], 2)
+            if len(self.offsets) == 1:
+                row["preroll_ms"] = (self.head_bytes - self.offsets[0]) // 48
 
     def append(self, data):
         base.require(self.commit is None and data and len(data) % 960 == 0, "pcm_order")
@@ -149,10 +181,7 @@ class Observer(base.Relay):
             seg.commit_to_final_ms = ms(seg.commit)
             m["asr_finals"] += 1
         else:
-            count = item.get("decoded_samples")
-            base.require(type(count) is int and count > seg.decoded and seg.partials < 64, "progress")
-            seg.decoded = count
-            seg.partials += 1
+            seg.observe(item["text"], item.get("decoded_samples"))
             m["asr_partials"] += 1
 
     async def _answer(self, source, writer, status, fields):
@@ -212,10 +241,10 @@ class Panel:
                 "Missing or corrupted reply audio.")
         return True
 
-    async def drain(self, relay, row):
+    async def drain(self, relay, row, *, receipt=early.PREVIEW):
         i = relay.index
         seg, voice = relay.segments[i], relay.voices[i]
-        expected = early.PREVIEW if i else relay._reply
+        expected = receipt if i else relay._reply
         while not self.complete(voice, expected) or not relay.stream_done:
             require(not relay.failed.is_set(), "Gateway stream rejected.")
             try:
@@ -228,8 +257,10 @@ class Panel:
                    pcm_start_ms=self.first, pcm_end_ms=self.last)
 
 
-async def followup(panel, pcm, row, ident):
+async def followup(panel, pcm, row, ident, segment, *, receipt=early.PREVIEW):
     source = early.Input(panel, pcm, row)
+    segment.start = source.start
+    row["panel_trace"] = []
     sender = asyncio.create_task(early.feed(source, pcm + SILENCE * 60, source.start))
     try:
         await layout.expect(panel, "clear_audio")
@@ -242,40 +273,47 @@ async def followup(panel, pcm, row, ident):
                         "Follow-up recognition failed.")
                 break
             row["panel_partials"] = row.get("panel_partials", 0) + 1
+            row["panel_trace"].append(dict(elapsed_ms=ms(source.start), exact=exact_motion(item["text"])))
     finally:
         sender.cancel()
         result, = await asyncio.gather(sender, return_exceptions=True)
+        segment.report(row)
         require(not isinstance(result, Exception), "Paced follow-up failed.")
     await layout.expect(panel, "state", state="thinking")
     second = await layout.dispatch(panel, layout.RIGHT, ident)
     row["dispatch_ms"] = ms(source.start)
     await layout.expect(panel, "action", id=second, action=layout.RIGHT, early=False,
-                        status="done", detail=early.PREVIEW)
+                        status="done", detail=receipt)
     row["done_ms"] = ms(source.start)
-    await layout.expect(panel, "reply", text=early.PREVIEW, final=False)
-    await layout.expect(panel, "reply", text=early.PREVIEW, final=True)
+    await layout.expect(panel, "reply", text=receipt, final=False)
+    await layout.expect(panel, "reply", text=receipt, final=True)
     await layout.expect(panel, "state", state="listening")
     early.timings(row)
 
 
-async def conversation(ws, relay, first, follow, row):
+async def conversation(ws, relay, first, follow, row, *, left=early.PREVIEW, right=early.PREVIEW,
+                       after_left=None, after_right=None):
     row["stage"] = "opening"
     panel = Panel(ws)
     initial = row["first"] = {}
     try:
-        ident = await early.measure(panel, first, initial, True)
+        ident = await early.measure(panel, first, initial, True, receipt=left)
     finally:
         initial["panel_partials"] = len(initial.pop("partials", []))
         initial.pop("transcript", None)
+    if after_left is not None:
+        await after_left()
     row["stage"] = "first_audio"
     await panel.drain(relay, initial)
     relay.next_turn()
     row["stage"] = "followup"
     panel = Panel(ws)
     other = row["follow"] = {}
-    await followup(panel, follow, other, ident)
+    await followup(panel, follow, other, ident, relay.segments[1], receipt=right)
+    if after_right is not None:
+        await after_right()
     row["stage"] = "follow_audio"
-    await panel.drain(relay, other)
+    await panel.drain(relay, other, receipt=right)
     row["stage"] = "stop"
     start = monotonic()
     await ws.send('{"type":"stop"}')
@@ -340,6 +378,7 @@ def main():
         row.update(passed=True, stage="complete")
     except (Exception, KeyboardInterrupt) as exc:
         row["error"] = str(exc) if isinstance(exc, Check) else type(exc).__name__
+    row.pop("input_sha256", None)
     print(json.dumps(row, separators=(",", ":")), flush=True)
     return int(not row["passed"])
 
