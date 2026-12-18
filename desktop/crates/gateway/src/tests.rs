@@ -270,6 +270,18 @@ async fn pcm(ws: &mut Client, count: usize) {
         .unwrap();
 }
 
+// A Pong acknowledges all preceding PCM while the worker is still held.
+async fn consumed(ws: &mut Client) {
+    let tag = vec![1, 2, 3];
+    ws.send(Frame::Ping(tag.clone().into())).await.unwrap();
+    let pong = timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Frame::Pong(tag.into()));
+}
+
 async fn read(ws: &mut Client) -> Value {
     let event = timeout(Duration::from_secs(8), ws.next())
         .await
@@ -333,16 +345,7 @@ async fn decoded_samples_excludes_inflight_pcm_and_restarts_per_segment() {
         14400
     );
     pcm(&mut ws, 4800).await;
-    // The automatic Pong proves the server consumed the second PCM block
-    // before the first invocation returned, without relying on a sleep.
-    let tag = vec![1, 2, 3];
-    ws.send(Frame::Ping(tag.clone().into())).await.unwrap();
-    let pong = timeout(Duration::from_secs(2), ws.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(pong, Frame::Pong(tag.into()));
+    consumed(&mut ws).await;
     release.send(()).unwrap();
     for count in [14400, 19200] {
         assert_eq!(
@@ -361,6 +364,80 @@ async fn decoded_samples_excludes_inflight_pcm_and_restarts_per_segment() {
         read(&mut ws).await,
         json!({"type":"transcript","segment":2,"text":"test",
                "final":false,"decoded_samples":14400})
+    );
+}
+
+#[tokio::test]
+async fn cancel_only_beyond_half_a_second_and_keep_the_entire_segment() {
+    // An aborted native call can fail or complete successfully at its last
+    // graph boundary. Neither outcome may publish a stale transcript.
+    for (extra, abort_error) in [(0, false), (1, false), (1, true)] {
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let mut started = Some(started);
+        let (release, hold) = std::sync::mpsc::channel();
+        let mut ws = connect(Asr::new(Box::new(move |segment, done, cancel| {
+            let samples = segment.snapshot(done).unwrap();
+            if let Some(signal) = started.take() {
+                assert!(!done);
+                signal.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(cancel.load(Ordering::Relaxed), extra == 1);
+                if abort_error {
+                    return Err("private decoder diagnostic".into());
+                }
+            } else {
+                assert!(!cancel.load(Ordering::Relaxed));
+            }
+            Ok(samples.len().to_string())
+        })))
+        .await;
+        pcm(&mut ws, 14400).await;
+        timeout(Duration::from_secs(2), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        pcm(&mut ws, 12000).await;
+        if extra == 1 {
+            pcm(&mut ws, 1).await;
+        }
+        consumed(&mut ws).await;
+        release.send(()).unwrap();
+        if extra == 0 {
+            assert_eq!(read(&mut ws).await["decoded_samples"], 14400);
+        }
+        // No new input should be needed to resume an eligible decode.
+        let total = 26400 + extra;
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"transcript","segment":1,"text":total.to_string(),
+                   "final":false,"decoded_samples":total})
+        );
+        ws.send(Frame::Text(COMMIT.into())).await.unwrap();
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"transcript","segment":1,"text":total.to_string(),"final":true})
+        );
+        pcm(&mut ws, 14400).await;
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"transcript","segment":2,"text":"14400",
+                   "final":false,"decoded_samples":14400})
+        );
+    }
+}
+
+#[test]
+fn late_obsolescence_does_not_hide_a_model_failure() {
+    for (obsolete, cancelled) in [(false, false), (false, true), (true, false)] {
+        assert_eq!(
+            transcript(Err("private".into()), obsolete, cancelled),
+            Err(Fault::Inference)
+        );
+    }
+    assert_eq!(transcript(Err("abort".into()), true, true), Ok(None));
+    assert_eq!(
+        transcript(Ok("x".repeat(16 * 1024 + 1)), true, true),
+        Err(Fault::Inference)
     );
 }
 

@@ -47,6 +47,20 @@ enum Fault {
     Inference,
 }
 
+// Whisper can report a graph abort as a generic inference error. Only
+// tolerate it for an obsolete partial whose worker saw the cancellation.
+fn transcript(
+    result: Result<String, String>,
+    obsolete: bool,
+    cancelled: bool,
+) -> Result<Option<String>, Fault> {
+    match result {
+        Ok(text) if text.len() <= 16 * 1024 => Ok((!obsolete).then_some(text)),
+        Err(_) if obsolete && cancelled => Ok(None),
+        _ => Err(Fault::Inference),
+    }
+}
+
 fn partial_context(value: Option<&std::ffi::OsStr>, cuda: bool) -> Result<PartialContext, String> {
     match value {
         None => Ok(PartialContext::Standard),
@@ -163,11 +177,14 @@ impl Asr {
                 #[cfg(feature = "asr-timing")]
                 let started = Instant::now();
                 let result = model(&mut segment, done, &flag);
+                // A late frame arriving between completion and join must
+                // not turn an earlier model failure into a cancellation.
+                let cancelled = flag.load(Ordering::Relaxed);
                 #[cfg(feature = "asr-timing")]
                 let result = (result, started, Instant::now());
-                (segment, result)
+                (segment, result, cancelled)
             });
-            let (next, result) = input
+            let (next, result, cancelled) = input
                 .drain(socket, task, deadline, (!done).then_some(&cancel))
                 .await?
                 .map_err(|_| Fault::Inference)?;
@@ -189,21 +206,8 @@ impl Asr {
                 done,
                 blank: result.as_ref().is_ok_and(|s| s.trim().is_empty()),
             };
-            // A pending commit supersedes any in-flight partial. Re-decode
-            // with final semantics, including acoustic corrections.
-            if !done && input.committed() {
-                #[cfg(feature = "asr-timing")]
-                self.trace.report(timing, &mut input, false);
-                continue;
-            }
-            let text = result.map_err(|_| Fault::Inference)?;
-            if text.len() > 16 * 1024 {
-                return Err(Fault::Inference);
-            }
-            // Avoid giving the client an actionable but obsolete partial
-            // when decoding has fallen more than half a second behind.
-            let fresh = done || input.pending.len() <= RATE / 2;
-            if fresh {
+            let obsolete = !done && input.obsolete_partial();
+            if let Some(text) = transcript(result, obsolete, cancelled)? {
                 let mut event = json!({
                     "type":"transcript","segment":input.completed + 1,"text":text,"final":done
                 });
@@ -213,7 +217,7 @@ impl Asr {
                 send(socket, event).await?;
             }
             #[cfg(feature = "asr-timing")]
-            self.trace.report(timing, &mut input, fresh);
+            self.trace.report(timing, &mut input, !obsolete);
             if done {
                 // Only a final resets state. The client waits for that final
                 // before sending audio from the next acoustic segment.
@@ -223,6 +227,9 @@ impl Asr {
                     ..Input::default()
                 };
             } else {
+                // Even a cancelled partial returns the original Segment.
+                // Restore all pending PCM before checking the next stride
+                // or re-decoding the complete segment with final semantics.
                 input.append_to(&mut segment)?;
             }
         }
@@ -283,6 +290,12 @@ struct Input {
 impl Input {
     fn committed(&self) -> bool {
         self.commit_deadline.is_some()
+    }
+
+    fn obsolete_partial(&self) -> bool {
+        // Measured in accepted audio, not elapsed time. Exactly 500 ms
+        // of additional PCM still permits delivery.
+        self.committed() || self.pending.len() > RATE / 2
     }
 
     async fn read(&mut self, socket: &mut WebSocket) -> Result<(), Fault> {
@@ -389,7 +402,7 @@ impl Input {
                 event = self.read(socket) => {
                     event?;
                     if let Some(flag) = partial {
-                        if self.committed() {
+                        if self.obsolete_partial() {
                             flag.0.store(true, Ordering::Relaxed);
                         }
                     }
