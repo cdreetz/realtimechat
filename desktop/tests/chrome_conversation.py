@@ -8,6 +8,8 @@ the reply PCM goes through a device. Times are from each clip's first frame.
 Follow-up cursors include VAD preroll. Lag is buffered PCM at the local relay,
 not GPU elapsed time. crossed_commit refers to the relay seeing the outbound
 commit before the returning partial. Panel delivery is observed separately.
+Use --expect-early-followup to require the second dispatch at the ordinary
+speech endpoint, before the final. The default requires final-only dispatch.
 """
 import argparse
 import asyncio
@@ -35,6 +37,7 @@ from continuous_voice import Check, SILENCE, require
 HELPERS = {
     "d9192f16f21381db80ad7b8457f23eace9d1c11e2250ea992dc7b050b5f56565": 41,
     "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a": 42,
+    "a47ada61a884d55ada2ebb0add549dd93a18dcecc1193f822e2b4c1d69a112cb": 43,
 }
 RIGHT_SHA = "5980be15842c6a59d16f601622e330db98a904335bf404031b49c7131ea3a490"
 
@@ -43,6 +46,10 @@ def exact_motion(text):
     # Diagnostic only. Do not treat an embedded punctuation boundary,
     # incomplete ellipsis or similar-sounding word as a stable command.
     return bool(re.fullmatch(r"Move it right[.!]?", text, re.I | re.ASCII))
+
+
+def motion_prefix(text):
+    return bool(re.fullmatch(r"Move(?: it)?[.!]?", text, re.I | re.ASCII))
 
 
 def read_follow(path):
@@ -257,34 +264,64 @@ class Panel:
                    pcm_start_ms=self.first, pcm_end_ms=self.last)
 
 
-async def followup(panel, pcm, row, ident, segment, *, receipt=early.PREVIEW):
+async def followup(panel, pcm, row, ident, segment, *, receipt=early.PREVIEW, endpoint=False):
     source = early.Input(panel, pcm, row)
     segment.start = source.start
     row["panel_trace"] = []
+    second = None
+    matches = 0
     sender = asyncio.create_task(early.feed(source, pcm + SILENCE * 60, source.start))
     try:
         await layout.expect(panel, "clear_audio")
         await layout.expect(panel, "state", state="hearing")
         while True:
-            item = await layout.expect(panel, "transcript")
+            item = await layout.packet(panel)
+            require(isinstance(item, dict), "Audio before follow-up final.")
+            if item["type"] == "action":
+                require(endpoint and source.sent >= source.frames and matches >= 3
+                        and item["action"] == layout.RIGHT and item["early"] is True,
+                        "Unexpected early follow-up action.")
+                if item["status"] == "running":
+                    require(second is None and type(item["id"]) is int and 0 < item["id"] < 2**53
+                            and item["id"] != ident and item["detail"] == "", "Invalid follow-up dispatch.")
+                    second = item["id"]
+                    row["dispatch_ms"] = ms(source.start)
+                else:
+                    require(second is not None and item["id"] == second and item["status"] == "done"
+                            and item["detail"] == receipt and "done_ms" not in row,
+                            "Invalid early follow-up receipt.")
+                    row["done_ms"] = ms(source.start)
+                continue
+            require(item["type"] == "transcript" and (second is None or item["final"]),
+                    "Unexpected event before follow-up final.")
             if item["final"]:
                 row["final_ms"] = ms(source.start)
-                require(source.sent >= source.frames and early.words(item["text"]) == ["move", "it", "right"],
+                require(source.sent >= source.frames and exact_motion(item["text"]),
                         "Follow-up recognition failed.")
                 break
             row["panel_partials"] = row.get("panel_partials", 0) + 1
-            row["panel_trace"].append(dict(elapsed_ms=ms(source.start), exact=exact_motion(item["text"])))
+            match = exact_motion(item["text"])
+            matches = matches + 1 if match else 0
+            row["panel_trace"].append(dict(elapsed_ms=ms(source.start), exact=match,
+                                           prefix=motion_prefix(item["text"])))
     finally:
         sender.cancel()
         result, = await asyncio.gather(sender, return_exceptions=True)
         segment.report(row)
         require(not isinstance(result, Exception), "Paced follow-up failed.")
     await layout.expect(panel, "state", state="thinking")
-    second = await layout.dispatch(panel, layout.RIGHT, ident)
-    row["dispatch_ms"] = ms(source.start)
-    await layout.expect(panel, "action", id=second, action=layout.RIGHT, early=False,
-                        status="done", detail=receipt)
-    row["done_ms"] = ms(source.start)
+    row["early"] = second is not None
+    if second is None:
+        second = await layout.dispatch(panel, layout.RIGHT, ident)
+        row["dispatch_ms"] = ms(source.start)
+    if "done_ms" not in row:
+        await layout.expect(panel, "action", id=second, action=layout.RIGHT, early=row["early"],
+                            status="done", detail=receipt)
+        row["done_ms"] = ms(source.start)
+    if "commit_ms" in row:
+        # Commit and panel events arrive on separate sockets. Their arrival
+        # order can invert by a few ms even with commit enqueued first.
+        row["commit_to_dispatch_ms"] = round(row["dispatch_ms"] - row["commit_ms"], 2)
     await layout.expect(panel, "reply", text=receipt, final=False)
     await layout.expect(panel, "reply", text=receipt, final=True)
     await layout.expect(panel, "state", state="listening")
@@ -292,7 +329,7 @@ async def followup(panel, pcm, row, ident, segment, *, receipt=early.PREVIEW):
 
 
 async def conversation(ws, relay, first, follow, row, *, left=early.PREVIEW, right=early.PREVIEW,
-                       after_left=None, after_right=None):
+                       after_left=None, after_right=None, endpoint=False):
     row["stage"] = "opening"
     panel = Panel(ws)
     initial = row["first"] = {}
@@ -309,7 +346,7 @@ async def conversation(ws, relay, first, follow, row, *, left=early.PREVIEW, rig
     row["stage"] = "followup"
     panel = Panel(ws)
     other = row["follow"] = {}
-    await followup(panel, follow, other, ident, relay.segments[1], receipt=right)
+    await followup(panel, follow, other, ident, relay.segments[1], receipt=right, endpoint=endpoint)
     if after_right is not None:
         await after_right()
     row["stage"] = "follow_audio"
@@ -325,6 +362,9 @@ async def conversation(ws, relay, first, follow, row, *, left=early.PREVIEW, rig
     await layout.expect(ws, "heartbeat", id=1)
     early.check_timing(initial)
     require(initial["done_before_audio_end_ms"] > 0, "Late Chrome receipt.")
+    if endpoint:
+        require(other["early"] and other["dispatch_before_final_ms"] > 0,
+                "No follow-up dispatch before final.")
 
 
 def run(args, row):
@@ -338,7 +378,7 @@ def run(args, row):
 
         async def trial(ws, pcm, record, tts, live):
             require(not live and tts, "Expected voice preview.")
-            await conversation(ws, relay, pcm, follow, record)
+            await conversation(ws, relay, pcm, follow, record, endpoint=args.expect_early_followup)
 
         try:
             async with relay:
@@ -367,6 +407,7 @@ def main():
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--sandbox", required=True)
+    parser.add_argument("--expect-early-followup", action="store_true")
     for name in ("binary", "clip", "follow"):
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()

@@ -17,10 +17,11 @@ RIGHT = "Placed Google Chrome on the right."
 
 
 class Guarded(Observer):
-    def __init__(self, port, token, verify, first, follow, before_open, before_move, receipt):
+    def __init__(self, port, token, verify, first, follow, before_open, before_move, receipt, *,
+                 endpoint=False):
         require(type(receipt) is str and receipt in (RIGHT, PREVIEW)
                 and callable(before_open) and callable(before_move)
-                and type(first) is bytes and type(follow) is bytes, "config")
+                and type(first) is bytes and type(follow) is bytes and type(endpoint) is bool, "config")
         super().__init__(port, token, verify, first, follow)
         # Reuse the exact early gate as a state machine, never as a second
         # listener. Only Observer owns the socket, token exchange and PCM.
@@ -28,6 +29,9 @@ class Guarded(Observer):
         self._before_move = before_move
         self.receipt = receipt
         self._moved = False
+        self._endpoint = endpoint
+        self._matches = 0
+        self._literal = None
 
     def _check_link(self):
         try:
@@ -44,6 +48,37 @@ class Guarded(Observer):
                 and " ".join(first.parts) == " ".join(self._reply.split()), "turn_order")
         self._check_link()
         super().next_turn()
+
+    async def _admit_motion(self):
+        require(not self._moved and self.metrics["chat_requests"] == 1 and self.stream_done, "asr_order")
+        try:
+            result = await asyncio.wait_for(self._before_move(), 1)
+            require(result is None or result is True)
+        except Exception:
+            raise Rejected("observer") from None
+        self._check_link()
+        self._moved = True
+
+    async def _endpoint_update(self, seg, item):
+        # Test-only mode. Pass a clean prefix or the exact fixed command,
+        # never an arbitrary interim transcript. The third match must cover
+        # the whole pinned fixture. Recheck the window before forwarding it.
+        count, text = item["decoded_samples"], item["text"]
+        require(type(count) is int and seg.decoded < count <= seg.sent // 2
+                and seg.partials < 64, "progress")
+        if self._matches == 0 and re.fullmatch(r"Move(?: it)?[.]?", text, re.I | re.ASCII):
+            return False
+        require(re.fullmatch(r"Move it right\.?", text, re.I | re.ASCII)
+                and (self._literal is None or self._literal == text), "asr_mismatch")
+        self._literal = text
+        if seg.commit is not None:
+            return True
+        if self._matches == 2:
+            require(len(seg.offsets) == 1 and seg.offsets[0] + count * 2 >= seg.end, "pcm_incomplete")
+            await self._admit_motion()
+            require(seg.commit is None, "late_move")
+        self._matches += 1
+        return False
 
     async def _asr(self, frame, sending):
         if sending:
@@ -65,17 +100,16 @@ class Guarded(Observer):
                 self._check_link()
         else:
             withheld = not item["final"]
-            if not withheld:
-                require(not self._moved and seg.commit is not None and m["asr_commits"] == 2
+            if withheld and self._endpoint:
+                withheld = await self._endpoint_update(seg, item)
+            elif not withheld:
+                require(seg.commit is not None and m["asr_commits"] == 2
                         and m["chat_requests"] == 1 and self.stream_done, "asr_order")
                 require(re.fullmatch(r"Move it right\.?", item["text"], re.I | re.ASCII), "asr_mismatch")
-                try:
-                    result = await asyncio.wait_for(self._before_move(), 1)
-                    require(result is None or result is True)
-                except Exception:
-                    raise Rejected("observer") from None
-                self._check_link()
-                self._moved = True
+                if self._endpoint:
+                    require(self._moved and self._matches >= 3, "no_endpoint")
+                else:
+                    await self._admit_motion()
         if withheld:
             # Retain the segment-relative cursor check even on a suppressed
             # hypothesis. No changes to content or synthesis of input.

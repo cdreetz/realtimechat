@@ -183,7 +183,8 @@ class TwoTurns(Wire):
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, spoken="Move it right.", action=None, *, native_receipts=False, **hooks):
+    async def exercise(self, spoken="Move it right.", action=None, *, native_receipts=False,
+                       motion=None, **hooks):
         forecast = [event for event in stream() if event[0] <= 5420]
         left = "Opened a new Google Chrome window. Placed Google Chrome on the left."
         right = "Placed Google Chrome on the right." if native_receipts else c.early.PREVIEW
@@ -193,20 +194,23 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                     packet["detail"] = left
             hooks.update(left=left, right=right)
         target = action or c.layout.RIGHT
-        ws = TwoTurns(forecast + [
-            (60, dict(type="clear_audio")), (60, dict(type="state", state="hearing")),
-            (810, dict(type="transcript", text="Move it", final=False)),
-            (1320, dict(type="transcript", text=spoken, final=True)),
-            (1321, dict(type="state", state="thinking")),
+        move = motion if motion is not None else [
             (1322, step("running", False, target, 2)),
             (1324, dict(step("done", False, target, 2), detail=right)),
+        ]
+        ws = TwoTurns(forecast + sorted([
+            (60, dict(type="clear_audio")), (60, dict(type="state", state="hearing")),
+            (510, dict(type="transcript", text="Move it", final=False)),
+            (1320, dict(type="transcript", text=spoken, final=True)),
+            (1321, dict(type="state", state="thinking")),
+            *move,
             (1324, dict(type="reply", text=right, final=False)),
             (1325, dict(type="reply", text=right, final=True)),
             (1325, dict(type="state", state="listening")),
             (1450, TONE), (1460, c.SILENCE),
             (1490, dict(type="mic", enabled=False)), (1490, dict(type="clear_audio")),
             (1490, dict(type="state", state="idle")), (1491, dict(type="heartbeat", id=1)),
-        ])
+        ], key=lambda event: event[0]))
         follow_segment = c.Segment(FOLLOW, True)
         follow_segment.partials, follow_segment.commit_to_final_ms = 1, 90
         relay = SimpleNamespace(index=0, _reply=ANSWER, voices=[], failed=asyncio.Event(),
@@ -230,11 +234,40 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         for turn in ("first", "follow"):
             self.assertEqual(row[turn]["audio_ms"], 40)
             self.assertTrue(row[turn]["complete"])
-        self.assertEqual(row["follow"]["final_to_dispatch_ms"], 2)
-        self.assertEqual(row["follow"]["panel_trace"], [dict(elapsed_ms=810, exact=False)])
+        self.assertEqual(row["follow"]["panel_trace"][0], dict(elapsed_ms=510, exact=False, prefix=True))
+        return row["follow"]
 
     async def test_uninterrupted_mic_and_both_replies_drained(self):
-        await self.exercise()
+        row = await self.exercise()
+        self.assertFalse(row["early"])
+        self.assertEqual(row["final_to_dispatch_ms"], 2)
+
+    def endpoint_packets(self, done=1310):
+        return [(t, dict(type="transcript", text="Move it right.", final=False))
+                for t in (710, 910, 1110)] + [
+                    (1300, step("running", True, c.layout.RIGHT, 2)),
+                    (done, step("done", True, c.layout.RIGHT, 2))]
+
+    async def test_endpoint_motion_can_finish_before_or_after_final(self):
+        for done in (1310, 1323):
+            row = await self.exercise(motion=self.endpoint_packets(done), endpoint=True)
+            self.assertTrue(row["early"])
+            self.assertEqual(row["dispatch_before_final_ms"], 20)
+            self.assertEqual(row["done_before_final_ms"], 1320 - done)
+
+    async def test_endpoint_never_masks_missing_evidence_or_invalid_order(self):
+        events = self.endpoint_packets()
+        with self.assertRaises(c.Check):
+            await self.exercise(motion=events)
+        with self.assertRaisesRegex(c.Check, "No follow-up dispatch"):
+            await self.exercise(endpoint=True)
+        for bad in (events[1:], events + events[-1:],
+                    events + [(1312, dict(type="reply", text=c.early.PREVIEW, final=False))],
+                    events[:3] + [(1300, step("running", True, c.layout.RIGHT, 1))],
+                    events[:3] + [(1300, step("running", True, c.layout.NEW, 2))],
+                    events[:4] + [(1301, step("done", True, c.layout.RIGHT, 3))]):
+            with self.assertRaises(c.Check):
+                await self.exercise(motion=bad, endpoint=True)
 
     async def test_only_ordered_native_receipts_allow_observer_to_continue(self):
         seen = []

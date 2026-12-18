@@ -22,12 +22,12 @@ ANSWER = "Gravity pulls objects toward Earth."
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):
-    def make(self, receipt=RIGHT, first=FIRST, follow=FOLLOW):
+    def make(self, receipt=RIGHT, first=FIRST, follow=FOLLOW, *, endpoint=False):
         pin = sha256(FIRST).hexdigest()
         with patch.object(conversation, "EARLY_SHA", pin), patch.object(early, "EARLY_SHA", pin), \
                 patch.object(conversation, "RIGHT_SHA", sha256(FOLLOW).hexdigest()):
             return Guarded(9041, "synthetic-only-private-test", self.verify, first, follow,
-                           self.before_open, self.before_move, receipt)
+                           self.before_open, self.before_move, receipt, endpoint=endpoint)
 
     async def asyncSetUp(self):
         self.before_open, self.before_move = AsyncMock(return_value=True), AsyncMock(return_value=None)
@@ -120,6 +120,51 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             self.phrase("No desktop changes. Say something else.")
         self.phrase("No desktop changes.")
         self.assertEqual(" ".join(self.r.voices[1].parts), PREVIEW)
+
+    async def matched_twice(self):
+        self.r = self.make(endpoint=True)
+        await self.second()
+        for phrase, count in (("Move it.", 14400), ("Move it right.", 19200), ("Move it right.", 24000)):
+            self.assertIsNone(await self.incoming(phrase, count))
+        self.before_move.assert_not_awaited()
+
+    async def test_endpoint_recheck_precedes_third_match_and_final_still_required(self):
+        await self.matched_twice()
+        self.assertIsNone(await self.incoming("Move it right.", 28800))
+        self.before_move.assert_awaited_once()
+        with self.assertRaises(base.Rejected):
+            self.phrase(RIGHT)
+        await self.commit()
+        self.assertFalse(await self.incoming("Move it right.", 33600))
+        with self.assertRaisesRegex(base.Rejected, "asr_mismatch"):
+            await self.incoming("Move it left.")
+        self.assertIsNone(await self.incoming("Move it right."))
+        self.phrase(RIGHT)
+        self.before_move.assert_awaited_once()
+
+    async def test_endpoint_rejects_revisions_missing_audio_and_late_match(self):
+        await self.matched_twice()
+        for text in ("Move it left.", "Move it", "", "Move it right?", "Move it right and close."):
+            with self.assertRaisesRegex(base.Rejected, "asr_mismatch"):
+                await self.incoming(text, 28800)
+        for count in (24000, 26400, 99999):
+            with self.assertRaises(base.Rejected):
+                await self.incoming("Move it right.", count)
+        await self.commit()
+        self.assertFalse(await self.incoming("Move it right.", 28800))
+        with self.assertRaisesRegex(base.Rejected, "no_endpoint"):
+            await self.incoming("Move it right.")
+        self.before_move.assert_not_awaited()
+
+    async def test_endpoint_blocks_missing_observer_and_racing_commit(self):
+        await self.matched_twice()
+        self.before_move.return_value = False
+        with self.assertRaisesRegex(base.Rejected, "observer"):
+            await self.incoming("Move it right.", 28800)
+        self.before_move.side_effect = self.commit
+        with self.assertRaisesRegex(base.Rejected, "late_move"):
+            await self.incoming("Move it right.", 28800)
+        self.assertEqual(self.r.metrics["asr_finals"], 1)
 
     async def test_wrong_or_missing_final_never_advances_authority(self):
         await self.second()

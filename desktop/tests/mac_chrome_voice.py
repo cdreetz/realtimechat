@@ -6,7 +6,9 @@ in an already-running Chrome. The native observer must prove both placements
 before it may close that blank. Errors can leave a window open. No retries.
 No microphone, speakers, screenshots, user-supplied text or approval clicks.
 Add --early-test --spoken-followup PATH for a second fixed recording on the
-same connection. Only the exact final can move the verified new window.
+same connection. Only the exact final can move the verified new window by
+default. Add --endpoint-test to check three matching private updates, with
+the second window check before the third matching update is released.
 """
 import argparse
 import asyncio
@@ -74,7 +76,9 @@ async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follo
             await chrome.verify(observer, "cleanup")
             row["originals_and_focus_restored"] = True
 
-    relay = Guarded(port, token, tunnel, pcm, follow, before_open, before_move, right)
+    endpoint = row["endpoint_test"]
+    relay = Guarded(port, token, tunnel, pcm, follow, before_open, before_move, right,
+                    endpoint=endpoint)
     try:
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(relay)
@@ -90,7 +94,8 @@ async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follo
                 observer = await stack.enter_async_context(host.child([root / "observer"], root, env))
                 await chrome.verify(observer)
             await conversation(ws, relay, pcm, follow, row, left=LEFT if live else speech.PREVIEW,
-                               right=right, after_left=after_left, after_right=after_right)
+                               right=right, after_left=after_left, after_right=after_right,
+                               endpoint=endpoint)
             row["stop_confirmed"] = True
         tunnel()
         m = relay.metrics
@@ -98,7 +103,7 @@ async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follo
                 and m["asr_connections"] == m["chat_requests"] == 1
                 and m["asr_commits"] == m["asr_finals"] == m["tts_upgrades"] == 2
                 and m["tts_speaks"] == m["tts_done"] >= 2 and m["withheld"] > 0
-                and m["asr_partials"] >= 2 and not row["follow"]["panel_trace"],
+                and m["asr_partials"] >= 2 and bool(row["follow"]["panel_trace"]) == endpoint,
                 "Invalid two-turn sequence.")
     finally:
         row["relay"] = {k: v for k, v in relay.metrics.items() if k != "tts_connections"}
@@ -233,6 +238,8 @@ def main():
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--clip", type=Path, required=True)
     parser.add_argument("--spoken-followup", type=Path, help="Use the pinned recording of Move it right.")
+    parser.add_argument("--endpoint-test", action="store_true",
+                        help="Allow the pinned follow-up at speech end after a verified window recheck.")
     parser.add_argument("--early-test", action="store_true",
                         help="Use the longer pinned fixture. Allow its exact spoken prefixes before final.")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -241,12 +248,14 @@ def main():
     args = parser.parse_args()
     if args.spoken_followup and not args.early_test:
         parser.error("A spoken follow-up requires the --early-test recording.")
+    if args.endpoint_test and not args.spoken_followup:
+        parser.error("The endpoint test requires --spoken-followup.")
     if (not __debug__ or not re.fullmatch("[a-z0-9]{24}", args.sandbox)
             or not re.fullmatch("[a-f0-9]{64}", args.sha256)):
         parser.error("Require assertions, a Prime ID and trusted archive digest.")
     logging.disable(logging.CRITICAL)
     row = dict(passed=False, stage="package", live=args.new_window_and_cleanup,
-               early_test=args.early_test, partials=[])
+               early_test=args.early_test, endpoint_test=args.endpoint_test, partials=[])
     try:
         run(args, row)
         row.update(passed=True, stage="complete")
