@@ -4,6 +4,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+**[Build 41](docs/validation.md#build-41-on-macos) placed a new Chrome window while the speaker was still talking.** In three Mac tests, placement finished a median 1.20 seconds before the last audible frame of a fixed recording. The test used a private speech server and a separately launched helper. The Finder app needs its own window access.
+
 **[Build 39](docs/validation.md#build-39-on-macos) can open a new Chrome window on the left and move that same window right.** Try “Open a new Chrome window on the left and explain gravity.” After the placement succeeds, say “Move it right.” This requires full Mac control. The voice shortcut continues to open its selected build. A development ZIP in `dist` does not change that selection.
 
 The [Build 38 results](docs/validation.md#builds-37-and-38-on-macos) cover same-window follow-ups, startup animation, changed documents and separate preview and vision tests. If the app still says it needs access after you enabled it, use the [setup comparison](packaging/macos/README.md#try-voice-on-this-development-mac) to check the exact copies that are running and the one selected for voice.
@@ -125,7 +127,7 @@ In Build 29, say “Open Calculator and move it left and explain gravity.” The
 
 Say “Open Chrome and explain why the sky is blue during the day.” The Mac can bring Chrome forward during the sentence. The launch must come first and two consecutive speech transcripts must agree on that launch while the separate question grows. An incomplete topic or a forecast without a supported location cannot trigger it. The planner gets the question at the end. A revision cancels pending work, but macOS may already have brought the window forward.
 
-This early Chrome path applies to plain activation only. A standalone Chrome command, new windows and tiling wait for the final request. See the [Mac and H200 measurements](docs/validation.md#build-25-voice-and-desktop-overlap).
+With private speech and full Mac control, try “Open a new Chrome window on the left and explain how gravity works on planet Earth.” Two successive transcripts must agree on the action and side while the question grows. If the evidence arrives too late, the final transcript can still trigger the action. The answer starts after the final transcript. A correction can stop pending work. If macOS has already received the instruction, check Chrome before asking again. Standalone creation and paired windows wait for the final request. See the [placement tests](docs/validation.md#build-41-on-macos) and [activation tests](docs/validation.md#build-25-voice-and-desktop-overlap).
 
 With a planner connected, try “Open Calculator and explain gravity.” On the final transcript the app can launch the named app and send just the independent question to the planner. The reply can finish before the launch. A follow-up question can also overlap an already committed launch. **Stop** cancels both. The app serializes desktop changes and recognizes a limited set of independent question forms. It cannot switch Spaces or minimize an entire desktop.
 

@@ -1,0 +1,758 @@
+{
+  "date": "2026-12-18",
+  "status": "development",
+  "code": "f407e8a",
+  "scope": "Apple silicon. Synthetic audio paced in 20 ms frames through the private speech service. Ad hoc signed helper run separately from the Finder app. No microphone, speaker playback or personal desktop image.",
+  "packaged_mac": [
+    {
+      "architecture": "arm64",
+      "build": "40",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      },
+      "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+      "inventory": {
+        "dependencies": 139,
+        "files": 251,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "0c39a90842092a9471755c358c70ce7d9b7f63b98db19640c370020f15301412",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    {
+      "architecture": "arm64",
+      "build": "41",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "passed",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      },
+      "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+      "inventory": {
+        "dependencies": 139,
+        "files": 251,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "local_asr": false,
+      "minimum_macos": "13.0",
+      "sha256": "050e4965880262a983294f56888e7522eb19acdf7e8c14738a5aaa3e6c516835",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    }
+  ],
+  "hashes": {
+    "build_39_archive": "77000d6f5f760b161aea4bcea4c4a77915904dbbd76f4ac4daf10f124485c2fc",
+    "build_41_helper": "d9192f16f21381db80ad7b8457f23eace9d1c11e2250ea992dc7b050b5f56565",
+    "private_server_archive": "fe531cda12df90f3f3f62423fa9fc88b374d9266efbe108e415eab5e784718cf"
+  },
+  "private_server": {
+    "platform": "Prime H200",
+    "profile": "prime-vision-small-en-v1",
+    "first_authenticated_check_ms": 132684
+  },
+  "clip": {
+    "reference": "Open a new Chrome window on the left and explain how gravity works on planet Earth.",
+    "input_sha256": "ecb03d541b23d602fbdbcbce3a19cb473a3b8138317ec564318f6326ca8fb9f9",
+    "input_ms": 5020,
+    "last_audible_sample_ms": 4993.04,
+    "source": "Piper, signed 16-bit little-endian mono at 24000 Hz",
+    "followup": "Move it right.",
+    "followup_input": "typed"
+  },
+  "time_reference": "Times from start of replay except for intervals named by event. A positive lead before audio end means earlier than sending the frame containing the last audible sample. A placement receipt measures the helper response. The independent observer checks the window separately. Reply PCM is measured at the client before playback.",
+  "medians": {
+    "base": {
+      "dispatch_before_audio_end_ms": -705.41,
+      "done_before_audio_end_ms": -705.66,
+      "done_before_final_ms": -0.34,
+      "dispatch_ms": 5687.62,
+      "done_ms": 5687.87,
+      "final_ms": 5687.47,
+      "final_to_answer_ms": 186.88,
+      "final_to_audible_pcm_ms": 593.47,
+      "followup_done_ms": 0.62
+    },
+    "preview": {
+      "dispatch_before_audio_end_ms": 1475.92,
+      "done_before_audio_end_ms": 1475.76,
+      "done_before_final_ms": 2154.63,
+      "dispatch_ms": 3506.24,
+      "done_ms": 3506.4,
+      "final_ms": 5661.03,
+      "final_to_answer_ms": 170.2,
+      "final_to_audible_pcm_ms": 554.06,
+      "followup_done_ms": 0.53
+    },
+    "live": {
+      "dispatch_before_audio_end_ms": 1451.21,
+      "done_before_audio_end_ms": 1199.78,
+      "done_before_final_ms": 1929.45,
+      "dispatch_ms": 3531.04,
+      "done_ms": 3782.47,
+      "final_ms": 5694.57,
+      "final_to_answer_ms": 161.56,
+      "final_to_audible_pcm_ms": 562.26,
+      "followup_done_ms": 56.47,
+      "stop_clear_ms": 0.77
+    }
+  },
+  "unfiltered_preview_39": [
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4980.62,
+      "first_partial_ms": 862.22,
+      "first_growth_ms": 3521.55,
+      "max_send_lag_ms": 2.35,
+      "dispatch_ms": 5730.34,
+      "done_ms": 5730.54,
+      "final_ms": 5730.2,
+      "recognized": true,
+      "early": false,
+      "growth_before_dispatch": false,
+      "dispatch_before_audio_end_ms": -749.72,
+      "done_before_audio_end_ms": -749.92,
+      "done_before_final_ms": -0.34,
+      "final_to_model_ms": 0.18,
+      "final_to_answer_ms": 192.95,
+      "final_to_audible_pcm_ms": 593.47,
+      "on_topic": true,
+      "followup_done_ms": 0.62,
+      "passed": true
+    },
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4980.26,
+      "first_partial_ms": 775.44,
+      "first_growth_ms": 3510.58,
+      "max_send_lag_ms": 6.76,
+      "dispatch_ms": 5638.09,
+      "done_ms": 5638.29,
+      "final_ms": 5637.96,
+      "recognized": true,
+      "early": false,
+      "growth_before_dispatch": false,
+      "dispatch_before_audio_end_ms": -657.83,
+      "done_before_audio_end_ms": -658.03,
+      "done_before_final_ms": -0.33,
+      "final_to_model_ms": 0.18,
+      "final_to_answer_ms": 186.88,
+      "final_to_audible_pcm_ms": 605.22,
+      "on_topic": true,
+      "followup_done_ms": 0.33,
+      "passed": true
+    },
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4982.21,
+      "first_partial_ms": 754.65,
+      "first_growth_ms": 3508.46,
+      "max_send_lag_ms": 2.65,
+      "dispatch_ms": 5687.62,
+      "done_ms": 5687.87,
+      "final_ms": 5687.47,
+      "recognized": true,
+      "early": false,
+      "growth_before_dispatch": false,
+      "dispatch_before_audio_end_ms": -705.41,
+      "done_before_audio_end_ms": -705.66,
+      "done_before_final_ms": -0.4,
+      "final_to_model_ms": 0.21,
+      "final_to_answer_ms": 154.2,
+      "final_to_audible_pcm_ms": 573.5,
+      "on_topic": true,
+      "followup_done_ms": 0.64,
+      "passed": true
+    }
+  ],
+  "unfiltered_preview_40": [
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4982.15,
+      "first_partial_ms": 754.96,
+      "first_growth_ms": 3506,
+      "max_send_lag_ms": 2.41,
+      "dispatch_ms": 5732.01,
+      "done_ms": 5732.25,
+      "final_ms": 5731.87,
+      "recognized": true,
+      "early": false,
+      "growth_before_dispatch": false,
+      "dispatch_before_audio_end_ms": -749.86,
+      "done_before_audio_end_ms": -750.1,
+      "done_before_final_ms": -0.38,
+      "final_to_model_ms": 0.2,
+      "final_to_answer_ms": 154.19,
+      "final_to_audible_pcm_ms": 544.34,
+      "on_topic": true,
+      "followup_done_ms": 0.4,
+      "passed": false,
+      "reason": "No Chrome dispatch before final."
+    },
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4982.39,
+      "first_partial_ms": 775.8,
+      "first_growth_ms": 3517.56,
+      "max_send_lag_ms": 2.51,
+      "dispatch_ms": 5636.15,
+      "done_ms": 5636.36,
+      "final_ms": 5636,
+      "recognized": true,
+      "early": false,
+      "growth_before_dispatch": false,
+      "dispatch_before_audio_end_ms": -653.76,
+      "done_before_audio_end_ms": -653.97,
+      "done_before_final_ms": -0.36,
+      "final_to_model_ms": 0.21,
+      "final_to_answer_ms": 213.52,
+      "final_to_audible_pcm_ms": 604.88,
+      "on_topic": true,
+      "followup_done_ms": 0.44,
+      "passed": false,
+      "reason": "No Chrome dispatch before final."
+    }
+  ],
+  "build_40_diagnostic": {
+    "columns": [
+      "sent_ms",
+      "decoded_ms",
+      "age_ms"
+    ],
+    "rows": [
+      [
+        800,
+        600,
+        200
+      ],
+      [
+        960,
+        800,
+        160
+      ],
+      [
+        1180,
+        1000,
+        180
+      ],
+      [
+        1420,
+        1200,
+        220
+      ],
+      [
+        1600,
+        1400,
+        200
+      ],
+      [
+        1800,
+        1600,
+        200
+      ],
+      [
+        2020,
+        1800,
+        220
+      ],
+      [
+        2220,
+        2000,
+        220
+      ],
+      [
+        2720,
+        2200,
+        520
+      ],
+      [
+        2900,
+        2640,
+        260
+      ],
+      [
+        3080,
+        2840,
+        240
+      ],
+      [
+        3320,
+        3040,
+        280
+      ],
+      [
+        3520,
+        3240,
+        280
+      ],
+      [
+        3720,
+        3440,
+        280
+      ],
+      [
+        3980,
+        3640,
+        340
+      ],
+      [
+        4220,
+        3880,
+        340
+      ],
+      [
+        4560,
+        4220,
+        340
+      ],
+      [
+        4880,
+        4560,
+        320
+      ],
+      [
+        5260,
+        4900,
+        360
+      ]
+    ]
+  },
+  "unfiltered_preview_41": [
+    {
+      "partial_count": 18,
+      "last_audible_sent_ms": 4982.16,
+      "first_partial_ms": 774.17,
+      "first_growth_ms": 3506.14,
+      "max_send_lag_ms": 2.4,
+      "dispatch_ms": 3506.24,
+      "done_ms": 3506.4,
+      "final_ms": 5661.03,
+      "recognized": true,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1475.92,
+      "done_before_audio_end_ms": 1475.76,
+      "done_before_final_ms": 2154.63,
+      "final_to_model_ms": 0.15,
+      "final_to_answer_ms": 170.2,
+      "final_to_audible_pcm_ms": 554.06,
+      "on_topic": true,
+      "followup_done_ms": 0.59,
+      "passed": true
+    },
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4982.14,
+      "first_partial_ms": 776.87,
+      "first_growth_ms": 3506.42,
+      "max_send_lag_ms": 2.45,
+      "dispatch_ms": 3506.54,
+      "done_ms": 3506.62,
+      "final_ms": 5632.32,
+      "recognized": true,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1475.6,
+      "done_before_audio_end_ms": 1475.52,
+      "done_before_final_ms": 2125.7,
+      "final_to_model_ms": 0.13,
+      "final_to_answer_ms": 216.78,
+      "final_to_audible_pcm_ms": 503.06,
+      "on_topic": true,
+      "followup_done_ms": 0.53,
+      "passed": true
+    },
+    {
+      "partial_count": 19,
+      "last_audible_sent_ms": 4982.16,
+      "first_partial_ms": 771.98,
+      "first_growth_ms": 3505.47,
+      "max_send_lag_ms": 2.45,
+      "dispatch_ms": 3505.55,
+      "done_ms": 3505.62,
+      "final_ms": 5685.56,
+      "recognized": true,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1476.61,
+      "done_before_audio_end_ms": 1476.54,
+      "done_before_final_ms": 2179.94,
+      "final_to_model_ms": 0.12,
+      "final_to_answer_ms": 155.68,
+      "final_to_audible_pcm_ms": 569.81,
+      "on_topic": true,
+      "followup_done_ms": 0.43,
+      "passed": true
+    }
+  ],
+  "filtered_preview_41": {
+    "partial_count": 3,
+    "last_audible_sent_ms": 4980.6,
+    "first_partial_ms": 3076.23,
+    "first_growth_ms": 3506.07,
+    "max_send_lag_ms": 2.5,
+    "dispatch_ms": 3506.2,
+    "done_ms": 3506.32,
+    "final_ms": 5691.94,
+    "recognized": true,
+    "early": true,
+    "growth_before_dispatch": true,
+    "dispatch_before_audio_end_ms": 1474.4,
+    "done_before_audio_end_ms": 1474.28,
+    "done_before_final_ms": 2185.62,
+    "final_to_model_ms": 0.14,
+    "final_to_answer_ms": 157.23,
+    "final_to_audible_pcm_ms": 570.88,
+    "on_topic": true,
+    "followup_done_ms": 0.51,
+    "stop_clear_ms": 0.2,
+    "stop_confirmed": true,
+    "relay": {
+      "asr_connections": 1,
+      "asr_bytes": 253440,
+      "asr_partials": 3,
+      "asr_commits": 1,
+      "withheld": 16,
+      "asr_finals": 1,
+      "tts_connections": 1,
+      "tts_speaks": 1,
+      "tts_bytes": 20160,
+      "tts_done": 0,
+      "chat_requests": 1,
+      "rejected": 0
+    },
+    "passed": true
+  },
+  "mac_live_41": {
+    "filter": "Only genuine matching partials from a fixed recording through a qualifying pair, then the exact final. One independent question and one typed follow-up. The test interrupts voice synthesis after nonsilent audio arrives.",
+    "runs": [
+      {
+        "partial_count": 4,
+        "last_audible_sent_ms": 4980.65,
+        "first_partial_ms": 2891.25,
+        "first_growth_ms": 3526.65,
+        "max_send_lag_ms": 2.61,
+        "dispatch_ms": 3526.71,
+        "done_ms": 3858.47,
+        "final_ms": 5691.12,
+        "recognized": true,
+        "early": true,
+        "growth_before_dispatch": true,
+        "dispatch_before_audio_end_ms": 1453.94,
+        "done_before_audio_end_ms": 1122.18,
+        "done_before_final_ms": 1832.65,
+        "final_to_model_ms": 0.15,
+        "final_to_answer_ms": 161.78,
+        "final_to_audible_pcm_ms": 562.26,
+        "on_topic": true,
+        "left_verified": true,
+        "followup_done_ms": 47.74,
+        "right_verified": true,
+        "originals_and_focus_restored": true,
+        "stop_clear_ms": 0.96,
+        "stop_confirmed": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 253440,
+          "asr_partials": 4,
+          "asr_commits": 1,
+          "withheld": 15,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 48960,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "passed": true
+      },
+      {
+        "partial_count": 4,
+        "last_audible_sent_ms": 4980.52,
+        "first_partial_ms": 2913.67,
+        "first_growth_ms": 3546.05,
+        "max_send_lag_ms": 4.16,
+        "dispatch_ms": 3546.12,
+        "done_ms": 3765.12,
+        "final_ms": 5694.57,
+        "recognized": true,
+        "early": true,
+        "growth_before_dispatch": true,
+        "dispatch_before_audio_end_ms": 1434.4,
+        "done_before_audio_end_ms": 1215.4,
+        "done_before_final_ms": 1929.45,
+        "final_to_model_ms": 0.14,
+        "final_to_answer_ms": 161.56,
+        "final_to_audible_pcm_ms": 564.24,
+        "on_topic": true,
+        "left_verified": true,
+        "followup_done_ms": 56.47,
+        "right_verified": true,
+        "originals_and_focus_restored": true,
+        "stop_clear_ms": 0.77,
+        "stop_confirmed": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 253440,
+          "asr_partials": 4,
+          "asr_commits": 1,
+          "withheld": 15,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 39360,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "passed": true
+      },
+      {
+        "partial_count": 3,
+        "last_audible_sent_ms": 4982.25,
+        "first_partial_ms": 3080.37,
+        "first_growth_ms": 3530.96,
+        "max_send_lag_ms": 2.8,
+        "dispatch_ms": 3531.04,
+        "done_ms": 3782.47,
+        "final_ms": 5746.69,
+        "recognized": true,
+        "early": true,
+        "growth_before_dispatch": true,
+        "dispatch_before_audio_end_ms": 1451.21,
+        "done_before_audio_end_ms": 1199.78,
+        "done_before_final_ms": 1964.22,
+        "final_to_model_ms": 0.1,
+        "final_to_answer_ms": 153.93,
+        "final_to_audible_pcm_ms": 446.25,
+        "on_topic": true,
+        "left_verified": true,
+        "followup_done_ms": 57.27,
+        "right_verified": true,
+        "originals_and_focus_restored": true,
+        "stop_clear_ms": 0.62,
+        "stop_confirmed": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 253440,
+          "asr_partials": 3,
+          "asr_commits": 1,
+          "withheld": 16,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 29760,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        },
+        "passed": true
+      }
+    ]
+  },
+  "unfiltered_stop_41": [
+    {
+      "partial_count": 13,
+      "last_audible_sent_ms": 4980.65,
+      "first_partial_ms": 777.02,
+      "first_growth_ms": 3506.84,
+      "max_send_lag_ms": 2.5,
+      "dispatch_ms": 3506.93,
+      "done_ms": 3507.04,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1473.72,
+      "done_before_audio_end_ms": 1473.61,
+      "stop_clear_ms": 0.39,
+      "quiet_after_stop_ms": 2694.54,
+      "passed": true
+    },
+    {
+      "partial_count": 13,
+      "last_audible_sent_ms": 4981.9,
+      "first_partial_ms": 775.14,
+      "first_growth_ms": 3505.78,
+      "max_send_lag_ms": 3.18,
+      "dispatch_ms": 3505.94,
+      "done_ms": 3506,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1475.96,
+      "done_before_audio_end_ms": 1475.9,
+      "stop_clear_ms": 0.42,
+      "quiet_after_stop_ms": 2694.91,
+      "passed": true
+    },
+    {
+      "partial_count": 13,
+      "last_audible_sent_ms": 4982.16,
+      "first_partial_ms": 758.13,
+      "first_growth_ms": 3523.07,
+      "max_send_lag_ms": 2.35,
+      "dispatch_ms": 3523.18,
+      "done_ms": 3523.25,
+      "early": true,
+      "growth_before_dispatch": true,
+      "dispatch_before_audio_end_ms": 1458.98,
+      "done_before_audio_end_ms": 1458.91,
+      "stop_clear_ms": 0.33,
+      "quiet_after_stop_ms": 2678.77,
+      "passed": true
+    }
+  ],
+  "background_after_client_exit": [
+    {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 79.36,
+      "ack_to_done_ms": 977.33,
+      "reattach_ms": 323.5
+    },
+    {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 81.8,
+      "ack_to_done_ms": 882.36,
+      "reattach_ms": 322.08
+    },
+    {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 76.5,
+      "ack_to_done_ms": 859.51,
+      "reattach_ms": 312.87
+    }
+  ],
+  "h200_parallel_synthetic": [
+    {
+      "asr_match": true,
+      "asr_partials": 8,
+      "asr_commit_to_final_ms": 190.77,
+      "chat_first_text_ms": 47.33,
+      "worker_complete_ms": 102.36,
+      "vision_first_ms": 475.52,
+      "vision_result": "hit",
+      "voice_first_pcm_ms": 177.19,
+      "fresh_result": "hit",
+      "stage": "passed"
+    },
+    {
+      "asr_match": true,
+      "asr_partials": 8,
+      "asr_commit_to_final_ms": 222.59,
+      "chat_first_text_ms": 12.76,
+      "worker_complete_ms": 20.72,
+      "vision_first_ms": 277.84,
+      "vision_result": "hit",
+      "voice_first_pcm_ms": 186.74,
+      "fresh_result": "hit",
+      "stage": "passed"
+    },
+    {
+      "asr_match": true,
+      "asr_partials": 8,
+      "asr_commit_to_final_ms": 229.31,
+      "chat_first_text_ms": 9.17,
+      "worker_complete_ms": 19.54,
+      "vision_first_ms": 281.3,
+      "vision_result": "hit",
+      "voice_first_pcm_ms": 186.72,
+      "fresh_result": "hit",
+      "stage": "passed"
+    },
+    {
+      "asr_match": true,
+      "asr_partials": 8,
+      "asr_commit_to_final_ms": 241.43,
+      "chat_first_text_ms": 13.25,
+      "worker_complete_ms": 17.86,
+      "vision_first_ms": 272.24,
+      "vision_result": "hit",
+      "voice_first_pcm_ms": 182.17,
+      "fresh_result": "hit",
+      "stage": "passed"
+    },
+    {
+      "asr_match": true,
+      "asr_partials": 8,
+      "asr_commit_to_final_ms": 220.59,
+      "chat_first_text_ms": 10.44,
+      "worker_complete_ms": 20.45,
+      "vision_first_ms": 267.89,
+      "vision_result": "hit",
+      "voice_first_pcm_ms": 89.82,
+      "fresh_result": "hit",
+      "stage": "passed"
+    }
+  ],
+  "linux_cpu": {
+    "verify_seconds": 251.999,
+    "release_tests": 449,
+    "timing_tests": 11,
+    "ui_tests": 23,
+    "extra_python_checks": 34,
+    "interruption_trials": 500,
+    "stale_actions": 0,
+    "native_clear_ms": {
+      "n": 250,
+      "median": 0.134,
+      "p95": 0.189,
+      "max": 1.305
+    },
+    "panel_clear_ms": {
+      "n": 250,
+      "median": 0.059,
+      "p95": 0.077,
+      "max": 0.142
+    },
+    "synthetic_voice_barge_in_ms": 40.7
+  },
+  "openai": {
+    "test": "GET /v1/models with the available shell credential",
+    "http_status": 401
+  }
+}

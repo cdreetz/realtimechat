@@ -1,5 +1,32 @@
 # Desktop validation
 
+## Build 41 on macOS
+
+**The Mac placed one new Chrome window on the left before the sentence ended in three out of three trials.** The median lead was 1.20 seconds. The [test record](build41-speech.json) includes each run, two missed early actions in Build 40 and results from the Prime H200. The development archives are ad hoc signed. Use the setup check for the exact copy you launch.
+
+### What the timing measures
+
+The input was a fixed 5,020 ms Piper recording of “Open a new Chrome window on the left and explain how gravity works on planet Earth.” A test sent 20 ms frames at speaking speed. The last frame with audible speech went out about 4,981 ms after the start. All timings below are medians of three runs per row.
+
+| Mac test | Action started after start of input | Placement receipt relative to last audible frame | First answer text after final transcript | First nonsilent reply audio after final |
+| --- | ---: | ---: | ---: | ---: |
+| Build 39 preview | 5,688 ms | 706 ms later | 187 ms | 593 ms |
+| Build 41 preview | 3,506 ms | 1,476 ms earlier | 170 ms | 554 ms |
+| Build 41 real Chrome | 3,531 ms | 1,200 ms earlier | 162 ms | 562 ms |
+
+The [unfiltered preview](../tests/early_chrome_voice.py) simulated the action and kept every transcript update. Its median start improved by 2,181 ms. Both Build 40 attempts waited for the final transcript. At critical words, decoded audio lagged input by 280–340 ms, above the old 240 ms limit. Build 41 accepts up to 360 ms for this route, checks for a pause since the decoded sample and requires two agreeing updates with new voiced audio and a growing question. The first update requires at least one second of input and 600 ms of speech. An action already submitted to macOS can still finish after a correction or Stop.
+
+The [live test](../tests/mac_chrome_voice.py) used the packaged Rust helper in a test session. Its [relay](../tests/early_chrome_relay.py) checked the input digest, forwarded three or four matching interim transcripts, withheld 15 or 16 others and required the exact final. It supplied no synthetic transcript text. The placement receipt arrived 1,122–1,215 ms before the last audible frame. The independent observer checked the window separately. The final transcript arrived at 5,695 ms. Only then did the planner receive the question.
+
+The typed follow-up “Move it right.” moved the same window in 56 ms. Each run verified both positions, closed only the new blank, restored the original windows and focus, and confirmed Stop. The test interrupted synthesis after the first nonsilent audio. It did not test microphone capture, speaker playback, full response delivery, unrestricted speech or screen capture. The Finder-launched preview and restart checks passed separately. Finder window access for Build 41 was unavailable.
+
+### Interruption, workers and inference
+
+- In three additional unfiltered Mac previews, Stop arrived after the simulated placement. The sender kept feeding the rest of the clip and silence for 2,679–2,695 ms. No late transcript, model request or action appeared. Median Stop to clear was 0.39 ms.
+- On Prime Linux the integration suite finished in 252 seconds with 449 release tests, 11 timing checks and 23 panel tests. All 500 interruption trials avoided stale actions. Median clear times were 0.134 ms over the native channel and 0.059 ms from the panel. Synthetic voice interruption took 40.7 ms. Four additional Python test runs passed 34 checks in total, with overlap with the integration suite.
+- The first authenticated H200 check passed 133 seconds after sandbox request. Five concurrent trials transcribed the input and located a synthetic button. Median first chat output was 12.76 ms, worker completion 20.45 ms, first vision output 277.84 ms and first synthesized audio 182.17 ms, all measured on the server.
+- Three private background jobs continued after the client exited. Median acknowledgement took 79 ms, completion after acknowledgement 882 ms and reattachment 322 ms. An independent OpenAI model list check returned HTTP 401 with the shell credential.
+
 ## Build 39 on macOS
 
 **The packaged helper created one new Chrome window, placed it on the left and moved it right on request.** The [test record](build39-chrome.json) separates native actions, inference and Finder access. This arm64 archive is ad hoc signed. The development voice shortcut still selects Build 28. A test launcher can have different access from the app started in Finder.
