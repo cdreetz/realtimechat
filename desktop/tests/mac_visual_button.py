@@ -29,7 +29,17 @@ class Failure(Exception):
     """Fixed diagnostic text. Never print child output or credentials."""
 
 
+def stages(error):
+    return [(step.decode(), code.decode(), int(us))
+            for step, code, us in re.findall(
+                rb"^AX_OWNED trial=[01] stage=([A-Z_]{1,24}) code=([A-Z_]{1,48}) elapsed_us=(\d{1,10})$",
+                error, re.M) if code != b"BEGIN"]
+
+
 def diagnostic(error):
+    log = stages(error)
+    if log:
+        return ", ".join(f"{step} {code} ({us} us)" for step, code, us in log[-5:])
     line = re.search(rb"macos_ax_fixture\.rs:(\d+):", error)
     site = int(line[1]) if line else 0
     # No native names, addresses, control values or image bytes in diagnostics.
@@ -100,8 +110,12 @@ def native(args, clean, private, verify):
             proof = re.findall(rb"^Model point (\d+) (\d+), native center (\d+) (\d+), "
                                rb"Editor presses 1, Cover presses 0$", result, re.M)
             check(len(proof) == 1 and list(map(int, proof[0][:2])) == [x, y], "No proof of press")
+            times = {name.lower() + "_us": us for name, code, us in stages(error)
+                     if (name in ("RESOLVE", "ACTIVATE") and code == "OK")
+                     or (name == "CALLBACK" and code == "CONFIRMED")}
+            check(len(times) == 3, "Missing native callback diagnostics")
             return dict(x=x, y=y, model_ms=elapsed, native_with_cleanup_ms=native_ms,
-                        center=list(map(int, proof[0][2:])), editor=1, cover=0)
+                        center=list(map(int, proof[0][2:])), editor=1, cover=0, **times)
         finally:
             if host.poll() is None:
                 # EOF lets the fixture tear down its two owned children.

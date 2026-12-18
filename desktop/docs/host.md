@@ -66,7 +66,9 @@ The Mac adapter binds the selected window by process, WindowServer number and fr
 
 ## macOS
 
-Use a logged-in graphical session. Opening apps and listing windows use Launch Services and WindowServer. For positioning, reading controls, activating buttons and dictation, grant the launching app or executable permission in **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). Open **Check setup** in the installed app to verify its access. The host never invokes a permission dialog. The app uses direct Accessibility messages, with a 100 ms timeout per request. It does not run AppleScript or synthesize keyboard events.
+Use a logged-in graphical session. Opening apps and listing windows use Launch Services and WindowServer. For positioning, reading controls, activating buttons and dictation, grant the launching app or executable permission in **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). Open **Check setup** in the installed app to verify its access. The host never invokes a permission dialog. It does not run AppleScript or synthesize keyboard events.
+
+Accessibility reads have a 100 ms timeout. A reviewed control gets up to 250 ms to acknowledge its single press after the last identity, visibility and cancellation checks. A button can respond before its app acknowledges the request. If the acknowledgment times out, inspect the result before issuing a new command. The helper never automatically presses again.
 
 Use the same executable and launcher that will run the session when checking permissions. `realtime-desktop --check-host` checks WindowServer and Accessibility without displaying a prompt, opening any app or sending data to a provider. `realtime-desktop --check-calculator` also opens or focuses Calculator, reads supported controls locally and discards them. It prints a count without pressing any buttons. Use a single ordinary Calculator window in basic mode. macOS can assign permissions differently to a terminal, a packaged app and a test binary.
 

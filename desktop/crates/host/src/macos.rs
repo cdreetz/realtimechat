@@ -1703,11 +1703,22 @@ fn press_control(
         hit.verify(id, guard)?;
         verify()?;
     }
-    // SAFETY: dispatch only the fixed action to the retained, rechecked object.
+    // An AppKit button can invoke its callback immediately but acknowledge
+    // AXPress after the highlight animation (~100 ms). Only extend the
+    // acknowledgement budget on this consumed node, after all AX reads.
+    // SAFETY: the retained AX element is valid for the duration of this call.
+    let node = id.node.0.as_CFTypeRef();
     check(
-        unsafe { AXUIElementPerformAction(id.node.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },
-        "Press",
-    )
+        unsafe { AXUIElementSetMessagingTimeout(node, 0.25) },
+        "Set press timeout",
+    )?;
+    verify()?;
+    // SAFETY: dispatch exactly once to the retained, rechecked object.
+    let status = unsafe { AXUIElementPerformAction(node, action.as_concrete_TypeRef()) };
+    if status == ax_policy::CANNOT_COMPLETE {
+        return Err("Press timed out. The button may already have been pressed. Check the app before retrying.".into());
+    }
+    check(status, "Press")
 }
 
 pub(super) struct Destination {

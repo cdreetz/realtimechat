@@ -180,7 +180,7 @@ impl Fixture {
             {
                 return;
             }
-            assert!(Instant::now() < deadline, "Unexpected activation {state}");
+            assert!(Instant::now() < deadline, "Unexpected activation");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -206,52 +206,49 @@ pub(super) fn require_owned_button(pid: i32) -> Result<(), String> {
 #[test]
 #[ignore = "opt-in two owned AppKit children with existing Accessibility access"]
 fn visual_button_under_panel() {
-    use crate::VisualScene;
-
     assert_eq!(std::env::var("RT_TEST_OWNED_BUTTON").as_deref(), Ok("1"));
     let _session = session();
-    let mut editor = Fixture::launch(EDITOR);
-    editor.wait_active(true);
-    let mut cover = Fixture::launch(COVER);
-    assert!(require_owned_button(cover.child.id() as i32).is_err());
-    assert!(require_owned_button(std::process::id() as i32).is_err());
-    cover.call("panel");
-    cover.wait_active(true);
-    editor.wait_active(false);
-    let point = editor.call("point");
-    let x = u16::try_from(point["x"].as_u64().unwrap()).unwrap();
-    let y = u16::try_from(point["y"].as_u64().unwrap()).unwrap();
-    assert_eq!(point["x"], cover.call("point")["x"]);
-    assert_eq!(point["y"], cover.call("point")["y"]);
+    let mut pair = owned_panel(false);
     let cancelled = AtomicBool::new(false);
-    let observe = || VisualScene::observe(&cancelled).unwrap();
-    assert!(observe().resolve(x, y, "Other", &cancelled).is_err());
-    assert!(observe().resolve(0, 0, "Count press", &cancelled).is_err());
+    let (initial, (x, y)) = pair.observe(1, &cancelled);
+    assert!(initial.resolve(x, y, "Other", &cancelled).is_err());
+    let observe = |pair: &mut OwnedPanel, trial| {
+        let (scene, center) = pair.observe(trial, &cancelled);
+        assert_eq!(center, (x, y));
+        scene
+    };
+    assert!(observe(&mut pair, 2)
+        .resolve(0, 0, "Count press", &cancelled)
+        .is_err());
     // While the model is looking at A, switch the retained window to B.
     // The original button object, position, owner and label are unchanged.
-    let captured = observe();
-    editor.call("document");
+    let captured = observe(&mut pair, 3);
+    pair.editor.call("document");
     assert_eq!(
         captured.resolve(x, y, "Count press", &cancelled).err(),
         Some("Document changed. Request a new screenshot.".into())
     );
-    editor.call("reset");
-    let resolve = || observe().resolve(x, y, "Count press", &cancelled).unwrap();
-    let stale = resolve();
-    editor.call("shift-button");
+    pair.editor.call("reset");
+    let resolve = |pair: &mut OwnedPanel, trial| {
+        observe(pair, trial)
+            .resolve(x, y, "Count press", &cancelled)
+            .unwrap()
+    };
+    let stale = resolve(&mut pair, 4);
+    pair.editor.call("shift-button");
     assert!(stale.activate(&cancelled).is_err());
-    editor.call("restore-button");
-    let stale = resolve();
-    editor.call("document");
+    pair.editor.call("restore-button");
+    let stale = resolve(&mut pair, 5);
+    pair.editor.call("document");
     assert!(stale.activate(&cancelled).is_err());
-    editor.call("reset");
-    assert_eq!(editor.call("read")["presses"], 0);
-    assert_eq!(cover.call("read")["presses"], 0);
-    let button = resolve();
+    pair.editor.call("reset");
+    assert_eq!(pair.editor.call("read")["presses"], 0);
+    assert_eq!(pair.cover.call("read")["presses"], 0);
+    let button = resolve(&mut pair, 6);
     assert!(button.description().contains("button “Count press”"));
     button.activate(&cancelled).unwrap();
-    assert_eq!(editor.call("read")["presses"], 1);
-    assert_eq!(cover.call("read")["presses"], 0);
+    assert_eq!(pair.editor.call("read")["presses"], 1);
+    assert_eq!(pair.cover.call("read")["presses"], 0);
 }
 
 // Bound even an unterminated response. A blocked stdin reader must not
@@ -295,54 +292,296 @@ fn model_point() -> (u16, u16) {
 #[test]
 #[ignore = "opt-in synthetic Editor JPEG and external model with existing Accessibility access"]
 fn visual_model_under_panel() {
-    use crate::VisualScene;
+    owned_trials(&[None]);
+}
 
-    assert_eq!(std::env::var("RT_TEST_OWNED_MODEL").as_deref(), Ok("1"));
-    assert_eq!(std::env::var("RT_TEST_OWNED_BUTTON").as_deref(), Ok("1"));
-    let _session = session();
-    let mut editor = Fixture::launch(EDITOR);
-    editor.wait_active(true);
-    let mut cover = Fixture::launch(COVER);
+#[test]
+#[ignore = "opt-in sequential synthetic button approvals in two owned AppKit children"]
+fn visual_model_trials_under_panel() {
+    // Simulated (locate, user review) times in ms. No network, stdin, JPEG
+    // output or model. Every iteration renders and obtains a fresh scene.
+    owned_trials(&[
+        Some((0, 0)),
+        Some((450, 100)),
+        Some((1100, 300)),
+        Some((1900, 550)),
+    ]);
+}
+
+fn owned_error(message: &str) -> &'static str {
+    // Never print native diagnostics, labels, document metadata or endpoints.
+    match message {
+        s if s.starts_with("Press timed out") => "PRESS_TIMEOUT",
+        s if s.starts_with("Press unavailable") => "PRESS_UNAVAILABLE",
+        s if s.starts_with("Verify button position") => "AX_HIT_TEST",
+        s if s.starts_with("Desktop request timed out") => "DEADLINE",
+        s if s.contains("timed out") => "AX_TIMEOUT",
+        s if s.starts_with("Document changed") => "DOCUMENT_CHANGED",
+        s if s.starts_with("Cannot verify the same visible button") => "SCENE_CHANGED",
+        s if s.starts_with("Cannot verify a unique visible window") => "WINDOW_AMBIGUOUS",
+        s if s.starts_with("Window changed") => "WINDOW_CHANGED",
+        s if s.starts_with("Control changed") => "CONTROL_CHANGED",
+        s if s.starts_with("Control no longer visible") => "CONTROL_HIDDEN",
+        s if s.starts_with("Button is unavailable") => "BUTTON_UNAVAILABLE",
+        s if s.starts_with("No matching control") => "NO_MATCH",
+        s if s.starts_with("Could not check all controls") => "SCAN_INCOMPLETE",
+        s if s.contains("Accessibility error") => "AX_REJECTED",
+        _ => "HOST_REFUSAL",
+    }
+}
+
+thread_local! {
+    static OWNED_STAGE: std::cell::Cell<Option<(usize, &'static str, Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+// Enabled only within a timed step of an owned model trial. The caller
+// supplies a compile-time tag, never pixel coordinates or AX/CG data.
+pub(super) fn visual_note(code: &'static str) {
+    if let Some((trial, stage, started)) = OWNED_STAGE.get() {
+        let us = started.elapsed().as_micros();
+        eprintln!("AX_OWNED trial={trial} stage={stage} code={code} elapsed_us={us}");
+    }
+}
+
+// Emit a fixed stage even on startup or pipe failure, before libtest
+// unwinds. Only the external one-shot test writes a JPEG on stdout.
+fn owned_step<T>(
+    trial: usize,
+    stage: &'static str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, &'static str> {
+    struct Event<'a>(usize, &'a str, &'a str, Instant);
+    impl Drop for Event<'_> {
+        fn drop(&mut self) {
+            OWNED_STAGE.set(None);
+            let Self(trial, stage, code, started) = self;
+            let us = started.elapsed().as_micros();
+            eprintln!("AX_OWNED trial={trial} stage={stage} code={code} elapsed_us={us}");
+        }
+    }
+    eprintln!("AX_OWNED trial={trial} stage={stage} code=BEGIN elapsed_us=0");
+    let mut event = Event(trial, stage, "FIXTURE_FAILED", Instant::now());
+    OWNED_STAGE.set(Some((trial, stage, event.3)));
+    let result = operation().map_err(|message| owned_error(&message));
+    event.2 = result.as_ref().err().copied().unwrap_or("OK");
+    drop(event);
+    result
+}
+
+fn card_geometry(reply: &Value, key: &str) -> super::Frame {
+    let values = &reply[key];
+    super::Frame {
+        x: values[0].as_f64().unwrap(),
+        y: values[1].as_f64().unwrap(),
+        width: values[2].as_f64().unwrap(),
+        height: values[3].as_f64().unwrap(),
+    }
+}
+
+struct OwnedPanel {
+    editor: Fixture,
+    cover: Fixture,
+    target: i32,
+    panel: u32,
+    button_frame: super::Frame,
+}
+
+fn owned_panel(model_card: bool) -> OwnedPanel {
+    let mut editor = owned_step(0, "EDITOR", || {
+        let mut child = Fixture::launch(EDITOR);
+        child.wait_active(true);
+        Ok(child)
+    })
+    .unwrap();
+    let mut cover = owned_step(0, "COVER", || Ok(Fixture::launch(COVER))).unwrap();
     let target = editor.child.id() as i32;
     require_owned_button(target).unwrap();
     assert!(require_owned_button(cover.child.id() as i32).is_err());
     assert!(require_owned_button(std::process::id() as i32).is_err());
-    cover.call("model-card");
-    editor.call("model-card");
-    cover.wait_active(true);
-    editor.wait_active(false);
-    let center = editor.call("point");
-    let overlay = cover.call("point");
-    assert_eq!(center["x"], overlay["x"]);
-    assert_eq!(center["y"], overlay["y"]);
+    owned_step(0, "LAYOUT", || {
+        let layout = if model_card { "model-card" } else { "panel" };
+        editor.call(layout);
+        cover.call(layout);
+        cover.wait_active(true);
+        editor.wait_active(false);
+        // Allow two display intervals for AppKit to commit both new frames.
+        // No geometry retries. A mismatch in the sample below fails the trial.
+        thread::sleep(Duration::from_millis(34));
+        Ok(())
+    })
+    .unwrap();
+    let (button_frame, panel) = owned_step(0, "POSITION", || {
+        let setup = editor.call("model-geometry");
+        let usable = card_geometry(&setup, "usable");
+        let mut button = card_geometry(&setup, "button");
+        let (dx, dy) = super::visual::fixture_offset(target, usable, button)?;
+        if (dx, dy) != (0, 0) {
+            visual_note("MOVE_OWNED_PAIR");
+            let offset = format!("model-offset {dx} {dy}");
+            editor.call(&offset);
+            cover.call(&offset);
+            button.x += f64::from(dx);
+            button.y += f64::from(dy);
+        }
+        require_owned_button(target)?;
+        let panel = cover.call("model-panel")["panel"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0);
+        let Some(panel) = panel else {
+            visual_note("PANEL_ORDER_REFUSED");
+            return Err("Unexpected activation".into());
+        };
+        // AppKit can acknowledge an origin before the compositor presents
+        // the final surface. A single setup interval, never a retry.
+        thread::sleep(Duration::from_millis(180));
+        for child in [&mut cover, &mut editor] {
+            if card_geometry(&child.call("model-geometry"), "button") != button {
+                visual_note("PAIR_MISALIGNED");
+                return Err("Window changed".into());
+            }
+        }
+        Ok((button, panel))
+    })
+    .unwrap();
+    OwnedPanel {
+        editor,
+        cover,
+        target,
+        panel,
+        button_frame,
+    }
+}
+
+impl OwnedPanel {
+    fn observe(
+        &mut self,
+        trial: usize,
+        cancelled: &AtomicBool,
+    ) -> (crate::VisualScene, (u16, u16)) {
+        let target = self.target;
+        let (editor, cover) = (&mut self.editor, &mut self.cover);
+        let center = owned_step(trial, "PANEL", || {
+            require_owned_button(target)?;
+            cover.wait_active(true);
+            editor.wait_active(false);
+            let point = editor.call("point");
+            let overlay = cover.call("point");
+            assert_eq!(point["x"], overlay["x"]);
+            assert_eq!(point["y"], overlay["y"]);
+            let coord = |axis: &str| u16::try_from(point[axis].as_u64().unwrap()).unwrap();
+            Ok((coord("x"), coord("y")))
+        })
+        .unwrap();
+        let scene =
+            owned_step(trial, "OBSERVE", || crate::VisualScene::observe(cancelled)).unwrap();
+        owned_step(trial, "READY", || {
+            let overlay = cover.call("activation");
+            let behind = editor.call("activation");
+            for flag in ["active", "key", "front"] {
+                if overlay[flag].as_bool() != Some(true) || behind[flag].as_bool() != Some(false) {
+                    visual_note("PANEL_NOT_KEY");
+                    return Err("Unexpected activation".into());
+                }
+            }
+            scene.verify_fixture_panel(target, self.panel, center, self.button_frame, cancelled)
+        })
+        .unwrap();
+        (scene, center)
+    }
+}
+
+fn owned_trials(trials: &[Option<(u64, u64)>]) {
+    assert!(matches!(
+        std::env::var("RT_TEST_OWNED_MODEL").as_deref(),
+        Ok("1")
+    ));
+    assert!(matches!(
+        std::env::var("RT_TEST_OWNED_BUTTON").as_deref(),
+        Ok("1")
+    ));
+    let _session = session();
+    let mut pair = owned_panel(true);
+    let target = pair.target;
     let cancelled = AtomicBool::new(false);
-    let scene = VisualScene::observe(&cancelled).unwrap();
-    let image = editor.call("model-jpeg");
-    let jpeg = image["jpeg"].as_str().unwrap();
-    assert!(jpeg.starts_with("/9j/") && jpeg.len() <= 360 * 1024 / 3 * 4);
-    assert!(jpeg
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
-    // Keep the single protocol line separate from libtest's progress text.
-    require_owned_button(target).unwrap();
-    println!("\nTEST_BUTTON_JPEG {jpeg}");
-    std::io::stdout().flush().unwrap();
-    let (x, y) = model_point();
-    cover.wait_active(true);
-    editor.wait_active(false);
-    require_owned_button(target).unwrap();
-    let button = scene.resolve(x, y, "Count taps", &cancelled).unwrap();
-    assert!(button.description().contains("button “Count taps”"));
-    assert_eq!(editor.call("read")["presses"], 0);
-    assert_eq!(cover.call("read")["presses"], 0);
-    require_owned_button(target).unwrap();
-    button.activate(&cancelled).unwrap();
-    assert_eq!(editor.call("read")["presses"], 1);
-    assert_eq!(cover.call("read")["presses"], 0);
-    println!(
-        "Model point {x} {y}, native center {} {}, Editor presses 1, Cover presses 0",
-        center["x"], center["y"]
-    );
+    for (index, &delay) in trials.iter().enumerate() {
+        let trial = index + 1;
+        let (scene, center) = pair.observe(trial, &cancelled);
+        let (editor, cover) = (&mut pair.editor, &mut pair.cover);
+        owned_step(trial, "RENDER", || {
+            let image = editor.call("model-jpeg");
+            let jpeg = image["jpeg"].as_str().unwrap();
+            assert!(jpeg.starts_with("/9j/") && jpeg.len() <= 360 * 1024 / 3 * 4);
+            assert!(jpeg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
+            require_owned_button(target)?;
+            if delay.is_none() {
+                println!("\nTEST_BUTTON_JPEG {jpeg}");
+                std::io::stdout().flush().unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (x, y) = owned_step(trial, "LOCATE", || {
+            if let Some((ms, _)) = delay {
+                thread::sleep(Duration::from_millis(ms));
+                Ok(center)
+            } else {
+                Ok(model_point())
+            }
+        })
+        .unwrap();
+        let button = owned_step(trial, "RESOLVE", || {
+            cover.wait_active(true);
+            editor.wait_active(false);
+            require_owned_button(target)?;
+            scene.resolve(x, y, "Count taps", &cancelled)
+        })
+        .unwrap();
+        owned_step(trial, "APPROVE", || {
+            assert!(button.description().contains("button “Count taps”"));
+            if let Some((_, ms)) = delay {
+                thread::sleep(Duration::from_millis(ms));
+            }
+            require_owned_button(target)?;
+            assert_eq!(editor.call("model-arm")["presses"], index);
+            assert_eq!(cover.call("model-events")["presses"], 0);
+            Ok(())
+        })
+        .unwrap();
+        let result = owned_step(trial, "ACTIVATE", || button.activate(&cancelled));
+        // A timed-out AXPress may already be in flight. Check the actual
+        // counters even on failure. Never replay or continue after an error.
+        let mut receipt = editor.call("model-events");
+        if result.is_err() || receipt["presses"] == index {
+            thread::sleep(Duration::from_millis(180));
+            receipt = editor.call("model-events");
+        }
+        let other = cover.call("model-events");
+        let callback = receipt["callback_us"].as_i64().unwrap();
+        let code = if other["presses"] != 0 || other["other"] != 0 || receipt["other"] != 0 {
+            "WRONG_TARGET"
+        } else if receipt["presses"] == index {
+            "MISSING"
+        } else if receipt["presses"] != trial || callback < 0 {
+            "COUNT_MISMATCH"
+        } else if result.is_err() {
+            "DELIVERED_AFTER_ERROR"
+        } else {
+            "CONFIRMED"
+        };
+        let us = callback.max(0);
+        eprintln!("AX_OWNED trial={trial} stage=CALLBACK code={code} elapsed_us={us}");
+        result.unwrap();
+        assert_eq!(code, "CONFIRMED");
+        if delay.is_none() {
+            println!(
+                "Model point {x} {y}, native center {} {}, Editor presses 1, Cover presses 0",
+                center.0, center.1
+            );
+        }
+    }
 }
 
 #[test]

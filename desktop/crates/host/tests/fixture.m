@@ -130,10 +130,16 @@
 @property NSUInteger presses;
 @property NSUInteger menuPresses;
 @property NSUInteger latePresses;
+@property NSTimeInterval modelApproval;
+@property NSTimeInterval modelCallback;
 @end
 
 @implementation Fixture
 - (void)pressed:(id)sender {
+    // Observe the actual AppKit action. Do not override NSButton's AXPress
+    // implementation or change its animation or delivery semantics.
+    if (sender == self.toolbar && self.toolbar.syntheticBlue && self.modelApproval > 0)
+        self.modelCallback = NSProcessInfo.processInfo.systemUptime;
     if (sender == self.lateKey) self.latePresses++;
     else self.presses++;
 }
@@ -201,6 +207,7 @@
 }
 
 - (void)prepareCard {
+    self.window.animationBehavior = NSWindowAnimationBehaviorNone;
     NSRect display = NSScreen.screens.firstObject.frame;
     CGFloat unit = MAX(1, MAX(NSWidth(display), NSHeight(display)) / 1536);
     NSSize size = NSMakeSize(round(440 * unit), round(220 * unit));
@@ -261,6 +268,17 @@
     return jpeg;
 }
 
+- (BOOL)hasPanelButton {
+    NSView *content = self.window.contentView;
+    if (self.toolbar.superview != content) return NO;
+    if (self.toolbar.syntheticBlue) {
+        return [content isMemberOfClass:ModelCard.class] && content.subviews.count == 1 &&
+            [self.toolbar.title isEqual:@"Count taps"];
+    }
+    return self.first.superview == content && self.other.superview == content &&
+        [self.toolbar.title isEqual:@"Count press"];
+}
+
 - (void)command:(NSString *)op {
     if ([op isEqual:@"reset"]) {
         self.first.readsUntilSelection = 0;
@@ -275,9 +293,67 @@
     } else if ([op isEqual:@"document"]) {
         self.window.documentID = @"file:///rt-ax-test/B";
     } else if ([op isEqual:@"panel"]) {
+        self.window.animationBehavior = NSWindowAnimationBehaviorNone;
         [self.window center];
     } else if ([op isEqual:@"model-card"]) {
         [self prepareCard];
+    } else if ([op isEqual:@"model-panel"]) {
+        // Only raise our already active, frontmost, key fixture window.
+        // Never reactivate a background process or change any window level.
+        if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.realtimechat.axfixture.cover"] ||
+            ![self hasPanelButton]) exit(3);
+        BOOL active = NSApp.isActive && self.window.isKeyWindow &&
+            NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+        if (active) {
+            [self.window orderFront:nil];
+            [self.window displayIfNeeded];
+        }
+        printf("{\"pid\":%d,\"bundle\":\"org.realtimechat.axfixture.cover\",\"panel\":%ld}\n",
+               getpid(), active ? (long)self.window.windowNumber : 0L);
+        fflush(stdout);
+        return;
+    } else if ([op isEqual:@"model-geometry"] || [op hasPrefix:@"model-offset "]) {
+        if (![self hasPanelButton]) exit(3);
+        NSScreen *main = NSScreen.screens.firstObject;
+        if ([op hasPrefix:@"model-offset "]) {
+            // Only the private parent pipe can request this single fixture
+            // placement. Positive vertical offsets are down in Quartz.
+            int dx, dy;
+            char extra;
+            if (sscanf(op.UTF8String, "model-offset %6d %6d%c", &dx, &dy, &extra) != 2) exit(3);
+            NSRect moved = NSOffsetRect(self.window.frame, dx, -dy);
+            if (!NSContainsRect(main.visibleFrame, moved)) exit(3);
+            [self.window setFrame:moved display:YES animate:NO];
+        }
+        NSRect local = [self.toolbar convertRect:self.toolbar.bounds toView:nil];
+        NSRect button = [self.window convertRectToScreen:local];
+        NSRect usable = main.visibleFrame;
+        CGFloat top = NSMaxY(main.frame);
+        printf("{\"pid\":%d,\"bundle\":\"%s\",\"button\":[%f,%f,%f,%f],\"usable\":[%f,%f,%f,%f]}\n",
+               getpid(), NSBundle.mainBundle.bundleIdentifier.UTF8String,
+               NSMinX(button), top - NSMaxY(button), NSWidth(button), NSHeight(button),
+               NSMinX(usable), top - NSMaxY(usable), NSWidth(usable), NSHeight(usable));
+        fflush(stdout);
+        return;
+    } else if ([op isEqual:@"model-arm"] || [op isEqual:@"model-events"]) {
+        if (![self.window.contentView isMemberOfClass:ModelCard.class] ||
+            self.window.contentView.subviews.count != 1 ||
+            self.toolbar.superview != self.window.contentView ||
+            !self.toolbar.syntheticBlue || ![self.toolbar.title isEqual:@"Count taps"]) exit(3);
+        if ([op isEqual:@"model-arm"]) {
+            if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.realtimechat.axfixture"]) exit(3);
+            self.modelApproval = NSProcessInfo.processInfo.systemUptime;
+            self.modelCallback = 0;
+        }
+        // No text or window properties leave the test process. The counter
+        // is cumulative and cannot be reset between consecutive approvals.
+        long long us = self.modelCallback > 0 ?
+            llround((self.modelCallback - self.modelApproval) * 1000000.0) : -1;
+        printf("{\"pid\":%d,\"bundle\":\"%s\",\"presses\":%lu,\"other\":%lu,\"callback_us\":%lld}\n",
+               getpid(), NSBundle.mainBundle.bundleIdentifier.UTF8String,
+               (unsigned long)self.presses, (unsigned long)(self.latePresses + self.menuPresses), us);
+        fflush(stdout);
+        return;
     } else if ([op isEqual:@"model-jpeg"]) {
         NSData *jpeg = [self renderCard];
         printf("{\"pid\":%d,\"bundle\":\"org.realtimechat.axfixture\",\"jpeg\":\"%s\"}\n",
