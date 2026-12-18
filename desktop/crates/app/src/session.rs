@@ -2562,6 +2562,45 @@ mod tests {
         assert!(s.parallel.is_none() && !s.turn.first_action);
     }
 
+    #[tokio::test]
+    async fn short_question_lead_and_unstable_spoken_suffix_have_distinct_outcomes() {
+        const SKY: &str = "Open Chrome and explain why the sky is blue.";
+        const COMPLETE: &str = "Open Chrome and explain why the sky is blue during the day.";
+        for unstable in [false, true] {
+            let (mut s, _out) = session().await;
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            if unstable {
+                // An intervening correction breaks the adjacent prefix pair.
+                // Use a known synthetic correction in place of a masked word.
+                for partial in [
+                    SKY,
+                    SKY,
+                    "Open Chrome and explain why the sky is blue, wait",
+                    COMPLETE,
+                    COMPLETE,
+                ] {
+                    s.transcript(partial.into(), false);
+                    assert!(s.parallel.is_none() && !s.turn.first_action);
+                }
+                s.transcript(COMPLETE.into(), true);
+            } else {
+                s.transcript("Open Chrome and explain.".into(), false);
+                assert!(s.parallel.is_none());
+                s.transcript(SKY.into(), false);
+            }
+            let op = s.parallel.as_ref().expect("one launch");
+            assert_eq!(op.early, !unstable);
+            assert_eq!(
+                op.action,
+                Action::Chrome {
+                    mode: rt_protocol::ChromeMode::Open
+                }
+            );
+        }
+    }
+
     fn spoken_chrome(s: &mut Session) -> (u64, Arc<AtomicBool>) {
         s.drive(Input::SpeechStart);
         s.turn.voice = true;

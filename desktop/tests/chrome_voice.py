@@ -57,6 +57,14 @@ def transcript(text):
     return re.sub(r"[^ ,.!?]+", lambda m: m[0] if m[0].lower() in EXPECTED else "[?]", text[:256])
 
 
+def growing_question(previous, current):
+    # In this specific clip the question can begin with just "explain".
+    # Require the actual topic on the second observation, an unchanged
+    # command, and strict growth immediately before the action.
+    return (len(previous) >= 4 and current[:7] == EXPECTED[:7]
+            and len(current) > len(previous) and current[:len(previous)] == previous)
+
+
 async def event(ws):
     while True:
         raw = await asyncio.wait_for(ws.recv(), 10)
@@ -72,6 +80,7 @@ async def event(ws):
 
 async def measure(ws, pcm, row, tts, live=False):
     previous = []
+    growth = False
     operation = None
     listening = False
     start = monotonic()
@@ -96,8 +105,8 @@ async def measure(ws, pcm, row, tts, live=False):
                     sender.cancel()
                 else:
                     row["partials"].append([at, transcript(text)])
-                    if (len(previous) >= 6 and previous[:4] == EXPECTED[:4]
-                            and len(words) > len(previous) and words[:len(previous)] == previous):
+                    growth = growing_question(previous, words)
+                    if growth:
                         row.setdefault("first_growth_ms", at)
                     previous = words
             elif item["type"] == "action":
@@ -108,7 +117,7 @@ async def measure(ws, pcm, row, tts, live=False):
                             "Duplicate or invalid Chrome launch.")
                     operation = item["id"]
                     row.update(dispatch_ms=at, early=item["early"], partials_at_dispatch=len(row["partials"]),
-                               growth_before_dispatch="first_growth_ms" in row)
+                               growth_before_dispatch=growth and "final_ms" not in row)
                     require(item["early"] == ("final_ms" not in row), "Incorrect early flag.")
                 else:
                     detail = item.get("detail")
