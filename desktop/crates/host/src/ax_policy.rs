@@ -87,6 +87,33 @@ pub(super) enum Read<T> {
     Pending,
 }
 
+/// WindowServer can publish a window before AppKit registers its owner.
+/// Only the name may be pending. A vanished, replaced, or ambiguous row
+/// must never start another selection during the same placement.
+pub(super) fn placement_registration(
+    pinned: &mut Option<u32>,
+    expected_pid: i32,
+    rows: &[(u32, i32, Frame)],
+    name: impl FnOnce() -> Read<String>,
+) -> Read<(u32, Frame, String)> {
+    let &[(id, pid, frame)] = rows else {
+        return Read::Absent;
+    };
+    if id == 0
+        || pid <= 1
+        || pid != expected_pid
+        || !frame.valid()
+        || *pinned.get_or_insert(id) != id
+    {
+        return Read::Absent;
+    }
+    match name() {
+        Read::Value(owner) => Read::Value((id, frame, owner)),
+        Read::Pending => Read::Pending,
+        Read::Absent => Read::Absent,
+    }
+}
+
 /// A timeout is not evidence that the focused window is absent. Retry
 /// only the observation, never redirect this read to the main window.
 pub(super) fn placement_candidate<T>(
@@ -673,6 +700,51 @@ mod tests {
                 || panic!("a hard rejection must not be converted into success"),
             );
             assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn cold_placement_waits_only_for_registration_of_the_original_single_window() {
+        let frame = Frame {
+            x: 42.0,
+            y: 40.0,
+            width: 250.0,
+            height: 360.0,
+        };
+        let row = (17, 41, frame);
+        let mut pin = None;
+        assert!(matches!(
+            placement_registration(&mut pin, 41, &[row], || Read::Pending),
+            Read::Pending
+        ));
+        assert_eq!(pin, Some(17));
+        for changed in [
+            vec![],
+            vec![row, (18, 41, frame)],
+            vec![(18, 41, frame)],
+            vec![(17, 42, frame)],
+            vec![(0, 41, frame)],
+        ] {
+            let mut original = pin;
+            assert!(matches!(
+                placement_registration(&mut original, 41, &changed, || panic!("changed row")),
+                Read::Absent
+            ));
+            assert_eq!(original, pin);
+        }
+        let mut rejected = pin;
+        assert!(matches!(
+            placement_registration(&mut rejected, 41, &[row], || Read::Absent),
+            Read::Absent
+        ));
+        let registered = || Read::Value("Calculator".to_owned());
+        for mut original in [None, pin] {
+            let Read::Value((id, current, name)) =
+                placement_registration(&mut original, 41, &[row], registered)
+            else {
+                panic!("single registered window rejected");
+            };
+            assert_eq!((id, current, name.as_str()), (17, frame, "Calculator"));
         }
     }
 

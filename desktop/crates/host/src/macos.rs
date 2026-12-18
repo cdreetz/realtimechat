@@ -321,7 +321,7 @@ extern "C" {
 
 /// Never request window titles. Query only the localized application
 /// name and exclude agents, status items and background-only processes.
-fn application_name(pid: i32) -> Option<String> {
+fn application_name(pid: i32) -> Read<String> {
     // SAFETY: +runningApplicationWithProcessIdentifier: takes pid_t,
     // -activationPolicy returns NSInteger, -localizedName returns an
     // NSString (toll-free bridged to CFString). Copy before pool teardown.
@@ -336,13 +336,17 @@ fn application_name(pid: i32) -> Option<String> {
             sel_registerName(c"runningApplicationWithProcessIdentifier:".as_ptr()),
             pid,
         );
-        let mut name = None;
-        if !app.is_null() && policy(app, sel_registerName(c"activationPolicy".as_ptr())) == 0 {
+        let mut name = Read::Absent;
+        if app.is_null() {
+            name = Read::Pending;
+        } else if policy(app, sel_registerName(c"activationPolicy".as_ptr())) == 0 {
             let raw = objc_msgSend(app, sel_registerName(c"localizedName".as_ptr()));
-            if !raw.is_null() {
+            if raw.is_null() {
+                name = Read::Pending;
+            } else {
                 let value = CFString::wrap_under_get_rule(raw.cast());
                 if value.char_len() <= 96 {
-                    name = Some(value.to_string());
+                    name = Read::Value(value.to_string());
                 }
             }
         }
@@ -415,11 +419,11 @@ fn snapshot(guard: &Guard, only: Option<u32>) -> Result<Vec<Snapshot>> {
 // During a Space transition the WindowServer may mark a window on-screen
 // while its animated frame is still completely outside all display bounds.
 // The unfiltered rows can pin an identity, never authorize a write.
-fn window_rows(
+fn native_rows(
     guard: &Guard,
     only: Option<u32>,
     screens: Option<&[CGRect]>,
-) -> Result<Vec<Snapshot>> {
+) -> Result<Vec<(u32, i32, Frame)>> {
     guard.check()?;
     let list = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -429,9 +433,6 @@ fn window_rows(
     if list.len() > 1024 {
         return Err(TOO_MANY_WINDOWS.into());
     }
-    let helper = std::process::id();
-    let launcher = launcher_pid();
-    let mut owners = std::collections::HashMap::new();
     let mut entries = Vec::new();
     for entry in list.iter() {
         guard.check()?;
@@ -454,7 +455,24 @@ fn window_rows(
         {
             continue;
         }
-        let Some(owner) = owners.entry(pid).or_insert_with(|| application_name(pid)) else {
+        entries.push((id, pid, frame));
+    }
+    guard.check()?;
+    Ok(entries)
+}
+
+fn window_rows(
+    guard: &Guard,
+    only: Option<u32>,
+    screens: Option<&[CGRect]>,
+) -> Result<Vec<Snapshot>> {
+    let helper = std::process::id();
+    let launcher = launcher_pid();
+    let mut owners = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    for (id, pid, frame) in native_rows(guard, only, screens)? {
+        guard.check()?;
+        let Read::Value(owner) = owners.entry(pid).or_insert_with(|| application_name(pid)) else {
             continue;
         };
         if !ax_policy::eligible_owner(pid, helper, launcher, owner) {
@@ -701,12 +719,45 @@ fn work_area() -> Result<Frame> {
 /// another window or a different AX object while waiting for readiness.
 fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
     let cutoff = (Instant::now() + Duration::from_millis(850)).min(guard.deadline);
-    let initial = window_rows(guard, Some(pid as u32), None)?;
-    let [selected] = initial.as_slice() else {
-        return Err(WINDOW_CHANGED.into());
+    const NOT_READY: &str = "Calculator is visible but its window is not ready. Try again.";
+    // The launch receipt proves executable and focus, not that AppKit
+    // already publishes the name. Pin a single native ID before asking.
+    let mut pinned = None;
+    let (id, mut observed, name) = loop {
+        if pinned.is_some() && Instant::now() >= cutoff {
+            return Err(NOT_READY.into());
+        }
+        let rows = native_rows(guard, Some(pid as u32), None)?;
+        let warming = pinned.is_some();
+        match ax_policy::placement_registration(&mut pinned, pid, &rows, || application_name(pid)) {
+            Read::Value(_) if warming && foreground_pid() != Some(pid) => {
+                return Err(WINDOW_CHANGED.into());
+            }
+            Read::Value(row) => break row,
+            Read::Absent => return Err(WINDOW_CHANGED.into()),
+            Read::Pending => {
+                guard.check()?;
+                if identify(pid) != Some(App::Calculator)
+                    || owner.pid()? != pid
+                    || foreground_pid() != Some(pid)
+                {
+                    return Err(WINDOW_CHANGED.into());
+                }
+                thread::sleep(
+                    Duration::from_millis(15).min(cutoff.saturating_duration_since(Instant::now())),
+                );
+            }
+        }
     };
-    let target = &selected.window;
-    let mut observed = selected.frame;
+    if !ax_policy::eligible_owner(pid, std::process::id(), launcher_pid(), &name) {
+        return Err(WINDOW_CHANGED.into());
+    }
+    let target = &VisibleWindow {
+        id,
+        pid: pid as u32,
+        owner: name,
+        focused: false,
+    };
     let mut retained = None;
     loop {
         guard.check()?;
@@ -745,7 +796,7 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
             }
         }
         if Instant::now() >= cutoff {
-            return Err("Calculator is visible but its window is not ready. Try again.".into());
+            return Err(NOT_READY.into());
         }
         thread::sleep(Duration::from_millis(15));
         let current = window_rows(guard, Some(pid as u32), None)?;
