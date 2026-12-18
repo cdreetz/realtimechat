@@ -716,15 +716,32 @@ enum DesktopMode: Int, CaseIterable {
     func explanation(access: ControlAccess) -> String {
         switch self {
         case .preview:
+            if access.application && access.helper != false {
+                return "Preview shows what would happen without opening apps. Launch only can open apps. Live control can also move windows after the desktop check."
+            }
             return "Preview shows what would happen without opening apps. Choose Launch only to open Chrome or Calculator without Accessibility."
         case .launchOnly:
-            return "Open apps while you speak and list windows without Accessibility. Gmail searches in Chrome and screenshots need approval. This mode can’t move windows, type into apps or send replies."
+            return "Commands can open apps immediately and list windows without Accessibility. Gmail searches in Chrome and screenshots need approval. This mode can’t move windows, type into apps or send replies."
         case .control:
             let accessHint = access.application
                 ? "The helper checks window access on restart."
                 : "Allow Accessibility for this build to move windows."
             return "Apps can open and move while you speak. Typing, Gmail searches and screenshots need approval. " + accessHint
         }
+    }
+}
+
+/// A preview shortcut can draft limited access, never full control. A Mac
+/// with window permission offers the normal choice without changing modes.
+enum PreviewSetup: Equatable {
+    case launchOnly, choose
+
+    var draft: DesktopMode { self == .launchOnly ? .launchOnly : .preview }
+    var title: String { self == .launchOnly ? "Set up Launch only…" : "Choose app control…" }
+    var note: String {
+        self == .launchOnly
+            ? "Open Chrome or Calculator without Accessibility."
+            : "Launch only opens apps. Live control can also move windows."
     }
 }
 
@@ -749,8 +766,9 @@ struct Panel {
         controls == [mode, voice ? "#mic-icon" : "#keyboard", remote ? "true" : "false"]
     }
 
-    func suggestsLaunchOnly(connection: Connection, access: ControlAccess) -> Bool {
-        connection == .ready && !live && remote && voice && (!access.application || access.helper == false)
+    func previewSetup(connection: Connection, access: ControlAccess, testing: Bool) -> PreviewSetup? {
+        guard connection == .ready, !live, !testing else { return nil }
+        return access.application && access.helper != false ? .choose : .launchOnly
     }
 
     func connection(after prior: Connection, controls: [String]?) -> Connection {

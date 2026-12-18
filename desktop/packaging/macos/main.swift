@@ -335,16 +335,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private enum SmokePhase { case first, stoppingFirst, retiring, restarting(String), stoppingSecond }
     private var smokePhase = SmokePhase.first
     private let state = NSTextField(labelWithString: "Starting preview…")
+    private let stopConflict = NSTextField(labelWithString: "")
     private lazy var setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
+    private var offeredSetup: PreviewSetup?
+    private lazy var launchButton = NSButton(title: "", target: self, action: #selector(setupFromPreview))
+    private let launchNote = NSTextField(labelWithString: "")
     private lazy var launchHint: NSStackView = {
-        let button = NSButton(title: "Set up Launch only…", target: self, action: #selector(settings))
-        button.controlSize = .small
-        let help = "Open Session settings, choose Launch only, then Apply and restart."
-        button.toolTip = help
-        button.setAccessibilityHelp(help)
-        let label = NSTextField(labelWithString: "Open Chrome or Calculator without granting window access.")
-        label.font = .systemFont(ofSize: 12)
-        let hint = NSStackView(views: [button, label])
+        launchButton.controlSize = .small
+        launchNote.font = .systemFont(ofSize: 12)
+        launchNote.lineBreakMode = .byTruncatingTail
+        launchNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let hint = NSStackView(views: [launchButton, launchNote])
         hint.orientation = .horizontal
         hint.spacing = 8
         hint.isHidden = true
@@ -355,7 +356,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private lazy var workspace = test ? NotificationCenter() : NSWorkspace.shared.notificationCenter
     private var observers = [NSObjectProtocol]()
     private var cancelSettings: (() -> Void)?
-    private enum SetupAction { case diagnostics, settings, access, forgetKey }
+    private enum SetupAction: Equatable {
+        case diagnostics, settings, access, forgetKey
+        case preview(PreviewSetup)
+    }
     private var pendingSetup: SetupAction?
     private var shield: SetupShield?
     private var stopRequests: [UUID: URLSessionTask] = [:]
@@ -459,7 +463,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let bar = NSStackView(views: [setup, restart, state, check, stopButton])
         bar.orientation = .horizontal
         bar.spacing = 10
-        let header = NSStackView(views: [bar, launchHint])
+        // Keep a shortcut conflict readable even at the 620 pt minimum width.
+        // The status between the toolbar buttons can shrink to a few words.
+        stopConflict.font = .systemFont(ofSize: 12, weight: .medium)
+        stopConflict.isHidden = true
+        let header = NSStackView(views: [bar, stopConflict, launchHint])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 4
@@ -669,6 +677,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         if !test { requestSetup(.settings) }
     }
 
+    @objc private func setupFromPreview() {
+        guard !test, let offer = offeredSetup, connection == .ready, !live else { return }
+        requestSetup(.preview(offer))
+    }
+
     @objc private func forgetKey() {
         if !test { requestSetup(.forgetKey) }
     }
@@ -712,6 +725,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             checkAccess(diagnostics: true)
         case .access: showAccessRecovery()
         case .settings: showSettings()
+        case .preview(let offer): showSettings(offer: offer)
         case .forgetKey: removeKey()
         }
     }
@@ -923,15 +937,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         } catch { alert("Couldn’t remove the key", error.localizedDescription) }
     }
 
-    private func showSettings() {
+    private func showSettings(offer: PreviewSetup? = nil) {
         let id = generation
-        func current() -> Bool { !self.exiting && self.lifecycle.accepts(id) }
+        func current() -> Bool {
+            guard !self.exiting, self.lifecycle.accepts(id) else { return false }
+            return offer == nil || (self.connection == .ready && !self.live && self.offeredSetup != nil)
+        }
         guard !test, current(), cancelSettings == nil else { return }
         let dialog = NSAlert()
         dialog.messageText = "Session settings · Build \(build)"
         let initial = DesktopMode(live: live, launchOnly: launchOnly)
-        let modes = ModePicker(mode: initial, access: controls)
-        let providerHint = remote == nil ? "" : " · Private server"
+        let modes = ModePicker(mode: offer?.draft ?? initial, access: controls)
+        let providerHint = remote != nil ? " · Private server" : (apiKey != nil ? " · OpenAI" : "")
         let currentSession = connection == .ready ? "Current session · \(initial.title)\(providerHint)\n" : ""
         dialog.informativeText = currentSession + "Apply restarts with the mic off. If voice is available, choose Start mic to speak."
         func restartSession(_ mode: DesktopMode) {
@@ -1296,6 +1313,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         stopButton.toolTip = shortcut.detail
         stopButton.setAccessibilityLabel("Stop")
         stopButton.setAccessibilityHelp(shortcut.detail)
+        stopConflict.isHidden = shortcut.registered
+        stopConflict.stringValue = shortcut.status
+        stopConflict.toolTip = shortcut.detail
+        stopConflict.setAccessibilityHelp(shortcut.detail)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -1308,8 +1329,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func updateLaunchHint(_ access: ControlAccess) {
-        launchHint.isHidden = test || exiting || lifecycle.requiresPreview ||
-            session?.panel.suggestsLaunchOnly(connection: connection, access: access) != true
+        let offer = session?.panel.previewSetup(connection: connection, access: access, testing: test)
+        guard let offer, !exiting, !lifecycle.requiresPreview else { return hideLaunchHint() }
+        offeredSetup = offer
+        launchButton.title = offer.title
+        let help = offer.note + " Review Session settings before choosing Apply and restart."
+        launchButton.toolTip = help
+        launchButton.setAccessibilityHelp(help)
+        launchNote.stringValue = offer.note
+        launchHint.isHidden = false
+    }
+
+    private func hideLaunchHint() {
+        offeredSetup = nil
+        launchHint.isHidden = true
     }
 
     private func refreshStatus() {
@@ -1325,8 +1358,6 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         if lastFailure != nil {
             state.stringValue = "Live access failed. Preview only. Check setup."
-        } else if !shortcut.registered {
-            state.stringValue = shortcut.status
         } else if !panel.voice {
             state.stringValue = "Choose Session settings to enable voice."
         } else {
@@ -1334,11 +1365,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             case .denied: state.stringValue = "Mic denied. Open Check setup → Microphone."
             case .restricted: state.stringValue = "Mic blocked by system policy. You can still type."
             case .notDetermined: state.stringValue = "Choose Start mic to request access."
-            case .authorized: state.stringValue = (panel.remote ? "Private server configured · " : "") + shortcut.status
+            case .authorized:
+                let status = shortcut.registered ? shortcut.status : "Mic allowed"
+                state.stringValue = (panel.remote ? "Private server configured · " : "") + status
             @unknown default: state.stringValue = "Check setup for microphone access."
             }
         }
-        state.toolTip = lastFailure ?? (shortcut.registered ? state.stringValue : shortcut.detail)
+        state.toolTip = lastFailure ?? state.stringValue
     }
 
     @objc private func stop() {
@@ -1391,7 +1424,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func retireController() {
         window?.title = title
-        launchHint.isHidden = true
+        hideLaunchHint()
         cancelAccessReview()
         helperTrusted = nil
         clearSetupRequest()
@@ -1619,7 +1652,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             }
         case .disconnected:
             if test { return exitTest(false) }
-            launchHint.isHidden = true
+            hideLaunchHint()
             state.stringValue = "Disconnected. Choose Reconnect or restart preview."
             state.toolTip = state.stringValue
         case .invalid: failed("Couldn’t verify the control panel. The session was closed. Restart preview.")

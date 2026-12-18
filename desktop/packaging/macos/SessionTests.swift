@@ -119,21 +119,40 @@ import FoundationNetworking
         precondition(DesktopMode.allCases.map { $0.title } == ["Preview only", "Launch only", "Live control"])
         precondition(DesktopMode(rawValue: -1) == nil && DesktopMode(rawValue: 3) == nil)
         precondition(DesktopMode(live: false, launchOnly: true) == .preview)
-        for state: Panel.Connection in [.starting, .invalid, .disconnected] {
-            precondition(!preview.suggestsLaunchOnly(connection: state, access: denied))
+        let standard = HelperConfiguration(environment: [:], smokeTest: false, supportsWhisper: false)
+        let keyboard = standard.launch(live: false, apiKey: nil, whisper: nil)!
+        let api = standard.launch(live: false, apiKey: "active", whisper: nil)!
+        for panel in [keyboard.panel, api.panel, preview] {
+            for state: Panel.Connection in [.starting, .invalid, .disconnected] {
+                precondition(panel.previewSetup(connection: state, access: denied, testing: false) == nil)
+            }
+            for access in [denied, ControlAccess(application: true, helper: false), allowed,
+                           ControlAccess(application: true, helper: nil)] {
+                precondition(panel.previewSetup(connection: .ready, access: access, testing: true) == nil)
+                let offer = panel.previewSetup(connection: .ready, access: access, testing: false)!
+                if access.application && access.helper != false {
+                    precondition(offer == .choose && offer.draft == .preview)
+                    precondition(offer.note.contains("Launch only") && offer.note.contains("Live control"))
+                } else {
+                    precondition(offer.title == "Set up Launch only…" && offer.draft == .launchOnly)
+                }
+                // Cancelling the draft leaves the verified preview in place.
+                precondition(!panel.live && !panel.launchOnly && panel.mode == "Preview only")
+            }
         }
-        precondition(preview.suggestsLaunchOnly(connection: .ready, access: denied))
-        precondition(preview.suggestsLaunchOnly(connection: .ready, access: ControlAccess(application: true, helper: false)))
-        precondition(!preview.suggestsLaunchOnly(connection: .ready, access: allowed))
-        precondition(!preview.suggestsLaunchOnly(connection: .ready, access: ControlAccess(application: true, helper: nil)))
-        for panel in [
-            Panel(live: true, voice: true, remote: true),
-            Panel(live: true, voice: true, remote: true, launchOnly: true),
-            Panel(live: false, voice: false),
-            Panel(live: false, voice: true),
-            Panel(live: false, voice: false, remote: true)
-        ] {
-            precondition(!panel.suggestsLaunchOnly(connection: .ready, access: denied))
+        for start in [keyboard, api] {
+            let draft = start.panel.previewSetup(connection: .ready, access: denied, testing: false)!.draft
+            let applied = standard.launch(live: draft.live, launchOnly: draft == .launchOnly,
+                                          apiKey: start.environment["OPENAI_API_KEY"], whisper: nil)!
+            let extra = start.panel.voice ? ["--api"] : []
+            precondition(start.arguments == ["--launcher"] + extra)
+            precondition(applied.arguments == ["--launcher", "--launch-only"] + extra)
+            precondition(applied.environment == start.environment && applied.panel.launchOnly)
+        }
+        for limited in [false, true] {
+            let panel = Panel(live: true, voice: true, remote: true, launchOnly: limited)
+            precondition(panel.previewSetup(connection: .ready, access: denied, testing: false) == nil)
+            precondition(panel.previewSetup(connection: .ready, access: allowed, testing: false) == nil)
         }
         let env = ["RT_REMOTE_BASE_URL": "http://127.0.0.1:19041/v1",
                    "RT_REMOTE_MODEL": "qwen", "RT_REMOTE_API_KEY": String(repeating: "x", count: 32)]
