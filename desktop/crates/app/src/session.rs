@@ -1539,7 +1539,10 @@ impl Session {
             && !self.engine.is_dictation(text)
             && rt_engine::stop_phrase(text).is_none();
         if self.cfg.remote && !done && mail_lead.is_none() {
-            self.turn.mail_revised |= self.turn.mail_context || chrome::vetoed(text);
+            // A guessed search noun breaks the observation pair below.
+            // Other revisions block early activation for the whole turn.
+            self.turn.mail_revised |= chrome::vetoed(text)
+                || (self.turn.mail_context && !crate::mail_intent::interrupted_search(text));
         }
         let ordinary = eligible && !self.turn.mail_context;
         let new_window = (ordinary && self.cfg.remote && !self.cfg.limited)

@@ -238,6 +238,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mail_chrome_restarts_evidence_after_an_unstable_search_noun() {
+        let (mut s, _out, _frames) = fixture(true).await;
+        for tail in [
+            "",
+            " and find my email?",
+            " and find",
+            " and find the last one?",
+            " and find the last",
+        ] {
+            hypothesis(&mut s, &format!("{MAIL}{tail}"));
+            assert!(s.turn.mail_context && !s.turn.mail_revised, "{tail}");
+            assert!(s.parallel.is_none() && s.plan.is_none() && s.mail.is_none());
+            if tail.ends_with('?') {
+                assert!(s.turn.private_chrome_lead.is_none());
+            }
+            feed(&mut s, 10);
+        }
+        hypothesis(&mut s, SEARCH);
+        let op = s.parallel.as_ref().unwrap();
+        assert!(op.early && !s.turn.finalized && s.plan.is_none() && s.mail.is_none());
+        assert_eq!(
+            op.action,
+            Action::Chrome {
+                mode: ChromeMode::Open
+            }
+        );
+        s.client(Client::Stop);
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_cannot_rearm_after_a_changed_request() {
+        for change in [
+            "Don't open Chrome and go to my email and find the last one?",
+            "Open Safari and go to my email and find my email?",
+            "Open Chrome and go to my email and find the last file",
+            "Open Chrome and go to my email and find the last one instead",
+            "Open Chrome and go to my email and find the last one if possible",
+            "Open Chrome and go to my email and delete the last one",
+            "She said open Chrome and go to my email and find my email",
+            "Open Chrome and go to my email and find the last email from Jeff one",
+        ] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            hypothesis(&mut s, MAIL);
+            for text in [change, MAIL, SEARCH] {
+                feed(&mut s, 10);
+                hypothesis(&mut s, text);
+                assert!(s.turn.mail_context && s.turn.mail_revised, "{change}");
+                assert!(s.parallel.is_none() && s.plan.is_none() && s.mail.is_none());
+            }
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
     async fn mail_chrome_requires_private_growth_and_falls_back_only_on_valid_final() {
         for case in [
             "same_audio",

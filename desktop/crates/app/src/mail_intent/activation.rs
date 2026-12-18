@@ -2,6 +2,29 @@
 //! purpose, or a forecast can sustain a prefix but cannot add progress.
 use super::{after_navigation, parse, request_start, sender};
 
+/// Interim recognizers sometimes supply a pronoun or repeat the mailbox
+/// noun while decoding the search. This is never evidence for a launch.
+/// Only a complete, literal mailbox and unfinished search can recover.
+pub(crate) fn interrupted_search(text: &str) -> bool {
+    if text.len() > 512 || !text.is_ascii() || text.contains(char::is_control) {
+        return false;
+    }
+    let text = text.trim();
+    let body = text.strip_suffix(['.', '?', '!']).unwrap_or(text);
+    let Some((prefix, noun)) = body.rsplit_once(' ') else {
+        return false;
+    };
+    let Some((_, key, ready)) = chrome_prefix(prefix, false) else {
+        return false;
+    };
+    let last = key.split_ascii_whitespace().next_back();
+    match noun.to_ascii_lowercase().as_str() {
+        "one" => ready && matches!(last, Some("last" | "latest" | "newest" | "recent")),
+        "mail" | "email" | "e-mail" => !ready && matches!(last, Some("my" | "the")),
+        _ => false,
+    }
+}
+
 /// The key ends at "from" at the latest. Every returned word must match
 /// the closed grammar below, independent of the eventual sender consent.
 pub(crate) fn chrome_prefix(text: &str, final_only: bool) -> Option<(String, String, bool)> {
@@ -41,7 +64,8 @@ pub(crate) fn chrome_prefix(text: &str, final_only: bool) -> Option<(String, Str
     if private.iter().any(|w| {
         matches!(
             *w,
-            "assuming"
+            "one"
+                | "assuming"
                 | "provided"
                 | "depending"
                 | "otherwise"

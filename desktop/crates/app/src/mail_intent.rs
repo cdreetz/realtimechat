@@ -2,7 +2,7 @@
 //! search syntax, message selection or reply instruction comes from speech.
 
 mod activation;
-pub(crate) use activation::chrome_prefix;
+pub(crate) use activation::{chrome_prefix, interrupted_search};
 
 /// Broader than the command grammar. A partial, correction, quotation or
 /// unsupported request can already contain a private name or mailbox query.
