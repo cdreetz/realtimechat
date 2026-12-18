@@ -8,7 +8,8 @@ The same weekend forecast is repeated directly to exercise the helper cache.
 Missing cities may be fetched again. A complete weather outage fails the test.
 Optional --allow-calculator and --allow-chrome each open or focus the named
 app during a further forecast request and leave it open. Neither is enabled
-by default. --question-first reverses that request using an explicit "also".
+by default. --allow-chrome also asks explicitly for Chrome in the initial
+sender search. --question-first reverses the later request using an explicit "also".
 Timings measure UI messages, not audio playback.
 """
 import argparse
@@ -24,12 +25,14 @@ from time import monotonic
 
 import websockets
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from desktop_awareness import Panel
 from launch_only import LAUNCHES, no_content, remember
 
 
-REQUEST = ("hey can you open chrome and go to my email and find the last email from jeff "
-           "so i can write a response.. also can you check on the weather in Texas this weekend")
+REQUEST = ("find the last email from jeff so i can write a response.. "
+           "also can you check on the weather in Texas this weekend")
+WITH_CHROME = "hey can you open chrome and go to my email and " + REQUEST
 DIRECT = "What's the weather in Texas this weekend?"
 MAIL = {"kind": "gmail_search"}
 FORECAST = {"kind": "forecast"}
@@ -124,18 +127,25 @@ async def reply(ui):
     return final["text"]
 
 
-async def forecast(ui, report, *, mixed):
+async def forecast(ui, report, *, mixed, chrome=False):
+    assert not chrome or mixed
+    request = WITH_CHROME if chrome else REQUEST
     if mixed:
         # A whole mail request can arrive provisionally before the second
         # clause. Neither a launch nor a review may escape on this partial.
-        await ui.transcript(REQUEST.split("..", 1)[0], False)
+        await ui.transcript(request.split("..", 1)[0], False)
         await ui.barrier()
     start = monotonic()
 
     def elapsed():
         return round(1000 * (monotonic() - start), 2)
 
-    await ui.transcript(REQUEST if mixed else DIRECT, True)
+    await ui.transcript(request if mixed else DIRECT, True)
+    if chrome:
+        _, action, verified = LAUNCHES["chrome"]
+        launch = await ui.expect("action", action=action, status="running", early=False)
+        chrome_id = remember(ui, launch)
+        report["chrome_start_ms"] = elapsed()
     if mixed:
         mail = await review(ui)
         report["review_ms"] = elapsed()
@@ -143,7 +153,18 @@ async def forecast(ui, report, *, mixed):
     lookup = remember(ui, running)
     assert "National Weather Service" in running["detail"]
     report["running_ms"] = elapsed()
-    result = await ui.expect("action", action=FORECAST, id=lookup, early=False)
+    def receipt(event):
+        assert chrome and "chrome_ms" not in report
+        assert event["type"] == "action" and event["action"] == action and event["id"] == chrome_id
+        assert event["early"] is False and event["status"] == "done" and event["detail"] in verified
+        report.update(chrome_ms=elapsed(), chrome=verified[event["detail"]])
+
+    result = await ui.event()
+    if chrome and result.get("id") == chrome_id:
+        receipt(result)
+        result = await ui.event()
+    assert result["type"] == "action" and result["action"] == FORECAST and result["id"] == lookup
+    assert result["early"] is False
     assert type(result["ms"]) is int and result["ms"] >= 0
     report["lookup_ms"] = result["ms"]
     report["available"] = result["status"] == "done"
@@ -151,6 +172,8 @@ async def forecast(ui, report, *, mixed):
     text = await reply(ui)
     report["answer_ms"] = elapsed()
     report.update(check_weather(text))
+    if chrome and "chrome_ms" not in report:
+        receipt(await ui.event())
     await ui.barrier()
     if mixed:
         # The answer completed independently. Its final reply must leave the
@@ -224,7 +247,7 @@ async def launch_forecast(ui, app, reference, report, *, question_first=False):
 async def exercise(ui, report, apps=()):
     await ui.expect("ready", platform="macos", live=True, limited=True, agent=False,
                     tasks=False, remote=False, voice=False, tts=False)
-    first = await forecast(ui, report["mixed_cold"], mixed=True)
+    first = await forecast(ui, report["mixed_cold"], mixed=True, chrome="chrome" in apps)
     await ui.transcript("Find the last email from Jeff.", True)
     pending = await review(ui)
     guidance = await reply(ui)
@@ -285,7 +308,7 @@ def main():
     parser.add_argument("--allow-calculator", action="store_true",
                         help="Open or focus Calculator during a forecast and leave it open.")
     parser.add_argument("--allow-chrome", action="store_true",
-                        help="Open or focus Chrome during a forecast and leave it open.")
+                        help="Open or focus Chrome with the mail review and a later forecast. Leave Chrome open.")
     parser.add_argument("--question-first", action="store_true",
                         help="Put the forecast before each selected app launch.")
     args = parser.parse_args()
