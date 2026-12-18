@@ -57,10 +57,10 @@ Missing timestamps contribute no sample to the affected timing. A paired report 
 
 ## Paired model comparison
 
-Whisper small.en Q5_1 completed 56 of 60 commands on the same 120 PCM inputs. It missed four. It recovered one incomplete sequence and one missed request, and lost one request that base.en recognized. Both models handled all 54 negatives and all six stops without extra actions. Among the 54 commands both completed, first action arrived at a median of 2,156 ms with small.en versus 1,659 ms with base.en. First words arrived at 805 ms versus 639 ms. Base English offers the better measured responsiveness on the test CPU. These measurements include real-time playback and the recognizer's endpoint wait.
+Whisper small.en Q5_1 completed 56 of 60 commands on the same 120 PCM inputs. It missed four. It recovered one incomplete sequence and one missed request, and lost one request that base.en recognized. Both models handled all 54 negatives and all six stops without extra actions. Among the 54 commands both completed, first action arrived at a median of 2,156 ms with small.en versus 1,670 ms with base.en. First words arrived at 805 ms versus 639 ms. Base English offers the better measured responsiveness on the test CPU. These measurements include real-time playback and the recognizer's endpoint wait.
 
-The [candidate run](acoustic-small.jsonl) used `ggml-small.en-q5_1.bin` with SHA-256 `bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30`. The runs used separate development builds, including input coalescing changes. The paired comparison controls the audio input. It does not isolate model size as the sole cause of a timing change.
+The [candidate run](acoustic-small.jsonl) used `ggml-small.en-q5_1.bin` with SHA-256 `bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30`. Both models ran against the same updated Rust release executable. The [repeat Base run](acoustic-final.jsonl) used `ggml-base.en.bin` with SHA-256 `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002`. All 120 action outcomes matched the original baseline. The paired timing comparison uses this repeat. Synthetic voices and one CPU configuration limit generalization.
 
 ```sh
-python3 tests/score_voice.py docs/acoustic-replay.jsonl --compare docs/acoustic-small.jsonl
+python3 tests/score_voice.py docs/acoustic-final.jsonl --compare docs/acoustic-small.jsonl
 ```
