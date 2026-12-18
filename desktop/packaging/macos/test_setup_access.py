@@ -209,6 +209,30 @@ class SetupTests(TestCase):
         setup.probe.assert_not_called()
         setup.voice.local_tool.assert_called_once_with(["/usr/bin/open", "-R", str(self.bundle)])
         self.assertIn("unchanged", self.messages())
+        self.assertIn("highlighted Realtime Desktop.app from Mac Build 28", self.messages())
+        setup.voice.running_copies.assert_not_called()
+
+    def test_reveal_shortcut_is_fixed_and_never_forwards_arguments(self):
+        shortcut = Path(__file__).resolve().parents[2] / "Show Selected Voice App.command"
+        self.assertTrue(shortcut.stat().st_mode & 0o100)
+        self.assertEqual(shortcut.read_text().splitlines(), [
+            "#!/bin/bash", "set -eu", 'cd "$(dirname "$0")"',
+            "export PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "exec /usr/bin/python3 -EsB packaging/macos/setup_access.py --reveal",
+        ])
+
+    def test_reveal_needs_no_screen_api_on_macos_13(self):
+        setup.platform.mac_ver.return_value = ("12.6",)
+        with self.assertRaisesRegex(setup.FAIL, "macOS 13"):
+            setup.main(["--reveal"])
+        setup.platform.mac_ver.return_value = ("13.1",)
+        with self.assertRaisesRegex(setup.FAIL, "macOS 14"):
+            setup.main(["--check-only"])
+        setup.identify.assert_not_called()
+        self.assertEqual(setup.main(["--reveal"]), 0)
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_called_once_with(["/usr/bin/open", "-R", str(self.bundle)])
+        self.assertIn("Accessibility", self.messages())
 
     def test_guide_reveals_only_the_selected_copy_and_rechecks_after_drag(self):
         setup.identify.return_value = self.installed, ("40", (1,))
@@ -236,6 +260,8 @@ class SetupTests(TestCase):
             self.assertIn(text, self.messages())
         self.assertNotIn("Mac Build 40", self.messages())
         self.assertNotIn("Screen Recording", self.messages())
+        self.assertIn("Enable live desktop control for this session", self.messages())
+        self.assertNotIn("select Live control", self.messages())
 
     def test_guide_stops_if_copy_changes_before_or_during_reveal(self):
         for original_count, expected_calls in [(2, 0), (3, 1)]:
@@ -506,7 +532,27 @@ class SetupTests(TestCase):
         self.assertIn("Add Realtime Desktop.app from Build 28", output)
         self.assertIn("Finder · dist/Mac Build 28/Realtime Desktop.app", output)
         self.assertNotIn("To review screenshots", output)
+        self.assertNotIn("For window placement", output)
         self.assertEqual(setup.voice.connect.APP, original)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_compare_granted_copy_shows_its_actual_mode_controls_even_when_screen_is_off(self):
+        for build in ("43", "48", "50"):
+            with self.subTest(build=build):
+                self.running((123, f"Mac Build {build}", build))
+                bundle = setup.voice.DIST / f"Mac Build {build}/Realtime Desktop.app"
+                setup.identify.return_value = bundle, (build, (1,))
+                setup.print.reset_mock()
+                self.answers(True, True, False, build)
+                self.assertEqual(setup.main(["--compare-running"]), 0)
+                output = self.messages()
+                for part in ("selected copy", f"For window placement in Build {build}",
+                             "Apply and restart", "No screen capture permission is needed",
+                             "To review screenshots", "Show Selected Voice App.command"):
+                    self.assertIn(part, output)
+                self.assertEqual("select Live control" in output, int(build) >= 48)
+                self.assertEqual("clear Launch only" in output, int(build) < 48)
+                self.assertEqual("Enable live desktop control for this session" in output, int(build) < 48)
         setup.voice.local_tool.assert_not_called()
 
     def test_same_number_different_copy_has_screen_grant_only(self):

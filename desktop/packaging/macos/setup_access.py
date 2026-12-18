@@ -13,6 +13,7 @@ BASE = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
 UNKNOWN = "Cannot verify this copy. Use Check setup in the selected app."
 CHANGED = "The selected build changed. Run setup again."
 REVEAL = './"Set Up Realtime Desktop.command" --reveal'
+SHOW = f"Double-click Show Selected Voice App.command or run {REVEAL}"
 CHECK = './"Set Up Realtime Desktop.command" --check-only'
 DEVELOPMENT = './"Set Up Realtime Desktop.command" --use-development'
 INSTALLED = "~/Applications/Realtime Desktop.app"
@@ -44,6 +45,13 @@ def instruction(build, step):
 def helper_step(build):
     return (f"Selected Build {build} already has app access. The desktop helper failed its check. "
             "Keep the switch on. Use Check setup in this build. If needed, quit and reopen it.")
+
+
+def window_step(build):
+    mode = ("clear Launch only and check “Enable live desktop control for this session”"
+            if int(build) < 48 else "select Live control")
+    return (f"For window placement in Build {build}, open Session settings, {mode}, "
+            "then choose Apply and restart. No screen capture permission is needed to move windows.")
 
 
 def location(bundle, build):
@@ -221,11 +229,13 @@ def compare_running():
     selected()
     if not copies:
         lines.append("No running Realtime Desktop copies found.")
+    if app and helper:
+        lines.append(window_step(build))
     if step:
         if other_grant:
             lines.append(f"{other_grant} already has access under {step[1]}. Keep its grant.")
         lines.append(instruction(build, step))
-        lines.append(f"Select it in Finder with {REVEAL}")
+        lines.append(SHOW)
         lines.append(f"Drag this exact copy from Finder · {location(bundle, build)}")
     elif app and not helper:
         lines.append(helper_step(build))
@@ -265,8 +275,8 @@ def voice_summary(bundle, build, via_bridge):
             lines.append(f"Use the app in {bundle.parent.name}. A switch for another copy may not apply.")
         lines.append("Click +, press Shift-Command-G and paste this exact app path.")
         lines.append(str(bundle))
-        if major >= 14 and (installed or numbered):
-            lines.append(f"Keep grants for other copies. Select this one in Finder with {REVEAL}")
+        if installed or numbered:
+            lines.append(f"Keep grants for other copies. {SHOW}")
     elif app and not helper:
         lines.append(helper_step(build))
     if not via_bridge:
@@ -312,8 +322,8 @@ def recheck_window_access(bundle, identity, pane):
         print(helper_step(build))
         return 1
     print(f"Window control passed for Build {build}. The app and its desktop helper both have access.")
-    print("Save any drafts in older copies. Open Try Realtime Voice.command, then choose "
-          "Live control in Session settings to move windows.")
+    print("Save any drafts in older copies. Open Try Realtime Voice.command.")
+    print(window_step(build))
     return 0
 
 
@@ -326,7 +336,7 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
     window_only = window_only or window_build is not None
     if major < 13:
         raise FAIL("Run this shortcut on macOS 13 or later.")
-    if major < 14 and not window_only:
+    if major < 14 and not (window_only or reveal_only):
         raise FAIL("Visual buttons require macOS 14 or later.")
     pane = control_pane(major)
     bundle, identity = identify()
@@ -335,6 +345,12 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
             build != window_build or bundle != voice.DIST / f"Mac Build {window_build}/Realtime Desktop.app"):
         raise FAIL(CHANGED)
     print(f"Selected for Try Realtime Voice · Build {build}\n{bundle}", flush=True)
+    if reveal_only:
+        reveal(bundle, identity)
+        print(f"Revealed Build {build} in Finder. Voice selection and permissions are unchanged.")
+        print(f"If {pane} asks for an app, drag the highlighted Realtime Desktop.app from "
+              f"{bundle.parent.name}. Leave the helper inside the app.")
+        return 0
     try:
         running = voice.running_copies(build)
     except FAIL:
@@ -343,10 +359,6 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
     if running:
         print("Before starting voice, quit running copies so they release Global Stop.")
         print(voice.QUIT_HELP)
-    if reveal_only:
-        reveal(bundle, identity)
-        print(f"Revealed Build {build} in Finder. Voice selection and permissions are unchanged.")
-        return 0
     print(f"Checking Finder access for Build {build} only. A grant for another build or copy may not apply.",
           flush=True)
     app, helper, screen = status(bundle, build, screen_supported=not window_only)
@@ -354,6 +366,8 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
         raise FAIL(CHANGED)
     print(f"{pane} · {'Allowed' if app else 'Needed'}")
     print(f"Desktop helper · {'Passed' if helper else 'Unavailable'}")
+    if app and helper:
+        print(window_step(build))
     if window_only and app and helper:
         print("Window control passed. Quit other copies before opening Try Realtime Voice.command.")
         return 0
@@ -378,7 +392,7 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
             print('For guided window access, run ./"Set Up Realtime Desktop.command" --guide')
         else:
             print("Run Set Up Realtime Desktop.command without flags for help with access.")
-        print(f"To reveal only the selected copy in Finder, run {REVEAL}")
+        print(SHOW)
         return 1
     target, pane, _ = step
     reveal(bundle, identity)
