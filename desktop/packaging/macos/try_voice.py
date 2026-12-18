@@ -41,8 +41,49 @@ SANDBOX = re.compile(r"[a-z0-9]{24}")
 # waits here, inside Prime. No credential leaves the sandbox in this command.
 READY = r"""
 set -eu
-pid=$(cat /root/rt-start.pid)
-[[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || exit 1
+route=$1
+pending=gateway
+marked() {
+    # Consult fixed installer messages only on a failed, newly owned host.
+    # No log contents, command output or paths leave the sandbox.
+    local log=/root/rt-start.log
+    [[ -f $log && ! -L $log ]] && LC_ALL=C tail -c 65536 "$log" 2>/dev/null | LC_ALL=C grep -Eq -- "$1"
+}
+failed() {
+    [[ $route == cold ]] || exit 1
+    local stage role
+    if [[ ! -f /root/.rt-provision/bootstrap ]]; then
+        stage=packages
+    elif marked '^(SHA-256 mismatch for |Staged model changed |Refusing to replace unverified file )'; then
+        stage=integrity
+    elif marked '^Failed to prepare models '; then
+        stage=weights
+    elif marked '^(Failed to prepare voice-CUDA |No usable NVIDIA device|This bundle requires a compute capability|Unresolved dependencies for )'; then
+        stage=cuda
+    elif marked '^Failed to prepare voice '; then
+        stage=voice
+    elif marked '^Launching inference\.'; then
+        stage=$pending
+        for role in gateway chat worker vision; do
+            if marked "^($role (exited with status|startup timed out|failed consecutive)|Failed to launch $role\.)"; then
+                stage=$role
+                break
+            fi
+        done
+    elif marked '^Ready: voice-CUDA after ' && ! marked '^Ready: models after '; then
+        stage=weights
+    elif marked '^Ready: models after ' && ! marked '^Ready: voice-CUDA after '; then
+        stage=voice
+    else
+        stage=setup
+    fi
+    # Success here means the diagnostic ran. Only RT_READY_TO_AUTH may
+    # proceed to the separate authenticated health check on the Mac.
+    printf 'RT_VOICE_FAILED=%s\n' "$stage"
+    exit 0
+}
+pid=$(cat /root/rt-start.pid 2>/dev/null) || failed
+[[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || failed
 probe() {
     command -v curl >/dev/null || return 1
     [[ $(curl -q --silent --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' \
@@ -50,19 +91,40 @@ probe() {
 }
 while kill -0 "$pid" 2>/dev/null; do
     # A crashed bootstrap can remain as a zombie until the init process reaps it.
-    grep -q '^State:.*Z' "/proc/$pid/status" && exit 1
+    grep -q '^State:.*Z' "/proc/$pid/status" 2>/dev/null && break
     # Only the pinned cold launch guarantees these three local backends.
     # Match supervisor.py, without sending any credentials or following redirects.
-    if probe 9041 v1/health 401 && {
-        [[ "$1" == borrowed ]] || { probe 8087 health 200 && probe 8088 health 200 && probe 8089 health 200; }
-    }; then
+    if ! probe 9041 v1/health 401; then
+        pending=gateway
+    elif [[ $route == cold ]] && ! probe 8087 health 200; then
+        pending=chat
+    elif [[ $route == cold ]] && ! probe 8088 health 200; then
+        pending=worker
+    elif [[ $route == cold ]] && ! probe 8089 health 200; then
+        pending=vision
+    else
         echo RT_READY_TO_AUTH
         exit 0
     fi
+    # Leave room for the fixed diagnostic before the outer timeout.
+    if [[ $route == cold && $SECONDS -ge 410 ]]; then break; fi
     sleep 1
 done
-exit 1
+failed
 """
+
+STARTUP_FAILURES = {
+    b"packages": "Prime couldn't finish installing Linux packages. Retry when Ubuntu mirrors are reachable.",
+    b"integrity": "A model failed verification. Check the pinned model release before retrying.",
+    b"weights": "Model setup didn't finish. Check Hugging Face availability and free space on Prime.",
+    b"voice": "The voice runtime didn't finish installing. Check Python package access on Prime.",
+    b"cuda": "GPU initialization failed. Check the H200 driver and CUDA 12 runtime on Prime.",
+    b"setup": "The private server setup stopped. Check the Linux archive and available disk space.",
+    b"gateway": "The voice gateway didn't become ready. Check the speech runtime and GPU capacity.",
+    b"chat": "The chat model didn't become ready. Check available GPU memory on Prime.",
+    b"worker": "The background model didn't become ready. Check available GPU memory on Prime.",
+    b"vision": "The screenshot model didn't become ready. Check available GPU memory on Prime.",
+}
 
 
 def local_tool(args, *, timeout=10):
@@ -574,20 +636,55 @@ def verified_archive():
         return False
 
 
+@contextmanager
+def startup_feedback(cold):
+    # Prime buffers the output of sandbox run. Elapsed time is local,
+    # never a guess about which remote step finished. Keep one blocking
+    # RPC, and don't interfere with a caller's existing alarm.
+    if not cold or not sys.stdout.isatty():
+        yield
+        return
+    print("Waiting for the private server. Recent cold starts took about two minutes in total.",
+          flush=True)
+    if (signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
+            or signal.getitimer(signal.ITIMER_REAL) != (0, 0)):
+        yield
+        return
+    started = time.monotonic()
+
+    def reminder(*_):
+        seconds = round(time.monotonic() - started)
+        print(f"Still waiting for Prime to confirm the private services · {seconds}s elapsed.", flush=True)
+
+    previous = signal.signal(signal.SIGALRM, reminder)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 30, 30)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def ready(sandbox, *, cold=False):
     # Include the additional ~3.3 GB of pinned vision weights on a fresh GPU.
     limit = 420 if cold else 20
-    message = ("Voice startup failed. Check GPU placement and model downloads." if cold else
+    message = ("Could not confirm private server readiness. Check the Prime connection and CLI sign-in." if cold else
                "The saved preview server is unavailable. Check Prime or remove dist/.voice-preview "
                "before a billed run. No replacement GPU requested.")
     try:
-        data = provision.prime(["run", "--timeout", str(limit + 10), sandbox, "--", "timeout",
-                                str(limit), "bash", "-c", READY, "ready", "cold" if cold else "borrowed"],
-                               message, timeout=limit + 25)
-    except (OSError, subprocess.SubprocessError):
+        with startup_feedback(cold):
+            data = provision.prime(["run", "--timeout", str(limit + 10), sandbox, "--", "timeout",
+                                    str(limit), "bash", "-c", READY, "ready", "cold" if cold else "borrowed"],
+                                   message, timeout=limit + 25)
+    except (OSError, subprocess.SubprocessError, provision.Failure):
         raise provision.Failure(message) from None
-    if len(re.findall(rb"(?m)^RT_READY_TO_AUTH\r?$", data)) != 1:
-        raise provision.Failure(message)
+    markers = [line for line in data.splitlines()
+               if line.startswith((b"RT_READY_TO_AUTH", b"RT_VOICE_FAILED"))]
+    if markers == [b"RT_READY_TO_AUTH"]:
+        return
+    if cold and len(markers) == 1 and markers[0].startswith(b"RT_VOICE_FAILED="):
+        message = STARTUP_FAILURES.get(markers[0].partition(b"=")[2], message)
+    raise provision.Failure(message)
 
 
 @contextmanager

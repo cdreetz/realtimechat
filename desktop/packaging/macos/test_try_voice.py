@@ -83,6 +83,22 @@ class Trial(unittest.TestCase):
         self.create.assert_not_called()
         self.client.delete.assert_not_called()
 
+    def test_readiness_failure_never_replaces_or_removes_a_saved_host(self):
+        self.ready.side_effect = voice.provision.Failure("Unavailable")
+        with self.assertRaises(voice.provision.Failure):
+            voice.run(self.client, self.sandbox)
+        self.ready.assert_called_once_with(self.sandbox)
+        for call in (self.create, self.provision, self.connect, self.client.delete):
+            call.assert_not_called()
+
+    def test_cold_diagnosis_survives_release_without_retry(self):
+        self.ready.side_effect = voice.provision.Failure(voice.STARTUP_FAILURES[b"weights"])
+        with self.assertRaisesRegex(voice.provision.Failure, "Hugging Face"):
+            voice.run(self.client)
+        self.create.assert_called_once()
+        self.client.delete.assert_called_once_with(self.sandbox)
+        self.connect.assert_not_called()
+
     def test_duplicate_before_billing_or_during_setup(self):
         self.preflight.side_effect = voice.provision.Failure(voice.DUPLICATE)
         with self.assertRaisesRegex(voice.provision.Failure, "Quit the other copy"):
@@ -153,6 +169,118 @@ class Trial(unittest.TestCase):
             voice.offline()
         for stage in (self.create, self.provision, self.ready, self.connect):
             stage.assert_not_called()
+
+
+class Readiness(unittest.TestCase):
+    def diagnostic(self, log=None, *, stage=True, waiting=False, role="cold"):
+        # All paths are local, disposable stand-ins. No real process test,
+        # curl, sleep, command output or credentials.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "rt-start.pid").write_text("123\n")
+            if stage:
+                (root / ".rt-provision").mkdir()
+                (root / ".rt-provision/bootstrap").touch()
+            if log is not None:
+                (root / "rt-start.log").write_text("private-example\n" + log + "\n")
+            fake = r"""
+            kill() { return 1; }
+            sleep() { exit 21; }
+            curl() { exit 22; }
+            """
+            if waiting:
+                fake += r"""
+                kill() { return 0; }
+                grep() {
+                    if [[ $1 == -q ]]; then return 1; fi
+                    command grep "$@"
+                }
+                curl() {
+                    case "$*" in
+                        *9041/v1/health) echo 401 ;;
+                        *8089/health) echo 503 ;;
+                        *) echo 200 ;;
+                    esac
+                }
+                SECONDS=411
+                """
+            result = subprocess.run(["/bin/bash", "-c", fake + voice.READY.replace("/root/", work + "/"),
+                                     "ready", role], capture_output=True, timeout=3,
+                                    env={"PATH": "/usr/bin:/bin"})
+        self.assertFalse(result.stderr)
+        self.assertEqual(result.returncode, 0 if role == "cold" else 1)
+        return result.stdout
+
+    def test_failure_stage_is_the_only_returned_data(self):
+        for log, code in [
+            ("Failed to prepare models (status 1).", "weights"),
+            ("Ready: voice-CUDA after 43.53s.", "weights"),
+            ("Failed to prepare voice (status 12).", "voice"),
+            ("Ready: models after 14.12s.", "voice"),
+            ("Failed to prepare voice-CUDA (status 1).", "cuda"),
+            ("SHA-256 mismatch for private-file\nFailed to prepare models (status 1).", "integrity"),
+            ("Launching inference. Confirm readiness.\nworker exited with status 2.", "worker"),
+            ("Launching inference. Confirm readiness.\nFailed to launch chat.", "chat"),
+            ("Launching inference. Confirm readiness.", "gateway"),
+            ("RT_READY_TO_AUTH\nRT_VOICE_FAILED=secret", "setup"),
+        ]:
+            with self.subTest(code=code):
+                self.assertEqual(self.diagnostic(log), f"RT_VOICE_FAILED={code}\n".encode())
+        self.assertEqual(self.diagnostic(stage=False), b"RT_VOICE_FAILED=packages\n")
+        self.assertEqual(self.diagnostic("Launching inference.", waiting=True), b"RT_VOICE_FAILED=vision\n")
+        self.assertEqual(self.diagnostic("Failed to prepare voice (status 1).", role="borrowed"), b"")
+
+    def test_only_a_single_known_code_can_supply_cold_help(self):
+        for code, help_text in voice.STARTUP_FAILURES.items():
+            raw = b"private-example\nRT_VOICE_FAILED=" + code + b"\r\n"
+            with patch.object(voice.provision, "prime", return_value=raw) as prime, \
+                    patch.object(voice, "print", create=True) as output:
+                for cold in (True, False):
+                    with self.assertRaises(voice.provision.Failure) as failed:
+                        voice.ready("b" * 24, cold=cold)
+                    if cold:
+                        self.assertEqual(str(failed.exception), help_text)
+                    else:
+                        self.assertIn("No replacement", str(failed.exception))
+                    self.assertNotIn("private-example", str(failed.exception))
+                self.assertEqual(prime.call_count, 2)
+                self.assertNotIn("private-example", str(output.call_args_list))
+        for raw in (b"RT_VOICE_FAILED=private-example\n", b"RT_VOICE_FAILED=chat\nRT_READY_TO_AUTH\n",
+                    b"RT_READY_TO_AUTH private-example\n", b"RT_VOICE_FAILED=chat\nRT_VOICE_FAILED=chat\n"):
+            with patch.object(voice.provision, "prime", return_value=raw), \
+                    self.assertRaisesRegex(voice.provision.Failure, "Prime connection") as failed:
+                voice.ready("b" * 24, cold=True)
+            self.assertNotIn("private-example", str(failed.exception))
+
+    def test_elapsed_feedback_uses_the_single_remote_wait_and_restores_alarm(self):
+        with patch.object(voice.sys, "stdout"), patch.object(voice, "print", create=True) as output, \
+                patch.object(signal, "getsignal", return_value=signal.SIG_DFL), \
+                patch.object(signal, "getitimer", return_value=(0, 0)), \
+                patch.object(signal, "setitimer") as timer, \
+                patch.object(signal, "signal", return_value=signal.SIG_DFL) as register, \
+                patch.object(voice.time, "monotonic", side_effect=[20, 80]), \
+                patch.object(voice.provision, "prime") as prime:
+            def waiting(*args, **kwargs):
+                register.call_args.args[1](signal.SIGALRM, None)
+                raise subprocess.TimeoutExpired("private-example", 1)
+
+            prime.side_effect = waiting
+            with self.assertRaisesRegex(voice.provision.Failure, "Prime connection"):
+                voice.ready("a" * 24, cold=True)
+            prime.assert_called_once()
+            self.assertIn("60s elapsed", str(output.call_args_list))
+            self.assertNotIn("private-example", str(output.call_args_list))
+            timer.assert_called_with(signal.ITIMER_REAL, 0)
+            register.assert_called_with(signal.SIGALRM, signal.SIG_DFL)
+
+    def test_existing_alarm_and_saved_server_are_undisturbed(self):
+        with patch.object(voice.sys, "stdout"), patch.object(voice, "print", create=True), \
+                patch.object(signal, "getitimer", return_value=(3, 0)), \
+                patch.object(signal, "setitimer") as timer, patch.object(signal, "signal") as register:
+            with voice.startup_feedback(True), voice.startup_feedback(False):
+                pass
+            timer.assert_not_called()
+            register.assert_not_called()
 
 
 class ExitEvents(unittest.TestCase):
