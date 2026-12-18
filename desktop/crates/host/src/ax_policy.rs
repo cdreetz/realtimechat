@@ -3,6 +3,7 @@ use super::{span, vertical_span, App, Layout};
 use std::{
     hash::{BuildHasher, RandomState},
     path::Path,
+    time::SystemTime,
 };
 
 /// Only the helper's own packaged launcher can be the controller. A shell
@@ -53,6 +54,22 @@ pub(super) fn focus_pid(ax: Option<i32>, fallback: impl FnOnce() -> Option<i32>)
     ax.filter(|&pid| pid > 0)
         .or_else(fallback)
         .filter(|&pid| pid > 0)
+}
+
+/// Called only after verifying the requested app in front. Launch Services
+/// can also restore a running app with no visible window on this Space.
+pub(super) fn activation_receipt(
+    app: App,
+    prior: Option<i32>,
+    submitted: SystemTime,
+    observed: SystemTime,
+    started: impl FnOnce() -> Option<SystemTime>,
+) -> String {
+    if prior.is_none() && started().is_some_and(|at| submitted < at && at <= observed) {
+        format!("Opened {app:?}")
+    } else {
+        format!("Focused {app:?}")
+    }
 }
 
 pub(super) const CANNOT_COMPLETE: i32 = -25204;
@@ -928,6 +945,29 @@ mod tests {
         let other = Path::new("/B.app/Contents/MacOS/RealtimeDesktop");
         assert!(!is_launcher(helper, other));
         assert!(!is_launcher(Path::new("/tmp/realtime-desktop"), launcher));
+    }
+
+    #[test]
+    fn activation_receipt_only_reports_opened_for_a_new_process() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |ms| UNIX_EPOCH + Duration::from_millis(ms);
+        let app = App::Calculator;
+        assert_eq!(
+            activation_receipt(app, Some(42), at(20), at(50), || panic!("known running")),
+            "Focused Calculator"
+        );
+        // A hidden app predates this request. Missing or ambiguous birth
+        // evidence must also report only the verified focus change.
+        for birth in [Some(at(1)), Some(at(20)), None, Some(at(51))] {
+            assert_eq!(
+                activation_receipt(app, None, at(20), at(50), || birth),
+                "Focused Calculator"
+            );
+        }
+        assert_eq!(
+            activation_receipt(app, None, at(20), at(50), || Some(at(33))),
+            "Opened Calculator"
+        );
     }
 
     #[test]

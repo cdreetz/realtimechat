@@ -27,7 +27,7 @@ use std::{
     hash::{BuildHasher, RandomState},
     process::{Command, Stdio},
     ptr, thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[path = "macos/desktop_file.rs"]
@@ -172,6 +172,27 @@ fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<i32> {
     }
 }
 
+// PID birth is used only to describe the result, never to select a target.
+// Query just the verified foreground PID without requiring Accessibility.
+fn process_started(pid: i32) -> Option<SystemTime> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let buffer = info.as_mut_ptr().cast();
+    // SAFETY: PROC_PIDTBSDINFO fills a proc_bsdinfo. Read only on a full reply.
+    let info = unsafe {
+        if libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, buffer, size) != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    if info.pbi_pid != pid as u32 || info.pbi_start_tvusec >= 1_000_000 {
+        return None;
+    }
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(info.pbi_start_tvsec))?
+        .checked_add(Duration::from_micros(info.pbi_start_tvusec))
+}
+
 // Launch Services opens only a fixed .app path, with no user arguments.
 fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
     guard.check()?;
@@ -180,6 +201,7 @@ fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
     if ax_fixture::TARGET.lock().unwrap().is_some() {
         return Err("Launch Services disabled for AX fixtures".into());
     }
+    let submitted = SystemTime::now();
     let mut child = Command::new("/usr/bin/open")
         .arg(bundle(app))
         .env_clear()
@@ -196,7 +218,11 @@ fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
                 return Err(format!("Launch Services could not open {app:?}"));
             }
             let verified = wait_for_front(app, pid, guard)?;
-            return Ok((format!("Opened {app:?}"), verified));
+            let observed = SystemTime::now();
+            let message = ax_policy::activation_receipt(app, pid, submitted, observed, || {
+                process_started(verified)
+            });
+            return Ok((message, verified));
         }
         if Instant::now() >= deadline || guard.check().is_err() {
             let _ = child.kill();
@@ -1897,4 +1923,10 @@ pub(super) fn commit(
     let payload = CFString::new(text);
     guard.check()?;
     expected.field.set("AXSelectedText", &payload)
+}
+
+#[test]
+fn activation_receipt_can_read_the_current_process_start_without_ax() {
+    let started = process_started(std::process::id() as i32).expect("own kernel start time");
+    assert!(started > UNIX_EPOCH && started <= SystemTime::now());
 }
