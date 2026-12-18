@@ -32,11 +32,11 @@ max	calculator	Fill the screen with Calculator
 max	files	Maximize Finder
 max	terminal	Would you enlarge Terminal?
 max	browser	Please put my browser in full screen.
-describe	-	What windows are open?
+list_windows	-	What windows are open?
 describe	-	Could you list my running apps?
-describe	-	What's on my desktop?
+list_windows	-	What's on my desktop?
 describe	-	Show me the active windows
-describe	-	Which apps are visible?
+list_windows	-	Which apps are visible?
 describe	-	What's open?
 describe	-	Please show my desktop.
 reject	-	I might start the browser

@@ -24,7 +24,7 @@ CASES = [
     ("Switch back to the editor.", ["focus_app.editor"]),
     ("Move the editor to the right.", ["snap_window.editor.right"]),
     ("Maximize the browser.", ["snap_window.browser.maximize"]),
-    ("What windows are open?", ["describe_desktop"]),
+    ("What windows are open?", ["list_windows"]),
     ("Type in notes, remember to buy milk.", ["type_text.notes"]),
     ("Don't open the browser.", []),
     ("How do I open the calculator?", []),

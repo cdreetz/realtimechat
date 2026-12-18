@@ -141,6 +141,11 @@ pub enum Event {
         result: Result<Destination, String>,
     },
     TaskError(String),
+    WindowResult {
+        id: u64,
+        detail: String,
+        windows: rt_host::WindowSession,
+    },
     Host {
         id: u64,
         result: Result<String, String>,
@@ -386,6 +391,7 @@ struct Session {
     speech: Option<SpeechWorker>,
     plan: Option<(u64, JoinHandle<()>)>,
     active: Option<Operation>,
+    windows: rt_host::WindowSession,
     history: Vec<Value>,
     turn: Turn,
 }
@@ -420,6 +426,7 @@ impl Session {
             speech: None,
             plan: None,
             active: None,
+            windows: rt_host::WindowSession::default(),
             history: Vec::new(),
             turn: Turn::default(),
         }
@@ -869,6 +876,21 @@ impl Session {
                 let message = op.update("approval", &detail);
                 self.emit(message);
             }
+            Event::WindowResult {
+                id,
+                detail,
+                windows,
+            } if self.active.as_ref().is_some_and(|op| {
+                op.id == id
+                    && op.action.uses_window_session()
+                    && !op.cancelled.load(Ordering::Acquire)
+            }) && self.cfg.live
+                && !self.stop_pending()
+                && self.controller_live() =>
+            {
+                self.windows = windows;
+                self.finish_action(Ok(detail), false)
+            }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
             }
@@ -1206,6 +1228,7 @@ impl Session {
                     self.prepare_voice();
                 }
                 Effect::Interrupted => {
+                    self.windows = rt_host::WindowSession::default();
                     if self.turn.voice && self.mic.is_some() {
                         self.disable_mic(rt_engine::stop_phrase(&self.turn.input));
                     }
@@ -1296,7 +1319,16 @@ impl Session {
                         }
                         _ => None,
                     };
+                    let invalid_window =
+                        op.action.uses_window_session() && (early || !self.engine.private_input());
                     self.active = Some(op);
+                    if invalid_window {
+                        self.finish_action(
+                            Err("Window commands require an explicit final request.".into()),
+                            true,
+                        );
+                        continue;
+                    }
                     if let Some((app, control)) = reserve.filter(|_| self.cfg.live && !early) {
                         self.prepare_target(app, control);
                         continue;
@@ -1433,6 +1465,11 @@ impl Session {
         let gate = self.cfg.lifetime.host.clone();
         let tx = self.tx.clone();
         let live = self.cfg.live;
+        // A failed refresh must never leave numbers bound to an older list.
+        if matches!(action, Action::ListWindows) {
+            self.windows = rt_host::WindowSession::default();
+        }
+        let windows = action.uses_window_session().then(|| self.windows.clone());
         let task = self.cfg.lifetime.spawn(async move {
             let result = if live {
                 // Acquire before spawn_blocking. Move the permit into the actual
@@ -1454,12 +1491,18 @@ impl Session {
                         if flag.load(Ordering::Acquire) || heartbeat.expired() {
                             return Err("Operation cancelled.".into());
                         }
+                        if let Some(windows) = windows {
+                            return windows
+                                .execute(&action, &flag)
+                                .map(|(detail, state)| (detail, Some(state)));
+                        }
                         if matches!(action, Action::TypeText { .. }) {
                             let target = target.ok_or("Insertion point was not verified.")?;
                             rt_host::insert_approved(&action, *target, &flag)
                         } else {
                             rt_host::execute_cancellable(&action, &flag)
                         }
+                        .map(|detail| (detail, None))
                     })
                     .await
                     .map_err(|_| "Desktop worker failed.")?
@@ -1472,9 +1515,20 @@ impl Session {
                     }
                 }
             } else {
-                Ok("Preview only. No desktop changes.".into())
+                Ok(("Preview only. No desktop changes.".into(), None))
             };
-            let _ = tx.send(Event::Host { id, result }).await;
+            let event = match result {
+                Ok((detail, Some(windows))) => Event::WindowResult {
+                    id,
+                    detail,
+                    windows,
+                },
+                other => Event::Host {
+                    id,
+                    result: other.map(|(detail, _)| detail),
+                },
+            };
+            let _ = tx.send(event).await;
         });
         let active = self.active.as_mut().unwrap();
         active.start = Instant::now();
@@ -1495,7 +1549,7 @@ impl Session {
             }
             _ => raw.clone(),
         };
-        self.emit(op.update(
+        let mut update = op.update(
             if cancelled {
                 "cancelled"
             } else if ok {
@@ -1504,8 +1558,12 @@ impl Session {
                 "failed"
             },
             &detail,
-        ));
-        if !self.engine.private_input() {
+        );
+        if self.cfg.live && ok && matches!(op.action, Action::ListWindows) {
+            update["windows"] = self.windows.rows();
+        }
+        self.emit(update);
+        if !self.engine.private_input() && !op.action.uses_window_session() {
             self.turn
                 .results
                 .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
@@ -1532,6 +1590,7 @@ fn approved_sequence(inspected: Option<rt_protocol::App>, calls: &[Action]) -> b
             || matches!(calls,[Action::ActivateControl{app,..}] if *app==expected);
     }
     calls.iter().enumerate().all(|(i, call)| match call {
+        action if action.uses_window_session() => false,
         Action::InspectUi { .. } => i + 1 == calls.len(),
         Action::ActivateControl { .. } | Action::PressNamedControl { .. } => false,
         _ => true,
@@ -2249,6 +2308,26 @@ mod tests {
             let mut fresh = start_speech(&mut s);
             s.speak("Recovered.".into());
             assert_eq!(fresh.try_recv().unwrap(), "Recovered.");
+        }
+    }
+
+    #[test]
+    fn local_window_commands_are_outbound_only() {
+        for action in [
+            Action::ListWindows,
+            Action::FocusWindow {
+                target: "window 2".into(),
+            },
+            Action::PlaceWindow {
+                target: "slack".into(),
+                layout: rt_protocol::Layout::Left,
+            },
+        ] {
+            let json = json!(&action);
+            assert!(json["kind"].is_string());
+            assert!(serde_json::from_value::<Action>(json).is_err());
+            assert!(!approved_sequence(None, std::slice::from_ref(&action)));
+            assert!(!approved_sequence(Some(App::Browser), &[action]));
         }
     }
 

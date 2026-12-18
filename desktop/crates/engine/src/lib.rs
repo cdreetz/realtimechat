@@ -125,7 +125,7 @@ struct Plan {
 /// explain a clarification, but cannot authorize a later window move.
 #[derive(Clone, Copy)]
 struct WindowResult {
-    app: App,
+    target: intent::WindowRef,
     at: u64,
     ok: bool,
 }
@@ -188,7 +188,7 @@ impl Engine {
         &self.stats
     }
 
-    /// A locally recognized final with a control label or dictation payload
+    /// A locally recognized final with a control label, native window or dictation payload
     /// must stay out of planner history. Remains valid through Done until the
     /// next SpeechStart, even if an earlier failure prevented dispatch.
     pub fn private_input(&self) -> bool {
@@ -269,16 +269,16 @@ impl Engine {
             }
             Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
                 self.turn.active = None;
-                self.turn.window_result =
-                    self.turn
-                        .attempted
-                        .last()
-                        .and_then(intent::target)
-                        .map(|app| WindowResult {
-                            app,
-                            at: now_ms,
-                            ok,
-                        });
+                self.turn.window_result = self
+                    .turn
+                    .attempted
+                    .last()
+                    .and_then(intent::window_ref)
+                    .map(|target| WindowResult {
+                        target,
+                        at: now_ms,
+                        ok,
+                    });
                 self.turn.last_result = Some(detail.chars().take(512).collect());
                 // Never continue a dependent sequence after a denied or failed step.
                 self.turn.failed = !ok;
@@ -304,7 +304,9 @@ impl Engine {
             }
             Input::ModelDone { id, calls } if self.accepts(id) => {
                 let expected = self.turn.plan.as_ref().unwrap().expected_launch;
-                if expected.is_some_and(|app| calls != [Action::OpenApp { app }]) {
+                if expected.is_some_and(|app| calls != [Action::OpenApp { app }])
+                    || calls.iter().any(Action::uses_window_session)
+                {
                     self.model_error("Rejected a tool call outside the requested scope.".into(), &mut out);
                 } else if calls.len() > MAX_ACTIONS || calls.iter().any(|action|
                     matches!(action, Action::TypeText { text, .. } if text.len() > 4096)
@@ -373,14 +375,15 @@ impl Engine {
                 .checked_sub(window.at)
                 .is_some_and(|age| age <= WINDOW_REFERENCE_MS)
         });
-        let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.app);
+        let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.target);
         let next = intent::parse(text, is_final, self.turn.voice, recent);
         if is_final {
             self.private_input = next.actions.iter().any(|action| {
-                matches!(
-                    action,
-                    Action::PressNamedControl { .. } | Action::TypeText { .. }
-                )
+                action.uses_window_session()
+                    || matches!(
+                        action,
+                        Action::PressNamedControl { .. } | Action::TypeText { .. }
+                    )
             });
         }
         // Only early actions can be active while listening. A revision can
@@ -632,16 +635,16 @@ impl Engine {
                     .actions
                     .iter()
                     .chain(&self.turn.attempted)
-                    .all(|a| intent::target(a) == Some(window.app))
+                    .all(|a| intent::window_ref(a) == Some(window.target))
         });
         let mut response = self.turn.last_result.take().unwrap_or_default();
         if !self.turn.failed {
             match self.turn.intent.question {
                 Some(intent::Question::Help) => {
                     response = if self.live {
-                        "I can check open windows, launch and arrange supported apps, and ask before typing or pressing buttons. Try “What’s open?” or “Open Calculator.”"
+                        "I can check open windows, launch and arrange supported apps, and ask before typing or pressing buttons. Try “List my windows” or “Open Calculator.”"
                     } else {
-                        "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “What’s open?” to check supported windows."
+                        "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “List my windows” to see visible apps."
                     }.into();
                     if self.online {
                         response
@@ -649,16 +652,19 @@ impl Engine {
                     }
                 }
                 Some(intent::Question::Visibility) if !self.live => {
-                    response = "Preview is on. I haven’t read your desktop. In live control I can check supported windows and focus, but I can’t see screen contents.".into();
+                    response = "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents.".into();
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
-                    response = format!("I can check supported windows and focus, but I can’t see screen contents. {response}");
+                    response = format!("I can list visible windows and check focus. I can’t see screen contents. {response}");
                 }
                 Some(intent::Question::WhichApp) => {
                     response = match self.turn.previous_window {
-                        Some(window) if !window.ok && self.turn.attempted.is_empty() => format!(
-                            "I couldn’t complete the last command for {:?}. Which app should I move?",
-                            window.app
+                        Some(WindowResult {
+                            target: intent::WindowRef::App(app),
+                            ok: false,
+                            ..
+                        }) if self.turn.attempted.is_empty() => format!(
+                            "I couldn’t complete the last command for {app:?}. Which app should I move?"
                         ),
                         _ => "Which app should I move?".into(),
                     };
@@ -676,8 +682,48 @@ impl Engine {
         if response.is_empty() {
             response.push_str("I didn't get a response.");
         }
-        self.reply(response, out);
-        self.turn.phrases.flush(out);
+        if let Some(action) = self
+            .turn
+            .intent
+            .actions
+            .iter()
+            .find(|a| a.uses_window_session())
+        {
+            // Name, number, inventory and diagnostic details are local to
+            // the panel. A speech provider sees only a fixed status phrase.
+            let spoken = match action {
+                _ if self.turn.failed => {
+                    "I couldn’t complete that window request. Check the panel."
+                }
+                _ if matches!(
+                    self.turn.intent.question,
+                    Some(intent::Question::Visibility)
+                ) =>
+                {
+                    if self.live {
+                        "I can list visible windows and check focus. I can’t see screen contents. The result is in the panel."
+                    } else {
+                        "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus."
+                    }
+                }
+                _ if !self.live => "Preview only. I haven’t accessed your windows.",
+                Action::ListWindows if response == "No visible app windows found." => {
+                    "No visible app windows found."
+                }
+                Action::ListWindows => {
+                    "I listed the visible windows. Choose one by name or number."
+                }
+                Action::FocusWindow { .. } => "Focused that window.",
+                _ => "Positioned that window.",
+            };
+            out.push(Effect::Reply { text: response });
+            out.push(Effect::Speak {
+                text: spoken.into(),
+            });
+        } else {
+            self.reply(response, out);
+            self.turn.phrases.flush(out);
+        }
         self.finish(out);
     }
 

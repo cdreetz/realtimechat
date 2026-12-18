@@ -333,7 +333,7 @@ impl Access {
             Self::Conversation => calls.is_empty(),
             Self::Summary => calls.iter().all(|a| matches!(a, Action::DescribeDesktop)),
             Self::Launch(target) => matches!(calls, [Action::OpenApp { app }] if *app == target),
-            Self::Desktop => true,
+            Self::Desktop => !calls.iter().any(Action::uses_window_session),
         }
     }
 }

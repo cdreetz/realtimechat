@@ -11,6 +11,9 @@ fn target(label: &str, name: &str) -> Option<Action> {
     if label == "describe" {
         return Some(Action::DescribeDesktop);
     }
+    if label == "list_windows" {
+        return Some(Action::ListWindows);
+    }
     let app = match name {
         "editor" => App::Editor,
         "notes" => App::Notes,
@@ -161,13 +164,14 @@ fn visibility_is_final_only_and_grounded_in_the_host_result() {
             let events = engine.push(question(true), 1600);
             let [Effect::Execute {
                 id,
-                action: Action::DescribeDesktop,
+                action: Action::ListWindows,
                 early: false,
             }] = events[..]
             else {
                 panic!("Expected a single read-only desktop request, got {events:?}");
             };
-            let detail = "Supported windows [Editor, Calculator]. Foreground Editor.";
+            assert!(engine.private_input());
+            let detail = "1. Slack (focused) · 2. Calculator";
             let reply = engine.push(
                 Input::ActionResult {
                     id,
@@ -178,6 +182,8 @@ fn visibility_is_final_only_and_grounded_in_the_host_result() {
             );
             assert!(reply.iter().any(|e| matches!(e, Effect::Reply {text}
                 if text.contains(detail) && text.contains("screen contents"))));
+            assert!(reply.iter().any(|e| matches!(e, Effect::Speak {text}
+                if !text.contains("Slack") && !text.contains("Calculator") && text.contains("screen contents"))));
             assert!(!reply
                 .iter()
                 .any(|e| matches!(e, Effect::Plan { .. } | Effect::Execute { .. })));

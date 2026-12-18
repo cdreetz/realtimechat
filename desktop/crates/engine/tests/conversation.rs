@@ -266,6 +266,317 @@ fn needs_window(events: &[Effect]) -> &str {
     text
 }
 
+fn focus_window(target: &str) -> Action {
+    Action::FocusWindow {
+        target: target.into(),
+    }
+}
+
+fn place_window(target: &str, layout: Layout) -> Action {
+    Action::PlaceWindow {
+        target: target.into(),
+        layout,
+    }
+}
+
+#[test]
+fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
+    for (text, expected) in [
+        ("List windows", Action::ListWindows),
+        ("List apps", Action::ListWindows),
+        ("List my windows.", Action::ListWindows),
+        ("Show all windows", Action::ListWindows),
+        ("What apps are visible?", Action::ListWindows),
+        ("Focus XClock", focus_window("xclock")),
+        (
+            "Switch to Visual Studio Code",
+            focus_window("visual studio code"),
+        ),
+        ("Bring Slack to the front", focus_window("slack")),
+        ("Please focus window 2.", focus_window("window 2")),
+        ("Switch to window fifteen.", focus_window("window 15")),
+        (
+            "Move XClock to the top right",
+            place_window("xclock", Layout::TopRight),
+        ),
+        ("Move window 2 left", place_window("window 2", Layout::Left)),
+        (
+            "Move window two left",
+            place_window("window 2", Layout::Left),
+        ),
+        (
+            "Put Google Chrome on the left",
+            place_window("google chrome", Layout::Left),
+        ),
+        ("Maximize Zoom", place_window("zoom", Layout::Maximize)),
+    ] {
+        for voice in [false, true] {
+            let mut e = listening(true);
+            if voice {
+                e.mark_voice();
+            }
+            let mut now = 1;
+            for end in text.match_indices(' ').map(|(i, _)| i).chain([text.len()]) {
+                let prefix = &text[..end];
+                assert!(e.push(partial(prefix), now).is_empty(), "{prefix}");
+                assert!(e.push(partial(prefix), now + 150).is_empty(), "{prefix}");
+                assert!(e.push(Input::Tick, now + 950).is_empty(), "{prefix}");
+                now += 1000;
+            }
+            let events = e.push(commit(text), now);
+            let id = dispatch(&events, expected.clone(), false);
+            assert_eq!(events.len(), 1);
+            assert!(e.private_input());
+            assert!(e.push(result(id), now + 1).contains(&Effect::Done));
+            assert!(e.private_input());
+            assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+            e.push(Input::SpeechStart, now + 2);
+            assert!(!e.private_input());
+        }
+    }
+}
+
+#[test]
+fn spoken_window_numbers_bind_only_the_final_revised_selection() {
+    for (index, number) in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut e = listening(true);
+        e.mark_voice();
+        let request = format!("Move window {number} to the top right.");
+        for (now, hypothesis) in [
+            (100, "Focus window one"),
+            (1100, "Move window four left"),
+            (2100, request.as_str()),
+        ] {
+            assert!(e.push(partial(hypothesis), now).is_empty());
+            assert!(e.push(Input::Tick, now + 950).is_empty());
+        }
+        let events = e.push(commit(&request), 3100);
+        dispatch(
+            &events,
+            place_window(&format!("window {}", index + 1), Layout::TopRight),
+            false,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(e.stats().speculations, 0);
+        assert!(e.private_input());
+    }
+}
+
+#[test]
+fn private_window_details_never_reach_speech_even_on_failure() {
+    for live in [false, true] {
+        for ok in [false, true] {
+            for (request, action) in [
+                ("List my windows", Action::ListWindows),
+                ("Focus XClock", focus_window("xclock")),
+                ("Move XClock left", place_window("xclock", Layout::Left)),
+            ] {
+                let mut e = listening(true).with_live_guidance(live);
+                let id = dispatch(&e.push(commit(request), 1), action, false);
+                let detail = "1. XClock (focused) · 2. Private account";
+                let events = e.push(
+                    Input::ActionResult {
+                        id,
+                        ok,
+                        detail: detail.into(),
+                    },
+                    2,
+                );
+                let [Effect::Reply { text }, Effect::Speak { text: spoken }, Effect::Done] =
+                    events.as_slice()
+                else {
+                    panic!("{events:?}");
+                };
+                assert_eq!(text, detail);
+                assert!(!spoken.to_ascii_lowercase().contains("xclock"));
+                assert!(!spoken.contains("Private"));
+                if !ok {
+                    assert!(spoken.contains("couldn’t"));
+                } else if !live {
+                    assert!(spoken.contains("Preview"));
+                } else if request == "List my windows" {
+                    assert!(spoken.contains("name or number"));
+                }
+            }
+        }
+    }
+    let mut e = listening(true).with_live_guidance(true);
+    let id = dispatch(
+        &e.push(commit("List my windows"), 1),
+        Action::ListWindows,
+        false,
+    );
+    let detail = "No visible app windows found.";
+    let events = e.push(
+        Input::ActionResult {
+            id,
+            ok: true,
+            detail: detail.into(),
+        },
+        2,
+    );
+    assert!(events.contains(&Effect::Speak {
+        text: detail.into()
+    }));
+}
+
+#[test]
+fn native_window_reference_uses_only_the_last_successful_host_identity() {
+    let mut e = listening(false);
+    let id = dispatch(
+        &e.push(commit("Focus window 2"), 1),
+        focus_window("window 2"),
+        false,
+    );
+    e.push(result(id), 2);
+    for (now, request, layout) in [
+        (30_002, "Move it left", Layout::Left),
+        (
+            60_000,
+            "Put that window on the bottom right",
+            Layout::BottomRight,
+        ),
+    ] {
+        e.push(Input::SpeechStart, now - 2);
+        assert!(e.push(partial(request), now - 1).is_empty());
+        let id = dispatch(
+            &e.push(commit(request), now),
+            place_window("it", layout),
+            false,
+        );
+        assert!(e.private_input());
+        e.push(result(id), now + 1);
+    }
+    e.push(Input::SpeechStart, 60_002);
+    needs_window(&e.push(commit("Move it right"), 90_002));
+
+    for event in ["failure", "interrupt", "list", "unrelated", "barge"] {
+        let mut e = listening(false);
+        let id = dispatch(
+            &e.push(commit("Focus XClock"), 1),
+            focus_window("xclock"),
+            false,
+        );
+        if event == "barge" {
+            e.push(Input::SpeechStart, 2);
+            assert!(e.push(result(id), 3).is_empty());
+        } else {
+            e.push(
+                Input::ActionResult {
+                    id,
+                    ok: event != "failure",
+                    detail: "Private".into(),
+                },
+                2,
+            );
+            match event {
+                "interrupt" => {
+                    e.push(Input::Interrupt, 3);
+                }
+                "list" => {
+                    e.push(Input::SpeechStart, 3);
+                    let id = dispatch(
+                        &e.push(commit("List my windows"), 4),
+                        Action::ListWindows,
+                        false,
+                    );
+                    e.push(result(id), 5);
+                }
+                "unrelated" => {
+                    e.push(Input::SpeechStart, 3);
+                    e.push(commit("What is snow?"), 4);
+                }
+                _ => {}
+            }
+            e.push(Input::SpeechStart, 6);
+        }
+        assert!(!needs_window(&e.push(commit("Move it left"), 7)).contains("Private"));
+    }
+}
+
+#[test]
+fn native_windows_require_unambiguous_direct_addresses() {
+    for request in [
+        "Move it",
+        "Move it tomorrow",
+        "Move the deadline",
+        "Move the deadline left",
+        "Focus on your work",
+        "Focus it",
+        "Focus that window",
+        "Maximize my time",
+        "Switch to the other window",
+        "Focus window 0",
+        "Focus window -1",
+        "Focus window 01",
+        "Focus window 100",
+        "Move window seventeen left",
+        "Move window two hundred left",
+        "Move window too left",
+        "Focus window zero",
+        "Focus window second",
+        "Focus window number two",
+        "Focus two",
+        "Move XClock left or right",
+        "Focus XClock and Slack",
+        "Move XClock, then focus Slack",
+        "Don't focus XClock",
+        "Never move XClock left",
+        "Focus 'XClock'",
+        "Bring “Slack” to the front",
+        "She said focus Slack",
+        "Please do not list my windows",
+        "Show all windows except Slack",
+        "Maximize Zoom later",
+        "Focus Slack if it is open",
+        "Focus XClock actually focus Slack",
+        "Focus ~/Documents",
+        "Focus XClock; open Notes",
+        "Move it back",
+        &format!("Focus {}", "x".repeat(81)),
+    ] {
+        let mut e = listening(false);
+        let events = e.push(commit(request), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Effect::Execute { .. })),
+            "{request}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn planner_cannot_supply_native_window_capabilities_even_in_a_mixed_batch() {
+    for action in [
+        Action::ListWindows,
+        focus_window("xclock"),
+        place_window("it", Layout::Left),
+    ] {
+        let value = serde_json::to_value(&action).unwrap();
+        assert!(serde_json::from_value::<Action>(value).is_err());
+        let mut e = listening(true);
+        let id = plan(&e.push(commit("What is snow?"), 1), false);
+        let events = e.push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN, action],
+            },
+            2,
+        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, Effect::Error { .. })));
+        assert_eq!(e.stats().actions, 0);
+    }
+}
+
 #[test]
 fn calculator_followups_wait_for_final_and_follow_the_last_successful_position() {
     for online in [true, false] {

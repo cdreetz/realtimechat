@@ -20,6 +20,21 @@ pub(crate) enum Question {
     WhichApp,
 }
 
+/// The host keeps native identity. No window name or list index survives
+/// to resolve a pronoun against a different window after the desktop changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WindowRef {
+    App(App),
+    Native,
+}
+
+pub(super) fn window_ref(action: &Action) -> Option<WindowRef> {
+    match action {
+        Action::FocusWindow { .. } | Action::PlaceWindow { .. } => Some(WindowRef::Native),
+        _ => target(action).map(WindowRef::App),
+    }
+}
+
 /// Return only a canonical command, never arbitrary transcript text.
 pub fn stop_phrase(text: &str) -> Option<&'static str> {
     let text = text.trim().trim_end_matches(['.', '!', '?', ',']).trim();
@@ -129,7 +144,7 @@ pub fn blocks_command(token: &str) -> bool {
         })
 }
 
-pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Intent {
+pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -> Intent {
     let mut intent = grammar(text, is_final, voice, recent);
     // Quotes and ASR fillers can make a direct request fail the strict
     // grammar. Withhold that partial from the planner without ever using
@@ -174,10 +189,24 @@ fn control_prefix(text: &str) -> bool {
             && next().eq_ignore_ascii_case("you")
             && next().eq_ignore_ascii_case("to"));
     let verb = if prefixed { next() } else { first };
-    one_of(verb, &["click", "press"])
+    // "Bring up …" belongs to the launch classifier. Let it suppress an
+    // exact launch at dispatch time and release conversational revisions.
+    if verb.eq_ignore_ascii_case("bring") {
+        return !next().eq_ignore_ascii_case("up");
+    }
+    one_of(
+        verb,
+        &[
+            "click", "press", "focus", "switch", "move", "put", "snap", "maximize",
+        ],
+    ) || (one_of(verb, &["what", "which", "list", "show"])
+        && one_of(
+            next(),
+            &["apps", "applications", "windows", "my", "all", "visible"],
+        ))
 }
 
-fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Intent {
+fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -> Intent {
     let mut result = Intent::default();
     if let Some((app, payload)) = dictation(text, voice) {
         // Keep dictation out of speculative planner requests and previews.
@@ -200,7 +229,7 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Inte
     if ![
         "please", "can", "could", "would", "describe", "show", "what", "what's", "what’s", "list",
         "switch", "open", "launch", "focus", "snap", "move", "put", "maximize", "press", "click",
-        "do", "are", "which", "help", "look", "check",
+        "do", "are", "which", "help", "look", "check", "bring",
     ]
     .iter()
     .any(|word| first.eq_ignore_ascii_case(word))
@@ -255,6 +284,32 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Inte
         .unwrap_or(words);
     if matches!(
         request,
+        [
+            "what" | "which",
+            "windows" | "apps" | "applications",
+            "are",
+            "visible"
+        ] | ["list" | "show", "windows" | "apps" | "applications"]
+            | [
+                "list" | "show",
+                "my" | "all" | "visible",
+                "windows" | "apps" | "applications"
+            ]
+            | [
+                "list" | "show",
+                "all" | "my",
+                "visible",
+                "windows" | "apps" | "applications"
+            ]
+    ) {
+        result.complete = true;
+        if is_final {
+            result.actions.push(Action::ListWindows);
+        }
+        return result;
+    }
+    if matches!(
+        request,
         ["see" | "check", "my" | "the", "desktop" | "screen"]
             | ["do", "you", "see", "my" | "the", "desktop" | "screen"]
             | [
@@ -300,7 +355,7 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Inte
         result.complete = true;
         result.question = Some(Question::Visibility);
         if is_final {
-            result.actions.push(Action::DescribeDesktop);
+            result.actions.push(Action::ListWindows);
         }
         return result;
     }
@@ -323,7 +378,6 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Inte
             | ["describe" | "show", "the" | "my", "desktop"]
             | ["what's" | "what’s", "open"]
             | ["what", "is", "open"]
-            | ["list", "windows"]
     ) {
         result.complete = true;
         result.actions.push(Action::DescribeDesktop);
@@ -352,15 +406,170 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Inte
         };
         if let Some(layout) = layout {
             result.complete = true;
-            if let Some(app) = recent {
-                result.actions.push(Action::SnapWindow { app, layout });
-            } else {
-                result.question = Some(Question::WhichApp);
+            match recent {
+                Some(WindowRef::App(app)) => {
+                    result.actions.push(Action::SnapWindow { app, layout })
+                }
+                Some(WindowRef::Native) => result.actions.push(Action::PlaceWindow {
+                    target: "it".into(),
+                    layout,
+                }),
+                None => result.question = Some(Question::WhichApp),
             }
         }
         return result;
     }
-    clauses(words, None, voice, is_final, tokens.last() == Some(&"|"))
+    result = clauses(words, None, voice, is_final, tokens.last() == Some(&"|"));
+    // Only complete, single-clause requests may resolve a visible window.
+    // Never feed a name into the early-action or correction grammars.
+    if is_final && !result.complete && result.actions.is_empty() {
+        if let Some(action) = native_window(words) {
+            result.complete = true;
+            result.actions.push(action);
+        }
+    }
+    result
+}
+
+fn native_window(words: &[&str]) -> Option<Action> {
+    let words = words.strip_suffix(&["please"]).unwrap_or(words);
+    let (name, layout) = match words {
+        ["focus", name @ ..] | ["switch", "to", name @ ..] => (name, None),
+        ["bring", name @ .., "to", "the", "front"] | ["bring", name @ .., "to", "front"] => {
+            (name, None)
+        }
+        ["maximize", name @ ..] => (name, Some(Layout::Maximize)),
+        ["move" | "put" | "snap", tail @ ..] => {
+            let (i, layout) = (1..tail.len().min(7)).find_map(|i| {
+                let (layout, rest) = placement(&tail[i..])?;
+                rest.is_empty().then_some((i, layout))
+            })?;
+            (&tail[..i], Some(layout))
+        }
+        _ => return None,
+    };
+    let name = name.strip_prefix(&["the"]).unwrap_or(name);
+    let target = window_name(name)?;
+    Some(match layout {
+        Some(layout) => Action::PlaceWindow { target, layout },
+        None => Action::FocusWindow { target },
+    })
+}
+
+fn window_name(words: &[&str]) -> Option<String> {
+    const NUMBERS: &[&str] = &[
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    ];
+    if let ["window", number] = words {
+        if let Some(index) = NUMBERS.iter().position(|word| word == number) {
+            return Some(format!("window {}", index + 1));
+        }
+        let id = number.parse::<u8>().ok()?;
+        return ((1..=99).contains(&id) && id.to_string() == *number).then(|| words.join(" "));
+    }
+    if matches!(words, [number] if NUMBERS.contains(number)) {
+        return None;
+    }
+    // No implicit "it", inferred article, clause boundary, embedded verb,
+    // alternative, direction or conversational trailing qualifier in a name.
+    // The host additionally requires a unique exact name on this desktop.
+    const RESERVED: &[&str] = &[
+        "a",
+        "an",
+        "the",
+        "my",
+        "your",
+        "our",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "them",
+        "app",
+        "application",
+        "apps",
+        "window",
+        "windows",
+        "screen",
+        "desktop",
+        "one",
+        "other",
+        "all",
+        "any",
+        "current",
+        "selected",
+        "active",
+        "first",
+        "last",
+        "next",
+        "previous",
+        "and",
+        "then",
+        "while",
+        "also",
+        "either",
+        "nor",
+        "please",
+        "on",
+        "to",
+        "in",
+        "at",
+        "from",
+        "with",
+        "by",
+        "for",
+        "about",
+        "of",
+        "up",
+        "down",
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "side",
+        "half",
+        "corner",
+        "back",
+        "front",
+        "focus",
+        "move",
+        "put",
+        "bring",
+        "open",
+        "launch",
+        "close",
+        "switch",
+        "snap",
+        "maximize",
+        "press",
+        "click",
+        "type",
+        "now",
+        "tomorrow",
+        "today",
+        "deadline",
+        "meeting",
+        "appointment",
+        "time",
+        "again",
+    ];
+    if words.is_empty()
+        || words.len() > 5
+        || words.iter().any(|word| {
+            app(word).is_some()
+                || RESERVED.contains(word)
+                || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || word.starts_with('-')
+                || word.ends_with('-')
+        })
+        || !words[0].starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let name = words.join(" ");
+    (name.len() <= 80).then_some(name)
 }
 
 // A single name, an optional role and a mandatory destination. No substring
