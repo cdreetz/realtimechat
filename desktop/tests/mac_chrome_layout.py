@@ -26,12 +26,19 @@ from mac_placement import Check, require
 
 
 async def verify(observer, command=None):
+    """Read ready once, then optionally preflight before left, right and cleanup.
+
+    Preflight is repeatable only before left. The observer never rebases its
+    original no-input snapshot or restarts the 12-second safety deadline.
+    """
     if command is not None:
+        require(command in ("preflight", "left", "right", "cleanup"), "Invalid observer command.")
         observer.stdin.write(command.encode("ascii") + b"\n")
-        await observer.stdin.drain()
+        await asyncio.wait_for(observer.stdin.drain(), 1)
     response = await asyncio.wait_for(observer.stdout.readline(), 4)
     if response != (b"ready\n" if command is None else b"verified\n"):
-        reason = re.fullmatch(rb"failed ([a-zA-Z]{1,20})\n", response)
+        reason = re.fullmatch(rb"failed (session|chrome|focus|identity|bounds|changed|unexpected|input|cleanup|command)\n",
+                              response)
         raise Check("Observer refused: " + (reason[1].decode() if reason else "unknown"))
 
 
@@ -52,6 +59,9 @@ async def exercise(args, root, env, helper, result):
             result["stage"] = "observe"
             async with host.child([root / "observer"], root, env) as observer:
                 await verify(observer)
+                result["stage"] = "preflight"
+                await verify(observer, "preflight")
+                result["preflight_verified"] = True
                 if args.probe:
                     return
                 for side, mode, text, expected in [

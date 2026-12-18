@@ -37,7 +37,8 @@ private func session() throws -> CGRect {
     guard AXIsProcessTrusted(), let screen = NSScreen.screens.first,
           let info = CGSessionCopyCurrentDictionary() as? [String: Any],
           info["kCGSSessionOnConsoleKey"] as? Bool == true,
-          (info["CGSSessionScreenIsLocked"] as? Bool ?? false) == false else { throw Failure.session }
+          info["CGSSessionScreenIsLocked"] == nil ||
+          info["CGSSessionScreenIsLocked"] as? Bool == false else { throw Failure.session }
     let visible = screen.visibleFrame
     return CGRect(x: visible.minX, y: screen.frame.height - visible.maxY,
                   width: visible.width, height: visible.height)
@@ -60,23 +61,48 @@ private func browser() throws -> NSRunningApplication {
 private func windows(_ owner: AXUIElement) throws -> [AXUIElement] {
     guard let list = try ax(owner, kAXWindowsAttribute) as? [AXUIElement],
           !list.isEmpty, list.count < 64 else { throw Failure.identity }
+    for (index, item) in list.enumerated() {
+        guard !list.prefix(index).contains(where: { CFEqual($0, item) }) else { throw Failure.identity }
+    }
     return list
+}
+
+private func requireOwner(_ element: AXUIElement, _ expected: pid_t) throws {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success, pid == expected else { throw Failure.identity }
+}
+
+// NSWorkspace notifications can lag a change in keyboard focus while
+// the observer is reading the private pipe. Require both views to agree.
+private func requireFront(_ expected: NSRunningApplication) throws {
+    let system = AXUIElementCreateSystemWide()
+    guard AXUIElementSetMessagingTimeout(system, 0.5) == .success else { throw Failure.focus }
+    let focused = try ax(system, kAXFocusedApplicationAttribute)
+    guard CFGetTypeID(focused) == AXUIElementGetTypeID(),
+          NSWorkspace.shared.frontmostApplication == expected,
+          !expected.isTerminated else { throw Failure.focus }
+    try requireOwner(focused as! AXUIElement, expected.processIdentifier)
 }
 
 private struct Surfaces {
     var ids = Set<UInt32>()
+    var chrome = Set<UInt32>()
     var visible = [UInt32: CGRect]()
     init(_ pid: pid_t) throws {
         guard let rows = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID)
             as? [[String: Any]], rows.count < 8192 else { throw Failure.identity }
         for row in rows {
-            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value, id != 0,
                   ids.insert(id).inserted else { throw Failure.identity }
-            if (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
-               (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-               row[kCGWindowIsOnscreen as String] as? Bool == true {
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { continue }
+            // Include Chrome's minimized windows and other Spaces in the
+            // identity check. Unrelated applications may have transient UI.
+            chrome.insert(id)
+            if row[kCGWindowIsOnscreen as String] as? Bool == true {
                 guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                      let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { throw Failure.bounds }
+                      let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                      frame.width > 0, frame.height > 0 else { throw Failure.bounds }
                 visible[id] = frame
             }
         }
@@ -86,11 +112,13 @@ private struct Surfaces {
 
 private final class Trial {
     let start = ProcessInfo.processInfo.systemUptime
+    let display = CGMainDisplayID()
     let area: CGRect
     let chrome, prior: NSRunningApplication
     let owner: AXUIElement
     let before: Surfaces
     let originals: [AXUIElement]
+    let originalFocus: CFTypeRef?
     var pinned: (UInt32, AXUIElement)?
 
     init() throws {
@@ -100,43 +128,70 @@ private final class Trial {
               front.processIdentifier > 1 else { throw Failure.focus }
         prior = front
         owner = AXUIElementCreateApplication(chrome.processIdentifier)
-        AXUIElementSetMessagingTimeout(owner, 0.5)
+        guard AXUIElementSetMessagingTimeout(owner, 0.5) == .success else { throw Failure.identity }
         originals = try windows(owner)
+        originalFocus = front == chrome ? try ax(owner, kAXFocusedWindowAttribute) : nil
         before = try Surfaces(chrome.processIdentifier)
-        try unchanged()
+        try preflight()
     }
 
-    func unchanged() throws {
-        guard try session() == area, try browser() == chrome, !prior.isTerminated, !prior.isHidden,
-              NSRunningApplication(processIdentifier: prior.processIdentifier) == prior else { throw Failure.session }
+    func noInput() throws {
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         let inputs: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                    .keyDown, .scrollWheel, .leftMouseDragged]
+                                    .leftMouseUp, .rightMouseUp, .otherMouseUp,
+                                    .keyDown, .keyUp, .flagsChanged, .scrollWheel, .mouseMoved,
+                                    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         guard elapsed < 12, inputs.allSatisfy({
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) > elapsed
         }) else { throw Failure.input }
+    }
+
+    func unchanged() throws -> (windows: [AXUIElement], surfaces: Surfaces) {
+        guard try session() == area, CGMainDisplayID() == display,
+              try browser() == chrome, !prior.isTerminated, !prior.isHidden,
+              NSRunningApplication(processIdentifier: prior.processIdentifier) == prior else { throw Failure.session }
+        try noInput()
         let current = try windows(owner)
         for window in originals where !current.contains(where: { CFEqual(window, $0) }) {
             throw Failure.changed
         }
-        let visible = try Surfaces(chrome.processIdentifier).visible
+        let surfaces = try Surfaces(chrome.processIdentifier)
         for (id, old) in before.visible {
-            guard let frame = visible[id], agrees(frame, old) else { throw Failure.changed }
+            guard let frame = surfaces.visible[id], agrees(frame, old) else { throw Failure.changed }
         }
+        return (current, surfaces)
+    }
+
+    // No rebasing. Every preflight compares against the original sample
+    // and consumes the same fixed no-input interval as the whole trial.
+    func preflight() throws {
+        guard pinned == nil else { throw Failure.command }
+        let now = try unchanged()
+        guard now.windows.count == originals.count, now.surfaces.chrome == before.chrome,
+              now.surfaces.visible.count == before.visible.count else { throw Failure.changed }
+        try requireFront(prior)
+        if let originalFocus {
+            guard originals.contains(where: { CFEqual($0, originalFocus) }),
+                  CFEqual(try ax(owner, kAXFocusedWindowAttribute), originalFocus) else { throw Failure.focus }
+        }
+        try noInput()
     }
 
     func check(right: Bool) throws {
-        try unchanged()
-        let fresh = try windows(owner).filter { candidate in
+        let now = try unchanged()
+        let fresh = now.windows.filter { candidate in
             !originals.contains(where: { CFEqual(candidate, $0) })
         }
-        let surfaces = try Surfaces(chrome.processIdentifier)
+        let surfaces = now.surfaces
         let extra = surfaces.visible.filter { !before.ids.contains($0.key) }
         guard fresh.count == 1, let window = fresh.first, extra.count == 1,
               let (id, frame) = extra.first,
-              surfaces.visible.count == before.visible.count + 1 else { throw Failure.unexpected }
-        guard NSWorkspace.shared.frontmostApplication == chrome,
-              CFEqual(try ax(owner, kAXFocusedWindowAttribute), window),
+              surfaces.visible.count == before.visible.count + 1,
+              surfaces.chrome == before.chrome.union([id]) else { throw Failure.unexpected }
+        try requireOwner(window, chrome.processIdentifier)
+        try requireFront(chrome)
+        guard CFEqual(try ax(owner, kAXFocusedWindowAttribute), window),
+              try ax(window, kAXRoleAttribute) as? String == kAXWindowRole,
               try ax(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               try ax(window, kAXMinimizedAttribute) as? Bool == false else { throw Failure.focus }
         if let (previous, target) = pinned {
@@ -146,6 +201,7 @@ private final class Trial {
         let goal = CGRect(x: area.minX + (right ? half : 0), y: area.minY,
                           width: right ? area.width - half : half, height: area.height)
         guard agrees(try rect(window), frame), agrees(frame, goal) else { throw Failure.bounds }
+        try noInput()
         pinned = (id, window)
     }
 
@@ -164,27 +220,39 @@ private final class Trial {
                 .contains { title == $0 || title.hasPrefix($0 + " - ") || title.hasPrefix($0 + " – ") }
         }
         let button = try ax(target, kAXCloseButtonAttribute)
-        guard CFGetTypeID(button) == AXUIElementGetTypeID(),
-              CFEqual(try ax(button as! AXUIElement, kAXWindowAttribute), target),
-              try ax(button as! AXUIElement, kAXRoleAttribute) as? String == kAXButtonRole,
-              try ax(button as! AXUIElement, kAXSubroleAttribute) as? String == kAXCloseButtonSubrole,
-              try ax(button as! AXUIElement, kAXEnabledAttribute) as? Bool == true,
+        guard CFGetTypeID(button) == AXUIElementGetTypeID() else { throw Failure.cleanup }
+        let close = button as! AXUIElement
+        try requireOwner(close, chrome.processIdentifier)
+        guard CFEqual(try ax(close, kAXWindowAttribute), target),
+              try ax(close, kAXRoleAttribute) as? String == kAXButtonRole,
+              try ax(close, kAXSubroleAttribute) as? String == kAXCloseButtonSubrole,
+              try ax(close, kAXEnabledAttribute) as? Bool == true,
               try blank() else { throw Failure.cleanup }
         try check(right: true)
         guard CFEqual(try ax(target, kAXCloseButtonAttribute), button),
-              try blank(),
-              AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
-        else { throw Failure.cleanup }
+              CFEqual(try ax(close, kAXWindowAttribute), target),
+              CFEqual(try ax(owner, kAXFocusedWindowAttribute), target),
+              try blank() else { throw Failure.cleanup }
+        try requireFront(chrome)
+        try noInput()
+        guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { throw Failure.cleanup }
         let deadline = ProcessInfo.processInfo.systemUptime + 1
         repeat {
-            try unchanged()
-            if try windows(owner).count == originals.count,
-               try Surfaces(chrome.processIdentifier).visible.count == before.visible.count {
+            let now = try unchanged()
+            if now.windows.count == originals.count, now.surfaces.chrome == before.chrome,
+               now.surfaces.visible.count == before.visible.count {
                 if NSWorkspace.shared.frontmostApplication == chrome && chrome != prior {
-                    _ = prior.activate(options: [])
+                    try requireFront(chrome)
+                    try noInput()
+                    guard prior.activate(options: []) else { throw Failure.focus }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
                 }
-                guard NSWorkspace.shared.frontmostApplication == prior else { throw Failure.focus }
+                try requireFront(prior)
+                if let originalFocus {
+                    guard CFEqual(try ax(owner, kAXFocusedWindowAttribute), originalFocus)
+                    else { throw Failure.focus }
+                }
+                try noInput()
                 return
             }
         } while ProcessInfo.processInfo.systemUptime < deadline
@@ -196,13 +264,24 @@ private func run() throws {
     let trial = try Trial()
     print("ready")
     fflush(stdout)
-    for command in ["left", "right", "cleanup"] {
-        guard let line = readLine() else { return }
-        guard line == command else { throw Failure.command }
-        if line == "cleanup" { try trial.finish() }
-        else { try trial.check(right: line == "right") }
+    var next = "left"
+    while let line = readLine() {
+        switch (next, line) {
+        case ("left", "preflight"): try trial.preflight()
+        case ("left", "left"):
+            try trial.check(right: false)
+            next = "right"
+        case ("right", "right"):
+            try trial.check(right: true)
+            next = "cleanup"
+        case ("cleanup", "cleanup"):
+            try trial.finish()
+            next = "done"
+        default: throw Failure.command
+        }
         print("verified")
         fflush(stdout)
+        if next == "done" { return }
     }
 }
 do { try run() }
