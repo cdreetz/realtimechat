@@ -8,7 +8,7 @@ pub(crate) fn committed(action: &Action) -> bool {
     matches!(action, Action::Chrome { .. } | Action::OpenApp { .. })
 }
 
-fn launch(text: &str) -> Option<Action> {
+pub(super) fn launch(text: &str) -> Option<Action> {
     if text.ends_with(['?', '!', '.', ',']) {
         return None;
     }

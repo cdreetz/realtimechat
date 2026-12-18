@@ -1,4 +1,5 @@
 //! One process, one loopback controller, one serialized desktop.
+mod mail_intent;
 mod managed;
 mod model;
 mod parallel;
@@ -12,6 +13,8 @@ mod tasks;
 #[cfg(test)]
 mod transport_tests;
 mod vision;
+mod weather;
+mod weather_intent;
 
 use axum::{
     extract::{
@@ -194,6 +197,7 @@ impl Controller {
 
 struct Config {
     live: bool,
+    forecasts: bool,
     limited: bool,
     remote: bool,
     voice_quiet_gate: bool,
@@ -293,6 +297,8 @@ impl Config {
         };
         let config = Self {
             live,
+            // An offline command or local model session must stay offline.
+            forecasts: env::var_os("RT_FORECASTS").map_or(key.is_some(), |v| v == "1"),
             limited,
             remote,
             worker_label: worker.as_ref().map(model::Planner::display_label),
@@ -386,7 +392,8 @@ async fn serve() -> Result<(), String> {
             "--api" => api = true,
             "-h" | "--help" => {
                 println!("realtime-desktop [--live] [--api] [--check-host] [--voice-quiet-gate]
---launch-only explicitly allows launching, listing and reviewed screen questions without moving or editing windows.
+--launch-only allows launches, window lists, reviewed screen questions and reviewed Gmail searches without moving or editing windows.
+RT_FORECASTS=1 enables public city forecasts via the National Weather Service. API and remote speech sessions enable them by default. Set 0 to disable.
 --voice-quiet-gate tests waiting for 100 ms of quiet before the second speculative voice request.
 --warm-planner [--live] submits two short requests to RT_CHAT_BASE_URL and exits without accessing the desktop.
 Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planning and workers.

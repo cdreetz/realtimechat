@@ -1,5 +1,6 @@
 //! The single writer to the inference engine. No provider or desktop I/O
 //! runs on this path. All workers are bounded and tied to the socket lifetime.
+mod local;
 use crate::{
     model,
     realtime::{self, Audio},
@@ -113,6 +114,15 @@ pub enum Destination {
 }
 
 pub enum Event {
+    LocalAnswer {
+        id: u64,
+        text: String,
+        available: bool,
+    },
+    MailOpened {
+        id: u64,
+        result: Result<String, String>,
+    },
     Frame {
         id: u64,
         result: Result<String, String>,
@@ -329,6 +339,8 @@ struct Turn {
     typed: bool,
     voice: bool,
     finalized: bool,
+    local: Option<local::Query>,
+    forecast: Option<local::Forecast>,
     waiting: Option<Instant>,
     first_audio: bool,
     speech_failed: bool,
@@ -428,6 +440,8 @@ struct Session {
     plan: Option<(u64, JoinHandle<()>)>,
     active: Option<Operation>,
     parallel: Option<Operation>,
+    mail: Option<local::Mail>,
+    pending_city: Option<(Instant, crate::weather::When)>,
     windows: rt_host::WindowSession,
     controls: Option<rt_host::WindowControls>,
     history: Vec<Value>,
@@ -468,6 +482,8 @@ impl Session {
             plan: None,
             active: None,
             parallel: None,
+            mail: None,
+            pending_city: None,
             windows: rt_host::WindowSession::default(),
             controls: None,
             history: Vec::new(),
@@ -500,7 +516,8 @@ pub async fn run(
     let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"limited":s.cfg.limited,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|crate::pipeline::identifier(&m.model)).unwrap_or("Local commands"),
-        "pipeline":s.cfg.pipeline()});
+        "api_voice":!s.cfg.remote && s.cfg.key.is_some() && s.cfg.piper.is_none(),
+        "forecasts":s.cfg.forecasts,"pipeline":s.cfg.pipeline()});
     if s.cfg.remote {
         ready["mic_prepare"] = json!(true);
     }
@@ -588,6 +605,8 @@ impl Session {
         self.disconnected = true;
         self.active.take();
         self.parallel.take();
+        self.mail.take();
+        self.turn.forecast.take();
         self.cancel_plan();
         self.prepared = None;
         self.mic = None;
@@ -668,6 +687,7 @@ impl Session {
         {
             self.finish_action(Err("Approval expired.".into()), true);
         }
+        self.expire_mail();
         self.drive(Input::Tick);
     }
 
@@ -816,6 +836,10 @@ impl Session {
                 self.transcript(text, done);
             }
             Client::Approve { id, allow } => {
+                if self.mail.as_ref().is_some_and(|m| m.id == id) {
+                    self.review_mail(allow);
+                    return;
+                }
                 if self
                     .active
                     .as_ref()
@@ -848,6 +872,16 @@ impl Session {
             return;
         }
         match event {
+            Event::LocalAnswer {
+                id,
+                text,
+                available,
+            } if !self.stop_pending() => {
+                self.complete_forecast(id, text, available);
+            }
+            Event::MailOpened { id, result } if !self.stop_pending() => {
+                self.complete_mail(id, result);
+            }
             // A hypothesis can already be queued when the local VAD
             // seals the turn, before the remote worker sees its commit.
             Event::Transcript {
@@ -1025,6 +1059,12 @@ impl Session {
                     text: String::new(),
                     is_final: false,
                 });
+            }
+            return;
+        }
+        if !self.stop_pending() && self.route_local(&text, done) {
+            if done {
+                self.turn.voice = false;
             }
             return;
         }
@@ -1351,6 +1391,8 @@ impl Session {
     }
 
     fn reset(&mut self) {
+        self.cancel_forecast();
+        self.cancel_mail();
         self.cancel_plan();
         self.drop_voice();
         if let Some(op) = self.active.take() {
@@ -1389,6 +1431,7 @@ impl Session {
                 return;
             }
             match effect {
+                Effect::LocalQuestion { id } => self.local_question(id),
                 Effect::Reset { .. } => {
                     // Keep a final, directly requested launch independent of
                     // the next question. Never detach an approval or a tool.
@@ -1421,6 +1464,8 @@ impl Session {
                     self.prepare_voice();
                 }
                 Effect::Interrupted => {
+                    self.pending_city = None;
+                    self.cancel_mail();
                     if let Some(op) = self.parallel.take() {
                         op.cancelled.store(true, Ordering::Release);
                         self.emit(op.update(
@@ -2181,6 +2226,280 @@ mod tests {
             "Reviewed synthetic card verified in {} ms from share to answer",
             start.elapsed().as_millis()
         );
+    }
+
+    const MIXED: &str = "hey can you open chrome and go to my email and find the last email from jeff so i can write a response.. also can you check on the weather in Texas this weekend";
+
+    #[tokio::test]
+    async fn a_missing_city_accepts_one_short_lived_reply_without_a_planner() {
+        for scenario in ["city", "stop", "expiry", "other"] {
+            let (mut s, _rx, _out) = live_fixture(true).await;
+            ask(&mut s, "What's the weather tomorrow?");
+            assert_eq!(s.pending_city.unwrap().1, crate::weather::When::Tomorrow);
+            match scenario {
+                "stop" => s.client(Client::Stop),
+                "expiry" => s.pending_city.as_mut().unwrap().0 -= Duration::from_secs(31),
+                "other" => ask(&mut s, "What's two plus two?"),
+                _ => {
+                    s.client(Client::Text {
+                        text: "San Antonio".into(),
+                        done: false,
+                    });
+                    s.drive(Input::Tick);
+                    assert!(s.plan.is_none() && s.turn.forecast.is_none());
+                }
+            }
+            ask(&mut s, "San Antonio, Texas.");
+            assert_eq!(s.turn.forecast.is_some(), scenario == "city", "{scenario}");
+            assert!(s.pending_city.is_none());
+            assert_eq!(s.plan.is_some(), scenario != "city");
+        }
+    }
+
+    #[tokio::test]
+    async fn private_routes_cover_accepted_input_and_leave_no_planner_history() {
+        for prompt in [
+            "Find the last email from Jeff",
+            "What's the weather in Dallas?",
+            "What's the weather near 123 Main Street?",
+            "What's the weather around my house?",
+        ] {
+            for len in [prompt.len(), 8193, rt_engine::MAX_INPUT_BYTES] {
+                let (mut s, _rx, _out) = live_fixture(true).await;
+                let text = format!("{prompt:len$}");
+                s.client(Client::Text {
+                    text: text.clone(),
+                    done: false,
+                });
+                s.drive(Input::Tick);
+                assert!(s.plan.is_none());
+                ask(&mut s, &text);
+                assert!(s.plan.is_none() && s.engine.private_input());
+                if prompt.contains("near") || prompt.contains("around") {
+                    assert!(s.turn.forecast.is_none());
+                }
+                ask(&mut s, "Why is the sky blue?");
+                assert!(s.history.is_empty() && s.plan.is_some() && s.mail.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn literal_dictation_and_general_questions_keep_their_own_routes() {
+        for text in [
+            "Type in Notes check the weather in Austin tomorrow",
+            "Write into Notes: find the latest email from Jeff",
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            ask(&mut s, text);
+            assert!(matches!(
+                s.active.as_ref().map(|op| &op.action),
+                Some(Action::TypeText { .. })
+            ));
+            assert!(s.mail.is_none() && s.turn.forecast.is_none() && s.plan.is_none());
+        }
+        for text in [
+            "Explain how the weather in Texas is modeled",
+            "What's the forecast for sales this weekend?",
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            ask(&mut s, text);
+            assert!(s.plan.is_some() && s.turn.forecast.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_turn_revokes_an_approved_search_queued_for_the_host() {
+        let (mut s, _rx, _out) = live_fixture(true).await;
+        let gate = s.cfg.lifetime.host.clone();
+        let permit = gate.acquire().await.unwrap();
+        ask(&mut s, "Find the latest email from Jeff.");
+        let mail = s.mail.as_ref().unwrap();
+        let flag = mail.cancelled.clone();
+        s.client(Client::Approve {
+            id: mail.id,
+            allow: true,
+        });
+        tokio::task::yield_now().await;
+        assert!(s.mail.as_ref().unwrap().work.is_some());
+        ask(&mut s, "What is two plus two?");
+        assert!(flag.load(Ordering::Acquire) && s.mail.is_none());
+        drop(permit);
+    }
+
+    #[tokio::test]
+    async fn a_forecast_keeps_only_the_matching_early_launch_until_final() {
+        for changed in [true, false] {
+            let (mut s, _out) = session().await;
+            for text in [
+                "Open Calculator",
+                "Open Calculator and",
+                "Open Calculator and check the weath",
+            ] {
+                s.client(Client::Text {
+                    text: text.into(),
+                    done: false,
+                });
+            }
+            let op = s.active.as_ref().unwrap();
+            let id = op.wire_id;
+            let cancelled = op.cancelled.clone();
+            let partial = if changed {
+                "Open Notes and check the weather in Dallas"
+            } else {
+                "Open Calculator and check the weather in Dallas"
+            };
+            s.client(Client::Text {
+                text: partial.into(),
+                done: false,
+            });
+            assert_eq!(cancelled.load(Ordering::Acquire), changed);
+            assert!(s.turn.forecast.is_none() && s.plan.is_none());
+            if !changed {
+                ask(
+                    &mut s,
+                    "Open Calculator, also, check the weather in Dallas.",
+                );
+                assert_eq!(s.parallel.as_ref().unwrap().wire_id, id);
+                assert!(s.turn.forecast.is_some());
+            }
+            s.client(Client::Stop);
+            assert!(cancelled.load(Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test]
+    async fn forecast_speaks_during_review_and_sender_stays_out_of_history() {
+        // Single-thread runtime. Inject the forecast before yielding so no
+        // socket, app or real audio device gets used by this test.
+        let (mut s, _rx, mut out) = live_fixture(true).await;
+        let mut speech = start_speech(&mut s);
+        for prefix in ["Find the last email from Jeff", MIXED] {
+            s.transcript(prefix.into(), false);
+            s.drive(Input::Tick);
+            assert!(s.active.is_none() && s.mail.is_none() && s.plan.is_none());
+        }
+        s.transcript(MIXED.into(), true);
+        let mail = s.mail.as_ref().unwrap().id;
+        let id = s.turn.forecast.as_ref().unwrap().id;
+        assert!(s.plan.is_none() && s.engine.private_input());
+        let mut approvals = 0;
+        while let Ok(Message::Text(payload)) = out.try_recv() {
+            let e: Value = serde_json::from_str(&payload).unwrap();
+            if e["status"] == "approval" {
+                assert_eq!(
+                    e["action"],
+                    json!({"kind":"gmail_search","text":"From: Jeff"})
+                );
+                assert_eq!(e["id"], mail);
+                approvals += 1;
+            }
+        }
+        assert_eq!(approvals, 1);
+        s.handle(Event::LocalAnswer {
+            id,
+            text: "Austin will be sunny.".into(),
+            available: true,
+        });
+        assert_eq!(speech.try_recv().unwrap(), "Austin will be sunny.");
+        assert_eq!(s.turn.output, "Austin will be sunny.");
+        assert!(s.history.is_empty() && s.turn.results.is_empty());
+        assert!(s.mail.as_ref().unwrap().work.is_none());
+        s.client(Client::Approve {
+            id: mail,
+            allow: false,
+        });
+        s.client(Client::Approve {
+            id: mail,
+            allow: true,
+        });
+        assert!(s.mail.is_none());
+    }
+
+    #[tokio::test]
+    async fn mail_and_forecast_have_independent_cancellation_and_no_replay() {
+        for scenario in [
+            "decline",
+            "stop",
+            "barge",
+            "disconnect",
+            "expiry",
+            "approved",
+        ] {
+            let (mut s, _rx, _out) = live_fixture(true).await;
+            ask(&mut s, MIXED);
+            let mail = s.mail.as_ref().unwrap().id;
+            let forecast = s.turn.forecast.as_ref().unwrap().id;
+            let grant = || Client::Approve {
+                id: mail,
+                allow: true,
+            };
+            match scenario {
+                "decline" => s.client(Client::Approve {
+                    id: mail,
+                    allow: false,
+                }),
+                "stop" => s.client(Client::Stop),
+                "barge" => s.drive(Input::SpeechStart),
+                "disconnect" => s.disconnect(),
+                "expiry" => {
+                    s.mail.as_mut().unwrap().start -= Duration::from_secs(46);
+                    s.client(grant());
+                }
+                "approved" => {
+                    s.client(grant());
+                    let work = s.mail.as_ref().unwrap().work.as_ref().unwrap().id();
+                    s.client(grant());
+                    assert_eq!(s.mail.as_ref().unwrap().work.as_ref().unwrap().id(), work);
+                    s.client(Client::Stop);
+                }
+                _ => unreachable!(),
+            }
+            s.client(grant());
+            assert!(s.mail.is_none());
+            s.handle(Event::MailOpened {
+                id: mail,
+                result: Ok("late result".into()),
+            });
+            s.handle(Event::LocalAnswer {
+                id: forecast,
+                text: "forecast".into(),
+                available: true,
+            });
+            assert!(s.turn.forecast.is_none());
+            assert_eq!(
+                s.turn.output,
+                if matches!(scenario, "decline" | "expiry") {
+                    "forecast"
+                } else {
+                    ""
+                }
+            );
+            assert!(s.history.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn local_questions_never_authorize_related_or_ambiguous_actions() {
+        let (mut s, _rx, _out) = live_fixture(false).await;
+        for text in [
+            "Don't open Chrome and check the weather in Dallas.",
+            "Open Gmail and find the last email from Jeff and delete it. Also check the weather in Texas.",
+            "Open Calculator and check the forecast for a place I don't know.",
+            "Find the last email from Jeff and type his email into notes.",
+            "What is the weather here?",
+        ] {
+            ask(&mut s,text);
+            assert!(s.active.is_none() && s.plan.is_none() && s.mail.is_none() && s.parallel.is_none() && s.turn.forecast.is_none(),"{text}");
+            assert!(!s.turn.output.is_empty() && s.history.is_empty(),"{text}");
+        }
+        ask(
+            &mut s,
+            "Open Chrome and check the weather in Austin tomorrow.",
+        );
+        assert!(s.parallel.is_some() && s.turn.forecast.is_some());
+        s.client(Client::Stop);
+        assert!(s.parallel.is_none() && s.turn.forecast.is_none());
     }
 
     #[tokio::test]

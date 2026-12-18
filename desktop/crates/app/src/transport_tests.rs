@@ -247,6 +247,7 @@ pub(super) async fn fixture_with_planner(
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
         live,
+        forecasts: true,
         limited,
         remote,
         voice_quiet_gate,
