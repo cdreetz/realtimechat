@@ -1,15 +1,15 @@
-1 First confirmed window 1676.8 ms, 37.0 ms after boundary transcript, 2144.4 ms before final transcript
-2 First confirmed window 1676.8 ms, 37.2 ms after boundary transcript, 2155.7 ms before final transcript
-3 First confirmed window 1669.1 ms, 35.9 ms after boundary transcript, 2155.2 ms before final transcript
-4 First confirmed window 1669.2 ms, 30.9 ms after boundary transcript, 2145.8 ms before final transcript
-5 First confirmed window 1664.8 ms, 30.2 ms after boundary transcript, 2153.8 ms before final transcript
-6 First confirmed window 1664.2 ms, 31.1 ms after boundary transcript, 2171.2 ms before final transcript
-7 First confirmed window 1670.2 ms, 38.7 ms after boundary transcript, 2149.0 ms before final transcript
-8 First confirmed window 1668.0 ms, 36.2 ms after boundary transcript, 2152.5 ms before final transcript
-9 First confirmed window 1665.5 ms, 30.8 ms after boundary transcript, 2154.2 ms before final transcript
-10 First confirmed window 1677.1 ms, 39.9 ms after boundary transcript, 2163.6 ms before final transcript
-11 First confirmed window 1671.7 ms, 34.7 ms after boundary transcript, 2171.7 ms before final transcript
-12 First confirmed window 1677.6 ms, 42.0 ms after boundary transcript, 2151.2 ms before final transcript
-From start n=12 median=1669.7 ms p95=1677.6 ms
-From boundary n=12 median=36.0 ms p95=42.0 ms
-Lead over final n=12 median=2154.0 ms p95=2171.7 ms
+1 First confirmed window 1671.1 ms, 30.6 ms after boundary transcript, 2144.9 ms before final transcript
+2 First confirmed window 1666.5 ms, 30.8 ms after boundary transcript, 2156.0 ms before final transcript
+3 First confirmed window 1667.9 ms, 35.9 ms after boundary transcript, 2151.8 ms before final transcript
+4 First confirmed window 1669.9 ms, 36.5 ms after boundary transcript, 2175.8 ms before final transcript
+5 First confirmed window 1680.2 ms, 37.3 ms after boundary transcript, 2163.8 ms before final transcript
+6 First confirmed window 1678.1 ms, 36.7 ms after boundary transcript, 2140.9 ms before final transcript
+7 First confirmed window 1671.3 ms, 30.8 ms after boundary transcript, 2149.8 ms before final transcript
+8 First confirmed window 1671.5 ms, 31.2 ms after boundary transcript, 2147.0 ms before final transcript
+9 First confirmed window 1675.8 ms, 36.9 ms after boundary transcript, 2160.7 ms before final transcript
+10 First confirmed window 1669.7 ms, 36.4 ms after boundary transcript, 2146.6 ms before final transcript
+11 First confirmed window 1668.6 ms, 36.3 ms after boundary transcript, 2150.2 ms before final transcript
+12 First confirmed window 1666.1 ms, 31.3 ms after boundary transcript, 2152.1 ms before final transcript
+From start n=12 median=1670.5 ms p95=1680.2 ms
+From boundary n=12 median=36.1 ms p95=37.3 ms
+Lead over final n=12 median=2151.0 ms p95=2175.8 ms

@@ -6,9 +6,9 @@ Yes in 12 out of 12 repeats of the same synthetic English command. Each run star
 
 | Measurement | Median | p95 |
 | --- | ---: | ---: |
-| Test timer to confirmed Calculator window | 1,669.7 ms | 1,677.6 ms |
-| First transcript containing “and” to confirmed window | 36.0 ms | 42.0 ms |
-| Time remaining before final transcript at window confirmation | 2,154.0 ms | 2,171.7 ms |
+| Test timer to confirmed Calculator window | 1,670.5 ms | 1,680.2 ms |
+| First transcript containing “and” to confirmed window | 36.1 ms | 37.3 ms |
+| Time remaining before final transcript at window confirmation | 2,151.0 ms | 2,175.8 ms |
 
 The [individual trial timings](window-timings.txt) begin after the session handshake and include creating the eSpeak NG fixture. The second timer starts when the test client receives the clause boundary. It excludes speech capture and transcription. The third measures overlap with the rest of the utterance, endpoint silence and final decoding. With twelve samples the nearest-rank p95 is the maximum. These numbers characterize one input and environment. They cannot establish general speech accuracy, macOS speed or remote API latency.
 
@@ -18,7 +18,18 @@ Earlier trials heard “note” for “notes”, confused “type” with “tig
 
 ## How much does overlapping model inference save?
 
-The unpacked Linux executable with SHA-256 `15e1a91361e0ee1fcdb8cb8b0cb8ca0abff14ddf7995f2bf18283aeddcf2cd78` ran with Whisper tiny.en, Qwen3 1.7B, Piper and two background tasks. We timed a **typed** Calculator request from final text to model tool dispatch. With a stable partial 800 ms before the final, the model can compute early. The controller still waits for the matching final text. The separate **spoken** question measures final transcript to first PCM received at the socket.
+We tested the unpacked Linux executable with SHA-256 `e5c9e12ad5c490deeb15ef254429bd875b1f0bf7ca20b8551ea632674ebfaa67` on a 12-vCPU Prime sandbox. Each of [ten trials](controller-tools.txt) ran a spoken arithmetic question, a typed model request to open Calculator on X11, two background jobs, a restart and a check of both saved results. Local inference used Whisper tiny.en, a resident three-slot Qwen3 1.7B foreground server, a separate worker server and Piper. The two planner warm-up requests took 155 and 56 ms on already warm servers.
+
+| Median latency | Stable partial 800 ms before final, five trials | Final only, five trials |
+| --- | ---: | ---: |
+| Typed final to tool dispatch | 0.1 ms | 571.0 ms |
+| Spoken final transcript to first PCM at socket | 286.4 ms | 295.1 ms |
+
+The advance batch ran first. The two rows time **different requests**. The typed Calculator instruction was identical at partial and final input. The planner could finish before commitment and the controller held the result for the matching final. Dispatch excludes window creation. The spoken question used no advance text. Its latency excludes capture, endpoint detection, transcription and playback. The real window results above measure a different path through the local command grammar.
+
+### Earlier slot comparison
+
+An earlier Linux build with SHA-256 `15e1a91361e0ee1fcdb8cb8b0cb8ca0abff14ddf7995f2bf18283aeddcf2cd78` used the same model families, task mix and timing definitions.
 
 | Foreground configuration | Typed with advance, median | Typed final only, median | Spoken question, median in the two batches |
 | --- | ---: | ---: | ---: |
@@ -58,7 +69,8 @@ The unpacked x86-64-v3 distribution then passed three additional five-run batche
 - A [60-turn voice session](continuous.md) kept one synthetic microphone stream open with local Whisper base.en, Qwen and Piper. It passed 36 direct arithmetic questions, twelve context-dependent questions and twelve interruptions. Twelve worker tasks completed in the same session. Median time from the final transcript to first audio at the socket was 240.47 ms, with 360.49 ms at p95. Turn eleven took 1,016.38 ms, including 808.06 ms waiting for the first model token while a worker ran. Median time from interrupting input to the server's clear-audio signal was 40.07 ms.
 - In five fresh X11 sessions Whisper tiny.en heard “Open my favorite application.” A loopback planner started answering but withheld the Editor tool call. Spoken input asking for Calculator interrupted the first turn. The fixture attempted to finish the old call after the service cleared audio. Only Calculator opened. A typed positive control using the same planner opened Editor every time. The clear-audio delays were 40.8, 40.7, 40.6, 40.9 and 40.6 ms. An earlier phrase, “Use your tools to help me,” was misheard as “You're too old to help me” and never reached the tool route. The test verifies cancellation after a recognized request.
 
-- A [single-process soak](soak.md) on the unpacked binary exercised 200,000 measured preview turns after 100 warm-up turns in 156.311 seconds. It completed 120,000 requests, stopped 60,000, abandoned 20,000 and processed 20,000 worker jobs. The [measurements with native Stop acknowledgements](soak-stop.txt) cover 40,000 authenticated connections to a loopback fixture. No abandoned approval or stale reply reached a later turn. Stop to clear-audio took 0.292 ms at p95. Peak sampled idle memory rose by 1,512 KiB. Open descriptors and thread counts stayed at 11 and 15. This is an accelerated transport test with no model inference, microphone or OS action. The [earlier run](soak.txt) predates the acknowledgement requirement.
+- A [single-process soak](soak.md) on the unpacked binary exercised 200,000 measured preview turns after 100 warm-up turns in 158.621 seconds. It completed 120,000 requests, stopped 60,000, abandoned 20,000 and processed 20,000 worker jobs. The [results with per-delivery Stop receipts](controller-soak-200k.txt) cover 40,000 authenticated connections to a loopback fixture. No abandoned approval or stale reply reached a later turn. Stop to clear-audio took 0.298 ms at p95. Peak sampled idle memory rose by 1,484 KiB. Open descriptors and thread counts stayed at 11 and 15. A [second host](controller-soak-10k.txt) passed 10,000 turns in 9.132 seconds. These accelerated transport tests exclude model inference, microphone capture and OS actions.
+- The [second speculation experiments](continuous.md#does-waiting-for-more-speech-help-the-second-model-request) traded median latency against slow replies. One experimental solo run exceeded its memory budget. The same run passed on repeat. The original scheduler remains enabled.
 - The [recovery test](workers.md) killed the service three times across five launches with two active workers. Request counts verified explicit retry, same-provider queued recovery, interruption after changing model or endpoint and durable deletion.
 - A 53.38-second paced synthetic narrative with Whisper base.en produced 158 partials and one final at 52.65 seconds, retaining all ten check words from beginning to end. Run `python3 tests/long_turn.py --model /path/to/ggml-base.en.bin` on the test host. This checks continuity across the former 45-second limit. A forced internal chunk can still divide a word.
 - In unpaced Whisper tiny.en replay of 20 seconds of repeated repository audio, total decoding work fell from 11.56 to 7.83 seconds. Calls dropped from 66 to 53. Short hypotheses and the 382-character final matched exactly. The savings include fewer long partials as well as incremental resampling. See [local speech](../crates/local-asr/README.md).
@@ -73,7 +85,8 @@ The [multi-speaker evaluation](acoustic.md) is the broader action check. Three s
 - Both local models received the same 18 paced Piper recordings. Whisper base.en matched 18 expected action sequences. Tiny.en matched 17 and missed “What windows are open?” Neither produced an incorrect command or an action for the six distractors. The [replay log](voice-replay.jsonl) includes hypotheses and the PCM digest. This metric checks requested actions, including the app and layout. Dictation payload accuracy is outside this count. The original 12 examples informed the retry logic. Across different generated recordings, either model can miss a request.
 - The separate [text evaluation](engine.md) matched 39 of 40 positive requests with zero activations on 40 distractors. The command model has narrow English vocabulary. No accuracy estimate for human speech, noise, speaker variation or real microphones follows from these measurements.
 - The live X11 suite exercised window placement, AT-SPI text insertion, control discovery and one approved Mousepad menu. The hostile fixture planner tried to echo observations, reuse an old control and open Calculator after reading a menu. The app blocked those paths and checked the chosen label before dispatch.
-- On the unpacked Linux binary, 250 native stop requests and 250 panel stops interrupted delayed tool calls and pending insertions. No stale model request or old approval executed. The p95 time to the WebSocket clear-audio signal was 0.233 ms from the native endpoint and 0.092 ms from the panel. Receiving both clear-audio and the native HTTP 204 after controller acknowledgement took 0.174 ms median and 0.257 ms p95. This excludes device buffers, browser rendering and any action already accepted by the OS.
+- On the unpacked Linux binary, 250 native stop requests and 250 panel stops interrupted delayed tool calls and pending insertions. No stale model request or old approval executed. The p95 time to the WebSocket clear-audio signal was 0.248 ms from the native endpoint and 0.103 ms from the panel. Receiving both clear-audio and the native HTTP 204 after controller acknowledgement took 0.166 ms median and 0.277 ms p95. This excludes device buffers, browser rendering and any action already accepted by the OS.
+- Separate loopback regressions cover disconnection before acknowledgement, stale and late receipts, delayed login and recovery. A new receipt is required for each Stop delivery, even if two controllers encounter the same interrupted turn. The worker tests block disk persistence and verify that cancellation can suppress a queued draft or prevent a second HTTP request for review.
 
 ## What changed during profiling
 
@@ -103,7 +116,7 @@ RT_WHISPER_MODEL=/path/to/ggml-tiny.en.bin sh tests/desktop.sh target/release/re
 
 The downloaded tiny.en model used here had SHA-256 `921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f`. A cargo-audit scan using RustSec snapshot `79da0be55` reported no advisories for the 206 locked dependencies. This is a point-in-time dependency check.
 
-The Linux release run passed 85 Rust tests with all features, plus two separate live X11 host tests. The unpacked binary passed the 200,000-turn soak, 500 interruptions, crash recovery, real controls and insertion, the 12 paced window trials and the Chromium task and speech suites. The main verification script also runs a hostile planner fixture. All 19 audio tests passed, including the first-packet deadline after microphone access, stalls during active capture and late callbacks from a stopped device. The UI suite exercises preview actions, a narrow viewport, approval and denial, Escape and mic capture.
+The Linux release run passed 89 Rust tests with all features, plus two separate live X11 host tests. The unpacked binary passed the 200,000-turn soak, 500 interruptions, crash recovery, real controls and insertion, the 12 paced window trials and the Chromium task and speech suites. The main verification script also runs a hostile planner fixture. All 19 audio tests passed, including the first-packet deadline after microphone access, stalls during active capture and late callbacks from a stopped device. The UI suite exercises preview actions, a narrow viewport, approval and denial, Escape and mic capture.
 
 The loopback provider test streams synthetic recognition deltas, fragmented planner tool calls, host results, reply text and PCM back through the actual adapters. It checks that an early native action occurs before silence and generated tools wait until the final transcript. The hosted OpenAI credentials returned HTTP 401 on the model access check. No live OpenAI speech, tool or voice success is claimed. See the provider guide for the opt-in cloud check.
 

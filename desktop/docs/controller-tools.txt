@@ -1,0 +1,23 @@
+Linux package e5c9e12, 5 trials with 800 ms of advance text followed by 5 with final input only.
+Desktop warm-up completed in 155 ms.
+Conversation warm-up completed in 56 ms.
+TRIAL {"final_to_token_ms": 29.170898999836936, "final_to_pcm_ms": 261.54565999968327, "final_to_reply_ms": 216.57831099946634, "model_to_action_ms": 211.50999099972978}
+TRIAL {"final_to_token_ms": 28.88351199999306, "final_to_pcm_ms": 286.44205699947634, "final_to_reply_ms": 229.62086200004705, "model_to_action_ms": 0.10380300045653712}
+TRIAL {"final_to_token_ms": 24.02812500076834, "final_to_pcm_ms": 291.2158500002988, "final_to_reply_ms": 232.06517200014787, "model_to_action_ms": 0.0791689999459777}
+TRIAL {"final_to_token_ms": 33.23413900034211, "final_to_pcm_ms": 297.21167300067464, "final_to_reply_ms": 247.15216100048565, "model_to_action_ms": 0.0841369992485852}
+TRIAL {"final_to_token_ms": 25.652583000010054, "final_to_pcm_ms": 273.64561699960177, "final_to_reply_ms": 230.26864799976465, "model_to_action_ms": 0.08288399931188906}
+final_to_token_ms median 28.9 p95 33.2
+final_to_pcm_ms median 286.4 p95 297.2
+final_to_reply_ms median 230.3 p95 247.2
+model_to_action_ms median 0.1 p95 211.5
+Passed live speech, agent, tool, worker, restart and launcher checks
+TRIAL {"final_to_token_ms": 25.581504000001587, "final_to_pcm_ms": 258.8902170000438, "final_to_reply_ms": 207.44131300034496, "model_to_action_ms": 532.2099029999663}
+TRIAL {"final_to_token_ms": 46.500940000441915, "final_to_pcm_ms": 271.1892289999014, "final_to_reply_ms": 223.27622500051802, "model_to_action_ms": 544.4895489999908}
+TRIAL {"final_to_token_ms": 34.24153300056787, "final_to_pcm_ms": 318.49951799995324, "final_to_reply_ms": 261.31766399976186, "model_to_action_ms": 570.9768159995292}
+TRIAL {"final_to_token_ms": 30.397225000342587, "final_to_pcm_ms": 306.4030770001409, "final_to_reply_ms": 243.00038799992763, "model_to_action_ms": 605.3956039995683}
+TRIAL {"final_to_token_ms": 24.373634000767197, "final_to_pcm_ms": 295.0923620001049, "final_to_reply_ms": 201.9060470001932, "model_to_action_ms": 593.006996999975}
+final_to_token_ms median 30.4 p95 46.5
+final_to_pcm_ms median 295.1 p95 318.5
+final_to_reply_ms median 223.3 p95 261.3
+model_to_action_ms median 571.0 p95 605.4
+Passed live speech, agent, tool, worker, restart and launcher checks
