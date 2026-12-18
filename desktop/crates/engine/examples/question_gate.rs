@@ -42,15 +42,15 @@ fn listen(trace: &Trace, pcm: &[u8], threshold: usize, any_ending: bool) -> Audi
     let mut quiet = Vec::new();
     let (mut start, mut end) = (None, None);
     let mut partials = trace.partials.iter().peekable();
-    let mut frames = pcm.chunks_exact(FRAME_BYTES);
+    let mut frames = pcm.as_chunks::<FRAME_BYTES>().0.iter();
     for now in (0..=trace.terminal).step_by(FRAME_MS) {
         while partials.peek().is_some_and(|(at, _)| *at < now) {
             vad.partial(partials.next().unwrap().1);
         }
         let mut frame = [0i16; FRAME_SAMPLES];
         if let Some(bytes) = frames.next() {
-            for (sample, raw) in frame.iter_mut().zip(bytes.chunks_exact(2)) {
-                *sample = i16::from_le_bytes([raw[0], raw[1]]);
+            for (sample, raw) in frame.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *sample = i16::from_le_bytes(*raw);
             }
         }
         let event = vad.push(&frame);
@@ -182,7 +182,7 @@ fn main() {
     let line = input.iter().position(|b| *b == b'\n').unwrap();
     let data: Value = serde_json::from_slice(&input[..line]).unwrap();
     let pcm = &input[line + 1..];
-    assert!(!pcm.is_empty() && pcm.chunks_exact(FRAME_BYTES).remainder().is_empty());
+    assert!(!pcm.is_empty() && pcm.len().is_multiple_of(FRAME_BYTES));
     let trace = Trace {
         partials: data["partials"]
             .as_array()

@@ -316,7 +316,7 @@ mod tests {
         let mut old = Duration::ZERO;
         let mut cached = Duration::ZERO;
         let mut calls = 0;
-        for (i, frame) in signal.chunks_exact(480).enumerate() {
+        for (i, frame) in signal.as_chunks::<480>().0.iter().enumerate() {
             segment.push(frame).unwrap();
             let checkpoint = (i + 1).is_multiple_of(750);
             if segment.due(false) || checkpoint {
