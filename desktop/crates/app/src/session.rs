@@ -414,7 +414,7 @@ impl Session {
             Client::AckStop { id } => {
                 if self.awaiting_stop == Some(id) {
                     self.awaiting_stop = None;
-                    self.cfg.stopped.send_replace(id);
+                    self.cfg.controller.lock().unwrap().acknowledge(id);
                 }
             }
             // Preferences and cancelling a worker remain valid across Stop.

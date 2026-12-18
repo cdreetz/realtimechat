@@ -172,8 +172,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
         live: false,
         piper: None,
         tasks: None,
-        stop: tokio::sync::watch::channel(0).0,
-        stopped: tokio::sync::watch::channel(0).0,
+        stop: watch::channel(0).0,
         key: Some("fake".into()),
         #[cfg(feature = "local-asr")]
         recognizer: None,
@@ -183,7 +182,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
         voice_model: "voice".into(),
         token: "private".into(),
         authority: authority.clone(),
-        controller: Arc::new(Semaphore::new(1)),
+        controller: Mutex::default(),
         host: Arc::new(Semaphore::new(1)),
     };
     let cfg = Arc::new(cfg);
@@ -229,12 +228,15 @@ async fn speech_socket_stitches_chunks_and_ignores_late_deltas() {
     worker.await.unwrap().unwrap();
 }
 
-async fn connect(host: &str, token: &str) -> Client {
+async fn open_socket(host: &str) -> Client {
     let mut request = format!("ws://{host}/ws").into_client_request().unwrap();
     request
         .headers_mut()
         .insert("origin", format!("http://{host}").parse().unwrap());
-    let (mut socket, _) = connect_async(request).await.unwrap();
+    connect_async(request).await.unwrap().0
+}
+async fn connect(host: &str, token: &str) -> Client {
+    let mut socket = open_socket(host).await;
     command(&mut socket, json!({"type":"auth","token":token})).await;
     socket
 }
@@ -466,6 +468,96 @@ async fn native_stop_reports_unresponsive_panel_and_requires_latest_receipt() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn native_stop_disconnect_blocks_replacement_until_the_original_deadline() {
+    let cfg = fixture_config().await;
+    let host = &cfg.authority;
+    let http = reqwest::Client::new();
+    let stop = || {
+        http.post(format!("http://{host}/stop"))
+            .bearer_auth("private")
+            .send()
+    };
+    assert_eq!(stop().await.unwrap().status(), 204);
+    let mut first = connect(host, "private").await;
+    assert_eq!(read(&mut first).await["type"], "ready");
+    let waiting = tokio::spawn(stop());
+    let barrier = read(&mut first).await;
+    assert_eq!(barrier["type"], "native_stop");
+    let deadline = cfg.controller.lock().unwrap().pending.unwrap().1;
+    drop(first);
+    // Losing the panel must fail the waiting HTTP caller before timeout.
+    let response = timeout(STOP_TIMEOUT / 2, waiting)
+        .await
+        .expect("disconnect did not release the native caller")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 503);
+
+    // Pipeline an old receipt and a new action behind replacement auth.
+    // Even a valid token must not allow this second connection to act.
+    let mut replacement = open_socket(host).await;
+    for event in [
+        json!({"type":"auth","token":"private"}),
+        json!({"type":"ack_stop","id":barrier["id"]}),
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    ] {
+        replacement
+            .feed(ClientFrame::Text(event.to_string().into()))
+            .await
+            .unwrap();
+    }
+    replacement.flush().await.unwrap();
+    let denied = read(&mut replacement).await;
+    assert_eq!(denied["type"], "error");
+    assert!(denied["message"].as_str().unwrap().contains("Native Stop"));
+    assert_eq!(stop().await.unwrap().status(), 503);
+
+    // A socket opened inside the blocked interval may delay auth until it
+    // expires. Its queued input still belongs to the interrupted session.
+    let mut delayed = open_socket(host).await;
+    tokio::time::sleep_until(deadline).await;
+    command(&mut delayed, json!({"type":"auth","token":"private"})).await;
+    command(
+        &mut delayed,
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    )
+    .await;
+    assert_eq!(read(&mut delayed).await["type"], "ready");
+    let barrier = read(&mut delayed).await;
+    assert_eq!(barrier["type"], "native_stop");
+    command(&mut delayed, json!({"type":"ack_stop","id":barrier["id"]})).await;
+    command(
+        &mut delayed,
+        json!({"type":"text","text":"Open Calculator","final":true}),
+    )
+    .await;
+    loop {
+        let event = read(&mut delayed).await;
+        assert_ne!(event["type"], "error");
+        if event["type"] == "transcript" {
+            assert_eq!(event["text"], "Open Calculator");
+        }
+        if event["type"] == "action" {
+            assert_eq!(event["action"]["app"], "calculator");
+            if event["status"] == "done" {
+                break;
+            }
+        }
+    }
+    // The recovered controller's own Stop must use a fresh receipt channel.
+    let receipt = tokio::spawn(stop());
+    loop {
+        let event = read(&mut delayed).await;
+        if event["type"] == "native_stop" {
+            assert_ne!(event["id"], barrier["id"]);
+            command(&mut delayed, json!({"type":"ack_stop","id":event["id"]})).await;
+            break;
+        }
+    }
+    assert_eq!(receipt.await.unwrap().unwrap().status(), 204);
 }
 
 #[test]

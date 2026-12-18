@@ -21,8 +21,66 @@ use axum::{
 };
 use rand::Rng;
 use serde_json::Value;
-use std::{env, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use std::{
+    env,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    sync::{watch, Semaphore},
+    time::{timeout, timeout_at, Instant},
+};
+
+const STOP_TIMEOUT: Duration = Duration::from_millis(900);
+
+// Serialize controller admission, native Stop and disconnect. The mutex is
+// never held across I/O or awaits. Each connection owns a separate receipt
+// channel, so a replacement panel cannot acknowledge its predecessor's Stop.
+#[derive(Default)]
+struct Controller {
+    receipt: Option<watch::Sender<u64>>,
+    pending: Option<(u64, Instant)>,
+}
+
+struct ControllerLease<'a>(&'a Mutex<Controller>);
+
+impl Drop for ControllerLease<'_> {
+    fn drop(&mut self) {
+        // Wake pending HTTP requests with failure immediately. Preserve the
+        // original deadline for admission even if the HTTP client went away.
+        self.0.lock().unwrap().receipt = None;
+    }
+}
+
+impl Controller {
+    fn awaiting_receipt(&self) -> bool {
+        self.pending
+            .is_some_and(|(_, deadline)| deadline > Instant::now())
+    }
+
+    fn claim(slot: &Mutex<Self>) -> Result<ControllerLease<'_>, &'static str> {
+        let mut state = slot.lock().unwrap();
+        if state.receipt.is_some() {
+            return Err("Another tab is already controlling the desktop.");
+        }
+        if state.awaiting_receipt() {
+            return Err("Native Stop was not acknowledged. Reconnect in one second.");
+        }
+        state.pending = None;
+        state.receipt = Some(watch::channel(0).0);
+        Ok(ControllerLease(slot))
+    }
+
+    fn acknowledge(&mut self, id: u64) {
+        if self.pending.is_some_and(|(current, _)| current == id) {
+            self.pending = None;
+            if let Some(receipt) = &self.receipt {
+                receipt.send_replace(id);
+            }
+        }
+    }
+}
 
 struct Config {
     live: bool,
@@ -31,15 +89,14 @@ struct Config {
     key: Option<String>,
     chat: Option<model::Planner>,
     tasks: Option<tasks::Tasks>,
-    stop: tokio::sync::watch::Sender<u64>,
-    stopped: tokio::sync::watch::Sender<u64>,
+    stop: watch::Sender<u64>,
     realtime_url: String,
     asr_model: String,
     voice_model: String,
     piper: Option<piper::Piper>,
     token: String,
     authority: String,
-    controller: Arc<Semaphore>,
+    controller: Mutex<Controller>,
     host: Arc<Semaphore>,
 }
 
@@ -101,8 +158,7 @@ impl Config {
                 .as_ref()
                 .map(|m| tasks::Tasks::start(m.worker()?))
                 .transpose()?,
-            stop: tokio::sync::watch::channel(0).0,
-            stopped: tokio::sync::watch::channel(0).0,
+            stop: watch::channel(0).0,
             chat,
             authority,
             realtime_url: "wss://api.openai.com/v1/realtime".into(),
@@ -113,7 +169,7 @@ impl Config {
                 .take(40)
                 .map(char::from)
                 .collect(),
-            controller: Arc::new(Semaphore::new(1)),
+            controller: Mutex::default(),
             host: Arc::new(Semaphore::new(1)),
         })
     }
@@ -237,18 +293,28 @@ async fn stop(headers: HeaderMap, State(config): State<Arc<Config>>) -> StatusCo
     {
         return StatusCode::FORBIDDEN;
     }
-    let mut stopped = config.stopped.subscribe();
-    let mut id = 0;
-    config.stop.send_modify(|n| {
-        *n += 1;
-        id = *n;
-    });
+    let (mut stopped, id, deadline) = {
+        let mut controller = config.controller.lock().unwrap();
+        let mut id = 0;
+        config.stop.send_modify(|n| {
+            *n += 1;
+            id = *n;
+        });
+        let Some(receipt) = &controller.receipt else {
+            return if controller.awaiting_receipt() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::NO_CONTENT
+            };
+        };
+        let stopped = receipt.subscribe();
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        controller.pending = Some((id, deadline));
+        (stopped, id, deadline)
+    };
     // If the controller is unresponsive, the native launcher must close the
     // helper and WebView. Never claim success simply for queuing the signal.
-    if config.controller.available_permits() > 0 {
-        return StatusCode::NO_CONTENT;
-    }
-    let result = timeout(Duration::from_millis(900), stopped.wait_for(|n| *n >= id)).await;
+    let result = timeout_at(deadline, stopped.wait_for(|n| *n >= id)).await;
     match result {
         Ok(Ok(_)) => StatusCode::NO_CONTENT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
@@ -305,14 +371,20 @@ async fn upgrade(
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(origin.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // Subscribe before the upgrade response. The peer may already have
+    // queued auth and commands when the upgrade callback is first polled.
+    let mut emergency = config.stop.subscribe();
+    if config.controller.lock().unwrap().awaiting_receipt() {
+        // Authentication may finish after the admission deadline. Require
+        // even that late client to discard input queued during the Stop.
+        emergency.mark_changed();
+    }
     ws.max_message_size(32 * 1024)
         .max_frame_size(32 * 1024)
-        .on_upgrade(move |socket| authenticate(socket, config))
+        .on_upgrade(move |socket| authenticate(socket, config, emergency))
 }
 
-async fn authenticate(mut socket: WebSocket, config: Arc<Config>) {
-    // Stop may overtake the authentication exchange and queued input.
-    let emergency = config.stop.subscribe();
+async fn authenticate(mut socket: WebSocket, config: Arc<Config>, emergency: watch::Receiver<u64>) {
     let Ok(Some(Ok(Message::Text(raw)))) = timeout(Duration::from_secs(4), socket.recv()).await
     else {
         return;
@@ -323,14 +395,13 @@ async fn authenticate(mut socket: WebSocket, config: Arc<Config>) {
     if auth["type"] != "auth" || auth["token"].as_str() != Some(&config.token) {
         return;
     }
-    let Ok(_exclusive) = config.controller.clone().try_acquire_owned() else {
-        let _ = socket
-            .send(Message::Text(
-                r#"{"type":"error","message":"Another tab is already controlling the desktop."}"#
-                    .into(),
-            ))
-            .await;
-        return;
+    let _lease = match Controller::claim(&config.controller) {
+        Ok(lease) => lease,
+        Err(message) => {
+            let error = serde_json::json!({"type":"error","message":message});
+            let _ = socket.send(Message::Text(error.to_string().into())).await;
+            return;
+        }
     };
-    session::run(socket, config, emergency).await;
+    session::run(socket, config.clone(), emergency).await;
 }
