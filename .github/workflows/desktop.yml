@@ -54,7 +54,9 @@ jobs:
           binary="$stage/realtime-desktop-linux-x86_64/realtime-desktop"
           cmp "$binary" target/dist-v3/release/realtime-desktop
           RT_WHISPER_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/desktop.sh "$binary"
+          RT_WHISPER_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/desktop.sh "$binary" barge-in
           python3 tests/interruptions.py "$binary"
+          python3 tests/speech_burst.py "$binary"
           python3 tests/recovery.py "$binary"
           python3 tests/soak.py --turns 10000 "$binary"
           sh tests/controls.sh "$binary"

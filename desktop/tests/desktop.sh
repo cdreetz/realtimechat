@@ -15,5 +15,9 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- sh -ec '
         if xprop -root _NET_CLIENT_LIST_STACKING | grep -q WINDOW; then break; fi
         sleep 0.02
     done
-    python3 tests/desktop.py "$1"
-' sh "${1:-target/release/realtime-desktop}"
+    case "$2" in
+        windows) python3 tests/desktop.py "$1" ;;
+        barge-in) python3 tests/voice_cancel.py "$1" ;;
+        *) exit 2 ;;
+    esac
+' sh "${1:-target/release/realtime-desktop}" "${2:-windows}"

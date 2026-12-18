@@ -15,6 +15,7 @@ use rt_protocol::Action;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -89,6 +90,71 @@ impl<T> Drop for Worker<T> {
     }
 }
 
+// An exact final can release a whole speculative answer in one push. Keep
+// enough room for the 16 KiB model budget plus local summaries and spacing.
+// Only the speech worker owns this backlog. Cancelling it drops both queues.
+const VOICE_BACKLOG_BYTES: usize = 24 * 1024;
+const VOICE_BATCH_BYTES: usize = 384;
+const VOICE_SLOTS: usize = 8;
+
+struct SpeechWorker {
+    worker: Worker<String>,
+    pending: VecDeque<String>,
+    bytes: usize,
+}
+
+impl SpeechWorker {
+    fn new(worker: Worker<String>) -> Self {
+        Self {
+            worker,
+            pending: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn enqueue(&mut self, text: String) -> Result<(), &'static str> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.len() > VOICE_BACKLOG_BYTES - self.bytes {
+            return Err("Speech backlog limit reached. Remaining text is on screen.");
+        }
+        // Preserve the first phrase's low latency. Batch tiny sentences and
+        // numbered lists only while synthesis is behind the producer.
+        if let Some(last) = self.pending.back_mut() {
+            if last.len() + 1 + text.len() <= VOICE_BATCH_BYTES
+                && self.bytes + text.len() < VOICE_BACKLOG_BYTES
+            {
+                last.push(' ');
+                last.push_str(&text);
+                self.bytes += 1 + text.len();
+                return Ok(());
+            }
+        }
+        self.bytes += text.len();
+        self.pending.push_back(text);
+        self.flush()
+    }
+
+    fn flush(&mut self) -> Result<(), &'static str> {
+        // Poll only immediately available slots. Never wait for PCM, network
+        // I/O or channel capacity on the input and interruption path.
+        while !self.pending.is_empty() {
+            let permit = match self.worker.sender.try_reserve() {
+                Ok(permit) => permit,
+                Err(mpsc::error::TrySendError::Full(_)) => break,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err("Speech worker stopped. Remaining text is on screen.");
+                }
+            };
+            let text = self.pending.pop_front().unwrap();
+            self.bytes -= text.len();
+            permit.send(text);
+        }
+        Ok(())
+    }
+}
+
 struct Operation {
     id: u64,
     wire_id: u64,
@@ -128,6 +194,7 @@ struct Turn {
     voice: bool,
     waiting: Option<Instant>,
     first_audio: bool,
+    speech_failed: bool,
     first_action: bool,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
@@ -146,7 +213,7 @@ struct Session {
     vad: Vad,
     mic: Option<Worker<Audio>>,
     tts: bool,
-    speech: Option<Worker<String>>,
+    speech: Option<SpeechWorker>,
     plan: Option<(u64, JoinHandle<()>)>,
     active: Option<Operation>,
     history: Vec<Value>,
@@ -157,6 +224,30 @@ impl Drop for Session {
         self.active.take();
         self.cancel_plan();
         rt_host::clear_controls();
+    }
+}
+
+impl Session {
+    fn new(cfg: Arc<Config>, tx: Sender<Event>, outbound: Sender<Message>) -> Self {
+        Self {
+            engine: Engine::new(cfg.chat.is_some()),
+            cfg,
+            tx,
+            outbound,
+            disconnected: false,
+            clock: Instant::now(),
+            started: Instant::now(),
+            asr_generation: 0,
+            speech_generation: 0,
+            vad: Vad::default(),
+            mic: None,
+            tts: false,
+            speech: None,
+            plan: None,
+            active: None,
+            history: Vec::new(),
+            turn: Turn::default(),
+        }
     }
 }
 
@@ -173,25 +264,7 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
     });
     let mut emergency = cfg.stop.subscribe();
     let mut snapshots = cfg.tasks.as_ref().map(|t| t.snapshots.clone());
-    let mut s = Session {
-        engine: Engine::new(cfg.chat.is_some()),
-        cfg,
-        tx,
-        outbound,
-        disconnected: false,
-        clock: Instant::now(),
-        started: Instant::now(),
-        asr_generation: 0,
-        speech_generation: 0,
-        vad: Vad::default(),
-        mic: None,
-        tts: false,
-        speech: None,
-        plan: None,
-        active: None,
-        history: Vec::new(),
-        turn: Turn::default(),
-    };
+    let mut s = Session::new(cfg, tx, outbound);
     s.emit(
         json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
         "tasks":s.cfg.tasks.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
@@ -260,6 +333,13 @@ impl Session {
         self.emit(json!({"type":"metric","label":label,"ms":self.started.elapsed().as_millis()}));
     }
     fn tick(&mut self) {
+        // Model completion does not imply speech completion. Continue
+        // draining until cancellation or the last queued phrase.
+        if let Some(worker) = &mut self.speech {
+            if let Err(error) = worker.flush() {
+                self.fail_voice(error);
+            }
+        }
         if std::mem::take(&mut self.turn.reply_changed) {
             self.emit(json!({"type":"reply","text":self.turn.output,"final":false}));
         }
@@ -384,8 +464,7 @@ impl Session {
                 self.send(Message::Binary(chunk.into()));
             }
             Event::SpeechError { generation, error } if generation == self.speech_generation => {
-                self.drop_voice();
-                self.error(&error);
+                self.fail_voice(&error);
             }
             // Never present a planner's simulated success as host evidence.
             // Preserve tool rounds, but summarize preview work locally.
@@ -560,10 +639,18 @@ impl Session {
         self.speech = None;
     }
 
+    fn fail_voice(&mut self, message: &str) {
+        // Never restart mid-answer after dropping earlier speech. Reset
+        // this latch only with the rest of the turn on the next onset.
+        self.turn.speech_failed = true;
+        self.drop_voice();
+        self.error(message);
+    }
+
     fn prepare_voice(&mut self) {
-        if self.tts && self.speech.is_none() {
+        if self.tts && !self.turn.speech_failed && self.speech.is_none() {
             let generation = self.speech_generation;
-            let (sender, phrases) = mpsc::channel(8);
+            let (sender, phrases) = mpsc::channel(VOICE_SLOTS);
             let tx = self.tx.clone();
             let cfg = self.cfg.clone();
             let task = tokio::spawn(async move {
@@ -572,18 +659,16 @@ impl Session {
                     let _ = tx.send(Event::SpeechError { generation, error }).await;
                 }
             });
-            self.speech = Some(Worker { sender, task });
+            self.speech = Some(SpeechWorker::new(Worker { sender, task }));
         }
     }
 
     fn speak(&mut self, text: String) {
-        if !self.tts {
-            return;
-        }
         self.prepare_voice();
-        if self.speech.as_ref().unwrap().sender.try_send(text).is_err() {
-            self.drop_voice();
-            self.error("Voice queue full. Remaining text is on screen.");
+        if let Some(worker) = &mut self.speech {
+            if let Err(error) = worker.enqueue(text) {
+                self.fail_voice(error);
+            }
         }
     }
 
@@ -905,6 +990,135 @@ fn approved_sequence(inspected: Option<rt_protocol::App>, calls: &[Action]) -> b
 mod tests {
     use super::*;
     use rt_protocol::App;
+
+    async fn session() -> (Session, mpsc::Receiver<Message>) {
+        let cfg = crate::transport_tests::fixture_config().await;
+        let (tx, _) = mpsc::channel(1);
+        let (outbound, output) = mpsc::channel(64);
+        (Session::new(cfg, tx, outbound), output)
+    }
+
+    // Hold the receiver idle to deterministically simulate a slow synthesizer.
+    fn start_speech(s: &mut Session) -> mpsc::Receiver<String> {
+        s.client(Client::Tts { enabled: false });
+        s.drive(Input::SpeechStart);
+        s.client(Client::Tts { enabled: true });
+        let (sender, receiver) = mpsc::channel(VOICE_SLOTS);
+        let task = tokio::spawn(std::future::pending());
+        s.speech = Some(SpeechWorker::new(Worker { sender, task }));
+        receiver
+    }
+
+    #[tokio::test]
+    async fn speculative_burst_drains_in_order_after_model_done() {
+        let (mut s, _output) = session().await;
+        let mut receiver = start_speech(&mut s);
+        let query = "Explain photosynthesis?";
+        s.transcript(query.into(), false);
+        let effects = s.engine.push(Input::Tick, 1000);
+        let [Effect::Plan {
+            id,
+            speculative: true,
+            ..
+        }] = effects.as_slice()
+        else {
+            panic!("expected speculative request");
+        };
+        let text = (0..640)
+            .map(|i| format!("Item {i} café."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        s.drive(Input::ModelText {
+            id: *id,
+            text: text.clone(),
+        });
+        s.drive(Input::ModelDone {
+            id: *id,
+            calls: vec![],
+        });
+        assert!(receiver.is_empty());
+        s.transcript(query.into(), true);
+        assert_eq!(s.engine.stats().reused, 1);
+        assert_eq!(s.turn.output, text);
+        assert_eq!(receiver.len(), VOICE_SLOTS);
+        assert!(s.speech.as_ref().unwrap().bytes > 0);
+        let mut spoken = Vec::new();
+        while let Ok(phrase) = receiver.try_recv() {
+            assert!(phrase.len() <= VOICE_BATCH_BYTES);
+            spoken.push(phrase);
+            s.tick();
+        }
+        assert_eq!(spoken[0], "Item 0 café.");
+        assert_eq!(spoken.join(" "), text);
+        assert_eq!(s.speech.as_ref().unwrap().bytes, 0);
+        assert!(!s.turn.speech_failed);
+    }
+
+    #[tokio::test]
+    async fn stop_with_a_full_queue_discards_pending_and_late_audio() {
+        let (mut s, mut output) = session().await;
+        let blocked = start_speech(&mut s);
+        let generation = s.speech_generation;
+        for _ in 0..64 {
+            s.speak("Old.".into());
+        }
+        assert!(s.speech.as_ref().unwrap().bytes > 0);
+        s.client(Client::Stop);
+        assert!(blocked.is_closed());
+        assert!(s.speech.is_none());
+        let mut fresh = start_speech(&mut s);
+        s.handle(Event::Speech {
+            generation,
+            chunk: vec![1, 0],
+        });
+        s.handle(Event::SpeechError {
+            generation,
+            error: "stale".into(),
+        });
+        s.tick();
+        s.speak("New.".into());
+        assert_eq!(fresh.try_recv().unwrap(), "New.");
+        assert!(fresh.is_empty());
+        s.handle(Event::Speech {
+            generation: s.speech_generation,
+            chunk: vec![2, 0],
+        });
+        let mut heard = Vec::new();
+        while let Ok(frame) = output.try_recv() {
+            if let Message::Binary(bytes) = frame {
+                heard.extend_from_slice(&bytes);
+            }
+        }
+        assert_eq!(heard, [2, 0]);
+    }
+
+    #[tokio::test]
+    async fn speech_error_or_capacity_limit_silences_only_this_turn() {
+        let (mut s, _output) = session().await;
+        for fail_provider in [true, false] {
+            let blocked = start_speech(&mut s);
+            if fail_provider {
+                s.handle(Event::SpeechError {
+                    generation: s.speech_generation,
+                    error: "provider failed".into(),
+                });
+            } else {
+                for _ in 0..VOICE_SLOTS + VOICE_BACKLOG_BYTES / 256 {
+                    s.speak("x".repeat(256));
+                }
+                assert_eq!(s.speech.as_ref().unwrap().bytes, VOICE_BACKLOG_BYTES);
+                s.speak("Overflow".into());
+            }
+            assert!(blocked.is_closed());
+            assert!(s.turn.speech_failed);
+            s.speak("Never read just the end.".into());
+            assert!(s.speech.is_none());
+            let mut fresh = start_speech(&mut s);
+            s.speak("Recovered.".into());
+            assert_eq!(fresh.try_recv().unwrap(), "Recovered.");
+        }
+    }
+
     #[test]
     fn untrusted_controls_can_only_propose_one_matching_press() {
         let app = App::Notes;

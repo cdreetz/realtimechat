@@ -165,7 +165,7 @@ async fn fixture() -> String {
     fixture_config().await.authority.clone()
 }
 
-async fn fixture_config() -> Arc<Config> {
+pub(super) async fn fixture_config() -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {

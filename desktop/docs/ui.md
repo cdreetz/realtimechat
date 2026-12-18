@@ -33,12 +33,13 @@ From the desktop directory, run the tests on the build host.
 
 ```sh
 node --test ui/tests/audio.test.cjs
+node ui/tests/mic-restart.cjs
 # Start the app in preview mode without API credentials.
 # Set url to the tokenized session link the app printed.
 node tests/ui.cjs "$url"
 ```
 
-The first suite needs Node 18 or newer. The browser suite uses playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). It launches Chromium with a fake microphone in an isolated test environment. It checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. It does not call a speech API or control a live desktop.
+Use Node 22 with playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). The restart check serves the UI on loopback, opens a simulated microphone, delays the server's acknowledgements and injects stale transcripts and PCM. It verifies that the new capture survives the previous Stop, then checks that recognizer failure and disconnection end capture. The preview suite checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. Neither test calls a speech API or controls a live desktop.
 
 ## Actions, editing and tasks
 

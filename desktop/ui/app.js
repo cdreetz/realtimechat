@@ -21,7 +21,11 @@ let socket, capabilities, mic = "off", phase = "idle", micRequest = 0;
 let tts = false, playing = false, acceptAudio = false;
 let typedPartial = false, timer, lastPartial = 0;
 let previousConnection = false;
-let awaitMic = false, latestDraft = null, turnActive = false, voiceGeneration = 0;
+let latestDraft = null, turnActive = false, voiceGeneration = 0;
+// The server replies to each mic transition in WebSocket order. A single
+// "waiting" flag lets a delayed Start → Stop pair acknowledge and then
+// disconnect a newer capture before its own Start has been acknowledged.
+const micTransitions = [];
 let approvalTimer;
 const messages = new Map();
 const actions = new Map();
@@ -105,8 +109,7 @@ function cutSpeech() {
 
 function stopMic(notify = true) {
   ++micRequest;
-  awaitMic = false;
-  if (notify && mic === "active") send({ type: "mic", enabled: false });
+  if (notify && mic === "active" && send({ type: "mic", enabled: false })) micTransitions.push(false);
   audio.stopMic();
   mic = "off";
   scope(0, true);
@@ -134,8 +137,8 @@ $("mic").onclick = async () => {
   try {
     if (!await audio.startMic() || request !== micRequest) return;
     mic = "active";
-    awaitMic = true;
     if (!send({ type: "mic", enabled: true })) return stopMic(false);
+    micTransitions.push(true);
     status();
   } catch (error) {
     if (request === micRequest) {
@@ -184,7 +187,7 @@ function stopAll() {
   latestDraft = null;
   ++voiceGeneration;
   cutSpeech();
-  send({ type: "stop" });
+  if (send({ type: "stop" }) && mic === "active") micTransitions.push(false);
   interruptMessages();
   phase = "idle";
   // Stop already closes capture server-side. A second mic-off would leave
@@ -557,7 +560,7 @@ function receive(event) {
     case "state":
       phase = m.state;
       if (phase === "hearing") {
-        turnActive = mic === "active" && !awaitMic;
+        turnActive = mic === "active" && !micTransitions.length;
         cutSpeech();
         if (!turnActive && !latestDraft) phase = "idle";
         timings.clear();
@@ -583,8 +586,10 @@ function receive(event) {
       interruptMessages();
       break;
     case "mic":
-      if (m.enabled) awaitMic = false;
-      else if (mic === "active" && !awaitMic) stopMic(false);
+      if (m.enabled === micTransitions[0]) micTransitions.shift();
+      // Ignore older acknowledgements, but still release the current device
+      // on an unsolicited server shutdown or recognizer failure.
+      if (!micTransitions.length && !m.enabled && mic === "active") stopMic(false);
       break;
     case "error": notice(m.message); break;
   }
@@ -592,6 +597,7 @@ function receive(event) {
 
 function endSession() {
   capabilities = null;
+  micTransitions.length = 0;
   toggleTasks(false);
   tts = false;
   invalidateApprovals("Review closed");

@@ -22,6 +22,7 @@ if [ -n "$LOCAL_MODEL" ]; then
     cargo clippy --locked --release --workspace --all-features --all-targets -- -D warnings
     cargo run --locked --release -p rt-local-asr --features whisper --example replay -- "$LOCAL_MODEL" "$SPEECH_SAMPLE"
     RT_WHISPER_MODEL="$LOCAL_MODEL" sh tests/desktop.sh
+    RT_WHISPER_MODEL="$LOCAL_MODEL" sh tests/desktop.sh target/release/realtime-desktop barge-in
 else
     cargo build --locked --release -p realtime-desktop
 fi
@@ -29,9 +30,11 @@ sh tests/desktop.sh
 sh tests/controls.sh
 sh tests/insert.sh
 python3 tests/interruptions.py
+python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs
+node ui/tests/mic-restart.cjs
 node tests/ui-work.cjs
 target/release/realtime-desktop >"$HOME/rt-server-$$.log" 2>&1 &
 pid=$!
