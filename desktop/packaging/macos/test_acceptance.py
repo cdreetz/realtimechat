@@ -6,7 +6,7 @@ from pathlib import Path
 import plistlib
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, MagicMock, patch
 import zipfile
 
 import acceptance as app
@@ -41,6 +41,11 @@ class Acceptance(unittest.TestCase):
         }
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
         self.smoke = app.SMOKE + b"\n" + app.RESTART
+        self.launch_output = self.smoke + b"\n"
+        self.launch_status = 0
+        self.launch_timeout = False
+        self.replace_output = False
+        self.owners = b""
         self.entitlements = plistlib.dumps({"com.apple.security.device.audio-input": True})
         self.builds = {"RealtimeDesktop": BUILD, "realtime-desktop": BUILD}
         self.host = (0, b"")
@@ -74,6 +79,31 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(command[:2], ["/usr/bin/vtool", "-show-build"])
             self.assertEqual(options.get("capture"), "deployment")
             return 0, self.builds[command[-1].name]
+        if command[0] == "/usr/bin/open":
+            bundle = work / "extracted" / app.NAME
+            stdout, stderr = Path(command[4]), Path(command[6])
+            self.assertEqual(command, ["/usr/bin/open", "-n", "-W", "--stdout", str(stdout),
+                                       "--stderr", str(stderr), bundle, "--args", "--smoke-test"])
+            self.assertEqual(options, {"timeout": 45})
+            self.assertFalse(stdout.samefile(stderr))
+            for stream in (stdout, stderr):
+                self.assertTrue(stream.is_absolute() and stream.parent == work)
+                self.assertTrue(stream.is_file() and not stream.is_symlink())
+                self.assertEqual(stream.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(stream.read_bytes(), b"")
+            if self.replace_output:
+                stdout.unlink()
+            stdout.write_bytes(self.launch_output)
+            stderr.write_bytes(b"raw diagnostic\n" + self.smoke)
+            if self.launch_timeout:
+                raise app.subprocess.TimeoutExpired(command, options["timeout"])
+            return self.launch_status, None
+        if command[0] == "/usr/sbin/lsof":
+            contents = work / "extracted" / app.NAME / "Contents"
+            self.assertEqual(command, ["/usr/sbin/lsof", "-nP", "-t", "--",
+                                       contents / "MacOS/RealtimeDesktop", contents / "Helpers/realtime-desktop"])
+            self.assertEqual(options, {"timeout": 4, "capture": "owners"})
+            return (0 if self.owners else 1), self.owners
         if "--smoke-test" in command:
             self.assertEqual(command[0], work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop")
             return 0, self.smoke
@@ -106,6 +136,13 @@ class Acceptance(unittest.TestCase):
         report = self.probe("--expect-local-asr")
         self.assertEqual(report["status"], "preview_passed")
         self.assertEqual(report["checks"]["restart"], "passed")
+        self.assertEqual(report["checks"]["launch_services"], "passed")
+        smoke = [cmd for cmd in self.cmds if "--smoke-test" in cmd]
+        self.assertEqual(len(smoke), 2)
+        self.assertEqual(smoke[0][0].name, "RealtimeDesktop")
+        self.assertEqual(smoke[1][0], "/usr/bin/open")
+        for i in (4, 6):
+            self.assertFalse(Path(smoke[1][i]).exists())
         self.assertEqual(report["checks"]["entitlements"], "passed")
         self.assertEqual(report["checks"]["deployment"], "passed")
         self.assertEqual(report["minimum_macos"], "13.0")
@@ -191,6 +228,51 @@ class Acceptance(unittest.TestCase):
             self.smoke = output
             self.probe("--live-calculator", failure="restart")
             self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+            self.assertFalse(any("/usr/bin/open" in cmd for cmd in self.cmds))
+
+    def test_launch_services_needs_its_own_fresh_positive_result(self):
+        self.package()
+        # The first smoke and even the second stderr contain both markers.
+        for output in (b"", b"raw diagnostic", app.SMOKE, app.RESTART, self.smoke + b"?",
+                       self.smoke + b"\n" + self.smoke, b"x" * 65536 + self.smoke):
+            self.launch_output = output
+            self.probe("--live-calculator", failure="launch_services")
+            self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+        self.launch_output = self.smoke
+        self.replace_output = True
+        self.probe(failure="launch_services")
+        self.replace_output = False
+        self.launch_status = 1
+        self.probe(failure="launch_services")
+
+    def test_open_timeout_stops_only_this_extraction(self):
+        self.package()
+        self.launch_timeout = True
+        self.owners = b"70000001\n70000001\n70000002\n70000003\n"
+        seen = set()
+
+        def executable(pid):
+            contents = self.cmds[0][-1] / app.NAME / "Contents"
+            if pid == 70000001:
+                return contents / "MacOS/RealtimeDesktop"
+            if pid == 70000002 and pid not in seen:
+                seen.add(pid)
+                return contents / "Helpers/realtime-desktop"
+            return Path("/Applications") / app.NAME / "Contents/MacOS/RealtimeDesktop"
+
+        with patch.object(app, "select") as events, patch.object(app.os, "kill") as kill, \
+                patch.object(app, "executable_path", side_effect=executable):
+            def queue():
+                result = MagicMock()
+                result.control.side_effect = [[], [], [object()]]
+                return result
+            events.kqueue.side_effect = queue
+            self.probe(failure="launch_services")
+        self.assertEqual(kill.call_args_list, [
+            call(70000001, app.signal.SIGTERM), call(70000001, app.signal.SIGKILL),
+        ])
+        self.assertIn(70000002, seen)
+        self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
 
     def test_smoke_process_receives_no_model_paths_or_credentials(self):
         # Exercise run() itself. The archive tests mock that entire boundary.

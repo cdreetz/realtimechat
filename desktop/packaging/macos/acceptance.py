@@ -1,5 +1,6 @@
 """Validate a trusted Mac release ZIP on a disposable, logged-in Mac."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import select
 import shutil
 import signal
 import stat
@@ -38,6 +40,7 @@ HINTS = {
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
     "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
     "restart": "Rebuild the launcher and helper together. Verify that preview can restart after suspension.",
+    "launch_services": "Check that macOS can open the extracted app in an unlocked test session and finish both preview checks.",
     "host": ACCESS_HINT,
     "calculator": "Use the basic Calculator layout on the test desktop. Check Accessibility and retry.",
     "cleanup": "Remove the temporary test copy after closing any remaining test processes.",
@@ -127,8 +130,9 @@ def run(command, work, timeout=15, capture=None):
     # Inspect build metadata, entitlements, smoke markers and host denial in memory.
     # Calculator output is discarded at the OS boundary.
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work)}
+    capture_output = capture in ("smoke", "entitlements", "deployment", "owners")
     with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE if capture in ("smoke", "entitlements", "deployment") else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
                           stderr=subprocess.PIPE if capture == "host" else subprocess.DEVNULL,
                           start_new_session=True) as process:
         try:
@@ -159,6 +163,63 @@ def check_deployment(executable, minimum, work):
     require([f for f in fields if f and f[0] in (b"cmd", b"platform", b"minos")] == [
         [b"cmd", b"lc_build_version"], [b"platform", b"macos"], [b"minos", minimum.encode("ascii")]
     ])
+
+
+def executable_path(pid):
+    # Ask the kernel for the actual executable, never argv or a bundle ID.
+    import ctypes
+    path = ctypes.create_string_buffer(4096)
+    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)) > 0:
+        return Path(os.fsdecode(path.value))
+    return None
+
+
+def stop_extracted(app, work):
+    # Launch Services starts the app outside open's process group. Search
+    # only for users of these two files in this unique private extraction.
+    binaries = [app / "Contents/MacOS/RealtimeDesktop", app / "Contents/Helpers/realtime-desktop"]
+    status, data = run(["/usr/sbin/lsof", "-nP", "-t", "--", *binaries],
+                       work, timeout=4, capture="owners")
+    require(status in (0, 1))  # lsof exits 1 when neither file is in use.
+    for line in set(data.splitlines()):
+        require(re.fullmatch(rb"[1-9][0-9]{0,8}", line))
+        pid = int(line)
+        if pid <= 1 or pid == os.getpid():
+            continue
+        expected = executable_path(pid)
+        if expected not in binaries:
+            continue
+        try:
+            with closing(select.kqueue()) as queue:
+                queue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                             flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)], 0, 0)
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    if executable_path(pid) != expected:
+                        break
+                    os.kill(pid, sig)
+                    if queue.control(None, 1, 2):
+                        break
+                else:
+                    raise Failure()
+        except ProcessLookupError:
+            pass
+
+
+def launch_services_smoke(app, work):
+    # open requires existing files. Keep each fresh descriptor open so a
+    # replaced file or the earlier direct launch cannot supply a marker.
+    with tempfile.NamedTemporaryFile(dir=work) as out, tempfile.NamedTemporaryFile(dir=work) as err:
+        try:
+            check(["/usr/bin/open", "-n", "-W", "--stdout", out.name, "--stderr", err.name,
+                   app, "--args", "--smoke-test"], work, timeout=45)
+            for stream in (out, err):
+                require(os.path.samefile(stream.fileno(), stream.name))
+            out.seek(0)
+            output = out.read(65537)
+            require(len(output) <= 65536 and output.splitlines() == [SMOKE, RESTART])
+        except BaseException:
+            stop_extracted(app, work)
+            raise
 
 
 def audit(app, work, options, report, stage):
@@ -224,6 +285,9 @@ def audit(app, work, options, report, stage):
     require(SMOKE in output.splitlines())
     stage("restart")
     require(RESTART in output.splitlines())
+
+    stage("launch_services")
+    launch_services_smoke(app, work)
 
     stage("host")
     result, reason = run([helper, "--check-host"], work, capture="host")
