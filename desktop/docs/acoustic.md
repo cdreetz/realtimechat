@@ -43,6 +43,15 @@ python3 tests/asr_sweep.py --voice espeak piper --model /models/base.en.bin /mod
 python3 tests/asr_sweep.py --voice espeak piper --model /models/ggml-small.en-q5_1.bin --rounds 1
 ```
 
+### Does a neutral transcription prompt help?
+
+The offline comparison used separate base.en recognizers for the default settings and a neutral English style prompt. It decoded every eligible snapshot, replayed desktop decisions in memory and forced three additional empty or silent inputs through the decoder. Each voice ran on a separate Prime CPU host.
+
+* [eSpeak](prompt-espeak.jsonl) had 15 word edits across 225 reference words without the prompt and 14 with it. Exact utterances stayed at 16/24 and exact follow-ups at 1/6. Median final decoding rose from 118 to 129 ms.
+* [Piper](prompt-piper.jsonl) went from 11 word edits to nine, and from 18/24 to 19/24 exact utterances. Exact follow-ups stayed at 3/6. Median final decoding rose from 113 to 121 ms.
+
+There were no new command or Stop triggers in this sample. Neither voice had better exact follow-up coverage, so the production decoder remains unprompted. To repeat the experiment, run `python3 tests/asr_conditioning.py --model /models/base.en.bin --voice espeak piper`. The harness uses a temporary offline Rust build, never invokes desktop tools and emits synthetic text. These decode times omit wall-clock scheduling.
+
 ### Would waiting on revised two-word fragments help?
 
 The [scheduler replay](two-word-replay.jsonl) exercised the real Rust scheduler across 16 timer offsets. The test-only candidate waited for the estimated transcript interval plus 32 ms on revised two-word speech fragments before the first speculative request. At offset zero the eSpeak planner subset went from 34 to 27 requests and Piper from 33 to 32. Each gained one reused result. The three older conversation recordings showed no change in request counts at that offset. The deliberately short controls lost one reuse and delayed another. Dispatch timing of native actions was unchanged throughout. This simulation cannot establish effects on provider caches or first audio. The candidate remains test-only.
