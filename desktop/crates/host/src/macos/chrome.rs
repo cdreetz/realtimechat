@@ -146,6 +146,17 @@ fn running() -> Result<Option<i32>> {
     Ok(pid)
 }
 
+// Guard::check can itself enter WindowServer to sample the login session.
+// Recheck Stop after that work, at submission. A request already delivered
+// to the OS cannot be recalled. Never retry a launch or an AX press.
+fn submit_once<T>(guard: &Guard, submit: impl FnOnce() -> Result<T>) -> Result<T> {
+    guard.check()?;
+    if crate::process_revoked() || guard.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Desktop request cancelled".into());
+    }
+    submit()
+}
+
 fn launch(new: bool, guard: &Guard) -> Result<()> {
     guard.check()?;
     if !installed_chrome() {
@@ -155,19 +166,24 @@ fn launch(new: bool, guard: &Guard) -> Result<()> {
     if new {
         // Cold start only. The caller checks for one new, standard
         // Chrome window and rejects ambiguous session restoration.
+        // Never switch strategies if another launch raced the snapshot.
+        guard.check()?;
+        if running()?.is_some() {
+            return Err(CHANGED.into());
+        }
         open.args(["-a", APP, "--args", "--new-window", "about:blank"]);
     } else {
         open.arg(APP);
     }
-    guard.check()?;
-    let mut child = open
-        .env_clear()
+    open.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Could not start Launch Services for Chrome.")?;
+        .stderr(Stdio::null());
+    let mut child = submit_once(guard, || {
+        open.spawn()
+            .map_err(|_| "Could not start Launch Services for Chrome.".into())
+    })?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
@@ -215,25 +231,37 @@ struct Before {
     windows: Vec<CFType>,
 }
 
+// Quartz and AX can publish the new window on different frames. Once an
+// addition is observed, losing it must end this request. A later window
+// created by someone else can also look new against the initial snapshot.
+#[derive(Default)]
+struct Pending {
+    surface: Option<(i32, u32)>,
+    window: Option<CFType>,
+}
+
+fn retain_first<T: Clone + PartialEq>(first: &mut Option<T>, current: Option<&T>) -> Result<()> {
+    if first.is_none() {
+        *first = current.cloned();
+    } else if first.as_ref() != current {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
 fn all_window_ids(guard: &Guard) -> Result<Vec<u32>> {
     guard.check()?;
     // No OnScreenOnly flag. Include every Space and minimized windows.
-    // Keep only opaque numbers. An incomplete list cannot prove novelty.
-    let entries = copy_window_info(kCGWindowListExcludeDesktopElements, 0).ok_or(CHANGED)?;
+    // Ask Quartz for IDs directly. Neither snapshot needs to construct
+    // window metadata dictionaries for every other app in the session.
+    let entries = core_graphics::window::create_window_list(kCGWindowListExcludeDesktopElements, 0)
+        .ok_or(CHANGED)?;
     if entries.len() > 8192 {
         return Err(TOO_MANY_WINDOWS.into());
     }
-    let mut ids = Vec::with_capacity(entries.len() as usize);
-    for entry in entries.iter() {
-        // SAFETY: WindowServer supplies dictionaries and the immutable
-        // window-number key. Check the value type before reading it.
-        let id = unsafe {
-            let row: CFDictionary<CFString, CFType> =
-                CFDictionary::wrap_under_get_rule((*entry).cast());
-            let number = row.find(kCGWindowNumber).ok_or(CHANGED)?;
-            number.downcast::<CFNumber>().and_then(|n| n.to_i32())
-        };
-        ids.push(u32::try_from(id.ok_or(CHANGED)?).map_err(|_| CHANGED)?);
+    let ids: Vec<_> = entries.iter().map(|id| *id).collect();
+    if ids.is_empty() || ids.contains(&0) {
+        return Err(CHANGED.into());
     }
     guard.check()?;
     Ok(ids)
@@ -251,6 +279,7 @@ fn menu_child(
     title: Option<&str>,
     guard: &Guard,
 ) -> Result<Element> {
+    guard.check()?;
     let mut clipped = false;
     let children = parent
         .children("AXChildren", Some(&mut clipped))?
@@ -278,6 +307,7 @@ fn menu_child(
 }
 
 fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Element> {
+    guard.check()?;
     let bar = owner.child("AXMenuBar")?;
     if bar.pid()? != pid || bar.metadata("AXRole")?.as_deref() != Some("AXMenuBar") {
         return Err(MENU.into());
@@ -285,6 +315,7 @@ fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Elemen
     let file = menu_child(&bar, pid, "AXMenuBarItem", Some("File"), guard)?;
     let menu = menu_child(&file, pid, "AXMenu", None, guard)?;
     let item = menu_child(&menu, pid, "AXMenuItem", Some("New Window"), guard)?;
+    guard.check()?;
     let modifiers = item
         .attribute("AXMenuItemCmdModifiers")?
         .downcast::<CFNumber>()
@@ -313,21 +344,22 @@ fn request_window(
     }
     let owner = Element::app(pid)?;
     if foreground_pid() != Some(pid) {
-        guard.check()?;
-        VerifiedWrite::Frontmost.apply(
-            |key| owner.set_status(key, &CFBoolean::true_value()),
-            || {
-                let until = (Instant::now() + Duration::from_millis(800)).min(guard.deadline);
-                while foreground_pid() != Some(pid) {
-                    guard.check()?;
-                    if Instant::now() >= until {
-                        return Err("Chrome did not take focus.".into());
+        submit_once(guard, || {
+            VerifiedWrite::Frontmost.apply(
+                |key| owner.set_status(key, &CFBoolean::true_value()),
+                || {
+                    let until = (Instant::now() + Duration::from_millis(800)).min(guard.deadline);
+                    while foreground_pid() != Some(pid) {
+                        guard.check()?;
+                        if Instant::now() >= until {
+                            return Err("Chrome did not take focus.".into());
+                        }
+                        thread::sleep(Duration::from_millis(15));
                     }
-                    thread::sleep(Duration::from_millis(15));
-                }
-                Ok(())
-            },
-        )?;
+                    guard.check()
+                },
+            )
+        })?;
     }
     let item = new_window_command(&owner, pid, guard)?;
     let press = CFString::new("AXPress");
@@ -342,12 +374,13 @@ fn request_window(
     if !is_chrome(pid) || foreground_pid() != Some(pid) {
         return Err(MENU.into());
     }
-    guard.check()?;
-    // SAFETY: both references are owned through this synchronous call.
-    check(
-        unsafe { AXUIElementPerformAction(item.0.as_CFTypeRef(), press.as_concrete_TypeRef()) },
-        "Request new Chrome window",
-    )
+    submit_once(guard, || {
+        // SAFETY: both references are owned through this synchronous call.
+        check(
+            unsafe { AXUIElementPerformAction(item.0.as_CFTypeRef(), press.as_concrete_TypeRef()) },
+            "Request new Chrome window",
+        )
+    })
 }
 
 impl Before {
@@ -378,29 +411,31 @@ impl Before {
         Ok(())
     }
 
-    fn fresh(&self, guard: &Guard) -> Result<Option<ChromePin>> {
+    fn fresh(&self, pending: &mut Pending, guard: &Guard) -> Result<Option<ChromePin>> {
         guard.check()?;
-        let Some(pid) = foreground_pid() else {
+        let Some(pid) = foreground_pid()
+            .filter(|&pid| self.pid.is_none_or(|expected| expected == pid) && is_chrome(pid))
+        else {
+            retain_first(&mut pending.surface, None)?;
             return Ok(None);
         };
-        if self.pid.is_some_and(|expected| expected != pid) || !is_chrome(pid) {
-            return Ok(None);
-        }
         let rows = snapshot(guard, Some(pid as u32))?;
         let ids: Vec<_> = rows.iter().map(|row| row.window.id).collect();
-        let Some(index) = ax_policy::new_window_index(&self.ids, &ids)? else {
+        let candidate = ax_policy::new_window_index(&self.ids, &ids)?.map(|i| &rows[i]);
+        let surface = candidate.map(|row| (pid, row.window.id));
+        retain_first(&mut pending.surface, surface.as_ref())?;
+        let Some(row) = candidate else {
             return Ok(None);
         };
-        let row = &rows[index];
         let owner = Element::app(pid)?;
         let Read::Value(focused) = owner.read_attribute("AXFocusedWindow")? else {
             return Ok(None);
         };
+        guard.check()?;
         let windows = ax_windows(&owner)?;
-        let Some(index) = ax_policy::new_window_index(&self.windows, &windows)? else {
-            return Ok(None);
-        };
-        if windows[index] != focused {
+        let window = ax_policy::new_window_index(&self.windows, &windows)?.map(|i| &windows[i]);
+        retain_first(&mut pending.window, window)?;
+        if window != Some(&focused) {
             return Ok(None);
         }
         let window = Element::new(focused)?;
@@ -575,10 +610,12 @@ fn create(before: &mut Before, first: Option<&ChromePin>, guard: &Guard) -> Resu
         None => launch(true, guard)?,
     }
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
+    let mut pending = Pending::default();
     loop {
-        if let Some(window) = before.fresh(guard)? {
+        if let Some(window) = before.fresh(&mut pending, guard)? {
             return Ok(window);
         }
+        guard.check()?;
         if Instant::now() >= cutoff {
             return Err(CHANGED.into());
         }
@@ -722,6 +759,43 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_before_submission_never_issues_a_window_request() {
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let guard = Guard {
+            cancelled: &cancelled,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let result: Result<()> = submit_once(&guard, || panic!("request after Stop"));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn chrome_readiness_never_rebinds_to_a_later_addition() {
+        let before = [3, 4];
+        let mut surface = None;
+        let mut ax = None;
+        retain_first(&mut surface, None).unwrap();
+        retain_first(&mut surface, Some(&(42, 5))).unwrap();
+        retain_first(&mut ax, None).unwrap();
+        retain_first(&mut surface, Some(&(42, 5))).unwrap();
+        retain_first(&mut ax, Some(&"first")).unwrap();
+        retain_first(&mut ax, Some(&"first")).unwrap();
+
+        // A replacement by itself looks new against the original list.
+        let later = [3, 4, 6];
+        let index = ax_policy::new_window_index(&before, &later)
+            .unwrap()
+            .unwrap();
+        assert!(retain_first(&mut surface, Some(&(42, later[index]))).is_err());
+        assert!(retain_first(&mut surface, Some(&(43, 5))).is_err());
+        assert!(retain_first(&mut surface, None).is_err());
+        assert!(retain_first(&mut ax, Some(&"replacement")).is_err());
+        assert!(retain_first(&mut ax, None).is_err());
+        assert_eq!(surface, Some((42, 5)));
+        assert_eq!(ax, Some("first"));
+    }
 
     #[test]
     fn chrome_follow_accepts_only_chrome_or_its_verified_controller_in_front() {
