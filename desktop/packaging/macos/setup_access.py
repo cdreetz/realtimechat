@@ -266,11 +266,14 @@ def voice_summary(bundle, build, via_bridge):
     numbered = bundle.parent.name == f"Mac Build {build}"
     source = f" · {INSTALLED}" if installed else (f" · dist/Mac Build {build}" if numbered else "")
     lines = [f"Selected Build {build}{source} · Finder · " + " · ".join(states)]
-    if not (app and helper):
+    if app and helper and via_bridge:
+        lines.append(window_step(build))
+    elif not (app and helper):
         lines.append(VOICE_MODES)
     step = next_permission(major, app, helper, screen)
     if step:
-        lines.append(instruction(build, step))
+        optional = "Optional for vision. " if step[0] == "ScreenCapture" else ""
+        lines.append(optional + instruction(build, step))
         if not app and (installed or numbered):
             lines.append(f"Use the app in {bundle.parent.name}. A switch for another copy may not apply.")
         lines.append("Click +, press Shift-Command-G and paste this exact app path.")

@@ -765,7 +765,8 @@ class Bundle(unittest.TestCase):
         message = str(blocked.exception)
         for label in ("This shortcut opens Build 23", "Build 28 (PID 123)",
                       "Build 23 (PID 456, selected copy)", "unverified build (PID 789)",
-                      "Check setup", "different permissions"):
+                      "Check setup", "different permissions", "Try Realtime Voice.command",
+                      "saving your drafts", "If it can verify these copies", "Quit and Continue"):
             self.assertIn(label, message)
         for value in (str(voice.DIST), "secret", "Mac Build 28/", "Contents/MacOS"):
             self.assertNotIn(value, message)

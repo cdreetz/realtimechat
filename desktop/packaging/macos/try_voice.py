@@ -481,7 +481,10 @@ def check_duplicate(build):
     lines = [DUPLICATE]
     if build:
         lines.append(f"This shortcut opens Build {build}.")
-    lines.extend([running, QUIT_HELP])
+    lines.append(running)
+    lines.append("After saving your drafts, double-click Try Realtime Voice.command. "
+                 "If it can verify these copies, it can offer Quit and Continue.")
+    lines.append(QUIT_HELP)
     lines.append("Reopen this shortcut. Verify app and helper in Check setup. "
                  "Different builds can have different permissions.")
     raise provision.Failure("\n".join(lines))

@@ -445,6 +445,22 @@ class SetupTests(TestCase):
         self.assertIn("helper failed", older)
         setup.voice.local_tool.assert_not_called()
 
+    def test_voice_window_control_instructions_require_both_grants_and_the_same_launch_route(self):
+        for build in ("43", "51"):
+            bundle = setup.voice.DIST / f"Mac Build {build}/Realtime Desktop.app"
+            for app, helper, bridge in ((True, True, True), (True, False, True),
+                                        (False, False, True), (True, True, False)):
+                with self.subTest(build=build, app=app, helper=helper, bridge=bridge):
+                    self.answers(app, helper, False, build)
+                    text = "\n".join(setup.voice_summary(bundle, build, bridge))
+                    self.assertEqual(setup.window_step(build) in text, app and helper and bridge)
+                    self.assertEqual("Optional for vision" in text, app and helper)
+                    if app and helper and bridge:
+                        self.assertLess(text.index("For window placement"), text.index("Optional for vision"))
+                        self.assertEqual("clear Launch only" in text, build == "43")
+                        self.assertEqual("select Live control" in text, build == "51")
+        setup.voice.local_tool.assert_not_called()
+
     def test_voice_missing_control_guides_to_only_the_verified_location(self):
         numbered = setup.voice.DIST / "Mac Build 43/Realtime Desktop.app"
         for app, source, other in ((numbered, "dist/Mac Build 43", setup.INSTALLED),
