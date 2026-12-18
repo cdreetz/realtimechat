@@ -2050,7 +2050,7 @@ fn launch_only(action: &Action) -> bool {
         action,
         Action::OpenApp { .. }
             | Action::Chrome {
-                mode: rt_protocol::ChromeMode::Open | rt_protocol::ChromeMode::NewWindow
+                mode: rt_protocol::ChromeMode::Open
             }
             | Action::ListWindows
             | Action::DescribeDesktop
@@ -2221,6 +2221,7 @@ mod tests {
         let gate = s.cfg.lifetime.host.clone();
         gate.close();
         for text in [
+            "Open a new Chrome window",
             "Open two Chrome windows side by side",
             "Open the file on the top right of my desktop",
             "Move Calculator left",
@@ -2233,7 +2234,7 @@ mod tests {
                 s.turn.output
             );
         }
-        assert!(launch_only(&Action::Chrome {
+        assert!(!launch_only(&Action::Chrome {
             mode: rt_protocol::ChromeMode::NewWindow
         }));
         ask(

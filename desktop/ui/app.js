@@ -255,7 +255,7 @@ function status() {
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
     (!capabilities.live ? "Your desktop won’t change." :
-      capabilities.limited ? "Launch only. I can open apps, create a new Chrome window and list windows. Screenshots need your approval." :
+      capabilities.limited ? "Launch only. I can open apps and list windows. New windows and movement require full control." :
       "I can move windows and check controls. Screenshots need your approval.") +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :

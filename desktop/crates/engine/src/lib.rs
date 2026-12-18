@@ -716,7 +716,7 @@ impl Engine {
                     response = "Launch only is on. Enable live desktop control with Accessibility for that request.".into();
                 }
                 Some(intent::Question::Chrome) if self.limited => {
-                    response = "Ask me to open Chrome or open a new Chrome window. Arranging windows requires live desktop control.".into();
+                    response = "Ask me to open Chrome. Creating or arranging windows requires full live control.".into();
                 }
                 Some(intent::Question::Workspaces) if self.limited => {
                     response = "I can’t switch macOS Spaces or minimize apps. Launch only can open Chrome on this desktop.".into();

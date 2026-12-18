@@ -152,12 +152,9 @@ fn launch(new: bool, guard: &Guard) -> Result<()> {
     }
     let mut open = Command::new("/usr/bin/open");
     if new {
-        // Launch Services forwards --args only to a new process. Chrome's
-        // single-instance handoff requests a new, ordinary window in
-        // an existing profile. Exit status is never proof of creation.
-        // Sending a URL can be handled as a tab in an existing window.
-        // There is no navigation request, only a window request.
-        open.args(["-n", "-a", APP, "--args", "--new-window"]);
+        // Cold start only. The caller checks for one new, standard
+        // Chrome window and rejects ambiguous session restoration.
+        open.args(["-a", APP, "--args", "--new-window", "about:blank"]);
     } else {
         open.arg(APP);
     }
@@ -241,50 +238,107 @@ fn all_window_ids(guard: &Guard) -> Result<Vec<u32>> {
     Ok(ids)
 }
 
-// Launch Services can create a window without Accessibility. A
-// limited session never gets a target it can move or edit. Require one
-// new front window of the signed browser, stable across two observations.
-// Neither the old visible set nor a previously minimized ID can qualify.
-fn new_untiled_window(expected: Option<i32>, guard: &Guard) -> Result<String> {
-    let before = all_window_ids(guard)?;
-    launch(true, guard)?;
-    let deadline = (Instant::now() + Duration::from_millis(3000)).min(guard.deadline);
-    let mut seen = None;
-    let mut diagnostic = "Chrome did not take focus.";
-    loop {
-        guard.check()?;
-        let mut current = None;
-        if let Some(pid) =
-            foreground_pid().filter(|p| expected.is_none_or(|old| *p == old) && is_chrome(*p))
-        {
-            let rows = snapshot(guard, Some(pid as u32))?;
-            // Tiny floating overlays can precede the main browser in the
-            // normal layer. They never count as a browser window.
-            let ids: Vec<_> = rows
-                .iter()
-                .filter(|r| r.frame.width >= 320. && r.frame.height >= 180.)
-                .map(|r| r.window.id)
-                .collect();
-            diagnostic = match ax_policy::new_window_index(&before, &ids)? {
-                Some(0) => {
-                    current = Some((pid, ids[0]));
-                    "The new Chrome window did not remain visible."
-                }
-                Some(_) => "A new Chrome window appeared behind another window.",
-                None if ids.is_empty() => "No visible Chrome window was large enough to verify.",
-                None => "Only existing Chrome windows were visible.",
-            };
-        }
-        if current.is_some() && current == seen {
-            guard.check()?;
-            return Ok("Opened a new Google Chrome window.".into());
-        }
-        seen = current;
-        if Instant::now() >= deadline {
-            return Err(format!("{diagnostic} Check Chrome before retrying."));
-        }
-        thread::sleep(Duration::from_millis(30));
+const MENU: &str =
+    "Could not verify Chrome’s File → New Window command. Check Chrome and its menu language.";
+
+// Search the signed browser's native File menu. Web content and arbitrary
+// user text are never action targets.
+fn menu_child(
+    parent: &Element,
+    pid: i32,
+    role: &str,
+    title: Option<&str>,
+    guard: &Guard,
+) -> Result<Element> {
+    let mut clipped = false;
+    let children = parent
+        .children("AXChildren", Some(&mut clipped))?
+        .ok_or(MENU)?;
+    if clipped {
+        return Err(MENU.into());
     }
+    let mut selected = None;
+    for child in children {
+        guard.check()?;
+        if child.pid()? != pid || child.metadata("AXRole")?.as_deref() != Some(role) {
+            continue;
+        }
+        if let Some(wanted) = title {
+            if child.metadata("AXTitle")?.as_deref() != Some(wanted) {
+                continue;
+            }
+        }
+        if selected.is_some() {
+            return Err(MENU.into());
+        }
+        selected = Some(child);
+    }
+    selected.ok_or_else(|| MENU.into())
+}
+
+fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Element> {
+    let bar = owner.child("AXMenuBar")?;
+    if bar.pid()? != pid || bar.metadata("AXRole")?.as_deref() != Some("AXMenuBar") {
+        return Err(MENU.into());
+    }
+    let file = menu_child(&bar, pid, "AXMenuBarItem", Some("File"), guard)?;
+    let menu = menu_child(&file, pid, "AXMenu", None, guard)?;
+    let item = menu_child(&menu, pid, "AXMenuItem", Some("New Window"), guard)?;
+    let modifiers = item
+        .attribute("AXMenuItemCmdModifiers")?
+        .downcast::<CFNumber>()
+        .and_then(|v| v.to_i32());
+    let key = item.metadata("AXMenuItemCmdChar")?;
+    if !ax_policy::normal_chrome_window_command(
+        key.as_deref(),
+        modifiers,
+        item.optional_flag("AXEnabled")?,
+    ) || !item.supports_press()?
+    {
+        return Err(MENU.into());
+    }
+    Ok(item)
+}
+
+fn request_window(pid: i32, guard: &Guard) -> Result<()> {
+    guard.check()?;
+    if !is_chrome(pid) {
+        return Err(CHANGED.into());
+    }
+    let owner = Element::app(pid)?;
+    if foreground_pid() != Some(pid) {
+        guard.check()?;
+        VerifiedWrite::Frontmost.apply(
+            |key| owner.set_status(key, &CFBoolean::true_value()),
+            || {
+                let until = (Instant::now() + Duration::from_millis(800)).min(guard.deadline);
+                while foreground_pid() != Some(pid) {
+                    guard.check()?;
+                    if Instant::now() >= until {
+                        return Err("Chrome did not take focus.".into());
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Ok(())
+            },
+        )?;
+    }
+    let item = new_window_command(&owner, pid, guard)?;
+    let press = CFString::new("AXPress");
+    // Do not repeat a press after timeout or use a menu item that has
+    // been replaced while focus, role or shortcut metadata was checked.
+    if new_window_command(&owner, pid, guard)?.0 != item.0
+        || !is_chrome(pid)
+        || foreground_pid() != Some(pid)
+    {
+        return Err(MENU.into());
+    }
+    guard.check()?;
+    // SAFETY: both references are owned through this synchronous call.
+    check(
+        unsafe { AXUIElementPerformAction(item.0.as_CFTypeRef(), press.as_concrete_TypeRef()) },
+        "Request new Chrome window",
+    )
 }
 
 impl Before {
@@ -402,7 +456,10 @@ impl Fresh {
 }
 
 fn create(before: &Before, guard: &Guard) -> Result<Fresh> {
-    launch(true, guard)?;
+    match before.pid {
+        Some(pid) => request_window(pid, guard)?,
+        None => launch(true, guard)?,
+    }
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
     loop {
         if let Some(window) = before.fresh(guard)? {
@@ -443,7 +500,6 @@ pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
             }
             return Ok("Google Chrome is in front.".into());
         }
-        ChromeMode::NewWindow if !trusted() => return new_untiled_window(pid, guard),
         ChromeMode::NewWindow => false,
         ChromeMode::Pair => true,
     };

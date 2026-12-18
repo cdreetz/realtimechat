@@ -315,6 +315,17 @@ pub(super) fn chrome_candidate(path: &str) -> bool {
         && parts.next().is_none()
 }
 
+/// The Command key is implicit in AXMenuItemCmdModifiers. Shift,
+/// Option, Control and NoCommand each set a bit. Reject incognito and
+/// any reassigned or unavailable shortcut. No keystrokes are generated.
+pub(super) fn normal_chrome_window_command(
+    key: Option<&str>,
+    modifiers: Option<i32>,
+    enabled: bool,
+) -> bool {
+    enabled && modifiers == Some(0) && key.is_some_and(|k| k.eq_ignore_ascii_case("n"))
+}
+
 /// WindowServer numbers and retained Accessibility objects are independent
 /// identities. Require a single addition in each domain. A reordered,
 /// unhidden or restored window is still old, even if it now has focus.
@@ -495,6 +506,16 @@ mod tests {
         ] {
             assert!(!chrome_candidate(&bad));
         }
+    }
+
+    #[test]
+    fn chrome_creation_requires_the_ordinary_enabled_window_command() {
+        assert!(normal_chrome_window_command(Some("N"), Some(0), true));
+        for modifier in [None, Some(1), Some(2), Some(4), Some(8), Some(-1)] {
+            assert!(!normal_chrome_window_command(Some("N"), modifier, true));
+        }
+        assert!(!normal_chrome_window_command(Some("N"), Some(0), false));
+        assert!(!normal_chrome_window_command(Some("T"), Some(0), true));
     }
 
     #[test]

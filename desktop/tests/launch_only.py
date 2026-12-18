@@ -2,11 +2,6 @@
 
 python3 tests/launch_only.py --allow-calculator --allow-chrome --helper /absolute/path/to/realtime-desktop
 
-Use a test account and the signed app's helper for the optional new window
-check. Add --allow-new-chrome-window alongside --allow-chrome to request one
-fresh window after verified activation. It stays open. The test checks the
-native creation receipt without reading tabs or page contents.
-
 Select either app or both. The non-prompting helper preflight reports existing
 Accessibility permission. Timings are helper dispatch-to-receipt milliseconds.
 No provider, mic, screenshot, window listing, file request or approval. The
@@ -38,12 +33,10 @@ LAUNCHES = {
         "Google Chrome is in front.": "in_front",
         "Google Chrome is already in front.": "already_in_front",
     }),
-    "new_chrome_window": ("Open a new Google Chrome window.", dict(kind="chrome", mode="new_window"), {
-        "Opened a new Google Chrome window.": "opened",
-    }),
 }
 
 BLOCKED = (
+    ("Open a new Chrome window", dict(kind="chrome", mode="new_window")),
     ("Focus window one", dict(kind="focus_window", target="window 1")),
     ("Move window two left", dict(kind="place_window", target="window 2", layout="left")),
     ("Inspect window one", dict(kind="inspect_window", target="window 1")),
@@ -88,12 +81,6 @@ async def exercise(ui, apps, report):
         # Activation and explicit creation have separate native receipts.
         # Neither can satisfy the other, and neither accepts a tiled pair.
         detail = result["detail"]
-        if app == "new_chrome_window" and result["status"] == "failed":
-            for known in ("Only existing Chrome windows", "A new Chrome window appeared behind",
-                          "No visible Chrome window", "Chrome did not take focus",
-                          "The new Chrome window did not remain visible", "More than one new Chrome window"):
-                if detail.startswith(known):
-                    report["verification"] = known
         assert result["status"] == "done" and detail in verified
         await finish(ui, detail)
         report[app] = verified[detail]
@@ -166,14 +153,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-calculator", action="store_true")
     parser.add_argument("--allow-chrome", action="store_true")
-    parser.add_argument("--allow-new-chrome-window", action="store_true",
-                        help="Request one blank window after --allow-chrome and leave it open.")
     parser.add_argument("--helper", type=Path, required=True)
     args = parser.parse_args()
-    if args.allow_new_chrome_window and not args.allow_chrome:
-        parser.error("--allow-new-chrome-window requires --allow-chrome.")
-    # Declaration order gates creation on a successful Chrome activation.
-    # Repeated flags still request a single window, with no automatic retry.
     apps = [app for app in LAUNCHES if getattr(args, "allow_" + app)]
     if not apps:
         parser.error("Select --allow-calculator, --allow-chrome or both.")
