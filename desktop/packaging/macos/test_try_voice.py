@@ -1,5 +1,6 @@
 """Offline voice shortcut tests. No real apps, keyboard events, SDK or sandboxes."""
 import ctypes
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -152,6 +153,117 @@ class Trial(unittest.TestCase):
             voice.offline()
         for stage in (self.create, self.provision, self.ready, self.connect):
             stage.assert_not_called()
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.copies = {
+            p: voice.RunningCopy(p, Path(f"/test/{p}/RealtimeDesktop"), str(p), 120000 * p)
+            for p in (22, 28)
+        }
+        self.pids = tuple(self.copies)
+        self.identity = ("43", ("original",))
+        def stub(name, **kwargs):
+            ctx = patch.object(voice, name, **kwargs)
+            self.addCleanup(ctx.stop)
+            return ctx.start()
+        self.running = stub("running_pids", return_value=self.pids)
+        self.lookup = stub("running_build", side_effect=self.copies.get)
+        self.verify = stub("running_identity", side_effect=lambda copy: (copy.build, ()))
+        self.preflight = stub("preflight", return_value=self.identity)
+        self.server = stub("warm_server", return_value=None)
+        self.archive = stub("verified_archive", return_value=True)
+        self.tool = stub("local_tool")
+        self.wait = stub("wait_for_quit")
+        self.create = stub("create")
+        self.stdin = stub("sys", stdin=Mock(), stdout=Mock())
+        self.stdin.stdin.isatty.return_value = self.stdin.stdout.isatty.return_value = True
+
+    def launch_ui(self, args, *, timeout):
+        self.assertEqual(args[:4], ["/usr/bin/xcrun", "swift", "-swift-version", "5"])
+        self.assertEqual(Path(args[4]).name, "RecoverVoice.swift")
+        self.assertTrue(Path(args[4]).is_absolute())
+        self.request = request = Path(args[-1])
+        self.assertEqual(request.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(request.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(request.read_text()), {
+            "selected": "43",
+            "copies": [dict(pid=c.pid, build=c.build, started_ns=c.started,
+                            executable=str(c.app)) for c in self.copies.values()],
+        })
+        if args[5:-1] == ["--check"]:
+            return subprocess.CompletedProcess(args, 0, b"VERIFIED\n")
+        self.assertEqual(len(args), 6)
+        return subprocess.CompletedProcess(args, 0, b"QUIT\n")
+
+    def test_review_only_checks_by_default_and_removes_the_private_request(self):
+        self.tool.side_effect = self.launch_ui
+        voice.review_copies("43", self.pids)
+        self.assertEqual(self.tool.call_args.args[0][-2], "--check")
+        self.assertFalse(self.request.exists())
+        self.wait.assert_not_called()
+        self.create.assert_not_called()
+
+    def test_interactive_recovery_before_normal_preflight(self):
+        self.tool.side_effect = self.launch_ui
+        self.assertEqual(voice.interactive_preflight(), self.identity)
+        self.assertFalse(self.request.exists())
+        self.assertEqual(self.verify.call_count, 2)
+        self.wait.assert_called_once_with(self.pids)
+        self.assertEqual(self.preflight.call_args_list, [unittest.mock.call(check_only=True),
+                                                        unittest.mock.call(diagnose=True)])
+        self.assertEqual(self.server.call_count, 2)
+        self.create.assert_not_called()
+
+    def test_user_can_cancel_and_unexpected_replies_never_continue(self):
+        for code, reply in [(3, b"QUIT\n"), (2, b""), (0, b"VERIFIED\n"), (0, b"QUIT\nsecret")]:
+            self.tool.return_value = subprocess.CompletedProcess([], code, reply)
+            with self.assertRaises(voice.provision.Failure) as raised:
+                voice.interactive_preflight()
+            self.assertEqual("cancelled" in str(raised.exception), code == 3)
+            self.assertNotIn("secret", str(raised.exception))
+        self.tool.side_effect = subprocess.TimeoutExpired("swift", 180)
+        with self.assertRaises(voice.provision.Failure):
+            voice.interactive_preflight()
+        self.wait.assert_not_called()
+        self.create.assert_not_called()
+
+    def test_no_dialog_for_invalid_route_duplicate_or_changed_pid_set(self):
+        self.archive.return_value = False
+        with self.assertRaises(voice.provision.Failure):
+            voice.interactive_preflight()
+        self.archive.return_value = True
+        for unknown in ((22, 22), (22, 77), tuple(range(9)), None, ()):
+            with self.assertRaises(voice.provision.Failure):
+                voice.review_copies("43", unknown)
+        self.running.side_effect = [self.pids, (22,)]
+        with self.assertRaises(voice.provision.Failure):
+            voice.interactive_preflight()
+        self.tool.assert_not_called()
+        self.create.assert_not_called()
+
+    def test_noninteractive_and_empty_sessions_never_offer_quit(self):
+        for a, b in [(False, True), (True, False), (False, False), (True, True)]:
+            self.stdin.stdin.isatty.return_value = a
+            self.stdin.stdout.isatty.return_value = b
+            if a and b:
+                self.running.return_value = ()
+            self.assertEqual(voice.interactive_preflight(), self.identity)
+        self.preflight.assert_called_with(diagnose=True)
+        self.tool.assert_not_called()
+
+    def test_switch_does_not_override_an_app_refusing_to_quit_or_changed_target(self):
+        self.tool.side_effect = self.launch_ui
+        for later in (voice.provision.Failure(voice.DUPLICATE), ("43", ("changed",))):
+            self.preflight.side_effect = [self.identity, later]
+            with self.assertRaises(voice.provision.Failure):
+                voice.interactive_preflight()
+        self.preflight.side_effect = None
+        self.server.side_effect = ["b" * 24, None]
+        with self.assertRaises(voice.provision.Failure):
+            voice.interactive_preflight()
+        self.assertEqual(self.wait.call_count, 3)
+        self.create.assert_not_called()
 
 
 class ProcessMetadata(unittest.TestCase):

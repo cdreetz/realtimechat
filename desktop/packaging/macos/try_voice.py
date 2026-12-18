@@ -4,10 +4,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import select
 import shutil
 import signal
 import stat
@@ -423,6 +425,79 @@ def check_duplicate(build):
     raise provision.Failure("\n".join(lines))
 
 
+def review_copies(build, pids, *, check_only=True):
+    """Request a normal Quit only through the user's native confirmation.
+
+    Reject the entire set if even one launcher cannot be identified. Send
+    neither process arguments nor environment to the UI. The Swift side
+    pins and rechecks the exact running apps before and after the alert.
+    """
+    if not pids or len(pids) > 8 or len(set(pids)) != len(pids):
+        raise provision.Failure(DUPLICATE + " " + QUIT_HELP)
+    copies = []
+    for pid in pids:
+        copy = running_build(pid)
+        if copy is None or running_identity(copy)[0] != copy.build:
+            raise provision.Failure("Can't verify every running copy. " + QUIT_HELP)
+        copies.append(dict(pid=pid, executable=str(copy.app), build=copy.build, started_ns=copy.started))
+    script = Path(__file__).resolve().with_name("RecoverVoice.swift")
+    if running_pids() != pids:
+        raise provision.Failure("The running copies changed. Reopen this shortcut. " + NO_BILLING)
+    with tempfile.TemporaryDirectory() as work:
+        request = Path(work).resolve() / "copies.json"
+        with os.fdopen(os.open(request, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            json.dump(dict(selected=build, copies=copies), out)
+        args = ["/usr/bin/xcrun", "swift", "-swift-version", "5", str(script)]
+        if check_only:
+            args.append("--check")
+        result = local_tool([*args, str(request)], timeout=30 if check_only else 180)
+    if result.returncode == 3 and not check_only:
+        raise provision.Failure("Voice startup cancelled. " + NO_BILLING)
+    if result.returncode or result.stdout != (b"VERIFIED\n" if check_only else b"QUIT\n"):
+        raise provision.Failure("Couldn't confirm the running copies. " + QUIT_HELP)
+
+
+def wait_for_quit(pids):
+    """Wait for kernel exit notifications, with a single shared deadline.
+
+    A request to quit can be declined. Never escalate to a signal, and
+    let preflight rediscover all copies before provisioning a server.
+    """
+    deadline = time.monotonic() + 5
+    with select.kqueue() as events:
+        for pid in pids:
+            watch = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT,
+                                  flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT)
+            try:
+                if not events.control([watch], 1, max(0, deadline - time.monotonic())):
+                    break
+            except ProcessLookupError:
+                continue  # This process already exited.
+
+
+def interactive_preflight():
+    """Only the ordinary interactive shortcut can offer to switch sessions."""
+    if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():
+        return preflight(diagnose=True)
+    pids = running_pids()
+    if not pids:
+        return preflight(diagnose=True)
+    # Verify the destination and available launch route before offering
+    # to close any current session. No server request or permission probe.
+    before = preflight(check_only=True)
+    saved = warm_server()
+    if not saved and not verified_archive():
+        raise provision.Failure("Missing or changed GPU archive. " + NO_BILLING)
+    try:
+        review_copies(before[0], pids, check_only=False)
+        wait_for_quit(pids)
+    except (OSError, subprocess.SubprocessError):
+        raise provision.Failure("Unable to review the running copies. " + QUIT_HELP) from None
+    if preflight(diagnose=True) != before or saved != warm_server():
+        raise provision.Failure("Voice setup changed. Reopen this shortcut. " + NO_BILLING)
+    return before
+
+
 def preflight(check_only=False, *, diagnose=False):
     if not shutil.which("prime") or not shutil.which("ssh") or not hasattr(connect.select, "kqueue"):
         raise provision.Failure("Check the Prime CLI, OpenSSH and macOS Python installation.")
@@ -673,7 +748,7 @@ def main():
             return offline()
         check_only = "--check-only" in sys.argv
         with voice_lock(diagnose=not check_only):
-            identity = preflight(check_only, diagnose=not check_only)
+            identity = preflight(check_only=True) if check_only else interactive_preflight()
             print(f"Checked Realtime Desktop · Build {identity[0]}.", flush=True)
             existing = choose_server()
             from prime_sandboxes import APIClient, SandboxClient
