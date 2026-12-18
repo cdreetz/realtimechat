@@ -64,7 +64,9 @@ The setup shortcut requires a numbered build from 28 onward. It prints the selec
 - Run `./"Set Up Realtime Desktop.command" --reveal` to select the verified app in Finder without launching a copy or opening Settings.
 - Run `./"Set Up Realtime Desktop.command" --check-only` to check permissions through Launch Services without opening Finder or Settings. A nonzero result indicates missing access or a failed check.
 
-Both commands leave the voice selection and permissions unchanged. Neither takes a screenshot or starts a model.
+- Run `./"Set Up Realtime Desktop.command" --compare-running` if you already enabled the app but setup still says access is needed. Compare **Selected for Try Realtime Voice** with **Running copy**. Two apps named Realtime Desktop can have different paths and grants, even with the same build number. Keep any working grant and use `--reveal` to locate the exact selected app.
+
+The comparison checks fresh launches of the selected app and verified running copies from this checkout. It can check window access starting with Build 22 and screen access starting with Build 28. A successful comparison means the checks ran. Read each row for the actual grants. All three commands leave the voice selection and permissions unchanged. None takes a screenshot or starts a model.
 
 If you see several entries named **Realtime Desktop**, choose the app selected in Finder. In the **+** chooser press **Shift-Command-G**, paste the entire path printed by the setup shortcut and press Return. Verify **Check setup** in the actual voice session too. A successful check in a development terminal can have different access from an app opened in Finder.
 

@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import uuid
 
 import connect
@@ -87,9 +88,10 @@ def selected_build():
     return value.strip().decode("ascii")
 
 
-def app_identity():
-    """Check the exact bundle connect.launch will use. No launch or user prompts."""
-    app = connect.APP
+def app_identity(app=None):
+    """Check one exact bundle without changing the voice launch target."""
+    if app is None:
+        app = connect.APP
     contents = app.parents[1]
     bundle = contents.parent
     helper = contents / "Helpers/realtime-desktop"
@@ -150,6 +152,13 @@ def process_record(pid):
     return path.value, (fields[-2] * 1_000_000 + fields[-1]) * 1000
 
 
+class RunningCopy(NamedTuple):
+    pid: int
+    app: Path
+    build: str
+    started: int
+
+
 def running_build(pid):
     """Best-effort labels for a duplicate. Uncertain identities remain blocked."""
     try:
@@ -182,35 +191,71 @@ def running_build(pid):
                 or (match[1] and match[1] != number.encode("ascii"))
                 or process_record(pid) != record):
             return None
-        return number, app == connect.APP
+        return RunningCopy(pid, app, number, started)
     except Exception:
         # A process may exit or be replaced. Never expose system diagnostics.
         return None
 
 
-def running_copies(build):
-    """Describe same-user launchers without opening a copy or exposing process arguments."""
+def running_identity(copy):
+    """Verify the launcher and nested code of a still-running local copy."""
+    if running_build(copy.pid) != copy:
+        raise provision.Failure(INVALID_APP)
+    contents = copy.app.parents[1]
+    helper = contents / "Helpers/realtime-desktop"
+    paths = [copy.app, contents / "Info.plist", helper]
+    bridge = helper.with_name("LaunchBridge")
+    if int(copy.build) >= 32 or bridge.exists():
+        paths.append(bridge)
+    for directory in (DIST, contents.parent.parent, contents.parent, contents,
+                      copy.app.parent, helper.parent):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise provision.Failure(INVALID_APP)
+    for path in paths:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or info.st_ctime_ns > copy.started):
+            raise provision.Failure(INVALID_APP)
+    identity = app_identity(copy.app)
+    if identity[0] != copy.build or running_build(copy.pid) != copy:
+        raise provision.Failure(INVALID_APP)
+    return identity
+
+
+def running_pids():
+    """An empty tuple means no matches. None means unusable process output."""
     try:
         result = local_tool(["/usr/bin/pgrep", "-x", "-u", str(os.geteuid()), connect.APP.name])
     except (OSError, subprocess.SubprocessError):
         result = None
     if result and result.returncode == 1:
-        return
+        return ()
     if not result or result.returncode != 0:
         raise provision.Failure("Cannot check for other Realtime Desktop copies. Check macOS process access.")
     raw = result.stdout or b""
     if re.fullmatch(rb"[1-9][0-9]{0,9}(?:\n[1-9][0-9]{0,9}){0,7}\n?", raw):
+        pids = tuple(int(pid) for pid in raw.splitlines())
+        if all(1 < pid < 2**31 for pid in pids):
+            return pids
+    return None
+
+
+def running_copies(build):
+    """Describe same-user launchers without opening a copy or exposing process arguments."""
+    pids = running_pids()
+    if pids == ():
+        return
+    if pids:
         known, unknown = [], []
-        for pid in raw.decode("ascii").splitlines():
-            if not 1 < int(pid) < 2**31:
-                continue
-            copy = running_build(int(pid))
+        for pid in pids:
+            copy = running_build(pid)
             if copy:
-                number, selected = copy
+                number, selected = copy.build, copy.app == connect.APP
                 label = ", selected copy" if selected else ", other copy" if number == build else ""
                 known.append(f"Build {number} (PID {pid}{label})")
             else:
-                unknown.append(pid)
+                unknown.append(str(pid))
         if unknown:
             known.append("unverified build (PID " + ", ".join(unknown) + ")")
         if known:
@@ -238,8 +283,9 @@ def preflight(check_only=False, *, diagnose=False):
         raise provision.Failure("Check the Prime CLI, OpenSSH and macOS Python installation.")
     identity = app_identity()
     selected = selected_build()
-    if selected is not None and (
-            identity[0] != selected or connect.APP.parents[3] != DIST / f"Mac Build {selected}"):
+    folder = DIST if selected is None else DIST / f"Mac Build {selected}"
+    if (connect.APP != folder / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+            or (selected is not None and identity[0] != selected)):
         raise provision.Failure("Selected Mac build changed or does not match. " + NO_BILLING)
     if not check_only:
         # Even a permission probe would start another launcher process.

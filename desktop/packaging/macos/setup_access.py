@@ -43,23 +43,112 @@ def probe(bundle, flag):
         return out.read(200)
 
 
-def status(bundle, build, *, screen_supported=True):
-    if not build.isdecimal() or int(build) < 28:
-        # Older launchers do not recognize the screen probe and can open a
-        # regular session instead of immediately returning a status line.
+def window_status(bundle, build):
+    if not re.fullmatch(r"[1-9][0-9]{0,11}", build) or int(build) < 22:
         raise FAIL(UNKNOWN)
     prefix = b"Build " + build.encode("ascii") + rb" \| "
     app = re.fullmatch(prefix + rb"Accessibility (allowed|needed) \| Helper (passed|unavailable)\n",
                        probe(bundle, "--check-access"))
     if not app:
         raise FAIL(UNKNOWN)
-    if not screen_supported:
-        return app[1] == b"allowed", app[2] == b"passed", None
+    return app[1] == b"allowed", app[2] == b"passed"
+
+
+def screen_status(bundle, build):
+    # Unrecognized flags on older builds can start a regular app session.
+    if not re.fullmatch(r"[1-9][0-9]{0,11}", build) or int(build) < 28:
+        raise FAIL(UNKNOWN)
+    prefix = b"Build " + build.encode("ascii") + rb" \| "
     screen = re.fullmatch(prefix + rb"Screen Recording (allowed|needed)\n",
                           probe(bundle, "--check-screen-access"))
     if not screen:
         raise FAIL(UNKNOWN)
-    return app[1] == b"allowed", app[2] == b"passed", screen[1] == b"allowed"
+    return screen[1] == b"allowed"
+
+
+def status(bundle, build, *, screen_supported=True):
+    if not build.isdecimal() or int(build) < 28:
+        raise FAIL(UNKNOWN)
+    app, helper = window_status(bundle, build)
+    return app, helper, screen_status(bundle, build) if screen_supported else None
+
+
+def compare_running():
+    """Check only the selected bundle and distinct, verified running copies."""
+    if sys.platform != "darwin":
+        raise FAIL("Run this shortcut on the Mac.")
+    major = int(platform.mac_ver()[0].split(".")[0])
+    bundle, identity = identify()
+    build = identity[0]
+    pids = voice.running_pids()
+    if pids is None:
+        raise FAIL("Cannot verify running copies. Check Activity Monitor for RealtimeDesktop.")
+    copies = [(pid, voice.running_build(pid)) for pid in pids]
+
+    def selected():
+        if identify() != (bundle, identity):
+            raise FAIL(CHANGED)
+
+    def describe(path, number, permissions):
+        app, helper, screen = permissions
+        screen_text = "not checked" if screen is None else "allowed" if screen else "needed"
+        return (f"Build {number} · dist/{path.relative_to(voice.DIST)}\n"
+                f"  Accessibility {'allowed' if app else 'needed'} · "
+                f"Helper {'passed' if helper else 'unavailable'} · Screen Recording {screen_text}")
+
+    print("Checking fresh Finder launches. Current sessions can have different access.", flush=True)
+    if major >= 27:
+        print("In Privacy & Security, macOS lists Accessibility under Device Control and Data Access.")
+    selected()
+    app, helper = window_status(bundle, build)
+    selected()
+    screen = screen_status(bundle, build) if major >= 14 else None
+    selected()
+    lines = ["Selected for Try Realtime Voice · " + describe(bundle, build, (app, helper, screen))]
+    checked = {bundle}
+    other_ready = failed = False
+    for pid, copy in copies:
+        try:
+            if copy is None or voice.running_build(pid) != copy:
+                raise FAIL(UNKNOWN)
+            path = copy.app.parents[2]
+            if path in checked:
+                reason = "selected copy" if path == bundle else "same copy already checked"
+                lines.append(f"PID {pid} · Build {copy.build} · {reason}")
+                continue
+            if int(copy.build) < 22:
+                lines.append(f"PID {pid} · Build {copy.build} · too old for an access check")
+                continue
+            before = voice.running_identity(copy)
+            allowed, passed = window_status(path, copy.build)
+            if voice.running_identity(copy) != before:
+                raise FAIL(UNKNOWN)
+            capture = None
+            if int(copy.build) >= 28 and major >= 14:
+                capture = screen_status(path, copy.build)
+                if voice.running_identity(copy) != before:
+                    raise FAIL(UNKNOWN)
+            checked.add(path)
+            lines.append(f"Running copy · PID {pid} · " +
+                         describe(path, copy.build, (allowed, passed, capture)))
+            other_ready |= allowed and passed
+        except (FAIL, OSError, ValueError, subprocess.SubprocessError):
+            failed = True
+            lines.append(f"PID {pid} · Unable to verify this running copy or its access.")
+    selected()
+    if not copies:
+        lines.append("No running Realtime Desktop copies found.")
+    if other_ready and not app:
+        lines.append(f"Another copy already has window control. Keep its grant. "
+                     f"To authorize selected Build {build}, reveal that exact app with {REVEAL}")
+    elif app and not helper:
+        lines.append(f"Selected Build {build} already has app access. Reopen it and "
+                     "verify the desktop helper in Check setup.")
+    if int(build) < 32:
+        lines.append("This voice build launches from Terminal. Confirm access in Check setup.")
+    lines.append("Voice selection and permissions are unchanged.")
+    print("\n".join(lines))
+    return int(failed)
 
 
 def voice_summary(bundle, build, via_bridge):
@@ -166,11 +255,18 @@ def guide(check_only, *, reveal_only=False):
     return 0
 
 
+def main(args):
+    if args == ["--compare-running"]:
+        return compare_running()
+    if args not in ([], ["--check-only"], ["--reveal"]):
+        raise FAIL("Use Set Up Realtime Desktop.command with --check-only, --reveal, "
+                   "--compare-running or no flags.")
+    return guide("--check-only" in args, reveal_only="--reveal" in args)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--check-only"], ["--reveal"]):
-        sys.exit("Use Set Up Realtime Desktop.command with --check-only or --reveal, or no flags.")
     try:
-        sys.exit(guide("--check-only" in sys.argv, reveal_only="--reveal" in sys.argv))
+        sys.exit(main(sys.argv[1:]))
     except FAIL as error:
         sys.exit(str(error))
     except (OSError, ValueError, subprocess.SubprocessError):

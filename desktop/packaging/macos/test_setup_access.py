@@ -157,6 +157,122 @@ class SetupTests(TestCase):
         setup.probe.assert_not_called()
         setup.voice.local_tool.assert_not_called()
 
+    def running(self, *entries):
+        root = self.bundle.parents[1]
+        records = {}
+        for pid, directory, number in entries:
+            if number is None:
+                records[pid] = None
+                continue
+            app = root / directory / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+            records[pid] = setup.voice.RunningCopy(pid, app, number, 100)
+        for key, value in (
+            ("DIST", root),
+            ("running_pids", Mock(return_value=tuple(records))),
+            ("running_build", Mock(side_effect=records.get)),
+            ("running_identity", Mock(return_value=("verified", (1,)))),
+        ):
+            change = patch.object(setup.voice, key, value)
+            change.start()
+            self.addCleanup(change.stop)
+
+    def test_compare_distinguishes_two_running_22_paths_without_probing_old_screen_flags(self):
+        self.running((112, "", "22"), (113, "Mac Build 22", "22"), (114, "", "22"),
+                     (115, "Mac Build 28", "28"), (116, "Mac Build 21", "21"))
+        self.answers()
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 22 | Accessibility allowed | Helper passed\n",
+            b"Build 22 | Accessibility needed | Helper unavailable\n",
+        ]
+        original = setup.voice.connect.APP
+        with patch.object(setup.voice, "create") as create, patch.object(setup, "reveal") as reveal:
+            self.assertEqual(setup.main(["--compare-running"]), 0)
+            create.assert_not_called()
+            reveal.assert_not_called()
+        root = setup.voice.DIST
+        self.assertEqual([call.args for call in setup.probe.call_args_list], [
+            (self.bundle, "--check-access"), (self.bundle, "--check-screen-access"),
+            (root / "Realtime Desktop.app", "--check-access"),
+            (root / "Mac Build 22/Realtime Desktop.app", "--check-access"),
+        ])
+        output = self.messages()
+        for text in ("Selected for Try Realtime Voice · Build 28", "PID 112 · Build 22 · dist/Realtime Desktop.app",
+                     "PID 113 · Build 22 · dist/Mac Build 22/Realtime Desktop.app",
+                     "Accessibility allowed · Helper passed · Screen Recording not checked",
+                     "same copy already checked", "PID 115 · Build 28 · selected copy",
+                     "too old", "Keep its grant", "--reveal", "Terminal", "unchanged",
+                     "Device Control and Data Access"):
+            self.assertIn(text, output)
+        self.assertNotIn("/private/", output)
+        self.assertEqual(setup.voice.connect.APP, original)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_comparison_unknown_or_replaced_copy_never_gets_a_positive_report(self):
+        self.running((145, "", None), (146, "", "29"), (147, "Mac Build 33", "33"))
+        self.answers()
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 33 | Accessibility allowed | Helper passed\n",
+        ]
+        setup.voice.running_identity.side_effect = [setup.FAIL("secret"), ("33", (1,)), ("33", (2,))]
+        self.assertEqual(setup.main(["--compare-running"]), 1)
+        self.assertEqual(setup.probe.call_count, 3)
+        self.assertEqual(setup.probe.call_args.args[1], "--check-access")
+        output = self.messages()
+        for pid in (145, 146, 147):
+            self.assertIn(f"PID {pid} · Unable to verify", output)
+        for text in ("Accessibility allowed", "Keep its grant", "secret"):
+            self.assertNotIn(text, output)
+
+    def test_helper_failure_does_not_suggest_regranting_app_access(self):
+        self.running((144, "", "22"))
+        self.answers(True, False, True)
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 22 | Accessibility allowed | Helper passed\n",
+        ]
+        self.assertEqual(setup.main(["--compare-running"]), 0)
+        self.assertIn("already has app access", self.messages())
+        self.assertNotIn("To authorize", self.messages())
+
+    def test_comparison_validates_modern_screen_probe_and_fails_on_wrong_build(self):
+        self.running((144, "Mac Build 33", "33"))
+        self.answers(True, True, True)
+        setup.probe.side_effect = [
+            *setup.probe.side_effect,
+            b"Build 33 | Accessibility allowed | Helper passed\n",
+            b"Build 34 | Screen Recording allowed\n",
+        ]
+        self.assertEqual(setup.main(["--compare-running"]), 1)
+        self.assertEqual(setup.probe.call_args.args,
+                         (setup.voice.DIST / "Mac Build 33/Realtime Desktop.app", "--check-screen-access"))
+        self.assertIn("PID 144 · Unable to verify", self.messages())
+
+    def test_comparison_rechecks_selection_before_running_a_second_flag(self):
+        self.running()
+        self.answers(True, True, True)
+        setup.identify.side_effect = [self.expected, self.expected, (self.bundle, ("28", (2,)))]
+        with self.assertRaisesRegex(setup.FAIL, "changed"):
+            setup.main(["--compare-running"])
+        setup.probe.assert_called_once_with(self.bundle, "--check-access")
+
+    def test_comparison_requires_explicit_exclusive_flag_and_bounded_process_list(self):
+        self.running()
+        for arg in ("--check-only", "--reveal", "22"):
+            with self.assertRaises(setup.FAIL):
+                setup.main(["--compare-running", arg])
+        setup.voice.running_pids.return_value = None
+        with self.assertRaises(setup.FAIL):
+            setup.main(["--compare-running"])
+        setup.probe.assert_not_called()
+        setup.voice.running_pids.return_value = ()
+        setup.platform.mac_ver.return_value = ("13.6",)
+        self.answers(True, True)
+        self.assertEqual(setup.main(["--compare-running"]), 0)
+        setup.probe.assert_called_once_with(self.bundle, "--check-access")
+        self.assertIn("No running Realtime Desktop copies", self.messages())
+
 
 select_bundle = setup.identify
 if __name__ == "__main__":

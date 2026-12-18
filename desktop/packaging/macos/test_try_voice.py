@@ -421,6 +421,17 @@ class Bundle(unittest.TestCase):
         info.chmod(0o600)
         return app, info
 
+    def test_removed_selection_cannot_reuse_a_previously_selected_numbered_copy(self):
+        app, _ = self.numbered_copy()
+        marker = voice.DIST / ".voice-build"
+        marker.write_text("28\n")
+        marker.chmod(0o600)
+        with patch.object(voice.connect, "APP", app), patch.object(voice, "app_identity", return_value=("28", ())):
+            self.assertEqual(voice.preflight()[0], "28")
+            marker.unlink()
+            with self.assertRaisesRegex(voice.provision.Failure, "Selected Mac build changed"):
+                voice.preflight()
+
     def test_duplicate_names_only_confirmed_local_builds_and_identifies_selected_copy(self):
         app, _ = self.numbered_copy()
         self.pgrep = 0
@@ -451,6 +462,53 @@ class Bundle(unittest.TestCase):
         self.assertIn("Build 28 (PID 123, selected copy)", labels)
         self.assertIn("Build 28 (PID 456, other copy)", labels)
         self.assertNotIn(str(voice.DIST), labels)
+
+    def test_comparison_checks_exact_signed_running_copy_without_switching_selection(self):
+        self.pgrep = 0
+        self.assertEqual(voice.running_pids(), (123, 456))
+        app, _ = self.numbered_copy()
+        helper = app.parents[1] / "Helpers/realtime-desktop"
+        helper.parent.mkdir()
+        helper.write_bytes(b"alternative")
+        helper.chmod(0o700)
+        self.record.return_value = (os.fsencode(app), 2**63)
+        copy = voice.running_build(123)
+        self.assertEqual(copy, voice.RunningCopy(123, app, "28", 2**63))
+        self.assertEqual(voice.running_identity(copy), voice.app_identity(app))
+        self.assertEqual(voice.connect.APP, self.app)
+        self.assertEqual(voice.app_identity()[0], "23")
+        self.signed = False
+        with self.assertRaises(voice.provision.Failure):
+            voice.running_identity(copy)
+        self.signed = True
+        helper.chmod(0o777)
+        with self.assertRaises(voice.provision.Failure):
+            voice.running_identity(copy)
+        helper.unlink()
+        helper.symlink_to(self.helper)
+        with self.assertRaises(voice.provision.Failure):
+            voice.running_identity(copy)
+        self.assertEqual(voice.connect.APP, self.app)
+
+    def test_comparison_rejects_pid_reuse_before_or_during_signature_check(self):
+        first = (os.fsencode(self.app), 2**63)
+        self.record.return_value = first
+        copy = voice.running_build(456)
+        self.assertIsNotNone(copy)
+        for changed in (None, (os.fsencode(self.app), 2**63 + 1)):
+            self.record.return_value = changed
+            with patch.object(voice, "app_identity") as identity:
+                with self.assertRaises(voice.provision.Failure):
+                    voice.running_identity(copy)
+                identity.assert_not_called()
+            self.record.return_value = first
+            def replaced(app):
+                self.assertEqual(app, self.app)
+                self.record.return_value = changed
+                return "23", ()
+            with patch.object(voice, "app_identity", side_effect=replaced):
+                with self.assertRaises(voice.provision.Failure):
+                    voice.running_identity(copy)
 
     def test_untrusted_process_output_never_looks_like_no_running_copies(self):
         self.pgrep = 0
