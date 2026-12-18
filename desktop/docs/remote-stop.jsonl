@@ -1,0 +1,12 @@
+{"phrase":"Stop.","matched":"stop","final":false,"mic_off_ms":656.04,"clear_ms":656.04}
+{"phrase":"Stop.","matched":"stop","final":false,"mic_off_ms":652.42,"clear_ms":652.42}
+{"phrase":"Stop now.","matched":"stop now","final":false,"mic_off_ms":1064.23,"clear_ms":1064.24}
+{"phrase":"Stop now.","matched":"stop now","final":false,"mic_off_ms":1064.63,"clear_ms":1064.63}
+{"phrase":"Cancel.","matched":"cancel","final":false,"mic_off_ms":664.61,"clear_ms":664.61}
+{"phrase":"Cancel.","matched":"cancel","final":false,"mic_off_ms":665.67,"clear_ms":665.67}
+{"phrase":"Never mind.","matched":"never mind","final":false,"mic_off_ms":667.18,"clear_ms":667.18}
+{"phrase":"Never mind.","matched":"never mind","final":false,"mic_off_ms":665.64,"clear_ms":665.64}
+{"phrase":"Stop everything.","matched":"stop everything","final":false,"mic_off_ms":1063.79,"clear_ms":1063.79}
+{"phrase":"Stop everything.","matched":"stop everything","final":false,"mic_off_ms":1064.87,"clear_ms":1064.88}
+{"phrases":5,"passed_twice":5}
+{"status":"passed"}

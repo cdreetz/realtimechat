@@ -9,6 +9,7 @@ No launcher, planner, live microphone, desktop, provider or training data.
 import argparse
 from collections import defaultdict
 from hashlib import sha256
+import json
 import math
 import os
 from pathlib import Path
@@ -133,18 +134,38 @@ def build(directory, cuda=False):
                                 "Recognizer::load_with_gpu(&model_path, true)?")
     (out / "main.rs").write_text((src / "src/lib.rs").read_text() + runner)
     native = (src / "src/native.rs").read_text()
-    initial = "if mono.len() <= 6 * 16_000 { 136 } else { 64 }"
+    initial = "margin(mono.len(), done, self.cuda)"
     decode = "let mut params = FullParams::new("
     require(native.count(initial) == native.count(decode) == 1,
             "review sweep against changed decoder before running")
-    native = native.replace(initial, initial.replace("136", "crate::PAD.load(crate::Relaxed)"))
+    native = native.replace(initial, "if mono.len() <= 6 * 16_000 { crate::PAD.load(crate::Relaxed) } else { 64 }")
     native = native.replace(decode, "crate::CALLS.fetch_add(1, crate::Relaxed);\n        " + decode)
     (out / "native.rs").write_text(native)
     target = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-    features = "whisper,whisper-rs/cuda" if cuda else "whisper"
-    subprocess.run(["cargo", "build", "--release", "--offline", "--features", features,
+    if cuda:
+        # Resolve the same Whisper artifact as the CUDA gateway, including
+        # its transitive features. An independent temporary Cargo workspace
+        # otherwise rebuilds several minutes of CUDA kernels per experiment.
+        result = subprocess.run(
+            ["cargo", "build", "--release", "--locked", "--offline", "--features", "cuda",
+             "--message-format=json-render-diagnostics", "-p", "rt-gateway",
+             "--manifest-path", str(ROOT / "Cargo.toml"), "--target-dir", str(target)],
+            stdout=subprocess.PIPE, timeout=1200, check=True,
+        )
+        artifacts = (json.loads(line) for line in result.stdout.splitlines())
+        libraries = [Path(file) for item in artifacts if item["reason"] == "compiler-artifact"
+                     and item["target"]["name"] == "whisper_rs" and "cuda" in item["features"]
+                     for file in item["filenames"] if file.endswith(".rlib")]
+        require(len(libraries) == 1, "expected one gateway CUDA Whisper library")
+        binary = directory / "rt-asr-sweep"
+        subprocess.run(["rustc", "--edition=2021", "-O", "--cfg", 'feature="whisper"',
+                        "-Ldependency=" + str(libraries[0].parent), "-Lnative=/usr/local/cuda/lib64",
+                        "--extern", "whisper_rs=" + str(libraries[0]), str(out / "main.rs"),
+                        "-o", str(binary)], timeout=120, check=True)
+        return binary
+    subprocess.run(["cargo", "build", "--release", "--offline", "--features", "whisper",
                     "--manifest-path", str(directory / "Cargo.toml"), "--target-dir", str(target)],
-                   timeout=1200 if cuda else 300, check=True)
+                   timeout=300, check=True)
     return target / "release/rt-asr-sweep"
 
 

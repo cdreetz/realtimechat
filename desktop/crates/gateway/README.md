@@ -132,4 +132,6 @@ export RT_TEST_PCM24=/path/to/synthetic-speech.pcm
 cargo test --locked --release -p rt-gateway --features cuda --lib real_stream_recognition -- --ignored --nocapture
 ```
 
+For spoken Stop validation, run `python3 tests/remote_stop.py` from `desktop/` on a Linux preview client with the same remote environment, eSpeak NG, SoX, Python websockets and the release desktop helper. It requires each of five synthetic phrases to disable the microphone and clear audio twice.
+
 For repeated turns use the [continuous test](../../docs/continuous.md) from a separate Linux preview client. Its loopback measurements exclude Mac network time, device capture and audible playback.

@@ -2,12 +2,22 @@
 
 ## Apple Silicon and private Prime inference
 
+The latest development artifacts were checked together over SSH. Keep the two files on their intended platforms.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `RealtimeDesktop-macOS.zip` | `ef12229c4b62689daf8c3fe90ae553afa37d588959c78ed532fc079febd72d5d` |
+| `realtime-inference-linux-sm90.tar.gz` | `31a4fd9aea8dc969e67ae7f666495646755681e1ea0fd91d99c6f4f07a58eba5` |
+
+The [Mac preview retest](remote-action-mac-wide.json) produced three ordered actions. The first completed 2.28 seconds before the final transcript. A separate arithmetic question produced a first audio packet 415 ms after its final transcript. Live desktop control and physical audio remain unverified. See [full context on short finals](#full-context-on-short-finals) for the latest recognition results.
+
+### Earlier Mac checks
+
 The development ZIP passed on an arm64 Mac without bundled speech weights. Verification checked the ad hoc signature, 138 Rust dependencies and 249 notice files, the native WebKit controller, its silent AudioWorklet, authenticated Stop and shutdown. One incremental rebuild with two low-priority jobs took 17.77 s. The Mac build target used 289 MiB. ZIP acceptance took 1.84 s. Accessibility was unavailable. The tests below sent synthetic PCM directly to the bundled helper in preview, with no physical microphone, playback or desktop action.
 
 * A [spoken, three-action sequence](remote-action-mac.json) produced a partial at 801 ms and completed its first preview at 1,726 ms, 2,443 ms before the final transcript. In order, the helper proposed opening Calculator, opening the editor and placing the editor on the left. The H200 ran another paced session concurrently.
 * A separate SSH-forwarded request to Whisper small.en, Qwen3 1.7B and Piper returned the first token 168 ms and first PCM 607 ms after the final transcript. Two completed background tasks survived a helper restart. A typed Calculator tool request with a matching partial 650 ms before submission dispatched 0.24 ms after the final. That figure reflects a precomputed tool decision. It excludes OS execution.
 * The [speech restart probe](piper.md#what-happens-when-you-interrupt) cut off a multi-sentence request at the first frame and immediately requested another. The Mac received fresh PCM in 324 ms after the change, compared with 2,594 ms before. This includes a new WebSocket handshake over SSH. The probes do not measure audible speaker delay.
-
 * The [paired archive check](remote-action-mac-bundle.json) repeated the same three actions after extracting the H200 binary bundle, provisioning its Python environment and verifying preexisting weights. The first preview completed 2,392 ms before the final. The packaged helper and service also returned the first PCM 403 ms after the final transcript of a synthetic question, dispatched a separate speculative tool request and restored two completed jobs. The launcher’s private `--check-only` path passed against the packaged gateway. The full app session through this launcher still needs a user-facing test.
 
 ### Which speech model should the GPU host use?
@@ -27,11 +37,30 @@ The [60-turn H200 repeat](remote-h200-small-60.jsonl) used small.en, now the def
 
 The [packaged Linux gateway](remote-h200-bundle.jsonl) then ran a separate 20-turn check using its own extracted libraries, a new voice environment and the verified small.en weights. All 16 answers and four jobs passed. First PCM had a median of 270 ms and p95 of 338 ms. The strict interruption gate failed with three stories still generating text and one with text finished and audio pending. These are Linux loopback results, separate from the Mac timings.
 
-The [broader eSpeak test](remote-held-espeak.jsonl) passed 6/6 initial questions and only 1/6 follow-ups. The [Piper input test](remote-held-piper.jsonl) passed 5/6 in each category. Both passed two restarts, two negative commands and five corrected layouts. In the Piper run, recognition changed a spoken correction to Tokyo, and the model answered Berlin. The following question was also mistranscribed. These failures block claims of reliable open-ended conversation. The lexical grader also rejects an answer that mentions competing labels, even when it names the right one.
+The [broader eSpeak test](remote-held-espeak.jsonl) passed 6/6 initial questions and only 1/6 follow-ups. The [Piper input test](remote-held-piper.jsonl) passed 5/6 in each category. Both passed two restarts, two negative commands and five corrected layouts. In the Piper run, recognition changed a spoken correction to Tokyo, and the model answered Berlin. The following question was also mistranscribed. These failures prompted the final recognition change below. The lexical grader also rejects an answer that mentions competing labels, even when it names the right one.
+
+### Full context on short finals
+
+The H200 service now uses the full recognition window at commit for segments up to six seconds. The provisional path is unchanged. The [paired offline context measurements](acoustic.md#h200-recognition-context) show the cost per decode. A paced comparison kept the original prompts, voices and strict scoring.
+
+| Input | Initial questions | Follow-ups | Restarts | Negative cases | Corrections | First PCM median / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [eSpeak](remote-wide-espeak.jsonl) | 6/6 | 4/6 | 2/2 | 2/2 | 5/5 | 314 / 338 ms |
+| [Piper](remote-wide-piper.jsonl) | 6/6 | 5/6 | 2/2 | 2/2 | 5/5 | 308 / 333 ms |
+
+The updated service recovered the correction to Tokyo. It still missed the following question about the country. In the eSpeak trial, one miss gave the wrong month. The other gave a correct sentence naming both Friday and Saturday, which failed the original single-label rule. Both trial reports retain a failed status. These are synthetic regression cases, not independent human accuracy estimates.
+
+The [Mac preview retest](remote-action-mac-wide.json) used the new packaged gateway through a private Prime SSH tunnel. All three actions completed in order. A partial arrived at 836 ms, the first preview completed at 1,788 ms and the final transcript arrived at 4,068 ms. In a separate synthetic question the planner started 300 ms before the final transcript and the first PCM arrived 415 ms after it. The helper recovered two completed jobs. The authenticated launcher readiness check also passed after the archive initialized its models.
+
+The [final 20-turn repeat](remote-wide-20.jsonl) on Linux loopback scored 12/12 direct and 4/4 follow-up answers with four completed jobs. The first PCM median rose from 270 to 296 ms and p95 was 330 ms. It reused five speculative starts, down from 14 on the previous package. A changed transcript cancels an exact-text speculative attempt even when the meaning appears similar. At the next phrase, three replies were still streaming text and the fourth had finished text with audio pending. The strict four-stream interruption gate remains open.
+
+The [private speech probe](remote-voice-mac-release.json) on this archive delivered first PCM in 224–233 ms across three warm requests, excluding connection time. One immediate disconnect and restart took 421 ms to return fresh audio, including connection time. The [Linux spoken Stop probe](remote-stop.jsonl) replayed five stop phrases twice each. All ten muted the simulated microphone and delivered the audio clear event from a partial transcript. The two single-word Stop trials measured 652 and 656 ms from the start of the synthetic input. The foreground audio clear triggered by speech onset is a separate earlier event.
 
 ### Platform regression coverage
 
-Prime Linux passed 117 release Rust tests across the client workspace and the gateway's CPU speech build. Two isolated X11 host checks ran separately, along with 19 Node audio cases, browser checks and 500 simulated interruptions with no stale approval or action. In an isolated X11 session one real window was visible 2,146 ms before the final spoken transcript. The Mac preview sequence above measures a separate operation.
+Prime Linux passed 118 release Rust tests across the client workspace and the gateway's CPU speech build. Two isolated X11 host checks ran separately, along with 19 Node audio cases, browser checks and 500 simulated interruptions with no stale approval or action. In an isolated X11 session one real window was visible 2,146 ms before the final spoken transcript. The Mac preview sequence above measures a separate operation.
+
+A [10,000-turn controller test](remote-controller-soak.txt) with simulated providers took 8.32 seconds. It completed 6,000 turns, stopped 3,000, disconnected during 1,000 and ran 1,000 worker jobs. Cancellation was 0.079 ms at the median and 0.292 ms at p95. This excludes real speech, inference and OS operations.
 
 ## Earlier managed Linux build
 
@@ -201,6 +230,6 @@ The loopback provider test streams synthetic recognition deltas, fragmented plan
 
 ## Remaining Mac release gates
 
-Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher, credential and icon code on Linux. Foundation tests exercised session URLs, helper routing, rejection of unintended speech fallback, smoke isolation, private diagnostics and graceful and forced shutdown there. Ten synthetic acceptance and eight private launcher checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
+Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher, credential and icon code on Linux. Foundation tests exercised session URLs, helper routing, rejection of unintended speech fallback, smoke isolation, private diagnostics and graceful and forced shutdown there. Ten synthetic acceptance and ten private launcher checks also ran on Linux. Chromium ran the launcher's silent AudioWorklet probe with the shipped capture module. That checks packet size, acknowledgements and the queue limit without requesting microphone access. The workflow passed actionlint.
 
 The native Apple Silicon development build and WebKit smoke check passed. The installed app still needs live Accessibility actions on a test desktop, verification of the global shortcut, real microphone input, device switching and sleep/wake. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.

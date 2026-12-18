@@ -1,5 +1,6 @@
 """Keep a private Prime tunnel open for one Mac preview session."""
 import argparse
+from contextlib import ExitStack
 import http.client
 import json
 import os
@@ -57,12 +58,38 @@ def tunnel(sandbox):
     return process, port
 
 
-def read_token(process, interrupted):
+def signal_pipe(cleanup, stop):
+    # A signal between checking child state and blocking in select must wake us.
+    # Install before either spawn. Restore the old wakeup fd before closing ours.
+    reader, writer = os.pipe()
+    cleanup.callback(os.close, reader)
+    cleanup.callback(os.close, writer)
+    os.set_blocking(writer, False)
+    previous = signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+    cleanup.callback(signal.set_wakeup_fd, previous)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        cleanup.callback(signal.signal, sig, signal.signal(sig, stop))
+    previous = signal.signal(signal.SIGCHLD, lambda *_: None)
+    cleanup.callback(signal.signal, signal.SIGCHLD, previous)
+    return reader
+
+
+def wait_for_event(process, events, timeout=None):
+    ready, _, _ = select.select([process.stdout, events], [], [], timeout)
+    if events in ready:
+        os.read(events, 4096)
+    return process.stdout in ready
+
+
+def read_token(process, interrupted, events):
     deadline = time.monotonic() + 30
     data = b""
-    while time.monotonic() < deadline and process.poll() is None:
+    while process.poll() is None:
         interrupted()
-        if not select.select([process.stdout], [], [], 0.1)[0]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if not wait_for_event(process, events, remaining):
             continue
         part = os.read(process.stdout.fileno(), 66 - len(data))
         if not part:
@@ -147,7 +174,7 @@ def main(argv):
             raise KeyboardInterrupt
 
     ssh = app = None
-    previous = {}
+    cleanup = ExitStack()
     try:
         parser = Options(description=__doc__, allow_abbrev=False)
         parser.add_argument("sandbox")
@@ -162,10 +189,9 @@ def main(argv):
                                     or APP.is_symlink() or not os.access(APP, os.X_OK)):
             raise Failure("Build the Mac application in desktop/dist before connecting.")
 
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            previous[sig] = signal.signal(sig, stop)
+        events = signal_pipe(cleanup, stop)
         ssh, port = tunnel(args.sandbox)
-        key = read_token(ssh, interrupted)
+        key = read_token(ssh, interrupted, events)
         interrupted()
         health(ssh, port, key, args.model)
         require_tunnel(ssh)
@@ -176,10 +202,12 @@ def main(argv):
         app = launch(port, key, args.model)
         del key
         print("Connected in preview. Quit the app or press Control+C to disconnect.", flush=True)
-        while app.poll() is None:
+        while True:
             interrupted()
+            if app.poll() is not None:
+                break
             require_tunnel(ssh)
-            time.sleep(0.1)
+            wait_for_event(ssh, events)
         if app.returncode:
             raise Failure("The Mac application exited unexpectedly.")
         return 0
@@ -191,12 +219,9 @@ def main(argv):
         # Child output, HTTP diagnostics and raw exceptions may contain secrets.
         print("Connection failed. Check the Prime CLI, sandbox and Mac app.", file=sys.stderr)
     finally:
-        try:
-            close(app)
-        finally:
-            close(ssh)
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+        cleanup.callback(close, ssh)
+        cleanup.callback(close, app)
+        cleanup.close()
     return 1
 
 

@@ -55,16 +55,30 @@ class Launcher(unittest.TestCase):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
-            stack.callback(os.close, writer)
+            remote = stack.enter_context(os.fdopen(writer, "wb", buffering=0))
             pipe = stack.enter_context(os.fdopen(reader, "rb", buffering=0))
-            os.write(writer, token)
+            remote.write(token)
             self.ssh = Mock(pid=101, stdin=io.BytesIO(), stdout=pipe)
             self.ssh.poll.return_value = None
             self.app = Mock(pid=102, stdin=None, stdout=None, returncode=0)
-            self.app.poll.return_value = 0
-            if action:
-                self.app.poll.side_effect = [None, None, None, 0]
-                stack.enter_context(patch.object(connect.time, "sleep", side_effect=action))
+            self.app.poll.return_value = None if action else 0
+            self.blocks = 0
+            self.woke = False
+            real_select = connect.select.select
+
+            def simulate(read, write, errors, timeout=None):
+                if timeout is None:
+                    # Trigger the event in the race window just before select.
+                    self.blocks += 1
+                    if not action or self.blocks > 1:
+                        raise AssertionError("Unexpected second wait or missed child exit")
+                    action(remote)
+                    ready = real_select(read, write, errors, 1)  # Bound a broken wakeup.
+                    self.woke = bool(ready[0])
+                    return ready
+                return real_select(read, write, errors, timeout)
+
+            stack.enter_context(patch.object(connect.select, "select", side_effect=simulate))
             self.spawn = stack.enter_context(patch.object(subprocess, "Popen", side_effect=[self.ssh, self.app]))
             self.kill = stack.enter_context(patch.object(os, "killpg"))
             sock = stack.enter_context(patch.object(connect.socket, "socket"))
@@ -83,6 +97,8 @@ class Launcher(unittest.TestCase):
             stack.enter_context(contextlib.redirect_stderr(output))
             code = connect.main(list(args))
         self.assertNotIn(KEY, output.getvalue())
+        self.assertEqual(self.blocks, int(action is not None))
+        self.assertEqual(self.woke, action is not None)
         if self.spawn.called:
             self.assertTrue(self.ssh.stdin.closed)
             self.assertNotIn(KEY, str(self.spawn.call_args_list[0]))
@@ -134,9 +150,25 @@ class Launcher(unittest.TestCase):
             self.client.request.assert_called_once()
             self.assertEqual(self.spawn.call_count, 1)
 
-    def test_tunnel_exit_stops_app(self):
-        def disconnect(_seconds):
+    def test_app_exit_wakes_launcher_and_restores_sigchld(self):
+        previous = signal.getsignal(signal.SIGCHLD)
+
+        def quit_app(_remote):
+            self.app.poll.return_value = 0
+            signal.raise_signal(signal.SIGCHLD)
+
+        self.assertEqual(self.run_cli("box", action=quit_app), 0)
+        self.assertEqual(signal.getsignal(signal.SIGCHLD), previous)
+        self.kill.assert_not_called()
+
+    def test_tunnel_eof_stops_app_before_cli_exits(self):
+        self.assertEqual(self.run_cli("box", action=lambda remote: remote.close()), 1)
+        self.kill.assert_called_once_with(self.app.pid, signal.SIGTERM)
+
+    def test_tunnel_exit_stops_app_even_with_open_pipe(self):
+        def disconnect(_remote):
             self.ssh.poll.return_value = 1
+            signal.raise_signal(signal.SIGCHLD)
 
         self.assertEqual(self.run_cli("box", action=disconnect), 1)
         self.kill.assert_called_once_with(self.app.pid, signal.SIGTERM)
@@ -144,8 +176,8 @@ class Launcher(unittest.TestCase):
     def test_interrupt_stops_app_and_restores_signal_handler(self):
         previous = signal.getsignal(signal.SIGINT)
 
-        def interrupt(_seconds):
-            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+        def interrupt(_remote):
+            signal.raise_signal(signal.SIGINT)
 
         self.assertEqual(self.run_cli("box", action=interrupt), 130)
         self.assertEqual(signal.getsignal(signal.SIGINT), previous)

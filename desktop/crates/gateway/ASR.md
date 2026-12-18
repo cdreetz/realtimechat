@@ -2,6 +2,8 @@
 
 Build the speech frontend on the inference server. The desktop streams signed little-endian mono PCM at 24 kHz. Model weights stay on the server. A CUDA build probes the first visible GGML GPU, requires a CUDA backend that can initialize, and passes that device to Whisper. Use `CUDA_VISIBLE_DEVICES` before startup to select a physical device.
 
+The H200 package uses small.en. For speech up to six seconds, CUDA uses Whisper's full 1,500-frame context only on the final decode. The smaller partial window keeps early commands responsive. CPU tests retain the short margin at commit. See the [paired speech experiment](../../docs/acoustic.md#h200-recognition-context) and [paced regression](../../docs/validation.md#full-context-on-short-finals).
+
 ## Reproduce the WebSocket test
 
 Start from the `desktop` directory with a current stable Rust toolchain and Cargo.lock. On an Ubuntu 22.04 host using the NVIDIA CUDA 12.8.1 development image, install these additional packages. The host driver must support the GPU and toolkit.

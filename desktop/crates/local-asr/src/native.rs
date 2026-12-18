@@ -9,6 +9,28 @@ use whisper_rs::{
 pub struct Recognizer {
     state: WhisperState,
     threads: i32,
+    cuda: bool,
+}
+
+// Keep the low-latency partial path independent of the final pass. Full
+// context improved short follow-ups on small.en on H200. CPU hosts retain
+// their lower-cost short window. decode() caps the sum at 1500 frames.
+fn margin(samples: usize, done: bool, cuda: bool) -> usize {
+    match (samples <= 6 * 16_000, done && cuda) {
+        (true, true) => 1500,
+        (true, false) => 136,
+        (false, _) => 64,
+    }
+}
+
+#[test]
+fn only_short_cuda_finals_take_the_full_window() {
+    for cuda in [false, true] {
+        assert_eq!(margin(24_000, false, cuda), 136);
+        assert_eq!(margin(6 * 16_000 + 1, true, cuda), 64);
+    }
+    assert_eq!(margin(6 * 16_000, true, false), 136);
+    assert_eq!(margin(6 * 16_000, true, true), 1500);
 }
 
 impl Recognizer {
@@ -38,7 +60,11 @@ impl Recognizer {
             .create_state()
             .map_err(|e| format!("Creating speech decoder failed: {e}"))?;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) as i32;
-        Ok(Self { state, threads })
+        Ok(Self {
+            state,
+            threads,
+            cuda,
+        })
     }
 
     /// Decode a complete 24 kHz mono hypothesis. The caller replaces the
@@ -93,10 +119,10 @@ impl Recognizer {
         }
         // Short segments need enough silence on the right for the model to
         // stop. A 64-frame margin often generated a loop or dropped the last
-        // noun. Use the same context for partial and final so a stable spoken
-        // command can be committed without invalidating speculative work.
+        // noun. A revised final still has to pass the normal commitment rules.
+        let initial = margin(mono.len(), done, self.cuda);
         let mut decode = |padding| self.decode(mono, padding, cancel);
-        let text = decode(if mono.len() <= 6 * 16_000 { 136 } else { 64 })?;
+        let text = decode(initial)?;
         if mono.len() <= 6 * 16_000 {
             if let Some(stop) = super::repeated_stop(&text) {
                 return Ok(stop.to_owned());
@@ -113,7 +139,7 @@ impl Recognizer {
         }
         if !super::repeated_tail(&text) {
             // A reduced acoustic window sometimes truncates the final noun.
-            // Widen only on evidence of a cut-off, and never promote a
+            // Retry only on evidence of a cut-off, and never promote a
             // substantially different hypothesis into a command.
             if done && mono.len() <= 6 * 16_000 && super::dangling(&text) {
                 let retry = decode(384)?;
