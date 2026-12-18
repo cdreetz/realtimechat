@@ -4,7 +4,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-The [Build 33 test record](docs/validation.md#build-33-mac-launch-and-private-inference) covers Mac launch, private speech, simulated actions and recovery after a disconnect. The [Build 31 test record](docs/validation.md#build-31-mac-window-follow-up) covers real Calculator movement, a follow-up after an unrelated answer and Stop. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+The [Build 34 test record](docs/validation.md#build-34-speech-and-real-calculator-movement) covers the panel, an existing Calculator window, a spoken question and a typed follow-up. The window moved, but the timing depended on when speech began. The [Build 33 checks](docs/validation.md#build-33-mac-launch-and-private-inference) cover app startup and recovery after a disconnect. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
 
 | Where | What runs there |
 | --- | --- |

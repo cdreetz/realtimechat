@@ -1,5 +1,47 @@
 # Desktop validation
 
+## Build 34 speech and real Calculator movement
+
+**Development build. Two of nine live attempts passed every check.** [Measurements and failures](build34-panel.json) · [Mac test instructions](../packaging/macos/README.md#check-a-real-window-through-the-conversation-panel) · [Speech replay](../packaging/prime/README.md#reproduce-a-speech-error-during-image-inference).
+
+### What moved on December 18
+
+A standalone WebKit test controller loaded the real panel from the signed Mac helper on Apple Silicon. It fed a fixed recording of “Open Calculator and move it left and explain gravity” through the worklet. Calculator was already running. The test checked focus, left placement, the answer and synthesized audio, then typed “Move it to the top right.” It pressed Stop during a new incomplete draft. An independent observer checked the same window through Accessibility and WindowServer.
+
+Seven attempts confirmed focus and both placements without resizing. All nine restored or retained the original position and focus. The early deadline required placement to finish before the final transcript. The timing columns measure **dispatch**. A positive lead means dispatch preceded the final transcript.
+
+| Added silence | Trials | Both moves verified | Full passes | Median left dispatch | Median lead |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 ms | 4 | 4 | 0 | 4,706.5 ms | −3 ms |
+| 20 or 40 ms | 2 | 0 | 0 | No action | No action |
+| 60 ms | 3 | 3 | 2 | 3,017 ms | 1,732 ms |
+| Preview, 0 ms | 3 | Simulated | 3 | 3,225 ms | 1,446 ms |
+
+In the seven runs with timings, the median dispatch to focus Calculator came 1,786 ms after the first audio packet. The typed follow-up started in 4 ms. Median time from final transcript to text was 167 ms and to scheduled non-silent audio was 562 ms. The panel received the Stop sequence in a median of 1 ms at whole-millisecond resolution. Device capture and audible output stayed disabled.
+
+### Why some runs missed
+
+- In the traced zero-offset runs, the recognizer paused at a punctuated “and…”. The live relay withheld unstable continuations. The next valid question could not promote the uncertain movement. The app dispatched 2–4 ms after the final transcript across all four zero-offset runs. Unfiltered Preview received the uncertain continuations and dispatched earlier. The ordinary interactive app does not have this test relay.
+- The relay refused two early mismatches before any action. Separate GPU replays identified incomplete guesses. The test now drops two additional exact fragments instead of aborting. It still forwards only literal prefixes and refuses incorrect finals. Those two original attempts remain failures.
+- With 60 ms of silence the recognizer supplied an unpunctuated connector. All three dispatches preceded the final transcript by at least 1,732 ms. In one run, after three successful independent readbacks, the observer failed a final Calculator identity check. The subsequent guarded restoration succeeded. The old error grouped visibility, executable and signing checks, so the exact cause is unknown. The observer now reports those separately. A fresh probe and another full trial passed.
+
+### Mac access and conversation
+
+The ad hoc ZIP passed Apple Silicon and macOS 13 deployment checks, signature verification, Launch Services, restart and WebKit Preview. The Launch Services app lacked window access. A directly launched helper passed its separate access check. The installed Build 22 passed its own Finder launch access probe. The selected Build 28 still reported missing app control and screen recording. No app selection or permission changed.
+
+“Now move it”, “Now, move it” and “And then move it” can use the most recent verified target on a complete request. A pending or failed launch can supply a name for clarification only. The first regression run found an ambiguous correction reaching chat. The fix keeps it local. Another session test held the launch pending and verified that two independent questions got one combined response without sharing prior conversation or sending tools.
+
+### Private inference and verification
+
+- A fresh Prime H200 took 119.517 seconds from the create request to authenticated health. The three background jobs continued after their client exited. A new helper retrieved each result and removed the test job. Median acknowledgement took 79 ms. Reattachment took 324 ms.
+- All 28 competing vision rounds found both synthetic image targets. A second request was refused while the first held the slot, then the replacement received headers in a median of 21.34 ms after cancellation. No user screen was captured.
+- Recognition matched all ten repeats of one generated question and missed all nine repeats of a different rendering. Only the digests survived those runs. Eleven of twelve fresh recordings matched in isolation. The remaining clip missed the first word on a repeat and also failed with two other silence lengths. Three concurrent replays of that saved clip each reported one substitution. Three rounds with a new captured sample and three replays of it all matched. The replay tool preserves the failing audio and keeps the original word score.
+- The Linux suite ran in 310.444 seconds and recorded 410 release Rust passes, 10 additional timing passes including repeats, 23 Node checks and 16 XCalc cases. No stale action occurred in 500 interruptions. Median audio-clear latency was 0.137 ms for the native Stop path and 0.058 ms for the panel. After changes to the diagnostics, 38 Python checks and 14 focused Rust tests passed separately.
+
+### Release gaps
+
+Movement timing still depends on the speech boundary. A Finder-launched session with physical audio, full control and reviewed screen capture remains unverified on this build. The package lacks Developer ID signing and notarization. The private GPU runs did not verify the OpenAI route.
+
 ## Build 33 Mac launch and private inference
 
 **December 18 UTC, Apple Silicon development ZIP.** [Measurements and digests](build33-launch.json) · [Reproduction steps](../packaging/macos/README.md#replay-speech-through-the-packaged-mac-panel). All five speech replays passed through the signed Launch Services bridge. The panel used a fixed recording, real private inference and simulated actions. Each run checked a typed follow-up, interruption and shutdown.
