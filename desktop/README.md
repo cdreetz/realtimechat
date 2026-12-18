@@ -1,0 +1,70 @@
+# Realtime Desktop
+
+Talk through a request and watch windows move as each instruction becomes clear. This is the first Rust desktop implementation alongside [the original project](../README.md). The browser is a microphone, audio player and control panel. The Rust process controls the **real desktop where it runs**.
+
+[Watch the 14-second Linux demo](docs/realtime-desktop.mp4). A synthetic voice asks for Calculator and Notes. Watch Calculator appear before the request ends. A typed follow-up proposes a text insertion and the test clicks **Allow once**.
+
+## Try it
+
+Use a recent stable Rust toolchain and a C compiler. Build on a host matching the target OS and architecture. On macOS use the Apple command line tools. On Linux use X11 with an EWMH window manager. See [host requirements and app mappings](docs/host.md).
+
+From this directory, the following builds an API-capable release with embedded UI assets.
+
+```sh
+cargo build --locked --release -p realtime-desktop
+```
+
+Run the resulting executable on the desktop being tested. It binds a random loopback port, prints a private link, and permits one authenticated controlling tab. Open that link in a browser on the same machine. Reloading drops the active conversation. Stop the process with Ctrl+C.
+
+| Command | Speech and planning | Window changes |
+| --- | --- | --- |
+| `./target/release/realtime-desktop` | Typed commands | Preview |
+| `./target/release/realtime-desktop --api` | Microphone, model and AI voice | Preview |
+| `./target/release/realtime-desktop --live` | Typed commands | Real |
+| `./target/release/realtime-desktop --api --live` | Microphone, model and AI voice | Real |
+
+These modes assume no model overrides. For `--api`, set `OPENAI_API_KEY` in the launch environment. API usage can incur charges. The server never sends this key to the browser.
+
+1. Start in preview. Toggle **Stream while typing** and enter “Open the calculator” followed by “ and open the editor on the left”. Pause before pressing Enter. Watch the first action show **Early**.
+2. With speech enabled, click **Start mic** and say the same sentence continuously. In live mode, Calculator should appear while you finish the second instruction. The editor then opens and moves left. “What’s open?” reports supported app names and current focus.
+3. With one editable document in Notes, try “Type in notes, hello from the desktop”. Check the proposed app and text. **Allow once** authorizes just that insertion. **Decline** cancels it. Avoid changing documents or caret positions during review.
+4. Talk over a reply to interrupt it. **Stop** or Escape in the panel stops capture, cancels the active turn and clears playback. The shortcut works while the panel has focus. An action already sent to the OS can complete. There is no rollback.
+
+Streaming keyboard input starts off because an early app launch can take focus away from the text field. The [control guide](docs/ui.md) explains the timing readouts and microphone behavior.
+
+## Run speech recognition locally
+
+The optional `local-asr` feature links whisper.cpp through whisper-rs. It needs CMake, a C++ toolchain, Clang and libclang. Supply a trusted English GGML model in the [whisper.cpp format](https://huggingface.co/ggerganov/whisper.cpp/tree/main). The example uses tiny.en. Weights are separate from this repo.
+
+```sh
+cargo build --locked --release -p realtime-desktop --features local-asr
+export RT_WHISPER_MODEL=/path/to/ggml-tiny.en.bin
+./target/release/realtime-desktop --live
+```
+
+This configuration uses local recognition, a local command grammar and visible replies. Leave `RT_CHAT_BASE_URL` unset for a fully offline session. Add `--api` to keep recognition local and use OpenAI for open-ended planning and spoken replies. Local recognition is English only. Noise, accents, pauses and incomplete words can change the transcript. Use headphones if the browser picks up its own playback.
+
+## Which data leaves the device
+
+- The default command grammar needs no network service. The control panel and server communicate over loopback. The app has no session recorder. It retains up to six completed turns in server memory and up to 100 UI entries of each kind.
+- With `--api` and no local model, [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) receives gated 24 kHz microphone audio including pre-roll. The default `RT_ASR_MODEL` is `gpt-live-transcribe`. An ASR override must support delta events and client commits.
+- The [streamed tool planner](https://developers.openai.com/api/docs/guides/function-calling) defaults to `RT_CHAT_MODEL=gpt-5.4-mini` in API mode. It can receive provisional or final text, recent turns and action results including app names, dictation and failures. An incomplete sentence can cause a speculative request even if you later stop. Setting `RT_CHAT_BASE_URL` explicitly enables a Chat Completions planner **even without** `--api`. For example, use `http://127.0.0.1:8001/v1` and set `RT_CHAT_MODEL` to a served model with streamed tool support. Custom endpoints use only `RT_CHAT_API_KEY`, never the OpenAI key by default.
+- The [Realtime audio output](https://developers.openai.com/api/docs/guides/realtime-conversations) connection uses `RT_VOICE_MODEL=gpt-realtime-2.1-mini`. It receives committed phrases, never speculative replies. This generative voice can deviate from the visible text. Disable **AI voice** for silent operation.
+- Live control can expose private windows on screen and insert text into applications that autosave or sync. Desktop summaries exclude titles, URLs, screenshots and document contents. The connection checks the loopback Host, browser Origin and a per-launch random token. Keep the printed link private.
+
+## How overlap works
+
+The previous [speech server](../server/main.py) started recognition at a pause and gated speculative responses until a turn decision. [RetroVoice OS](../demos/retro-os/README.md) registered browser-side tools. This implementation moves the action boundary into a typed Rust host and starts work on cumulative speech hypotheses.
+
+| Component | Responsibility |
+| --- | --- |
+| [UI](ui/) | AudioWorklet, 20 ms binary frames, input levels, streaming text, approvals, ordered PCM playback |
+| [Engine](crates/engine/) | Speech onset and endpoint, native command matching, hypothesis revisions, deduplication, scheduling, cancellation and phrase boundaries |
+| [Local recognizer](crates/local-asr/) | Optional native CPU inference with reusable model state, resampling and coalesced snapshots |
+| [Coordinator](crates/app/) | Loopback server, authentication, bounded channels, streaming model adapters, session history and turn lifetimes |
+| [Protocol](crates/protocol/) and [host](crates/host/) | Fixed capabilities, OS-specific app identities, placement and guarded dictation |
+
+Two different partial hypotheses must agree on a supported action and the newer one must contain a clause boundary. A correction can replace a pending layout or request a compensating snap. Free-form model tool calls wait for a final transcript. Dictation always needs review. A new utterance drops old planning and playback work. The host serializes mutations while the mic, model and speech tasks continue. See [engine details](docs/engine.md) and [measured results](docs/validation.md).
+
+This version covers supported applications, window placement and plain text insertion. It has no general click, shell, arbitrary URL, file mutation or screen-reading tool. It does not port the demo's persistent workspaces and background workers. The inference runtime owns scheduling, voice activity detection and command resolution. Neural speech recognition uses an existing backend, and general reasoning and voice output still require model services.
+

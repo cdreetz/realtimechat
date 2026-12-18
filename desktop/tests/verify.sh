@@ -1,0 +1,33 @@
+#!/bin/sh
+# Run on a disposable Linux build host. Optional LOCAL_MODEL is a path to
+# Whisper tiny.en. Set SPEECH_SAMPLE to override the repository WAV location.
+set -eu
+SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
+LOCAL_MODEL="${LOCAL_MODEL:-}"
+unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY
+cargo fmt --all --check
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo check --locked -p rt-host --target aarch64-apple-darwin
+cargo bench --locked -p rt-engine --bench dispatch
+cargo run --locked -p rt-engine --example vad_replay -- "$SPEECH_SAMPLE"
+sh crates/host/tests/xvfb.sh
+if [ -n "$LOCAL_MODEL" ]; then
+    cargo build --locked -p realtime-desktop --release --features local-asr
+    cargo test --locked --release --workspace --all-features
+    cargo clippy --locked --release --workspace --all-features --all-targets -- -D warnings
+    cargo run --locked --release -p rt-local-asr --features whisper --example replay -- "$LOCAL_MODEL" "$SPEECH_SAMPLE"
+    RT_WHISPER_MODEL="$LOCAL_MODEL" sh tests/desktop.sh
+else
+    cargo build --locked --release -p realtime-desktop
+fi
+sh tests/desktop.sh
+node --test ui/tests/audio.test.cjs
+target/release/realtime-desktop >"$HOME/rt-server-$$.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; rm -f "$HOME/rt-server-$$.log"' EXIT
+for attempt in $(seq 1 100); do
+    if grep -q '^http://' "$HOME/rt-server-$$.log"; then break; fi
+    sleep .02
+done
+node tests/ui.cjs "$(tail -1 "$HOME/rt-server-$$.log")"

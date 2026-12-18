@@ -1,0 +1,480 @@
+//! Clock-injected, nonblocking turn scheduler. Drive one engine per conversation.
+//! The driver owns transport, host authorization, execution and audio playback.
+
+use rt_protocol::Action;
+
+/// Transcript updates replace the entire current hypothesis. All IDs are
+/// engine-generated and unique for the lifetime of this session.
+#[derive(Debug, Clone)]
+pub enum Input {
+    SpeechStart,
+    Transcript { text: String, is_final: bool },
+    ModelText { id: u64, text: String },
+    ModelDone { id: u64, calls: Vec<Action> },
+    ModelError { id: u64, error: String },
+    ActionResult { id: u64, ok: bool, detail: String },
+    Interrupt,
+    Tick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Clear this turn's context, cancel outstanding host work and stop playback.
+    Reset {
+        turn: u64,
+    },
+    /// Start one inference request, including previous action results for this turn.
+    Plan {
+        id: u64,
+        text: String,
+        speculative: bool,
+    },
+    CancelPlan {
+        id: u64,
+    },
+    /// Show candidate actions without executing them.
+    Preview {
+        actions: Vec<Action>,
+    },
+    /// Dispatch once. The driver must require explicit authorization for typing.
+    Execute {
+        id: u64,
+        action: Action,
+        early: bool,
+    },
+    /// Append text immediately, independently of synthesis/playback.
+    Reply {
+        text: String,
+    },
+    /// Queue an ordered phrase without blocking dispatch.
+    Speak {
+        text: String,
+    },
+    Error {
+        message: String,
+    },
+    /// Abort playback and outstanding work; discard late ASR from this turn.
+    Interrupted,
+    /// Generation is complete. Allow queued audio to finish.
+    Done,
+}
+
+mod intent;
+mod speech;
+pub mod vad;
+
+use intent::Intent;
+use speech::Phrases;
+use std::collections::VecDeque;
+
+const MAX_INPUT_BYTES: usize = 16 * 1024;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+const MAX_ACTIONS: usize = 12;
+const MAX_ROUNDS: usize = 5;
+const MAX_SPECULATIONS: usize = 2;
+const SPECULATE_AFTER_MS: u64 = 120;
+
+/// Session counters contain no transcripts, window data or tool arguments.
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub turns: u64,
+    pub revisions: u64,
+    pub speculations: u64,
+    pub reused: u64,
+    pub stale_events: u64,
+    pub deduplicated: u64,
+    pub early_actions: u64,
+    pub actions: u64,
+    pub rounds: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Listening,
+    Committed,
+}
+
+struct Plan {
+    id: u64,
+    held: String,
+    // Some(empty) means the speculative response finished without tools.
+    completed: Option<Vec<Action>>,
+    bytes: usize,
+}
+
+/// Per-turn state is dropped on the next speech onset. No task awaits a
+/// network request, speech synthesizer or host operation in this scheduler.
+#[derive(Default)]
+struct Turn {
+    phase: Phase,
+    text: String,
+    intent: Intent,
+    updated_ms: u64,
+    speculations: usize,
+    speculative_failure: bool,
+    plan: Option<Plan>,
+    rounds: usize,
+    pending: VecDeque<Action>,
+    active: Option<u64>,
+    attempted: Vec<Action>,
+    last_result: Option<String>,
+    failed: bool,
+    phrases: Phrases,
+    output_bytes: usize,
+}
+
+pub struct Engine {
+    online: bool,
+    next_id: u64,
+    stats: Stats,
+    turn: Turn,
+}
+
+impl Engine {
+    pub fn new(online: bool) -> Self {
+        Self {
+            online,
+            next_id: 0,
+            stats: Stats::default(),
+            turn: Turn::default(),
+        }
+    }
+
+    pub fn stats(&self) -> &Stats {
+        &self.stats
+    }
+
+    /// Feed cumulative ASR snapshots, callbacks, or a periodic monotonic clock
+    /// tick. Dispatch returned effects in order. The IDs fence off late results
+    /// even if cancellation raced a provider or the desktop.
+    pub fn push(&mut self, input: Input, now_ms: u64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match input {
+            Input::SpeechStart => {
+                self.cancel_plan(&mut out);
+                self.turn = Turn {
+                    phase: Phase::Listening,
+                    ..Turn::default()
+                };
+                self.stats.turns += 1;
+                out.push(Effect::Reset {
+                    turn: self.stats.turns,
+                });
+            }
+            Input::Interrupt => self.interrupt(&mut out),
+            Input::Tick => {
+                let t = &self.turn;
+                if t.phase == Phase::Listening
+                    && self.online
+                    && t.plan.is_none()
+                    && !t.failed
+                    && t.active.is_none()
+                    && t.pending.is_empty()
+                    && !t.intent.complete
+                    && !t.speculative_failure
+                    && t.speculations < MAX_SPECULATIONS
+                    && t.text.split_whitespace().nth(1).is_some()
+                    && now_ms.saturating_sub(t.updated_ms) >= SPECULATE_AFTER_MS
+                {
+                    self.start_plan(true, &mut out);
+                }
+            }
+            Input::Transcript { text, is_final } if self.turn.phase == Phase::Listening => {
+                self.transcript(text, is_final, now_ms, &mut out);
+            }
+            Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
+                self.turn.active = None;
+                self.turn.last_result = Some(detail.chars().take(512).collect());
+                // Never continue a dependent sequence after a denied or failed step.
+                self.turn.failed = !ok;
+                self.advance(&mut out);
+            }
+            Input::ModelText { id, text } if self.accepts(id) => {
+                if text.len() > MAX_OUTPUT_BYTES - self.turn.output_bytes {
+                    self.model_error("Reply exceeded the output limit.".into(), &mut out);
+                } else if !text.is_empty() {
+                    self.turn.output_bytes += text.len();
+                    let plan = self.turn.plan.as_mut().unwrap();
+                    plan.bytes += text.len();
+                    if self.turn.phase == Phase::Listening {
+                        plan.held.push_str(&text);
+                    } else {
+                        self.reply(text, &mut out);
+                    }
+                }
+            }
+            Input::ModelDone { id, calls } if self.accepts(id) => {
+                if calls.len() > MAX_ACTIONS || calls.iter().any(|action|
+                    matches!(action, Action::TypeText { text, .. } if text.len() > 4096)
+                ) {
+                    self.model_error("Model exceeded the action limit.".into(), &mut out);
+                } else if self.turn.phase == Phase::Listening {
+                    self.turn.plan.as_mut().unwrap().completed = Some(calls);
+                } else {
+                    self.complete_plan(calls, &mut out);
+                }
+            }
+            Input::ModelError { id, error } if self.accepts(id) => {
+                self.model_error(error, &mut out)
+            }
+            _ => self.stats.stale_events += 1,
+        }
+        out
+    }
+
+    fn accepts(&self, id: u64) -> bool {
+        self.turn
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.id == id && p.completed.is_none())
+    }
+
+    fn transcript(&mut self, text: String, is_final: bool, now_ms: u64, out: &mut Vec<Effect>) {
+        if text.len() > MAX_INPUT_BYTES {
+            self.interrupt(out);
+            out.push(Effect::Error {
+                message: "Transcript exceeded the turn limit.".into(),
+            });
+            return;
+        }
+        let text = text.trim();
+        if intent::is_stop(text) || (is_final && text.is_empty()) {
+            self.interrupt(out);
+            return;
+        }
+        let changed = self.turn.text != text;
+        if !changed && !is_final {
+            return;
+        }
+        if changed {
+            if !text.starts_with(&self.turn.text) {
+                self.stats.revisions += 1;
+            }
+            self.cancel_plan(out);
+            self.turn.speculative_failure = false;
+            self.turn.updated_ms = now_ms;
+            self.turn.text.clear();
+            self.turn.text.push_str(text);
+        }
+        let next = intent::parse(text, is_final);
+        let agreed = next
+            .actions
+            .iter()
+            .take(next.settled)
+            .zip(&self.turn.intent.actions)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if is_final {
+            self.turn.phase = Phase::Committed;
+            if !self.turn.intent.actions.is_empty() {
+                out.push(Effect::Preview {
+                    actions: Vec::new(),
+                });
+            }
+        } else if next.actions != self.turn.intent.actions {
+            out.push(Effect::Preview {
+                actions: next.actions.clone(),
+            });
+        }
+        // There is only one replaceable queue, never a backlog of hypotheses.
+        // A final binds the remaining actions. A live speculation for exactly
+        // this text already includes the host state from completed early calls.
+        self.turn.pending.clear();
+        let count = if !is_final {
+            agreed
+        } else if next.complete {
+            next.actions.len()
+        } else {
+            next.settled
+        };
+        self.turn
+            .pending
+            .extend(next.actions.iter().take(count).cloned());
+        self.turn.intent = next;
+        if is_final && self.turn.plan.is_some() {
+            let context_changed =
+                self.turn.intent.complete || self.turn.pending.iter().any(|a| !self.duplicate(a));
+            if context_changed {
+                self.cancel_plan(out);
+            } else {
+                self.turn.pending.clear();
+                self.stats.reused += 1;
+                self.stats.rounds += 1;
+                self.turn.rounds += 1;
+                let plan = self.turn.plan.as_mut().unwrap();
+                let held = std::mem::take(&mut plan.held);
+                let completed = plan.completed.take();
+                if !held.is_empty() {
+                    self.reply(held, out);
+                }
+                if let Some(calls) = completed {
+                    self.complete_plan(calls, out);
+                }
+                return;
+            }
+        }
+        self.advance(out);
+    }
+
+    fn duplicate(&self, action: &Action) -> bool {
+        if let Action::SnapWindow { app, .. } = action {
+            // A left → right → left correction must still move the same app.
+            self.turn
+                .attempted
+                .iter()
+                .rev()
+                .find(|a| matches!(a, Action::SnapWindow { app: previous, .. } if previous == app))
+                == Some(action)
+        } else {
+            self.turn.attempted.contains(action)
+        }
+    }
+
+    fn advance(&mut self, out: &mut Vec<Effect>) {
+        if self.turn.active.is_some() || self.turn.plan.is_some() {
+            return;
+        }
+        let early = self.turn.phase == Phase::Listening;
+        if self.turn.failed {
+            self.turn.pending.clear();
+            if !early {
+                self.summarize(out);
+            }
+            return;
+        }
+        while let Some(action) = self.turn.pending.pop_front() {
+            if self.duplicate(&action) {
+                self.stats.deduplicated += 1;
+                continue;
+            }
+            if self.turn.attempted.len() == MAX_ACTIONS {
+                self.interrupt(out);
+                out.push(Effect::Error {
+                    message: "Action limit reached.".into(),
+                });
+                return;
+            }
+            self.next_id += 1;
+            self.turn.active = Some(self.next_id);
+            self.turn.attempted.push(action.clone());
+            self.stats.actions += 1;
+            self.stats.early_actions += u64::from(early);
+            out.push(Effect::Execute {
+                id: self.next_id,
+                action,
+                early,
+            });
+            return;
+        }
+        if early {
+            return;
+        }
+        if !self.online || self.turn.intent.complete {
+            self.summarize(out);
+        } else if self.turn.rounds == MAX_ROUNDS {
+            out.push(Effect::Error {
+                message: "Model round limit reached.".into(),
+            });
+            self.summarize(out);
+        } else {
+            self.start_plan(false, out);
+        }
+    }
+
+    fn start_plan(&mut self, speculative: bool, out: &mut Vec<Effect>) {
+        self.next_id += 1;
+        if speculative {
+            self.turn.speculations += 1;
+            self.stats.speculations += 1;
+        } else {
+            self.turn.rounds += 1;
+            self.stats.rounds += 1;
+        }
+        self.turn.plan = Some(Plan {
+            id: self.next_id,
+            held: String::new(),
+            bytes: 0,
+            completed: None,
+        });
+        out.push(Effect::Plan {
+            id: self.next_id,
+            text: self.turn.text.clone(),
+            speculative,
+        });
+    }
+
+    fn complete_plan(&mut self, calls: Vec<Action>, out: &mut Vec<Effect>) {
+        let plan = self.turn.plan.take().unwrap();
+        self.turn.phrases.flush(out);
+        if calls.is_empty() {
+            if plan.bytes == 0 {
+                self.summarize(out);
+            } else {
+                self.finish(out);
+            }
+        } else if calls.iter().all(|a| self.duplicate(a)) {
+            self.stats.deduplicated += calls.len() as u64;
+            self.summarize(out);
+        } else {
+            self.turn.pending.extend(calls);
+            self.advance(out);
+        }
+    }
+
+    fn cancel_plan(&mut self, out: &mut Vec<Effect>) {
+        if let Some(plan) = self.turn.plan.take() {
+            if self.turn.phase == Phase::Listening {
+                self.turn.output_bytes -= plan.bytes;
+            }
+            if plan.completed.is_none() {
+                out.push(Effect::CancelPlan { id: plan.id });
+            }
+        }
+    }
+
+    fn model_error(&mut self, error: String, out: &mut Vec<Effect>) {
+        self.cancel_plan(out);
+        if self.turn.phase == Phase::Listening {
+            self.turn.speculative_failure = true;
+        } else {
+            out.push(Effect::Error { message: error });
+            self.finish(out);
+        }
+    }
+
+    fn reply(&mut self, text: String, out: &mut Vec<Effect>) {
+        self.turn.phrases.append(&text);
+        out.push(Effect::Reply { text });
+        self.turn.phrases.ready(out);
+    }
+
+    fn summarize(&mut self, out: &mut Vec<Effect>) {
+        let mut response = self.turn.last_result.take().unwrap_or_default();
+        if !self.turn.failed && !self.online && !self.turn.intent.complete {
+            if !response.is_empty() {
+                response.push(' ');
+            }
+            response
+                .push_str("I only know desktop commands offline. Try “open Notes on the left”.");
+        }
+        if response.is_empty() {
+            response.push_str("I didn't get a response.");
+        }
+        self.reply(response, out);
+        self.finish(out);
+    }
+
+    fn finish(&mut self, out: &mut Vec<Effect>) {
+        self.turn.phrases.flush(out);
+        self.turn = Turn::default();
+        out.push(Effect::Done);
+    }
+
+    fn interrupt(&mut self, out: &mut Vec<Effect>) {
+        self.cancel_plan(out);
+        self.turn = Turn::default();
+        out.push(Effect::Interrupted);
+    }
+}

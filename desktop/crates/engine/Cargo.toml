@@ -1,0 +1,11 @@
+[package]
+name = "rt-engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rt-protocol = { path = "../protocol" }
+
+[[bench]]
+name = "dispatch"
+harness = false

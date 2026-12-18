@@ -1,0 +1,16 @@
+[package]
+name = "rt-local-asr"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+whisper = ["dep:whisper-rs"]
+
+[dependencies]
+whisper-rs = { version = "0.15", optional = true, default-features = false }
+
+[[example]]
+name = "replay"
+required-features = ["whisper"]

@@ -1,0 +1,227 @@
+//! Exercise the real adapters against loopback services with synthetic data.
+//! No provider keys, internet access or desktop permissions needed.
+use super::*;
+use axum::{extract::Query, routing::post, Json};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use std::collections::HashMap;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message as ClientFrame},
+    MaybeTlsStream, WebSocketStream,
+};
+
+type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn fake_speech(
+    ws: WebSocketUpgrade,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    ws.on_upgrade(move |mut socket| async move {
+        let mut count=0;
+        while let Some(Ok(Message::Text(raw))) = socket.recv().await {
+            let data:Value = serde_json::from_str(&raw).unwrap();
+            let reply = match data["type"].as_str().unwrap() {
+                "session.update"=>{
+                    assert_eq!(params["intent"],"transcription");
+                    assert_eq!(data["session"]["audio"]["input"]["format"]["rate"],24000);
+                    continue
+                }
+                "input_audio_buffer.append"=>{
+                    count+=1;
+                    let part=match count {
+                        1=>"Open notes",
+                        2=>" and answer me",
+                        _=>continue,
+                    };
+                    json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":part})
+                }
+                "input_audio_buffer.commit"=>json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"Open notes and answer me"}),
+                "response.create"=>{
+                    assert_eq!(data["response"]["input"][0]["content"][0]["text"],"Preview finished.");
+                    socket.send(Message::Text(json!({"type":"response.output_audio.delta","delta":"AAABAA=="}).to_string().into())).await.unwrap();
+                    json!({"type":"response.done","response":{"status":"completed"}})
+                }
+                _=>panic!("Unexpected speech event"),
+            };
+            if socket.send(Message::Text(reply.to_string().into())).await.is_err(){break}
+        }
+    })
+}
+
+async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
+    assert_eq!(body["stream"], true);
+    let results: Vec<_> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    let parts = if results.len() == 1 {
+        // First a fragmented call, then a second request with actual action results.
+        vec![
+            json!({"tool_calls":[{"index":0,"function":{"name":"focus_app","arguments":"{\"app\":"}}]}),
+            json!({"tool_calls":[{"index":0,"function":{"arguments":"\"notes\"}"}}]}),
+        ]
+    } else {
+        assert_eq!(results.len(), 2);
+        assert!(results[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Preview only"));
+        vec![
+            json!({"content":"Preview "}),
+            json!({"content":"finished."}),
+        ]
+    };
+    let reason = if results.len() == 1 {
+        "tool_calls"
+    } else {
+        "stop"
+    };
+    let mut events = String::new();
+    for delta in parts {
+        events.push_str(&format!(
+            "data: {}\r\n\r\n",
+            json!({"choices":[{"delta":delta,"finish_reason":null}]})
+        ));
+    }
+    events.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{},"finish_reason":reason}]})
+    ));
+    ([(header::CONTENT_TYPE, "text/event-stream")], events)
+}
+
+async fn fixture() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let cfg = Config {
+        live: false,
+        key: Some("fake".into()),
+        #[cfg(feature = "local-asr")]
+        recognizer: None,
+        chat: Some(model::Planner::fixture(format!("http://{authority}/chat"))),
+        realtime_url: format!("ws://{authority}/speech"),
+        asr_model: "fixture".into(),
+        voice_model: "voice".into(),
+        token: "private".into(),
+        authority: authority.clone(),
+        controller: Arc::new(Semaphore::new(1)),
+        host: Arc::new(Semaphore::new(1)),
+    };
+    let app = router(Arc::new(cfg))
+        .route("/speech", get(fake_speech))
+        .route("/chat", post(fake_chat));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    authority
+}
+
+async fn connect(host: &str, token: &str) -> Client {
+    let mut request = format!("ws://{host}/ws").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{host}").parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    command(&mut socket, json!({"type":"auth","token":token})).await;
+    socket
+}
+async fn command(socket: &mut Client, event: Value) {
+    socket
+        .send(ClientFrame::Text(event.to_string().into()))
+        .await
+        .unwrap();
+}
+async fn read(socket: &mut Client) -> Value {
+    let item = timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("Missing app event")
+        .unwrap()
+        .unwrap();
+    match item {
+        ClientFrame::Text(raw) => serde_json::from_str(&raw).unwrap(),
+        ClientFrame::Binary(bytes) => json!({"type":"pcm","data":bytes.as_ref()}),
+        _ => panic!("Unexpected frame"),
+    }
+}
+
+#[tokio::test]
+async fn only_authenticated_origin_and_one_controller() {
+    let host = fixture().await;
+    let err = connect_async(format!("ws://{host}/ws")).await.unwrap_err();
+    assert!(err.to_string().contains("403"));
+    let mut bad = connect(&host, "wrong").await;
+    assert!(!matches!(bad.next().await, Some(Ok(ClientFrame::Text(_)))));
+    let mut tab = connect(&host, "private").await;
+    assert_eq!(read(&mut tab).await["type"], "ready");
+    let mut other = connect(&host, "private").await;
+    assert_eq!(read(&mut other).await["type"], "error");
+}
+
+#[tokio::test]
+async fn speech_to_early_action_to_planner_to_voice() {
+    let host = fixture().await;
+    let mut tab = connect(&host, "private").await;
+    assert_eq!(read(&mut tab).await["type"], "ready");
+    command(&mut tab, json!({"type":"tts","enabled":true})).await;
+    command(&mut tab, json!({"type":"mic","enabled":true})).await;
+    let pcm: Vec<_> = (0..480)
+        .flat_map(|i| {
+            (((std::f32::consts::TAU * i as f32 / 96.).sin() * 5000.) as i16).to_le_bytes()
+        })
+        .collect();
+    for _ in 0..8 {
+        tab.send(ClientFrame::Binary(pcm.clone().into()))
+            .await
+            .unwrap()
+    }
+    // Withhold silence until after dispatch. Audio and model output are gated.
+    loop {
+        let event = read(&mut tab).await;
+        assert!(
+            !matches!(event["type"].as_str(), Some("reply" | "pcm" | "error")),
+            "{event}"
+        );
+        if event["status"] == "done" {
+            assert_eq!(event["early"], true);
+            assert_eq!(event["action"]["kind"], "open_app");
+            break;
+        }
+    }
+    for _ in 0..24 {
+        tab.send(ClientFrame::Binary(vec![0; 960].into()))
+            .await
+            .unwrap()
+    }
+    let (mut committed, mut seen_tool, mut replied, mut heard) = (false, false, false, false);
+    while !replied || !heard {
+        let event = read(&mut tab).await;
+        match event["type"].as_str().unwrap() {
+            "error" => panic!("{event}"),
+            "transcript" if event["final"] == true => committed = true,
+            "action" if event["status"] == "done" => {
+                assert!(committed);
+                assert_eq!(event["early"], false);
+                assert_eq!(event["action"]["kind"], "focus_app");
+                seen_tool = true;
+            }
+            "reply" if event["final"] == true => {
+                assert!(seen_tool);
+                assert_eq!(event["text"], "Preview finished.");
+                replied = true;
+            }
+            "pcm" => {
+                assert!(seen_tool);
+                assert_eq!(event["data"], json!([0, 0, 1, 0]));
+                heard = true;
+            }
+            _ => (),
+        }
+    }
+    command(&mut tab, json!({"type":"stop"})).await;
+    loop {
+        if read(&mut tab).await["type"] == "clear_audio" {
+            break;
+        }
+    }
+}

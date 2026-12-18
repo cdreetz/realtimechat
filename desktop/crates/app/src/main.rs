@@ -1,0 +1,229 @@
+//! One process, one loopback controller, one serialized desktop.
+mod model;
+mod realtime;
+mod session;
+#[cfg(test)]
+mod transport_tests;
+
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+    serve::ListenerExt,
+    Router,
+};
+use rand::Rng;
+use serde_json::Value;
+use std::{env, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+
+struct Config {
+    live: bool,
+    #[cfg(feature = "local-asr")]
+    recognizer: Option<Arc<std::sync::Mutex<rt_local_asr::Recognizer>>>,
+    key: Option<String>,
+    chat: Option<model::Planner>,
+    realtime_url: String,
+    asr_model: String,
+    voice_model: String,
+    token: String,
+    authority: String,
+    controller: Arc<Semaphore>,
+    host: Arc<Semaphore>,
+}
+
+fn setting(name: &str, fallback: &str) -> String {
+    env::var(name)
+        .ok()
+        .filter(|x| !x.trim().is_empty())
+        .unwrap_or_else(|| fallback.into())
+}
+
+impl Config {
+    fn local_asr(&self) -> bool {
+        #[cfg(feature = "local-asr")]
+        {
+            self.recognizer.is_some()
+        }
+        #[cfg(not(feature = "local-asr"))]
+        {
+            false
+        }
+    }
+
+    fn new(authority: String, live: bool, api: bool) -> Result<Self, String> {
+        if live {
+            rt_host::available()?;
+        }
+        let key = if api {
+            Some(
+                env::var("OPENAI_API_KEY")
+                    .ok()
+                    .filter(|key| !key.trim().is_empty())
+                    .ok_or("--api requires OPENAI_API_KEY")?,
+            )
+        } else {
+            None
+        };
+        let chat = model::Planner::from_env(key.as_deref())?;
+        #[cfg(not(feature = "local-asr"))]
+        if env::var_os("RT_WHISPER_MODEL").is_some() {
+            return Err("RT_WHISPER_MODEL requires a build with --features local-asr".into());
+        }
+        Ok(Self {
+            live,
+            #[cfg(feature = "local-asr")]
+            recognizer: env::var_os("RT_WHISPER_MODEL")
+                .map(|path| {
+                    rt_local_asr::Recognizer::load(path.to_str().ok_or("Non-UTF-8 model path")?)
+                        .map(|r| Arc::new(std::sync::Mutex::new(r)))
+                })
+                .transpose()?,
+            key,
+            chat,
+            authority,
+            realtime_url: "wss://api.openai.com/v1/realtime".into(),
+            asr_model: setting("RT_ASR_MODEL", "gpt-live-transcribe"),
+            voice_model: setting("RT_VOICE_MODEL", "gpt-realtime-2.1-mini"),
+            token: rand::rng()
+                .sample_iter(rand::distr::Alphanumeric)
+                .take(40)
+                .map(char::from)
+                .collect(),
+            controller: Arc::new(Semaphore::new(1)),
+            host: Arc::new(Semaphore::new(1)),
+        })
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), String> {
+    let (mut live, mut api) = (false, false);
+    for option in env::args().skip(1) {
+        match option.as_str() {
+            "--live" => live = true,
+            "--api" => api = true,
+            "-h" | "--help" => {
+                println!("realtime-desktop [--live] [--api]\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
+                return Ok(());
+            }
+            _ => return Err(format!("Unknown option {option}. Try --help.")),
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let config = Arc::new(Config::new(
+        listener.local_addr().unwrap().to_string(),
+        live,
+        api,
+    )?);
+    println!("{} · {} · Ctrl+C to exit\nOpen this private session link in your browser\nhttp://{}/#token={}",
+        if live { "LIVE desktop control" } else { "Preview only" },
+        if api { "OpenAI enabled" } else if config.chat.is_some() { "Custom planner" } else { "Local commands" },
+        config.authority, config.token);
+    // Consecutive status, transcript and tool messages are small. Waiting
+    // for a delayed ACK here can cost more than a complete window operation.
+    let listener = listener.tap_io(|socket| {
+        if let Err(error) = socket.set_nodelay(true) {
+            eprintln!("Could not set TCP_NODELAY: {error}");
+        }
+    });
+    axum::serve(listener, router(config))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn router(config: Arc<Config>) -> Router {
+    Router::new()
+        .route("/ws", get(upgrade))
+        .fallback(get(asset))
+        .layer(middleware::from_fn_with_state(config.clone(), protect))
+        .with_state(config)
+}
+
+async fn protect(
+    State(config): State<Arc<Config>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if req
+        .headers()
+        .get(header::HOST)
+        .and_then(|x| x.to_str().ok())
+        != Some(&config.authority)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
+        "default-src 'self'; connect-src ws://{}; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",config.authority)).unwrap());
+    res
+}
+
+async fn asset(uri: Uri) -> Response {
+    let (content_type, body) = match uri.path() {
+        "/" | "/index.html" => (
+            "text/html; charset=utf-8",
+            include_str!("../../../ui/index.html"),
+        ),
+        "/style.css" => ("text/css", include_str!("../../../ui/style.css")),
+        "/app.js" => ("text/javascript", include_str!("../../../ui/app.js")),
+        "/mic.js" => ("text/javascript", include_str!("../../../ui/mic.js")),
+        "/audio.js" => ("text/javascript", include_str!("../../../ui/audio.js")),
+        "/favicon.ico" => return StatusCode::NO_CONTENT.into_response(),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
+}
+
+async fn upgrade(
+    headers: HeaderMap,
+    State(config): State<Arc<Config>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let origin = format!("http://{}", config.authority);
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(origin.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(32 * 1024)
+        .max_frame_size(32 * 1024)
+        .on_upgrade(move |socket| authenticate(socket, config))
+}
+
+async fn authenticate(mut socket: WebSocket, config: Arc<Config>) {
+    let Ok(Some(Ok(Message::Text(raw)))) = timeout(Duration::from_secs(4), socket.recv()).await
+    else {
+        return;
+    };
+    let Ok(auth) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    if auth["type"] != "auth" || auth["token"].as_str() != Some(&config.token) {
+        return;
+    }
+    let Ok(_exclusive) = config.controller.clone().try_acquire_owned() else {
+        let _ = socket
+            .send(Message::Text(
+                r#"{"type":"error","message":"Another tab is already controlling the desktop."}"#
+                    .into(),
+            ))
+            .await;
+        return;
+    };
+    session::run(socket, config).await;
+}

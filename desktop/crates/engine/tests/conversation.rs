@@ -1,0 +1,505 @@
+use rt_engine::{Effect, Engine, Input};
+use rt_protocol::{Action, App, Layout};
+
+fn listening(online: bool) -> Engine {
+    let mut e = Engine::new(online);
+    assert_eq!(e.push(Input::SpeechStart, 0), [Effect::Reset { turn: 1 }]);
+    e
+}
+
+fn partial(text: &str) -> Input {
+    Input::Transcript {
+        text: text.into(),
+        is_final: false,
+    }
+}
+
+fn commit(text: &str) -> Input {
+    Input::Transcript {
+        text: text.into(),
+        is_final: true,
+    }
+}
+
+fn token(id: u64, text: &str) -> Input {
+    Input::ModelText {
+        id,
+        text: text.into(),
+    }
+}
+
+fn result(id: u64) -> Input {
+    Input::ActionResult {
+        id,
+        ok: true,
+        detail: "Success.".into(),
+    }
+}
+
+fn dispatch(effects: &[Effect], expect: Action, is_early: bool) -> u64 {
+    let mut ids = effects.iter().filter_map(|e| match e {
+        Effect::Execute { id, action, early } => {
+            assert_eq!(*action, expect);
+            assert_eq!(*early, is_early);
+            Some(*id)
+        }
+        _ => None,
+    });
+    let id = ids.next().expect("no action");
+    assert_eq!(ids.next(), None);
+    id
+}
+
+fn plan(effects: &[Effect], is_speculative: bool) -> u64 {
+    effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Plan {
+                id, speculative, ..
+            } if *speculative == is_speculative => Some(*id),
+            _ => None,
+        })
+        .expect("no matching plan")
+}
+
+fn no_effects_except_preview(effects: &[Effect]) {
+    assert!(
+        effects.iter().all(|e| matches!(e, Effect::Preview { .. })),
+        "{effects:?}"
+    );
+}
+
+const OPEN: Action = Action::OpenApp { app: App::Editor };
+const NOTES: Action = Action::OpenApp { app: App::Notes };
+const LEFT: Action = Action::SnapWindow {
+    app: App::Editor,
+    layout: Layout::Left,
+};
+const RIGHT: Action = Action::SnapWindow {
+    app: App::Editor,
+    layout: Layout::Right,
+};
+
+#[test]
+fn real_time_paced_multiclause_no_replays_or_speech_before_endpoint() {
+    let mut e = listening(true);
+    no_effects_except_preview(&e.push(partial("Open an editor"), 450));
+    no_effects_except_preview(&e.push(partial("Open an editor on the left"), 820));
+    let opening = e.push(partial("Open an editor on the left, put a"), 1150);
+    let editor = dispatch(&opening, OPEN, true);
+    no_effects_except_preview(&e.push(partial("Open an editor on the left, put a notepad"), 1380));
+    let left = dispatch(&e.push(result(editor), 1450), LEFT, true);
+    assert!(e.push(result(left), 1480).is_empty());
+    let text = "Open an editor on the left, put a notepad on the right";
+    no_effects_except_preview(&e.push(partial(text), 1900));
+    let longer = format!("{text} and tell me");
+    let notes = dispatch(&e.push(partial(&longer), 2150), NOTES, true);
+    let right = dispatch(
+        &e.push(result(notes), 2320),
+        Action::SnapWindow {
+            app: App::Notes,
+            layout: Layout::Right,
+        },
+        true,
+    );
+    assert!(e.push(result(right), 2370).is_empty());
+    assert_eq!(e.stats().early_actions, 4);
+    let final_text = format!("{longer} a joke");
+    let id = plan(&e.push(commit(&final_text), 2610), false);
+    // The remote model repeats an action already committed by the fast path.
+    let effects = e.push(
+        Input::ModelDone {
+            id,
+            calls: vec![OPEN, NOTES],
+        },
+        2750,
+    );
+    assert!(matches!(effects.last(), Some(Effect::Done)));
+    assert_eq!(e.stats().actions, 4);
+    assert_eq!(e.stats().rounds, 1);
+}
+
+#[test]
+fn empty_revisions_and_repeated_partials_are_not_new_evidence() {
+    let mut e = listening(true);
+    let text = "open editor and";
+    no_effects_except_preview(&e.push(partial(text), 50));
+    for n in 51..99 {
+        assert!(e.push(partial(text), n).is_empty());
+    }
+    no_effects_except_preview(&e.push(partial(""), 100));
+    no_effects_except_preview(&e.push(partial("open editor and open notes"), 120));
+    assert_eq!(e.stats().actions, 0);
+}
+
+#[test]
+fn corrections_replace_pending_and_compensate_finished_snaps() {
+    for finished in [false, true] {
+        let mut e = listening(false);
+        e.push(partial("open editor on the left"), 200);
+        let open = dispatch(
+            &e.push(partial("open editor on the left and"), 300),
+            OPEN,
+            true,
+        );
+        if finished {
+            let left = dispatch(&e.push(result(open), 350), LEFT, true);
+            assert!(e.push(result(left), 390).is_empty());
+        }
+        let effects = e.push(
+            commit("open editor on the left, actually put it on the right"),
+            700,
+        );
+        let effects = if finished {
+            effects
+        } else {
+            no_effects_except_preview(&effects);
+            e.push(result(open), 750)
+        };
+        let right = dispatch(&effects, RIGHT, false);
+        assert!(matches!(
+            e.push(result(right), 810).last(),
+            Some(Effect::Done)
+        ));
+        assert_eq!(e.stats().actions, if finished { 3 } else { 2 });
+    }
+}
+
+#[test]
+fn guard_untrusted_clauses_and_negations() {
+    for text in [
+        "don't open notes and tell me a joke",
+        "open notes and don't do it yet",
+        "please wait until I finish and open notes",
+        "open notes if I ask you",
+        "if I say open notes and",
+        "open notes or maybe the browser",
+        "open notes about applied physics",
+        "he said open notes and",
+        "take notes while I say open notes and",
+        "open ‘notes’ and",
+        "“open notes” and",
+        "type into notes: open notes and",
+        "open notes later",
+        "open notes, but don't open it yet",
+    ] {
+        let mut e = listening(false);
+        e.push(partial("open notes"), 30);
+        no_effects_except_preview(&e.push(partial(text), 40));
+        assert_eq!(e.stats().actions, 0, "{text}");
+    }
+}
+
+#[test]
+fn offline_dictation_is_final_only_and_preserves_payload() {
+    let mut e = listening(false);
+    let text = "Type into Notes: Open a Browser and “Mark”  3.14€";
+    e.push(partial("Type into Notes: Open a Browser"), 300);
+    no_effects_except_preview(&e.push(partial(text), 400));
+    let id = dispatch(
+        &e.push(commit(text), 500),
+        Action::TypeText {
+            app: App::Notes,
+            text: "Open a Browser and “Mark”  3.14€".into(),
+        },
+        false,
+    );
+    let rejected = e.push(
+        Input::ActionResult {
+            id,
+            ok: false,
+            detail: "Declined.".into(),
+        },
+        550,
+    );
+    assert!(matches!(rejected.last(), Some(Effect::Done)));
+    assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
+fn speculative_model_finishes_early_but_no_leaks_until_exact_final() {
+    let mut e = listening(true);
+    let text = "Give me a blank workspace";
+    e.push(partial(text), 150);
+    assert!(e.push(Input::Tick, 269).is_empty());
+    let id = plan(&e.push(Input::Tick, 270), true);
+    assert!(e.push(token(id, "Starting. "), 350).is_empty());
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN]
+            },
+            410
+        )
+        .is_empty());
+    assert!(e.push(token(id, "stale"), 420).is_empty());
+    let effects = e.push(commit(text), 550);
+    assert_eq!(
+        effects[0],
+        Effect::Reply {
+            text: "Starting. ".into()
+        }
+    );
+    assert_eq!(
+        effects[1],
+        Effect::Speak {
+            text: "Starting.".into()
+        }
+    );
+    let host = dispatch(&effects, OPEN, false);
+    let after = plan(&e.push(result(host), 565), false);
+    assert_ne!(id, after);
+    assert_eq!(e.stats().reused, 1);
+    assert_eq!(e.stats().rounds, 2);
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![NOTES]
+            },
+            615
+        )
+        .is_empty());
+    let effects = e.push(token(after, "Here you go."), 660);
+    assert_eq!(
+        effects,
+        [Effect::Reply {
+            text: "Here you go.".into()
+        }]
+    );
+    assert_eq!(
+        e.push(
+            Input::ModelDone {
+                id: after,
+                calls: vec![]
+            },
+            700
+        ),
+        [
+            Effect::Speak {
+                text: "Here you go.".into()
+            },
+            Effect::Done
+        ]
+    );
+}
+
+#[test]
+fn consume_inflight_speculation_then_cancel_on_barge_in() {
+    let mut e = listening(true);
+    let text = "Tell me a story";
+    e.push(partial(text), 1);
+    let id = plan(&e.push(Input::Tick, 121), true);
+    assert!(e.push(token(id, "Hi"), 130).is_empty());
+    assert_eq!(
+        e.push(commit(text), 150),
+        [Effect::Reply { text: "Hi".into() }]
+    );
+    assert_eq!(
+        e.push(token(id, "! Here"), 170),
+        [
+            Effect::Reply {
+                text: "! Here".into()
+            },
+            Effect::Speak { text: "Hi!".into() },
+        ]
+    );
+    assert_eq!(
+        e.push(Input::SpeechStart, 200),
+        [Effect::CancelPlan { id }, Effect::Reset { turn: 2 }]
+    );
+    assert!(e.push(token(id, " stale"), 205).is_empty());
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![NOTES]
+            },
+            210
+        )
+        .is_empty());
+    let host = dispatch(&e.push(commit("open editor"), 240), OPEN, false);
+    assert_eq!(e.push(Input::Interrupt, 255), [Effect::Interrupted]);
+    assert!(e.push(result(host), 265).is_empty());
+    assert!(e.push(commit("open calculator"), 270).is_empty());
+    assert_eq!(e.stats().stale_events, 4);
+}
+
+#[test]
+fn speculation_is_bounded_and_revision_cannot_leak() {
+    let mut e = listening(true);
+    for n in 0..10 {
+        let stamp = n * 200;
+        e.push(partial(&format!("Tell me {n}")), stamp);
+        let effects = e.push(Input::Tick, stamp + 130);
+        if n < 2 {
+            let id = plan(&effects, true);
+            assert!(e.push(token(id, "Discard me. "), stamp + 150).is_empty());
+            assert_eq!(
+                e.push(partial("new words"), stamp + 160),
+                [Effect::CancelPlan { id }]
+            );
+        } else {
+            assert!(effects.is_empty());
+        }
+    }
+    assert_eq!(e.stats().speculations, 2);
+    let id = plan(&e.push(commit("A new question."), 2100), false);
+    let effects = e.push(token(id, "Hello world. "), 2200);
+    assert_eq!(effects.len(), 2);
+    assert_eq!(
+        effects[1],
+        Effect::Speak {
+            text: "Hello world.".into()
+        }
+    );
+}
+
+#[test]
+fn speculation_failure_retries_once_on_final_and_standalone_stop_interrupts() {
+    let mut e = listening(true);
+    e.push(partial("my question"), 1);
+    let id = plan(&e.push(Input::Tick, 130), true);
+    assert_eq!(
+        e.push(
+            Input::ModelError {
+                id,
+                error: "timeout".into()
+            },
+            150
+        ),
+        [Effect::CancelPlan { id }]
+    );
+    assert!(e.push(Input::Tick, 500).is_empty());
+    let id = plan(&e.push(commit("my question"), 510), false);
+    assert_eq!(
+        e.push(Input::SpeechStart, 530),
+        [Effect::CancelPlan { id }, Effect::Reset { turn: 2 }]
+    );
+    assert_eq!(e.push(partial("Stop!"), 600), [Effect::Interrupted]);
+    assert!(e.push(commit("open terminal"), 620).is_empty());
+}
+
+#[test]
+fn speech_skips_code_and_never_splits_decimals_or_unicode() {
+    let mut e = listening(true);
+    let id = plan(&e.push(commit("Tell a short story"), 0), false);
+    let mut spoken = vec![];
+    let text = "Olá, 3.14€. ```let x = 3.14. danger``` Done! https://secret.test";
+    for c in text.chars() {
+        for item in e.push(token(id, &c.to_string()), 1) {
+            if let Effect::Speak { text } = item {
+                spoken.push(text);
+            }
+        }
+    }
+    assert_eq!(spoken, ["Olá, 3.14€.", "Done!"]);
+    assert_eq!(
+        e.push(Input::ModelDone { id, calls: vec![] }, 20),
+        [Effect::Done]
+    );
+}
+
+#[test]
+fn failed_step_cancels_downstream_actions_and_new_input_discards_old_results() {
+    let mut e = listening(true);
+    let id = dispatch(
+        &e.push(commit("open editor on the left and open notes"), 1),
+        OPEN,
+        false,
+    );
+    let effects = e.push(
+        Input::ActionResult {
+            id,
+            ok: false,
+            detail: "No desktop.".into(),
+        },
+        2,
+    );
+    assert_eq!(
+        effects,
+        [
+            Effect::Reply {
+                text: "No desktop.".into()
+            },
+            Effect::Speak {
+                text: "No desktop.".into()
+            },
+            Effect::Done,
+        ]
+    );
+    assert!(e.push(result(id), 4).is_empty());
+}
+
+#[test]
+fn oversized_input_and_provider_responses_are_bounded() {
+    let mut e = listening(true);
+    assert!(matches!(
+        e.push(partial(&"a".repeat(20_000)), 10)[..],
+        [Effect::Interrupted, Effect::Error { .. }]
+    ));
+    e.push(Input::SpeechStart, 20);
+    let id = plan(&e.push(commit("how are you"), 30), false);
+    assert!(matches!(
+        e.push(token(id, &"a".repeat(20_000)), 40)[..],
+        [
+            Effect::CancelPlan { .. },
+            Effect::Error { .. },
+            Effect::Done
+        ]
+    ));
+    e.push(Input::SpeechStart, 50);
+    let id = plan(&e.push(commit("how are you"), 60), false);
+    assert!(matches!(
+        e.push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN; 13]
+            },
+            70
+        )[..],
+        [
+            Effect::CancelPlan { .. },
+            Effect::Error { .. },
+            Effect::Done
+        ]
+    ));
+}
+
+#[test]
+fn spoken_app_aliases_and_dictation_punctuation() {
+    let mut e = listening(false);
+    dispatch(
+        &e.push(commit("Write in Notes, Hello."), 0),
+        Action::TypeText {
+            app: App::Notes,
+            text: "Hello.".into(),
+        },
+        false,
+    );
+    let mut e = listening(false);
+    dispatch(&e.push(commit("Open a note on the left."), 0), NOTES, false);
+    let mut e = listening(false);
+    let id = dispatch(
+        &e.push(commit("Open the text editor and open the web browser."), 0),
+        OPEN,
+        false,
+    );
+    dispatch(
+        &e.push(result(id), 1),
+        Action::OpenApp { app: App::Browser },
+        false,
+    );
+    let mut e = listening(true);
+    assert!(e.push(partial("Type in notes, Hello"), 1).is_empty());
+    assert!(e.push(Input::Tick, 500).is_empty());
+    dispatch(
+        &e.push(commit("Type in notes, Hello there."), 501),
+        Action::TypeText {
+            app: App::Notes,
+            text: "Hello there.".to_owned(),
+        },
+        false,
+    );
+}

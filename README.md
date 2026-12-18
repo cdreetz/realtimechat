@@ -1,5 +1,11 @@
 # Realtime Speech Chat
 
+**[Realtime Desktop for macOS and Linux X11](desktop/README.md)** is the new
+Rust implementation. It can open and position real windows before the end
+of a spoken request. Start with the no-key preview, try local Whisper, or
+enable API speech and planning. The Python server and RetroVoice OS demo
+below remain available separately.
+
 Real-time voice conversations with an LLM: a GPU server runs the models, and
 you talk to it from a browser (or a Python CLI client) on your local machine.
 

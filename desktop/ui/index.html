@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Realtime Desktop</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="mic-icon" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></symbol>
+    <symbol id="audio-icon" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/></symbol>
+    <symbol id="mute-icon" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 10l5 5m-5 0 5-5"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M6 18H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3zM8 9h8m-8 4h5"/></symbol>
+    <symbol id="panes" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20M12 8v12"/></symbol>
+    <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12.5h.1M10 12.5h.1M14 12.5h.1M18 12.5h.1M9 16h6"/></symbol>
+  </svg>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 30 30" aria-hidden="true"><path d="M3 12v6m6-11v16m6-20v24m6-19v14m6-10v6"/></svg>
+      Realtime <span>Desktop</span>
+    </div>
+    <div class="connection" id="connection" role="status">Connecting</div>
+    <button type="button" id="speaker" aria-pressed="false" aria-label="AI voice replies" disabled>
+      <svg aria-hidden="true"><use href="#mute-icon"/></svg><span>AI voice off</span>
+    </button>
+  </header>
+  <main>
+    <section class="console" aria-label="Voice controls">
+      <canvas id="scope" aria-hidden="true"></canvas>
+      <div class="console-copy">
+        <div id="mode">Connecting</div>
+        <h1 id="status">Starting session</h1>
+        <p id="hint">Checking desktop and voice access…</p>
+      </div>
+      <div class="controls">
+        <button id="mic" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
+        <button id="stop" disabled title="Stop and turn off the mic (Escape)"><b aria-hidden="true"></b>Stop<kbd>Esc</kbd></button>
+      </div>
+    </section>
+    <div id="notice" role="alert" hidden>
+      <span></span>
+      <button id="dismiss" aria-label="Dismiss notice">×</button>
+    </div>
+    <div id="approval" role="region" aria-label="Review desktop action" hidden></div>
+    <div class="workspace">
+      <section class="conversation">
+        <h2><svg aria-hidden="true"><use href="#chat"/></svg>Conversation <span id="model"></span></h2>
+        <div id="thread" class="scroll">
+          <div id="examples">
+            <p>Try a command</p>
+            <button disabled><svg aria-hidden="true"><use href="#monitor"/></svg>What’s open?<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            <button disabled><svg aria-hidden="true"><use href="#panes"/></svg>Open the editor on the left and open Calculator<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            <button disabled><svg aria-hidden="true"><use href="#keyboard"/></svg>Type in editor Hello from Realtime<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+          </div>
+          <div id="messages" role="log" aria-label="Conversation"></div>
+        </div>
+        <form id="compose">
+          <div class="entry">
+            <input type="text" id="text" aria-label="Desktop request" placeholder="Type a request…" maxlength="2048"
+              autocomplete="off" autocapitalize="sentences" spellcheck="false" disabled>
+            <button type="submit" id="send" aria-label="Send request" title="Send request (Enter)" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
+            </button>
+          </div>
+          <div class="entry-options">
+            <label><input type="checkbox" id="stream" disabled>Stream while typing</label>
+            <span id="typing-hint">Enter to send</span>
+          </div>
+        </form>
+      </section>
+      <section class="activity">
+        <h2><svg aria-hidden="true"><use href="#monitor"/></svg>Desktop actions <span id="platform"></span></h2>
+        <div id="tentative" hidden><h3>Possible next step</h3><p></p></div>
+        <div id="actions" class="scroll">
+          <div id="waiting">
+            <svg viewBox="0 0 100 72" aria-hidden="true">
+              <rect x="8" y="6" width="68" height="47" rx="5"/>
+              <path d="M8 17h68M16 12h.1M22 12h.1M28 12h.1" />
+              <path class="pointer" d="M57 31l32 13-12 4 8 12-6 4-8-13-8 10z"/>
+            </svg>
+            <strong>No actions yet</strong>
+            <p>Steps appear as the agent works.</p>
+          </div>
+          <ol id="steps" aria-live="polite"></ol>
+        </div>
+        <div id="metrics" hidden>
+          <h3>Latest timings</h3>
+          <dl></dl>
+        </div>
+      </section>
+    </div>
+  </main>
+  <noscript>Enable JavaScript for microphone and desktop controls.</noscript>
+</body>
+</html>
