@@ -92,3 +92,29 @@ To reproduce on Linux, set the Piper paths as above and run the following separa
 python3 tests/piper_memory.py
 python3 tests/piper_memory.py --no-arena
 ```
+
+### Does memory keep growing with sentence length?
+
+The [length and ordering experiment](piper-retention.jsonl) used the same 12-vCPU Prime Linux host, four Piper threads and one fresh worker per condition. Each worker alternated 24 synthetic stories with 24 short phrases in three blocks. No worker restarted. The measurements are samples taken after synthesis. They exclude the Rust process and other models.
+
+| Story order or change | Peak in each block, MiB | Final MiB | Median short phrase to first audio |
+| --- | --- | ---: | ---: |
+| Same length | 348 / 348 / 349 | 349 | 38 ms |
+| Increasing length | 340 / 344 / 346 | 346 | 36 ms |
+| Longest first | 347 / 348 / 348 | 347 | 38 ms |
+| Increasing, glibc trim after a 4.5 s frame | 335 / 398 / 400 | 396 | 37 ms |
+| Increasing, ONNX CPU arena disabled | 280 / 268 / 281 | 267 | 43 ms |
+| Increasing, split long stories at a clause | 250 / 252 / 326 | 326 | 38 ms |
+
+The default runs reached most of their measured peak in the first block. The allocator change saved memory here but increased median short-phrase latency. Splitting a sentence changes prosody. Neither change ships by default. This short test cannot establish a lifetime memory bound.
+
+```sh
+python3 tests/piper_retention.py replay --order flat
+python3 tests/piper_retention.py replay --order long-first
+python3 tests/piper_retention.py replay --order ramp
+python3 tests/piper_retention.py replay --order ramp --trim-ms 4500
+python3 tests/piper_retention.py replay --order ramp --no-arena
+python3 tests/piper_retention.py replay --order ramp --split
+```
+
+For the full service with separately hosted local models, use `python3 tests/piper_retention.py session --no-workers --turns 30`. This opt-in harness instruments the existing interpreter in a temporary directory. It reports worker replacement and frame timing without logging synthesized text.
