@@ -1,0 +1,109 @@
+# Native desktop intent training set. @ is a single explicitly named app.
+open	start @
+open	start up @
+open	get @ started
+open	open up @
+open	bring up @
+open	pull up @
+open	fire up @
+open	pop open @
+open	pop up @
+open	load @
+open	launch @
+open	start up @ please
+open	let's open @
+open	let's launch @
+open	bring @ up
+open	pull @ up
+focus	bring @ to front
+focus	bring @ forward
+focus	bring @ back
+focus	switch back to @
+focus	go back to @
+focus	make @ active
+focus	focus on @
+focus	jump to @
+focus	take me to @
+focus	return to @
+focus	switch over to @
+focus	go to @
+focus	activate @
+focus	get @ to front
+focus	raise @
+focus	bring @ into focus
+left	tile @ left
+left	place @ on left
+left	position @ to left side
+left	dock @ left
+left	push @ to left
+left	set @ on left half
+left	@ on left
+left	align @ left
+left	send @ to left side
+left	place @ left side
+left	shift @ left
+left	left half for @
+right	tile @ right
+right	place @ on right
+right	position @ to right side
+right	dock @ right
+right	push @ to right
+right	set @ on right half
+right	@ on right
+right	align @ right
+right	send @ to right side
+right	place @ right side
+right	shift @ right
+right	right half for @
+max	expand @
+max	maximize @
+max	make @ full screen
+max	fill screen with @
+max	stretch @ to full screen
+max	enlarge @
+max	put @ in full screen
+max	@ full screen
+max	set @ to full screen
+max	make @ fill screen
+max	maximise @
+max	use full screen for @
+describe	what apps are running
+describe	which apps are open
+describe	what windows are visible
+describe	list open apps
+describe	show running apps
+describe	list active windows
+describe	what's on desktop
+describe	show current windows
+describe	what's on screen
+describe	what do you see
+describe	what app is active
+describe	what's open now
+describe	tell me what's running
+describe	give me list of windows
+describe	which windows are open
+describe	show me open windows
+reject	don't open @
+reject	do not open @
+reject	never launch @
+reject	what is @
+reject	how do you open @
+reject	why start @
+reject	tell me about @
+reject	tell me how to start @
+reject	are you running @
+reject	what does @ do
+reject	are these windows open
+reject	if you start @
+reject	maybe open @ later
+reject	I'm not asking you to start @
+reject	is @ already open
+reject	which app should I use
+reject	I might use @
+reject	when you open @
+reject	what is on left
+reject	does @ support full screen
+reject	run something in @
+reject	is @ active
+reject	wait before opening @
+reject	cancel @

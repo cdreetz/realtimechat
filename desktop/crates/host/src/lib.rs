@@ -1,6 +1,30 @@
 //! Native host actions. Dispatch only approved actions on one blocking worker.
 //! No model-supplied program names, shell commands, key chords or clipboard.
 
+mod controls;
+pub use controls::{clear_controls, describe_control, summarize_inspection};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+struct Guard<'a> {
+    cancelled: &'a AtomicBool,
+    deadline: Instant,
+}
+
+impl Guard<'_> {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("Desktop request cancelled".into());
+        }
+        if Instant::now() >= self.deadline {
+            return Err("Desktop request timed out. Check the app before retrying".into());
+        }
+        Ok(())
+    }
+}
+
 use rt_protocol::{Action, App, Layout};
 
 #[cfg(target_os = "macos")]
@@ -14,7 +38,24 @@ mod platform {
     pub fn available() -> Result<(), String> {
         Err("Live control requires macOS or Linux/X11".into())
     }
-    pub fn execute(_: &super::Action) -> Result<String, String> {
+    pub(super) fn preflight() -> Result<(), String> {
+        available()
+    }
+    pub(super) struct Identity;
+    pub(super) fn press(
+        _: super::App,
+        _: &super::controls::Control,
+        _: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        available()
+    }
+    pub(super) fn scan(
+        _: super::App,
+        _: &super::Guard,
+    ) -> Result<Vec<super::controls::Control>, String> {
+        available().map(|_| vec![])
+    }
+    pub(super) fn execute(_: &super::Action, _: &super::Guard) -> Result<String, String> {
         available().map(|_| String::new())
     }
 }
@@ -22,8 +63,51 @@ mod platform {
 /// Check for a desktop session without prompting for permissions or launching apps.
 pub use platform::available;
 
+/// Check native session and accessibility availability without launching apps,
+/// prompting for permissions, or disclosing any window data.
+pub fn accessibility_preflight() -> Result<(), String> {
+    available()?;
+    platform::preflight()
+}
+
+/// Explicit GUI smoke check. Opens or focuses Calculator and reads supported
+/// controls, without activating any of them or sending data to a model.
+pub fn calculator_smoke() -> Result<String, String> {
+    accessibility_preflight()?;
+    let app = App::Calculator;
+    execute(&Action::OpenApp { app })?;
+    let inspected = execute(&Action::InspectUi { app });
+    clear_controls();
+    let detail = inspected?;
+    let data: serde_json::Value = serde_json::from_str(&detail).map_err(|e| e.to_string())?;
+    if data["controls"].as_array().is_none_or(|c| c.is_empty()) {
+        return Err("Calculator opened but exposed no supported buttons. Check Accessibility access and choose the basic layout.".into());
+    }
+    Ok(format!(
+        "Calculator opened. {} No control activated.",
+        summarize_inspection(&detail)
+    ))
+}
+
 /// Synchronous by design. The caller owns turn cancellation and approval.
 pub fn execute(action: &Action) -> Result<String, String> {
+    execute_cancellable(action, &AtomicBool::new(false))
+}
+
+pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<String, String> {
+    let guard = Guard {
+        cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    guard.check()?;
+    match action {
+        Action::InspectUi { app } => {
+            return controls::inspect(*app, &guard, || platform::scan(*app, &guard))
+        }
+        Action::ActivateControl { app, handle } => return controls::activate(*app, handle, &guard),
+        Action::DescribeDesktop => (),
+        _ => clear_controls(),
+    }
     if let Action::TypeText { app, text } = action {
         if !matches!(app, App::Editor | App::Notes) {
             return Err("Only Editor and Notes accept dictation".into());
@@ -33,7 +117,7 @@ pub fn execute(action: &Action) -> Result<String, String> {
             return Err("Expected 1–4096 bytes of plain text, with optional newlines".into());
         }
     }
-    platform::execute(action)
+    platform::execute(action, &guard)
 }
 
 const APPS: [App; 6] = [
@@ -69,6 +153,41 @@ fn span(width: u32, layout: Layout) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_before_os_access() {
+        let flag = AtomicBool::new(true);
+        for action in [
+            Action::DescribeDesktop,
+            Action::InspectUi { app: App::Notes },
+            Action::OpenApp { app: App::Terminal },
+            Action::ActivateControl {
+                app: App::Editor,
+                handle: "fake".into(),
+            },
+        ] {
+            assert!(execute_cancellable(&action, &flag)
+                .unwrap_err()
+                .contains("cancelled"));
+        }
+    }
+
+    #[test]
+    fn no_guessed_handles_or_control_characters() {
+        assert!(describe_control(App::Editor, &"a".repeat(32)).is_err());
+        assert!(execute(&Action::ActivateControl {
+            app: App::Browser,
+            handle: "forged".into()
+        })
+        .is_err());
+        assert!(!controls::safe_label("abc\n"));
+        assert!(!controls::safe_label("foo\u{202e}bar"));
+        assert!(!controls::safe_label(&"x".repeat(97)));
+        assert_eq!(
+            summarize_inspection(r#"{"controls":[{"label":"private"}]}"#),
+            "Found 1 supported control."
+        );
+    }
 
     #[test]
     fn rejects_unsafe_input_before_any_desktop_access() {

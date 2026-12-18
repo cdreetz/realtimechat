@@ -21,9 +21,26 @@ The parser understands open, launch, focus, switch to, snap, move, maximize and 
 
 Negation, quotation, hypotheticals and delay words block the local early path. This is a conservative English grammar and cannot anticipate a later change of mind or every transcription error. Revision replaces queued work. An already-started host call may finish. A later layout correction can move the same app again, but an app already opened stays open. There is no implicit undo. The action ledger lasts one turn, so repeating a command in a later turn is allowed.
 
+## Local action model
+
+When a final transcript misses the grammar and has no queued clause, the Rust classifier can still handle phrases such as “Please fire up my editor” and “Bring the browser to the front”. It learns multinomial naïve Bayes weights once per process from [108 labeled examples](../crates/engine/data/intent-train.tsv). Each example uses a placeholder for exactly one app or omits the target for desktop queries. Training uses uniform class priors and additive smoothing of 0.12. A decision needs a 4-to-1 likelihood margin over the runner-up. The margin is a rejection threshold, not a probability of correctness.
+
+The labels cover open, focus, left, right, maximize, describe and reject. The classifier abstains on unknown vocabulary, conflicting directions, multiple targets and many indirect requests. Final slot checks require a compatible verb, direction and target. The model cannot propose typing, inspect UI labels, press controls or dispatch early. An abstention hands the request to the configured planner if available. A separate deterministic dictation rule accepts the acoustic confusion “tight in Notes” as a request to **review** an insertion only on microphone turns. The user sees the original transcript and exact proposed text before deciding. The rule never infers a missing dictation verb.
+
+In a Prime Linux release build, the combined grammar and model matched **39 of 40** positive requests in the [evaluation set](../crates/engine/data/intent-eval.tsv), abstaining once. The 40 negative cases produced zero actions. None of the 80 single-request cases executed at any interim word prefix. The evaluation uses hand-written English commands and related phrasings, including templates also represented in training. It measures first-action selection on text. It does not establish performance on unfamiliar speech, other accents or real-world noise.
+
+| Prime CPU probe | p95 |
+| --- | ---: |
+| Final transcript to first scheduler decision across the 80 cases | 1,462 ns |
+| Start + two partials to first early dispatch | 641 ns |
+| Held plan + final to dispatch and speech request | 691 ns |
+| Detector processing one 20 ms frame | 1,062 ns |
+
+Final dispatch had a median of 851 ns. The other three probes ran for 25,000 measured iterations each. All are scheduler or detector timings. They exclude model inference for speech recognition, network delay, display and OS work.
+
 ## Stream and cancellation contract
 
-1. Create one `Engine::new(online)` per session. Start each typed or spoken turn with `Input::SpeechStart`. Stop prior playback and discard prior work on `Effect::Reset`.
+1. Create one `Engine::new(online)` per session. Start each typed or spoken turn with `Input::SpeechStart`. Call `engine.mark_voice()` immediately afterwards for microphone turns only. Stop prior playback and discard prior work on `Effect::Reset`.
 2. For voice, feed 480 signed mono samples at 24 kHz into `Vad::push`. If the detector was already active **before** this call, forward the frame. On `Start`, forward the returned pre-roll once, including the current frame. On `End`, commit after forwarding the last frame. Keep ASR segment IDs in the driver to reject stale transcript callbacks.
 3. Deliver each complete current hypothesis in `Input::Transcript`. Use one final per segment. Feed `Tick` with monotonic milliseconds to enable speculation. A native command bypasses network planning. Other multiword requests can start a model call after 120 ms without a changed hypothesis.
 4. Hold every speculative model delta and tool call. Reuse them only on an exact matching final with unchanged action context. A revision cancels the request. Model tools always wait for final input. A speculative failure falls back to one committed request.
@@ -31,6 +48,12 @@ Negation, quotation, hypotheticals and delay words block the local early path. T
 6. On `Interrupt` or a standalone “stop”, abort active model work, clear queued playback and cancel unstarted desktop work. An in-flight OS operation cannot be rolled back. Only a new speech start can reopen input. Model and action IDs are session-unique and discard late callbacks.
 
 The acoustic gate uses a DC blocker, a ratio of first-difference to signal power, a moving noise estimate and separate attack and sustain thresholds. It requires 60 ms of voiced frames and carries up to 300 ms of onset history. It waits 420 ms of quiet before committing, extends this to 900 ms for unfinished connectors or a dictation target awaiting text, and caps each segment at 45 seconds including pre-roll. These are frame-count thresholds, not measured microphone-to-action latencies. Echo cancellation is provided by the capture device or browser. The gate cannot identify the speaker or reliably reject nearby speech, music or speaker echo.
+
+## First spoken phrase
+
+The speech queue receives completed sentences immediately. For a long opening sentence the first phrase can also end at a comma, semicolon, colon or dash after 45 spoken characters. Without such a boundary it goes out at the first word break at or beyond 95 characters. Subsequent phrases favor complete sentences, with a fallback at 180 characters. A tool boundary or the end of a response flushes the remaining phrase.
+
+The scheduler buffers incomplete words so a streamed decimal stays intact. It omits fenced code, URL tokens and unusually long tokens from synthesis, while the UI still receives the complete text. Those omissions do not consume the first phrase's character budget. These thresholds decide when synthesis can begin. Audible onset also depends on synthesis and playback.
 
 ## Limits and measurement
 
@@ -40,6 +63,7 @@ Run these from `desktop/` on the build host.
 
 ```sh
 cargo test -p rt-engine
+cargo test --release -p rt-engine --test intent_eval -- --nocapture
 cargo run -p rt-engine --example vad_replay -- ../sample/female.wav
 cargo bench -p rt-engine --bench dispatch
 ```
@@ -59,5 +83,19 @@ cargo run --release -p rt-local-asr --features whisper --example replay -- \
 The replay measures model load and each decode separately. It processes successive windows as fast as the CPU allows and prints the recognized text. It neither drives a desktop nor uploads audio. Recognizing a complete sentence on this fixture does not establish the error rate on desktop commands.
 
 The local path reuses one decoder state across calls. A two-phase low-pass filter converts incoming 24 kHz samples to Whisper's 16 kHz input. The `Segment` helper makes the first hypothesis eligible at 600 ms of buffered audio, including pre-roll. It then requests updates every 200 ms for the first four seconds and about every 340 ms afterwards. The endpoint bypasses that schedule. A blocking worker decodes one hypothesis while the microphone keeps capturing. The driver drains accumulated frames before taking the next snapshot. This skips obsolete work when decoding falls behind. The newest cumulative hypothesis replaces the prior one in the same scheduler used for API transcripts.
+
+The recognizer installs whisper-rs logging hooks with both logging backends disabled before loading a model. This silences native debug messages that otherwise expose decoded tokens even with per-request printing turned off. The replay tools intentionally print fixture transcripts. Only use them with non-sensitive audio.
+
+Shortened encoder windows can produce incomplete or repeated phrases. For clips up to six seconds, a final ending on an article, connector or preposition gets one wider-context decode. The new result must preserve the original prefix except its dangling final word, add words, and end cleanly. A repeated multiword hypothesis is held until the final and needs independent confirmation. The recognizer never dispatches a string formed by deleting repeated words. Dictation is excluded from this repeated-phrase repair.
+
+To check speech separately from text, the [preview evaluation](../crates/engine/voice_eval.py) synthesizes twelve sample requests and distractors with Piper and sends 20 ms microphone frames at wall-clock speed to a new local preview session. It checks the action sequence, target app, layout and review request. It always declines dictation and does not score the spelling of the proposed text. The first Python needs `websockets` and the second needs the same Piper environment used for speech output.
+
+```sh
+cargo build --release -p realtime-desktop --features local-asr
+python3 crates/engine/voice_eval.py target/release/realtime-desktop \
+  /path/to/ggml-base.en.bin /path/to/piper/bin/python3 /path/to/voice.onnx
+```
+
+Set `RT_EVAL_EXTRA=1` to include six additional short requests and distractors. The first 12 cases provided the acoustic baseline and informed the retry policy. Compare them separately from the extra six. A single synthetic voice and noise-free PCM cannot measure real microphone performance.
 
 This is repeated inference over growing audio, without a streaming encoder cache. Longer utterances cost more, and the model can revise previously recognized text. The recognizer uses greedy decoding, up to four CPU threads and a shorter encoder window on clips below 28 seconds. Keep the first experiments in preview mode. Using local recognition does not prevent a separately enabled remote planner or voice provider from receiving text.

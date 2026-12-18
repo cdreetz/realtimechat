@@ -3,7 +3,7 @@
 use crate::{
     model,
     realtime::{self, Audio},
-    Config,
+    tasks, Config,
 };
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -15,7 +15,10 @@ use rt_protocol::Action;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -42,6 +45,7 @@ enum Client {
         id: u64,
         allow: bool,
     },
+    Task(tasks::Request),
     Stop,
 }
 
@@ -64,6 +68,7 @@ pub enum Event {
         error: String,
     },
     Model(Input),
+    TaskError(String),
     Host {
         id: u64,
         result: Result<String, String>,
@@ -86,9 +91,11 @@ struct Operation {
     early: bool,
     start: Instant,
     work: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
         if let Some(work) = &self.work {
             work.abort()
         }
@@ -96,7 +103,11 @@ impl Drop for Operation {
 }
 impl Operation {
     fn update(&self, status: &str, detail: &str) -> Value {
-        json!({"type":"action","id":self.id,"action":self.action,"early":self.early,
+        let action = match &self.action {
+            Action::ActivateControl { app, .. } => json!({"kind":"activate_control","app":app}),
+            other => json!(other),
+        };
+        json!({"type":"action","id":self.id,"action":action,"early":self.early,
             "status":status,"detail":detail,"ms":self.start.elapsed().as_millis()})
     }
 }
@@ -112,6 +123,8 @@ struct Turn {
     waiting: Option<Instant>,
     first_audio: bool,
     first_action: bool,
+    reply_changed: bool,
+    inspected: Option<rt_protocol::App>,
 }
 
 struct Session {
@@ -135,7 +148,9 @@ struct Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        self.active.take();
         self.cancel_plan();
+        rt_host::clear_controls();
     }
 }
 
@@ -150,6 +165,8 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
             }
         }
     });
+    let mut emergency = cfg.stop.subscribe();
+    let mut snapshots = cfg.tasks.as_ref().map(|t| t.snapshots.clone());
     let mut s = Session {
         engine: Engine::new(cfg.chat.is_some()),
         cfg,
@@ -171,16 +188,30 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
     };
     s.emit(
         json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
-        "voice":s.has_asr(),"tts":s.cfg.key.is_some(),"agent":s.cfg.chat.is_some(),
+        "tasks":s.cfg.tasks.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")}),
     );
-    let mut time = tokio::time::interval(Duration::from_millis(30));
+    if let Some(rx) = &mut snapshots {
+        s.emit(json!({"type":"tasks","items":*rx.borrow_and_update()}));
+    }
+    let mut time = tokio::time::interval(Duration::from_millis(16));
     time.set_missed_tick_behavior(MissedTickBehavior::Skip);
     while !s.disconnected {
         tokio::select! {
+            biased;
+            _ = emergency.changed() => s.client(Client::Stop),
             _ = &mut writer => break,
-            Some(event) = events.recv() => s.handle(event),
             _ = time.tick() => s.tick(),
+            update = async { snapshots.as_mut().unwrap().changed().await }, if snapshots.is_some() => {
+                if update.is_err() {
+                    snapshots = None;
+                    s.error("Task store unavailable. Background processing stopped.");
+                } else {
+                    s.emit(json!({"type":"tasks","items":*snapshots.as_mut().unwrap().borrow_and_update()}));
+                }
+            },
+            // A buffered Stop or disconnect takes priority over a host
+            // result that might dispatch the next pending mutation.
             message = stream.next() => match message {
                 Some(Ok(Message::Text(raw))) => match serde_json::from_str(&raw) {
                     Ok(command) => s.client(command),
@@ -189,7 +220,8 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
                 Some(Ok(Message::Binary(frame))) => s.frame(&frame),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
                 _ => break,
-            }
+            },
+            Some(event) = events.recv() => s.handle(event),
         }
     }
     writer.abort();
@@ -222,6 +254,9 @@ impl Session {
         self.emit(json!({"type":"metric","label":label,"ms":self.started.elapsed().as_millis()}));
     }
     fn tick(&mut self) {
+        if std::mem::take(&mut self.turn.reply_changed) {
+            self.emit(json!({"type":"reply","text":self.turn.output,"final":false}));
+        }
         if self
             .turn
             .waiting
@@ -239,8 +274,30 @@ impl Session {
         self.drive(Input::Tick);
     }
 
+    fn task(&mut self, request: tasks::Request) {
+        let Some(tasks) = &self.cfg.tasks else {
+            self.error("Background tasks require a configured planner.");
+            return;
+        };
+        match tasks.request(request) {
+            Ok(reply) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = reply
+                        .await
+                        .unwrap_or_else(|_| Err("Task service stopped.".into()))
+                    {
+                        let _ = tx.send(Event::TaskError(e)).await;
+                    }
+                });
+            }
+            Err(e) => self.error(&e),
+        }
+    }
+
     fn client(&mut self, command: Client) {
         match command {
+            Client::Task(request) => self.task(request),
             Client::Stop => {
                 self.stop_mic();
                 self.drive(Input::Interrupt);
@@ -262,7 +319,7 @@ impl Session {
                 self.rest();
             }
             Client::Tts { enabled } => {
-                self.tts = enabled && self.cfg.key.is_some();
+                self.tts = enabled && (self.cfg.key.is_some() || self.cfg.piper.is_some());
                 if !self.tts {
                     self.drop_voice();
                 }
@@ -283,7 +340,13 @@ impl Session {
                     .as_ref()
                     .is_some_and(|op| op.id == id && op.work.is_none())
                 {
-                    if allow {
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|op| op.start.elapsed() >= Duration::from_secs(45))
+                    {
+                        self.finish_action(Err("Approval expired.".into()), true)
+                    } else if allow {
                         self.dispatch()
                     } else {
                         self.finish_action(Err("Declined.".into()), true)
@@ -318,7 +381,22 @@ impl Session {
                 self.drop_voice();
                 self.error(&error);
             }
+            // Never present a planner's simulated success as host evidence.
+            // Preserve tool rounds, but summarize preview work locally.
+            Event::Model(Input::ModelText { .. })
+                if self.turn.inspected.is_some()
+                    || (!self.cfg.live && !self.turn.results.is_empty()) => {}
+            // A planner that has seen untrusted window labels loses all
+            // authority except proposing one user-reviewed press.
+            Event::Model(Input::ModelDone { id, calls }) => {
+                if approved_sequence(self.turn.inspected, &calls) {
+                    self.drive(Input::ModelDone { id, calls });
+                } else {
+                    self.drive(Input::ModelError{id,error:"Invalid action sequence. Inspect controls before proposing one activation.".into()});
+                }
+            }
             Event::Model(input) => self.drive(input),
+            Event::TaskError(error) => self.error(&error),
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
             }
@@ -340,6 +418,21 @@ impl Session {
             self.turn.voice = false;
             self.turn.waiting = None;
             self.state("thinking");
+        }
+        if let Some(objective) = tasks::background(&text) {
+            if done {
+                self.drive(Input::Interrupt);
+                self.task(tasks::Request::Submit {
+                    objective: objective.to_owned(),
+                });
+            } else {
+                // Revoke any speculative request from an earlier hypothesis.
+                self.drive(Input::Transcript {
+                    text: String::new(),
+                    is_final: false,
+                });
+            }
+            return;
         }
         self.drive(Input::Transcript {
             text,
@@ -424,6 +517,7 @@ impl Session {
                 }
                 self.drive(Input::SpeechStart);
                 self.turn.voice = true;
+                self.engine.mark_voice();
                 self.feed_mic(Audio::Pcm(preroll));
             }
             Some(VadEvent::End) => {
@@ -476,6 +570,7 @@ impl Session {
         self.cancel_plan();
         self.drop_voice();
         if let Some(op) = self.active.take() {
+            op.cancelled.store(true, Ordering::Release);
             self.emit(op.update(
                 "cancelled",
                 if op.work.is_some() {
@@ -485,6 +580,7 @@ impl Session {
                 },
             ));
         }
+        rt_host::clear_controls();
         self.turn = Turn::default();
         self.started = Instant::now();
         self.emit(json!({"type":"clear_audio"}));
@@ -524,14 +620,19 @@ impl Session {
                     let Some(model) = self.cfg.chat.clone() else {
                         continue;
                     };
-                    let messages =
-                        model::messages(&self.history, &text, &self.turn.results, self.cfg.live);
+                    let allow_tools =
+                        !self.turn.results.is_empty() || !model::conversational(&text);
+                    let messages = if allow_tools {
+                        model::messages(&self.history, &text, &self.turn.results, self.cfg.live)
+                    } else {
+                        model::conversation(&self.history, &text)
+                    };
                     let tx = self.tx.clone();
                     self.metric("Model start");
                     self.plan = Some((
                         id,
                         tokio::spawn(async move {
-                            let input = match model.generate(id, messages, &tx).await {
+                            let input = match model.generate(id, messages, allow_tools, &tx).await {
                                 Ok(calls) => Input::ModelDone { id, calls },
                                 Err(error) => Input::ModelError { id, error },
                             };
@@ -540,29 +641,49 @@ impl Session {
                     ));
                 }
                 Effect::Execute { id, action, early } => {
-                    let approval = matches!(action, Action::TypeText { .. });
+                    let approval = match &action {
+                        Action::TypeText{..} => Some(Ok("Confirm this exact insertion.".to_string())),
+                        Action::InspectUi{app} => Some(Ok(format!("Share visible control labels from {app:?} with the configured planner for this turn?"))),
+                        Action::ActivateControl{app,handle} => Some(rt_host::describe_control(*app,handle)),
+                        _ => None,
+                    };
                     let op = Operation {
                         id,
                         action,
                         early,
                         start: Instant::now(),
                         work: None,
+                        cancelled: Arc::new(AtomicBool::new(false)),
                     };
-                    if approval {
-                        self.emit(op.update("approval", "Confirm this exact insertion."));
-                    }
                     self.active = Some(op);
-                    if !approval {
-                        self.dispatch()
+                    match approval {
+                        Some(Ok(detail)) if !early => {
+                            self.emit(self.active.as_ref().unwrap().update("approval", &detail))
+                        }
+                        Some(Ok(_)) => self.finish_action(
+                            Err("Sensitive commands require a final transcript.".into()),
+                            true,
+                        ),
+                        Some(Err(e)) => self.finish_action(Err(e), false),
+                        None => self.dispatch(),
                     }
                 }
                 Effect::Reply { text } => {
+                    let first = self.turn.output.is_empty();
                     self.turn.output.push_str(&text);
-                    self.emit(json!({"type":"reply","text":self.turn.output,"final":false}));
+                    if first {
+                        self.metric("First token");
+                        self.emit(json!({"type":"reply","text":self.turn.output,"final":false}));
+                    } else {
+                        self.turn.reply_changed = true;
+                    }
                 }
                 Effect::Speak { text } => self.speak(text),
                 Effect::Error { message } => self.error(&message),
                 Effect::Done => {
+                    self.turn.reply_changed = false;
+                    self.turn.results.clear();
+                    rt_host::clear_controls();
                     self.emit(json!({"type":"reply","text":self.turn.output,"final":true}));
                     if !self.turn.output.is_empty() {
                         // Keep only completed turns. Cancelled speculative tokens
@@ -586,6 +707,8 @@ impl Session {
         let Some(op) = &self.active else { return };
         let action = op.action.clone();
         let id = op.id;
+        let cancelled = op.cancelled.clone();
+        let early = op.early;
         self.emit(op.update("running", ""));
         if !self.turn.first_action {
             self.turn.first_action = true;
@@ -601,17 +724,31 @@ impl Session {
             let result = if live {
                 // Acquire before spawn_blocking. Move the permit into the actual
                 // call so cancellation never lets two host mutations overlap.
-                let Ok(permit) = gate.acquire_owned().await else {
-                    return;
+                let flag = cancelled.clone();
+                let work = async move {
+                    // An early command must not sit behind a previous,
+                    // cancelled host operation while the user revises it.
+                    let permit = if early {
+                        gate.try_acquire_owned()
+                            .map_err(|_| "Desktop busy. Early action skipped.")?
+                    } else {
+                        gate.acquire_owned()
+                            .await
+                            .map_err(|_| "Host unavailable.")?
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        rt_host::execute_cancellable(&action, &flag)
+                    })
+                    .await
+                    .map_err(|_| "Desktop worker failed.")?
                 };
-                let work = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    rt_host::execute(&action)
-                });
                 match tokio::time::timeout(Duration::from_secs(10), work).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(_)) => Err("Desktop worker failed.".into()),
-                    Err(_) => Err("Desktop did not respond. Check the app before retrying.".into()),
+                    Ok(result) => result,
+                    Err(_) => {
+                        cancelled.store(true, Ordering::Release);
+                        Err("Desktop did not respond. Check the app before retrying.".into())
+                    }
                 }
             } else {
                 Ok("Preview only. No desktop changes.".into())
@@ -626,7 +763,14 @@ impl Session {
     fn finish_action(&mut self, result: Result<String, String>, cancelled: bool) {
         let Some(op) = self.active.take() else { return };
         let ok = result.is_ok();
-        let detail = result.unwrap_or_else(|e| e);
+        let raw = result.unwrap_or_else(|e| e);
+        let detail = match &op.action {
+            Action::InspectUi { app } if ok && self.cfg.live => {
+                self.turn.inspected = Some(*app);
+                rt_host::summarize_inspection(&raw)
+            }
+            _ => raw.clone(),
+        };
         self.emit(op.update(
             if cancelled {
                 "cancelled"
@@ -639,11 +783,57 @@ impl Session {
         ));
         self.turn
             .results
-            .push(json!({"action":op.action,"result":{"ok":ok,"detail":detail}}));
+            .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
         self.drive(Input::ActionResult {
             id: op.id,
             ok,
             detail,
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn valid_task(data: &Value) -> bool {
+    matches!(
+        serde_json::from_value::<Client>(data.clone()),
+        Ok(Client::Task(_))
+    )
+}
+
+fn approved_sequence(inspected: Option<rt_protocol::App>, calls: &[Action]) -> bool {
+    if let Some(expected) = inspected {
+        return calls.is_empty()
+            || matches!(calls,[Action::ActivateControl{app,..}] if *app==expected);
+    }
+    calls.iter().enumerate().all(|(i, call)| match call {
+        Action::InspectUi { .. } => i + 1 == calls.len(),
+        Action::ActivateControl { .. } => false,
+        _ => true,
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rt_protocol::App;
+    #[test]
+    fn untrusted_controls_can_only_propose_one_matching_press() {
+        let app = App::Notes;
+        let inspect = Action::InspectUi { app };
+        let press = Action::ActivateControl {
+            app,
+            handle: "untrusted".into(),
+        };
+        let other = Action::FocusApp { app: App::Terminal };
+        assert!(approved_sequence(None, &[other.clone(), inspect.clone()]));
+        assert!(!approved_sequence(None, &[inspect, other.clone()]));
+        assert!(!approved_sequence(None, std::slice::from_ref(&press)));
+        assert!(!approved_sequence(Some(app), std::slice::from_ref(&other)));
+        assert!(!approved_sequence(
+            Some(App::Editor),
+            std::slice::from_ref(&press)
+        ));
+        assert!(approved_sequence(Some(app), std::slice::from_ref(&press)));
+        assert!(approved_sequence(Some(app), &[]));
+        assert!(!approved_sequence(Some(app), &[press.clone(), press]));
     }
 }

@@ -35,3 +35,15 @@ node tests/ui.cjs "$url"
 ```
 
 The first suite needs Node 18 or newer. The browser suite uses playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). It launches Chromium with a fake microphone in an isolated test environment. It checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. It does not call a speech API or control a live desktop.
+
+## Actions, editing and tasks
+
+**Inspect** asks whether to share visible control names and roles in one app with the planner. Review private labels before approving. **Activate** is a separate decision. It shows which control the agent wants to press. **Edit** on a proposed insertion declines the old request, switches off keyboard streaming and copies the text into the composer. Use Shift+Enter for line breaks. Sending the revision creates a new review.
+
+With a planner configured, open **Tasks** to send an objective to the worker model. You can also say “Work in the background on drafting a short introduction.” Workers have no desktop tools. The task list shows the saved objective, state and result. Expand an item to see **Cancel** while it runs, **Retry** for an unfinished task or **Forget** for a completed or stopped one. Confirm removal to delete the saved entry. A retry sends the objective again and can incur charges. The panel’s foreground **Stop** leaves worker tasks alone.
+
+The Rust host stores task state separately from the conversation. On macOS the default directory is `~/Library/Application Support/RealtimeDesktop/Tasks`. On Linux it is `~/.local/state/realtime-desktop`. A task running during a server exit can appear as interrupted at the next launch. Check the state before retrying. A worker provider may retain its own records even after you forget a local task.
+
+Use **Reconnect** to attach to the same running host after a lost connection. The new session starts with microphone and keyboard streaming off. No input or approvals are replayed. Earlier messages in the tab remain visible for reference. The task list refreshes from the host. If the host restarted, use its new private link or **Restart preview** in the [Mac app](../packaging/macos/README.md).
+
+Run `node tests/ui-work.cjs` from the desktop directory after building the release binary. This independent test uses a real Rust session, an isolated task directory, a loopback model fixture and Chromium. It exercises cancellation, retry, saved results, removal, inspection consent, dictation revisions, single-controller exclusion and reconnect.

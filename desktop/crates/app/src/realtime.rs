@@ -97,15 +97,14 @@ pub async fn transcribe(
             let Some(samples) = segment.snapshot(done) else {
                 continue;
             };
-            let model = model.clone();
-            let text = tokio::task::spawn_blocking(move || {
-                model
-                    .lock()
-                    .map_err(|_| "Speech decoder unavailable")?
-                    .transcribe(&samples)
-            })
-            .await
-            .map_err(|_| "Speech worker failed.")??;
+            // A cancelled decode can still own Whisper until native code
+            // returns. Wait asynchronously so repeated interruptions cannot
+            // accumulate blocking threads or stale decodes behind that call.
+            let mut model = model.clone().lock_owned().await;
+            let text =
+                tokio::task::spawn_blocking(move || model.transcribe_segment(&samples, done))
+                    .await
+                    .map_err(|_| "Speech worker failed.")??;
             tx.send(Event::Transcript {
                 generation,
                 text,
@@ -202,6 +201,9 @@ pub async fn synthesize(
     mut phrases: Receiver<String>,
     tx: Sender<Event>,
 ) -> Result<(), String> {
+    if let Some(piper) = &cfg.piper {
+        return piper.speak(generation, phrases, tx).await;
+    }
     let mut ws = connect(&cfg, &format!("model={}", cfg.voice_model)).await?;
     while let Some(phrase) = phrases.recv().await {
         timeout(

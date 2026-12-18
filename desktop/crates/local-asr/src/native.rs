@@ -16,6 +16,11 @@ impl Recognizer {
         if path.contains('\0') || !std::path::Path::new(path).is_file() {
             return Err("Expected a local whisper.cpp model file".into());
         }
+        // whisper.cpp emits token-level debug traces independently of the
+        // per-decode print_* flags. Route both native loggers to whisper-rs
+        // before creating any model. Neither logging backend is enabled.
+        static SILENCE: std::sync::Once = std::sync::Once::new();
+        SILENCE.call_once(whisper_rs::install_logging_hooks);
         let context = WhisperContext::new_with_params(path, WhisperContextParameters::default())
             .map_err(|e| format!("Loading speech model failed: {e}"))?;
         let state = context
@@ -32,6 +37,12 @@ impl Recognizer {
     /// Decode a complete 24 kHz mono hypothesis. The caller replaces the
     /// previous transcript with the result, never appends two hypotheses.
     pub fn transcribe(&mut self, pcm24: &[i16]) -> Result<String, String> {
+        self.transcribe_segment(pcm24, true)
+    }
+
+    /// A partial prioritizes bounded decode time. A short final with an
+    /// incomplete ending can afford one wider-context correction.
+    pub fn transcribe_segment(&mut self, pcm24: &[i16], done: bool) -> Result<String, String> {
         if pcm24.len() > MAX_SAMPLES {
             return Err("Local speech segment exceeds 45 seconds".into());
         }
@@ -40,7 +51,27 @@ impl Recognizer {
         }
         resample(pcm24, &mut self.mono);
         let text = self.decode(64)?;
+        if self.mono.len() <= 6 * 16_000 {
+            if let Some(words) = super::repeated_phrase(&text) {
+                if done {
+                    let retry = self.decode(384)?;
+                    if super::confirms_phrase(&words, &retry) {
+                        return Ok(retry);
+                    }
+                }
+                return Ok(String::new());
+            }
+        }
         if !super::repeated_tail(&text) {
+            // A reduced acoustic window sometimes truncates the final noun.
+            // Widen only on evidence of a cut-off, and never promote a
+            // substantially different hypothesis into a command.
+            if done && self.mono.len() <= 6 * 16_000 && super::dangling(&text) {
+                let retry = self.decode(384)?;
+                if super::extends_fragment(&text, &retry) {
+                    return Ok(retry);
+                }
+            }
             return Ok(text);
         }
         // One wider pass, only on suspicious output. Never turn a loop into

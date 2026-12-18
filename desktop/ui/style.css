@@ -213,7 +213,7 @@ h2 span {
   border: 1px solid #cdd7d1;
 }
 .entry:focus-within { box-shadow: 0 0 0 3px #0b886412; border-color: #288676; }
-#text { min-width: 0; flex: 1; background: transparent; border: none; outline: none; }
+#text { min-width: 0; flex: 1; font: inherit; color: inherit; background: transparent; border: none; outline: none; resize: none; padding: 0; }
 #text::placeholder { color: #697a76; }
 #send { background: var(--ink); color: white; width: 35px; height: 35px; }
 #send:enabled:hover { background: var(--jade); }
@@ -316,4 +316,34 @@ dd { text-align: right; font: 12px var(--mono); }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
+}
+
+#task-toggle, #reconnect, #tasks button {
+  padding: 8px 12px;
+  color: var(--jade);
+  background: #e1f4e9;
+  border: 1px solid #c8ded0;
+  font-size: 13px;
+}
+#task-toggle[aria-expanded=true], #tasks button[type=submit], #reconnect {
+  color: white; background: var(--jade); border-color: var(--jade);
+}
+.activity { position: relative; }
+#tasks { position: absolute; inset: 0; border: none; box-shadow: none; padding: 16px 20px; gap: 12px; }
+#tasks h3 { justify-content: space-between; }
+#tasks #close-tasks { background: none; border: 0; font-size: 22px; padding: 0 6px; }
+#tasks p { color: var(--quiet); font-size: 13px; white-space: pre-wrap; }
+#task-form { display: flex; align-items: stretch; gap: 8px; }
+#objective { resize: none; border: 1px solid var(--rule); font: inherit; padding: 9px; border-radius: 10px; min-width: 0; flex: 1; }
+#task-list { scrollbar-gutter: stable; overflow-wrap: anywhere; }
+#task-list details { padding: 12px 0; border-top: 1px solid var(--rule); }
+#task-list summary { cursor: pointer; font-weight: 550; }
+#task-list small { color: var(--jade); text-transform: capitalize; }
+#task-list p { font-size: 14px; padding: 8px 0; }
+#task-list button { margin-right: 7px; }
+#approval p { font-size: 13px; max-height: 4.5em; overflow-y: auto; }
+@media (max-width:715px) {
+  .activity:has(#tasks:not([hidden])) { position: fixed; inset: 18vh 10px 12px; z-index: 2; box-shadow: 0 0 0 90vh #132f2b6b; }
+  #approval:not([hidden]) ~ .workspace .activity:has(#tasks:not([hidden])) { inset-block-start: 50vh; }
+  .brand span { display: none; }
 }

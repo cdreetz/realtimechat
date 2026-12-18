@@ -13,11 +13,13 @@
 
 Opening an app reuses an existing recognized window when possible. Focus and snap require an existing target. Left and right split the display into halves, and maximize requests the full area. Multiple windows of an app resolve to the top matching client on X11 or the focused or main window of its application on macOS. There is no document-specific addressing.
 
-**Live mode changes real windows.** The app may bring a personal browser profile or unsaved work into view. A terminal can be opened and positioned. The host has no command, key chord, file, URL, or arbitrary click action. Desktop summaries return supported app names and a foreground app hint. They omit document text, URLs, window titles and screenshots.
+**Live mode changes real windows.** The app may bring a personal browser profile or unsaved work into view. A terminal can be opened and positioned. The native action protocol has no shell commands, keyboard shortcuts, file paths, URLs or pixel clicks. Launchers discard provider credentials and pass only a small environment allowlist. Desktop summaries return supported app names and a foreground app hint. They omit document text, URLs, window titles and screenshots.
 
 ## macOS
 
-Use a logged-in graphical session. Opening apps and listing windows use Launch Services and WindowServer. For positioning and dictation, grant the launching app or executable permission in **System Settings → Privacy & Security → Accessibility**. The host never invokes a permission dialog. The app uses direct Accessibility messages, with a 100 ms timeout per request. It does not run AppleScript or synthesize keyboard events.
+Use a logged-in graphical session. Opening apps and listing windows use Launch Services and WindowServer. For positioning, reading controls, activating buttons and dictation, grant the launching app or executable permission in **System Settings → Privacy & Security → Accessibility**. The host never invokes a permission dialog. The app uses direct Accessibility messages, with a 100 ms timeout per request. It does not run AppleScript or synthesize keyboard events.
+
+Use the same executable and launcher that will run the session when checking permissions. `realtime-desktop --check-host` checks WindowServer and Accessibility without displaying a prompt, opening any app or sending data to a provider. `realtime-desktop --check-calculator` also opens or focuses Calculator, reads supported controls locally and discards them. It prints a count without pressing any buttons. Use a single ordinary Calculator window in basic mode. macOS can assign permissions differently to a terminal, a packaged app and a test binary.
 
 The visible windows on the current Space are eligible. Snapping targets the main display in logical points. macOS and apps can constrain the final size, particularly for fixed-size windows, the Dock and menu bar. A successful snap reports request acceptance. Launch Services gets up to 350 ms after dispatch to bring the target window forward. A slow app can still appear after that check times out. A TextEdit document chooser requires manual dismissal or creation of a new document.
 
@@ -26,6 +28,19 @@ The visible windows on the current Space are eligible. Snapping targets the main
 Use an EWMH window manager with a local X11 display. Native Wayland sessions are unsupported. The backend matches exact WM_CLASS values and launches fixed binaries in `/usr/bin`. Distribution-specific names and sandboxed packages can require additional mappings. Window lists may include minimized clients and windows on other workspaces. The layout uses the window manager's current work area, which may span displays.
 
 The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting focus or geometry. It waits up to 350 ms for an active, viewable client after launch. A slow launch or a window manager policy preventing focus can report an unverified action even if the app opens later. Inspect the desktop before repeating the request.
+
+## Inspecting and activating controls
+
+With one window open, try “In Calculator, find and press the seven button.” A planner that supports the tools can request two separate approvals.
+
+1. **Inspect** lets the planner see accessible button labels in the named app. The host returns up to 24 entries, each with a role, label of at most 96 UTF-8 bytes, and a random handle. Labels may include private or adversarial content. Decline if the app is sensitive. The host does not send screenshots or editable field values.
+2. **Activate** shows the app, role and exact label from the host's cached inspection. Check the proposed control and the actual app before approving. A button may commit a change, submit a form or initiate an external action. Deny ambiguous or unexpected requests.
+
+The host looks for buttons, checkboxes and radio buttons. Linux also recognizes toggle buttons and menus. Enumeration visits at most 256 accessibility objects with a 650 ms traversal budget, checked between objects. No supported controls may be available, for example in an app with a custom-drawn interface. On Linux the app must expose an AT-SPI tree and a verifiable process ID. Legacy xedit and xcalc support window actions only.
+
+Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label and native object immediately before the press. macOS retains the AX object and Linux uses the accessibility bus owner and object path. The native action and those checks cannot be atomic. Do not switch content or interact with the app between inspection and approval. An accepted action can finish after a stop and there is no automatic undo.
+
+Native requests check cancellation before side effects, with a three-second cooperative worker deadline. A blocked system call may outlast it. A cancelled task retains the session's host execution permit until the underlying worker actually exits.
 
 ## Dictation
 
@@ -39,13 +54,20 @@ On macOS, the host checks the system executable path and writes AXSelectedText o
 
 ## Verification
 
-Run from `desktop/` in an isolated build environment. The ordinary test suite does not open windows. The opt-in smoke script creates a temporary home, private D-Bus session, Xvfb display and Openbox window manager. It exercises real app launch, foreground detection, placement and Unicode insertion with test-only readback in Mousepad.
+Run from `desktop/` in an isolated build environment. The ordinary test suite does not open windows. The opt-in smoke script creates a temporary home, private D-Bus session, Xvfb display and Openbox window manager. It exercises real app launch, foreground detection, placement and Unicode insertion with test-only readback in Mousepad. It inspects real controls, invalidates stale references, activates a menu and rejects duplicate use.
 
 ```sh
 cargo test -p rt-host
 # Debian prerequisites for the X11 smoke test, in addition to a Rust toolchain and C compiler
 apt-get install -y xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core
 sh crates/host/tests/xvfb.sh
+```
+
+To run the diagnostics from a Mac source checkout instead of the installed binary, use the example below. The second command explicitly opens or focuses Calculator.
+
+```sh
+cargo run -p rt-host --example check_host
+cargo run -p rt-host --example check_host -- --calculator
 ```
 
 A Linux builder can type-check the Mac implementation with `rustup target add aarch64-apple-darwin` and `cargo check --target aarch64-apple-darwin -p rt-host`. Runtime behavior and Accessibility permissions still require a Mac session. For manual verification, use an empty TextEdit document, request left and right placement in sequence, then confirm a short insertion. Select text and verify the next insertion is refused. Check that stopping prevents queued actions. Already submitted OS requests cannot be rolled back.

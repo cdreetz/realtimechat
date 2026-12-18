@@ -1,7 +1,9 @@
 //! One process, one loopback controller, one serialized desktop.
 mod model;
+mod piper;
 mod realtime;
 mod session;
+mod tasks;
 #[cfg(test)]
 mod transport_tests;
 
@@ -13,7 +15,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     serve::ListenerExt,
     Router,
 };
@@ -25,12 +27,15 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 struct Config {
     live: bool,
     #[cfg(feature = "local-asr")]
-    recognizer: Option<Arc<std::sync::Mutex<rt_local_asr::Recognizer>>>,
+    recognizer: Option<Arc<tokio::sync::Mutex<rt_local_asr::Recognizer>>>,
     key: Option<String>,
     chat: Option<model::Planner>,
+    tasks: Option<tasks::Tasks>,
+    stop: tokio::sync::watch::Sender<u64>,
     realtime_url: String,
     asr_model: String,
     voice_model: String,
+    piper: Option<piper::Piper>,
     token: String,
     authority: String,
     controller: Arc<Semaphore>,
@@ -81,14 +86,20 @@ impl Config {
             recognizer: env::var_os("RT_WHISPER_MODEL")
                 .map(|path| {
                     rt_local_asr::Recognizer::load(path.to_str().ok_or("Non-UTF-8 model path")?)
-                        .map(|r| Arc::new(std::sync::Mutex::new(r)))
+                        .map(|r| Arc::new(tokio::sync::Mutex::new(r)))
                 })
                 .transpose()?,
             key,
+            tasks: chat
+                .as_ref()
+                .map(|m| tasks::Tasks::start(m.worker()?))
+                .transpose()?,
+            stop: tokio::sync::watch::channel(0).0,
             chat,
             authority,
             realtime_url: "wss://api.openai.com/v1/realtime".into(),
             asr_model: setting("RT_ASR_MODEL", "gpt-live-transcribe"),
+            piper: piper::Piper::configured()?,
             voice_model: setting("RT_VOICE_MODEL", "gpt-realtime-2.1-mini"),
             token: rand::rng()
                 .sample_iter(rand::distr::Alphanumeric)
@@ -103,13 +114,25 @@ impl Config {
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
-    let (mut live, mut api) = (false, false);
+    let (mut live, mut api, mut launcher) = (false, false, false);
     for option in env::args().skip(1) {
         match option.as_str() {
+            "--check-host" => {
+                rt_host::accessibility_preflight()?;
+                println!("Desktop session and accessibility preflight passed.");
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            "--check-calculator" => {
+                println!("{}", rt_host::calculator_smoke()?);
+                return Ok(());
+            }
             "--live" => live = true,
+            "--launcher" => launcher = true,
             "--api" => api = true,
             "-h" | "--help" => {
-                println!("realtime-desktop [--live] [--api]\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
+                println!("realtime-desktop [--live] [--api] [--check-host]
+--check-host checks accessibility. On macOS, --check-calculator opens and inspects Calculator.\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown option {option}. Try --help.")),
@@ -123,10 +146,28 @@ async fn main() -> Result<(), String> {
         live,
         api,
     )?);
-    println!("{} · {} · Ctrl+C to exit\nOpen this private session link in your browser\nhttp://{}/#token={}",
+    if setting("RT_WARM_PLANNER", "0") == "1" {
+        if let Some(chat) = config.chat.clone() {
+            chat.warm(live);
+        }
+    }
+    let (closed, eof) = tokio::sync::oneshot::channel();
+    if launcher {
+        use std::io::Write;
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = closed.send(());
+        });
+        println!("http://{}/#token={}", config.authority, config.token);
+        std::io::stdout()
+            .flush()
+            .map_err(|_| "Launcher disconnected.")?;
+    } else {
+        println!("{} · {} · Ctrl+C to exit\nOpen this private session link in your browser\nhttp://{}/#token={}",
         if live { "LIVE desktop control" } else { "Preview only" },
         if api { "OpenAI enabled" } else if config.chat.is_some() { "Custom planner" } else { "Local commands" },
         config.authority, config.token);
+    }
     // Consecutive status, transcript and tool messages are small. Waiting
     // for a delayed ACK here can cost more than a complete window operation.
     let listener = listener.tap_io(|socket| {
@@ -134,9 +175,14 @@ async fn main() -> Result<(), String> {
             eprintln!("Could not set TCP_NODELAY: {error}");
         }
     });
+    let emergency = config.stop.clone();
     axum::serve(listener, router(config))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => (),
+                _ = eof, if launcher => (),
+            }
+            emergency.send_modify(|n| *n = n.wrapping_add(1));
         })
         .await
         .map_err(|e| e.to_string())
@@ -145,9 +191,24 @@ async fn main() -> Result<(), String> {
 fn router(config: Arc<Config>) -> Router {
     Router::new()
         .route("/ws", get(upgrade))
+        .route("/stop", post(stop))
         .fallback(get(asset))
         .layer(middleware::from_fn_with_state(config.clone(), protect))
         .with_state(config)
+}
+
+async fn stop(headers: HeaderMap, State(config): State<Arc<Config>>) -> StatusCode {
+    if headers.contains_key(header::ORIGIN)
+        || headers
+            .get(header::AUTHORIZATION)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            != Some(config.token.as_str())
+    {
+        return StatusCode::FORBIDDEN;
+    }
+    config.stop.send_modify(|n| *n = n.wrapping_add(1));
+    StatusCode::NO_CONTENT
 }
 
 async fn protect(

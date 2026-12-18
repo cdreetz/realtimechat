@@ -19,6 +19,7 @@ async fn fake_speech(
 ) -> Response {
     ws.on_upgrade(move |mut socket| async move {
         let mut count=0;
+        let mut script=["Preview only.","No desktop changes."].into_iter();
         while let Some(Ok(Message::Text(raw))) = socket.recv().await {
             let data:Value = serde_json::from_str(&raw).unwrap();
             let reply = match data["type"].as_str().unwrap() {
@@ -38,7 +39,7 @@ async fn fake_speech(
                 }
                 "input_audio_buffer.commit"=>json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"Open notes and answer me"}),
                 "response.create"=>{
-                    assert_eq!(data["response"]["input"][0]["content"][0]["text"],"Preview finished.");
+                    assert_eq!(data["response"]["input"][0]["content"][0]["text"],script.next().unwrap());
                     socket.send(Message::Text(json!({"type":"response.output_audio.delta","delta":"AAABAA=="}).to_string().into())).await.unwrap();
                     json!({"type":"response.done","response":{"status":"completed"}})
                 }
@@ -98,6 +99,9 @@ async fn fixture() -> String {
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
         live: false,
+        piper: None,
+        tasks: None,
+        stop: tokio::sync::watch::channel(0).0,
         key: Some("fake".into()),
         #[cfg(feature = "local-asr")]
         recognizer: None,
@@ -193,8 +197,8 @@ async fn speech_to_early_action_to_planner_to_voice() {
             .await
             .unwrap()
     }
-    let (mut committed, mut seen_tool, mut replied, mut heard) = (false, false, false, false);
-    while !replied || !heard {
+    let (mut committed, mut seen_tool, mut replied, mut heard) = (false, false, false, 0);
+    while !replied || heard < 2 {
         let event = read(&mut tab).await;
         match event["type"].as_str().unwrap() {
             "error" => panic!("{event}"),
@@ -207,13 +211,13 @@ async fn speech_to_early_action_to_planner_to_voice() {
             }
             "reply" if event["final"] == true => {
                 assert!(seen_tool);
-                assert_eq!(event["text"], "Preview finished.");
+                assert_eq!(event["text"], "Preview only. No desktop changes.");
                 replied = true;
             }
             "pcm" => {
                 assert!(seen_tool);
                 assert_eq!(event["data"], json!([0, 0, 1, 0]));
-                heard = true;
+                heard += 1;
             }
             _ => (),
         }
@@ -224,4 +228,71 @@ async fn speech_to_early_action_to_planner_to_voice() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn native_stop_requires_private_link_and_revokes_approval() {
+    let host = fixture().await;
+    let mut tab = connect(&host, "private").await;
+    assert_eq!(read(&mut tab).await["type"], "ready");
+    command(
+        &mut tab,
+        json!({"type":"text","text":"type into notes: hello","final":true}),
+    )
+    .await;
+    let id = loop {
+        let item = read(&mut tab).await;
+        if item["status"] == "approval" {
+            break item["id"].clone();
+        }
+        assert_ne!(item["type"], "error", "{item}");
+    };
+    let http = reqwest::Client::new();
+    let stop = || http.post(format!("http://{host}/stop"));
+    assert_eq!(stop().send().await.unwrap().status(), 403);
+    assert_eq!(
+        stop()
+            .bearer_auth("private")
+            .header("Origin", "https://example.org")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        stop().bearer_auth("private").send().await.unwrap().status(),
+        204
+    );
+    loop {
+        let item = read(&mut tab).await;
+        if item["status"] == "cancelled" {
+            assert_eq!(item["id"], id);
+            break;
+        }
+    }
+    command(&mut tab, json!({"type":"approve","id":id,"allow":true})).await;
+    command(&mut tab, json!({"type":"stop"})).await;
+    loop {
+        let item = read(&mut tab).await;
+        assert_ne!(item["status"], "running");
+        if item["state"] == "idle" {
+            break;
+        }
+    }
+}
+
+#[test]
+fn explicit_task_wire_format() {
+    for data in [
+        json!({"type":"task","op":"submit","objective":"write a note"}),
+        json!({"type":"task","op":"cancel","id":3}),
+        json!({"type":"task","op":"retry","id":3}),
+        json!({"type":"task","op":"forget","id":3}),
+    ] {
+        assert!(crate::session::valid_task(&data));
+    }
+    assert!(!crate::session::valid_task(
+        &json!({"type":"task","op":"cancel","id":3,"objective":"bad"})
+    ));
 }

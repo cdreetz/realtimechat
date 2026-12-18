@@ -25,6 +25,8 @@
       Realtime <span>Desktop</span>
     </div>
     <div class="connection" id="connection" role="status">Connecting</div>
+    <button type="button" id="reconnect" hidden>Reconnect</button>
+    <button type="button" id="task-toggle" aria-controls="tasks" aria-expanded="false" hidden>Tasks</button>
     <button type="button" id="speaker" aria-pressed="false" aria-label="AI voice replies" disabled>
       <svg aria-hidden="true"><use href="#mute-icon"/></svg><span>AI voice off</span>
     </button>
@@ -61,8 +63,8 @@
         </div>
         <form id="compose">
           <div class="entry">
-            <input type="text" id="text" aria-label="Desktop request" placeholder="Type a request…" maxlength="2048"
-              autocomplete="off" autocapitalize="sentences" spellcheck="false" disabled>
+            <textarea id="text" aria-label="Desktop request" placeholder="Type a request…" rows="1" maxlength="8192"
+              autocomplete="off" autocapitalize="sentences" spellcheck="false" disabled></textarea>
             <button type="submit" id="send" aria-label="Send request" title="Send request (Enter)" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
             </button>
@@ -75,6 +77,15 @@
       </section>
       <section class="activity">
         <h2><svg aria-hidden="true"><use href="#monitor"/></svg>Desktop actions <span id="platform"></span></h2>
+        <section id="tasks" hidden>
+          <h3>Background tasks <button id="close-tasks" aria-label="Close task list">×</button></h3>
+          <p>Send a request to the worker model. This host saves results until you forget them. Workers have no desktop access. Stop affects the conversation. Use Cancel here to stop a task.</p>
+          <form id="task-form">
+            <textarea id="objective" required maxlength="2000" rows="2" aria-label="Background task" placeholder="What should the worker research or draft?"></textarea>
+            <button type="submit">Start task</button>
+          </form>
+          <div id="task-list" class="scroll" aria-live="polite"></div>
+        </section>
         <div id="tentative" hidden><h3>Possible next step</h3><p></p></div>
         <div id="actions" class="scroll">
           <div id="waiting">

@@ -44,7 +44,7 @@ fn main() -> Result<(), String> {
         let done = n + 1 == count;
         if let Some(pcm) = segment.snapshot(done) {
             let now = Instant::now();
-            let text = model.transcribe(&pcm)?;
+            let text = model.transcribe_segment(&pcm, done)?;
             let elapsed = now.elapsed();
             wall += elapsed;
             println!(

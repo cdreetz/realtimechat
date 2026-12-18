@@ -110,7 +110,12 @@ fn continuous_input_has_a_hard_bound() {
 
 #[test]
 fn unfinished_instruction_survives_a_pause_but_never_waits_forever() {
-    for text in ["Type in Notes,", "Open the editor and", "Put that on the"] {
+    for text in [
+        "Type in Notes,",
+        "Tight in Notes,",
+        "Open the editor and",
+        "Put that on the",
+    ] {
         let mut vad = Vad::default();
         for n in 0..5 {
             vad.push(&tone(250., 2500., n));

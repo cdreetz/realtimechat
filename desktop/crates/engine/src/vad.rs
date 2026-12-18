@@ -75,7 +75,9 @@ impl Vad {
         .iter()
         .any(|w| last.eq_ignore_ascii_case(w))
             || (words.next().is_some_and(|w| {
-                w.eq_ignore_ascii_case("type") || w.eq_ignore_ascii_case("write")
+                w.eq_ignore_ascii_case("type")
+                    || w.eq_ignore_ascii_case("write")
+                    || w.eq_ignore_ascii_case("tight")
             }) && words
                 .next()
                 .is_some_and(|w| w.eq_ignore_ascii_case("in") || w.eq_ignore_ascii_case("into"))

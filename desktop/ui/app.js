@@ -20,6 +20,7 @@ try {
 let socket, capabilities, mic = "off", phase = "idle", micRequest = 0;
 let tts = false, playing = false, acceptAudio = false;
 let typedPartial = false, timer, lastPartial = 0;
+let previousConnection = false;
 const messages = new Map();
 const actions = new Map();
 const approvals = new Map();
@@ -50,6 +51,8 @@ function status() {
     mic === "pending" ? "Cancel" : mic === "off" ? "Start mic" : "Mic off";
   $("mic").setAttribute("aria-pressed", String(mic !== "off"));
   $("speaker").disabled = !capabilities?.tts;
+  $("task-toggle").hidden = !capabilities?.tasks;
+  $("reconnect").hidden = on || !token;
   $("speaker").setAttribute("aria-pressed", String(tts));
   $("speaker").title = capabilities?.tts ? "Toggle AI voice replies" : "AI voice unavailable";
   $("speaker").querySelector("span").textContent = tts ? "AI voice on" : "AI voice off";
@@ -185,6 +188,11 @@ function sendDraft(final) {
   clearTimeout(timer);
   const text = draft.value;
   if (!text.trim() || !capabilities) return;
+  if (new TextEncoder().encode(text).length > 16384) {
+    if (typedPartial) stopAll();
+    notice("Request too long. Use up to 16,384 UTF-8 bytes.");
+    return;
+  }
   if (mic !== "off") stopAll();
   if (!typedPartial) cutSpeech();
   unlockVoice();
@@ -193,6 +201,7 @@ function sendDraft(final) {
   lastPartial = performance.now();
   if (final) {
     draft.value = "";
+    draft.rows = 1;
     draft.focus();
   }
   $("send").disabled = final;
@@ -200,6 +209,7 @@ function sendDraft(final) {
 
 function changed(event) {
   clearTimeout(timer);
+  draft.rows = Math.min(4, draft.value.split("\n").length);
   $("send").disabled = !draft.value.trim();
   if (event.isComposing || !$("stream").checked) return;
   if (!draft.value.trim()) {
@@ -211,6 +221,12 @@ function changed(event) {
 }
 draft.oninput = changed;
 draft.oncompositionend = changed;
+draft.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendDraft(true);
+  }
+};
 $("stream").onchange = () => {
   clearTimeout(timer);
   if (typedPartial) stopAll();
@@ -274,6 +290,8 @@ function describe(action) {
     case "focus_app": return "Focus " + app;
     case "snap_window": return action.layout === "maximize" ? "Maximize " + app : "Move " + app + " to the " + action.layout;
     case "type_text": return "Type in " + app;
+    case "inspect_ui": return "Inspect " + app + " controls";
+    case "activate_control": return "Activate a control in " + app;
     case "describe_desktop": return "Check open windows";
     default: return "Desktop action";
   }
@@ -296,8 +314,34 @@ function showApproval() {
   const body = element("div");
   body.append(element("strong", describe(pending.action) + "?"));
   // Render the exact payload, including whitespace, without injecting HTML.
-  body.append(element("pre", pending.action.text ?? pending.detail));
+  const action = pending.action;
+  if (action.kind === "inspect_ui") {
+    body.append(element("p", "Visible control names and roles may be sent to the planner. Check for private information first."));
+  } else if (action.kind === "activate_control") {
+    body.append(element("p", "Activating this control can change the app. Check the destination and effect."));
+  } else if (action.kind === "type_text") {
+    body.append(element("p", "Check the destination and insertion point. The app may save or sync this text."));
+  }
+  if (pending.detail && pending.detail !== action.text) body.append(element("p", pending.detail));
+  if (action.text != null) body.append(element("pre", action.text));
   panel.append(body);
+  if (action.kind === "type_text") {
+    const edit = element("button", "Edit");
+    edit.onclick = () => {
+      if (approvals.get(pending.id) !== pending || !send({ type: "approve", id: pending.id, allow: false })) return;
+      approvals.delete(pending.id);
+      showApproval();
+      stopMic();
+      clearTimeout(timer);
+      $("stream").checked = typedPartial = false;
+      draft.value = "Type in " + action.app + " " + action.text;
+      draft.rows = Math.min(4, draft.value.split("\n").length);
+      status();
+      draft.focus();
+      notice("Original request declined. Edit the text, then send it for a new review. Shift+Enter adds a line break.");
+    };
+    panel.append(edit);
+  }
   for (const allow of [false, true]) {
     const button = element("button", allow ? "Allow once" : "Decline");
     button.type = "button";
@@ -342,6 +386,7 @@ function step(event) {
   });
   if (event.status === "approval") approvals.set(id, event);
   else approvals.delete(id);
+  if (approvals.size) toggleTasks(false);
   showApproval();
   status();
 }
@@ -358,6 +403,53 @@ function metric({ label, ms }) {
   timings.get(label).textContent = Math.round(ms) + " ms";
 }
 
+function toggleTasks(open) {
+  $("tasks").hidden = !open;
+  $("task-toggle").setAttribute("aria-expanded", String(open));
+  if (open) $("objective").focus();
+}
+$("task-toggle").onclick = () => toggleTasks($("tasks").hidden);
+$("close-tasks").onclick = () => toggleTasks(false);
+$("task-form").onsubmit = event => {
+  event.preventDefault();
+  const objective = $("objective").value.trim();
+  if (new TextEncoder().encode(objective).length > 2048) {
+    notice("Task too long. Use up to 2,048 UTF-8 bytes.");
+    return;
+  }
+  if (objective && send({ type: "task", op: "submit", objective })) $("objective").value = "";
+};
+function tasks(items) {
+  const list = $("task-list");
+  const active = items.filter(item => ["queued", "running"].includes(item.status)).length;
+  $("task-toggle").textContent = active ? "Tasks (" + active + ")" : "Tasks";
+  const expanded = new Set(Array.from(list.querySelectorAll("details[open]"), d => d.dataset.id));
+  const rows = items.map(item => {
+    const row = element("details");
+    row.dataset.id = String(item.id);
+    row.open = expanded.has(row.dataset.id);
+    const summary = element("summary");
+    summary.append(element("small", item.status + " · "), document.createTextNode(item.objective));
+    row.append(summary, element("p", item.output));
+    const pending = ["queued", "running"].includes(item.status);
+    const ops = pending ? ["cancel"] : item.status === "done" ? ["forget"] : ["retry", "forget"];
+    for (const op of ops) {
+      const button = element("button", op[0].toUpperCase() + op.slice(1));
+      button.onclick = () => {
+        if (op === "forget" && button.textContent === "Forget") {
+          button.textContent = "Confirm removal";
+          return;
+        }
+        send({ type: "task", op, id: item.id });
+      };
+      row.append(button);
+    }
+    return row;
+  });
+  if (!rows.length) rows.push(element("p", "No saved tasks."));
+  list.replaceChildren(...rows);
+}
+
 function receive(event) {
   if (event.data instanceof ArrayBuffer) {
     if (tts && acceptAudio) {
@@ -370,6 +462,8 @@ function receive(event) {
   switch (m.type) {
     case "ready":
       capabilities = m;
+      notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "");
+      previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
       $("platform").textContent = m.platform;
       setVoice(!!m.tts);
@@ -383,6 +477,7 @@ function receive(event) {
     case "reply": message(m); break;
     case "preview": preview(m.actions); break;
     case "action": step(m); break;
+    case "tasks": tasks(m.items); break;
     case "metric": metric(m); break;
     case "clear_audio": cutSpeech(); interruptMessages(); break;
     case "mic":
@@ -394,6 +489,7 @@ function receive(event) {
 
 function endSession() {
   capabilities = null;
+  toggleTasks(false);
   tts = false;
   stopAll();
   audio.close();
@@ -449,16 +545,54 @@ function scope(rms, force = false) {
 const resize = new ResizeObserver(() => scope(0, true));
 for (const node of [canvas, copy, controls]) resize.observe(node);
 
-if (token) {
+function connect() {
+  if (!token || (socket && socket.readyState < WebSocket.CLOSING)) return;
+  $("connection").textContent = "Connecting";
+  $("reconnect").hidden = true;
+  actions.clear();
+  $("steps").replaceChildren();
+  $("waiting").hidden = false;
+  timings.clear();
+  $("metrics").querySelector("dl").replaceChildren();
+  $("metrics").hidden = true;
+  $("task-list").replaceChildren();
   const url = new URL("/ws", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   socket = new WebSocket(url);
   socket.binaryType = "arraybuffer";
-  socket.onopen = () => socket.send(JSON.stringify({ type: "auth", token }));
-  socket.onmessage = receive;
-  socket.onclose = endSession;
+  const attempt = socket;
+  const timeout = setTimeout(() => {
+    if (socket === attempt && !capabilities) {
+      notice("No response from the desktop server. Check the app and reconnect.");
+      attempt.close();
+    }
+  }, 6000);
+  socket.onopen = () => attempt.send(JSON.stringify({ type: "auth", token }));
+  socket.onmessage = event => {
+    if (socket !== attempt) return;
+    try { receive(event); }
+    catch {
+      stopAll();
+      notice("The server sent an unreadable update. Reconnect to start a new session.");
+      attempt.close();
+    }
+  };
+  socket.onerror = () => {
+    if (socket === attempt) notice("Can’t reach the desktop server. Reconnect or restart preview in the app.");
+  };
+  socket.onclose = () => {
+    clearTimeout(timeout);
+    if (socket === attempt) endSession();
+  };
+}
+$("reconnect").onclick = connect;
+if (token) {
+  connect();
   window.addEventListener("pagehide", () => {
     stopAll();
     socket.close();
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) connect();
   });
 } else endSession();

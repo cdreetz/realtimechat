@@ -1,0 +1,511 @@
+//! A process-owned queue. No filesystem access or background inference runs
+//! on the realtime session loop. Workers receive the objective alone.
+use crate::model::Planner;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
+};
+
+const PARALLEL: usize = 2;
+const MAX_WAITING: usize = 8;
+const MAX_SAVED: usize = 24;
+const MAX_REQUEST: usize = 2048;
+pub const MAX_OUTPUT: usize = 8192;
+type Outcome = Result<(), String>;
+type Command = (Request, oneshot::Sender<Outcome>);
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Submit { objective: String },
+    Retry { id: u64 },
+    Forget { id: u64 },
+    Cancel { id: u64 },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Queued,
+    Running,
+    Interrupted,
+    Failed,
+    Cancelled,
+    Done,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Item {
+    id: u64,
+    objective: String,
+    status: Status,
+    output: String,
+    updated_ms: u64,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Item {
+    fn update(&mut self, status: Status, output: String) {
+        self.status = status;
+        self.output = output;
+        self.updated_ms = now();
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct State {
+    destination: String,
+    last: u64,
+    items: Vec<Item>,
+}
+impl State {
+    fn apply(&mut self, request: Request) -> Outcome {
+        use Request::*;
+        let queued = self
+            .items
+            .iter()
+            .filter(|i| i.status == Status::Queued)
+            .count();
+        if matches!(request, Submit { .. } | Retry { .. }) && queued >= MAX_WAITING {
+            return Err("The background queue is full.".into());
+        }
+        if let Submit { objective } = request {
+            let objective = objective.trim();
+            if objective.is_empty() || objective.len() > MAX_REQUEST {
+                return Err("Enter a background task of 1 to 2048 bytes.".into());
+            }
+            if self.items.len() >= MAX_SAVED {
+                return Err("Forget an old task to make room.".into());
+            }
+            self.last = self.last.checked_add(1).ok_or("Exhausted task IDs.")?;
+            self.items.push(Item {
+                id: self.last,
+                objective: objective.into(),
+                status: Status::Queued,
+                output: String::new(),
+                updated_ms: now(),
+            });
+            return Ok(());
+        }
+        let id = match request {
+            Retry { id } | Forget { id } | Cancel { id } => id,
+            Submit { .. } => unreachable!(),
+        };
+        let index = self
+            .items
+            .iter()
+            .position(|i| i.id == id)
+            .ok_or("Unknown task.")?;
+        let item = &mut self.items[index];
+        let active = matches!(item.status, Status::Running | Status::Queued);
+        match request {
+            Cancel { .. } if active => item.update(Status::Cancelled, String::new()),
+            Forget { .. } if !active => {
+                self.items.remove(index);
+            }
+            Retry { .. } if !active && item.status != Status::Done => {
+                let mut item = self.items.remove(index);
+                item.update(Status::Queued, String::new());
+                self.items.push(item);
+            }
+            _ => return Err("That operation is unavailable for this task.".into()),
+        }
+        Ok(())
+    }
+}
+
+struct Store {
+    path: PathBuf,
+    _lock: File,
+}
+
+fn private_file(path: PathBuf, exclusive: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).create_new(exclusive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+impl Store {
+    fn open(path: PathBuf) -> Result<(Self, State), String> {
+        if !path.is_absolute() {
+            return Err("Use an absolute RT_STATE_DIR.".into());
+        }
+        let mut options = fs::DirBuilder::new();
+        options.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            options.mode(0o700);
+        }
+        options
+            .create(&path)
+            .map_err(|_| "Cannot create task directory.")?;
+        let metadata = path
+            .symlink_metadata()
+            .map_err(|_| "Cannot inspect task directory.")?;
+        if !metadata.is_dir() {
+            return Err("Expected a private task directory.".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err("RT_STATE_DIR must be private (mode 0700).".into());
+            }
+        }
+        let lock =
+            private_file(path.join("tasks.lock"), false).map_err(|_| "Cannot lock task store.")?;
+        lock.try_lock()
+            .map_err(|_| "Another process owns the task store.")?;
+        let store = Self { path, _lock: lock };
+        let file = store.path.join("tasks.json");
+        let mut state: State = match file.symlink_metadata() {
+            Ok(m) if m.is_file() && m.len() < 2_000_000 => {
+                serde_json::from_reader(File::open(file).map_err(|_| "Cannot read tasks.")?)
+                    .map_err(|_| "Invalid task store. Original preserved.")?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+            _ => return Err("Unreadable or oversized task store.".into()),
+        };
+        let mut ids = std::collections::HashSet::new();
+        if state.items.len() > MAX_SAVED
+            || state.items.iter().any(|i| {
+                !ids.insert(i.id)
+                    || i.id > state.last
+                    || i.objective.len() > MAX_REQUEST
+                    || i.output.len() > MAX_OUTPUT
+            })
+        {
+            return Err("Inconsistent task store. Original preserved.".into());
+        }
+        for item in &mut state.items {
+            if item.status == Status::Running {
+                item.update(
+                    Status::Interrupted,
+                    "Interrupted during shutdown. Retry to run again.".into(),
+                );
+            }
+        }
+        store.save(&state).map_err(|_| "Cannot persist tasks.")?;
+        Ok((store, state))
+    }
+
+    fn save(&self, state: &State) -> io::Result<()> {
+        let temp = self.path.join("tasks.tmp");
+        if let Err(err) = fs::remove_file(&temp) {
+            if err.kind() != io::ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+        let mut out = private_file(temp.clone(), true)?;
+        out.write_all(&serde_json::to_vec(state)?)?;
+        out.sync_all()?;
+        fs::rename(temp, self.path.join("tasks.json"))?;
+        File::open(&self.path)?.sync_all()
+    }
+}
+
+pub struct Tasks {
+    commands: mpsc::Sender<Command>,
+    pub snapshots: watch::Receiver<Vec<Item>>,
+}
+
+impl Tasks {
+    pub fn start(planner: Planner) -> Result<Self, String> {
+        let path = match std::env::var_os("RT_STATE_DIR") {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let home =
+                    PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME or RT_STATE_DIR.")?);
+                if cfg!(target_os = "macos") {
+                    home.join("Library/Application Support/RealtimeDesktop/Tasks")
+                } else {
+                    home.join(".local/state/realtime-desktop")
+                }
+            }
+        };
+        Self::open(path, planner)
+    }
+    fn open(path: PathBuf, planner: Planner) -> Result<Self, String> {
+        let (store, mut state) = Store::open(path)?;
+        if state.destination != planner.destination() {
+            for item in &mut state.items {
+                if item.status == Status::Queued {
+                    item.update(
+                        Status::Interrupted,
+                        "Worker endpoint changed. Retry to share this task with the new provider."
+                            .into(),
+                    );
+                }
+            }
+            state.destination = planner.destination().to_string();
+            store
+                .save(&state)
+                .map_err(|_| "Cannot persist task provider.")?;
+        }
+        let (commands, rx) = mpsc::channel(16);
+        let (updates, snapshots) = watch::channel(state.items.clone());
+        tokio::spawn(run(store, state, planner, rx, updates));
+        Ok(Self {
+            commands,
+            snapshots,
+        })
+    }
+
+    pub fn request(&self, request: Request) -> Result<oneshot::Receiver<Outcome>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .try_send((request, tx))
+            .map_err(|_| "Task service is busy or unavailable.")?;
+        Ok(rx)
+    }
+}
+
+async fn run(
+    store: Store,
+    mut state: State,
+    planner: Planner,
+    mut rx: mpsc::Receiver<Command>,
+    updates: watch::Sender<Vec<Item>>,
+) {
+    let mut jobs = JoinSet::new();
+    let mut active = HashMap::new();
+    let store = std::sync::Arc::new(store);
+    let mut ack: Option<oneshot::Sender<Outcome>> = None;
+    loop {
+        // Commit Running before issuing any billable call. A crash cannot
+        // silently repeat one. The same transaction records cancellation.
+        let mut start = vec![];
+        let running = state
+            .items
+            .iter()
+            .filter(|i| i.status == Status::Running)
+            .count();
+        for item in state
+            .items
+            .iter_mut()
+            .filter(|i| i.status == Status::Queued)
+            .take(PARALLEL.saturating_sub(running))
+        {
+            item.update(Status::Running, String::new());
+            start.push((item.id, item.objective.clone()));
+        }
+        let disk = store.clone();
+        let snapshot = state.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || disk.save(&snapshot)).await,
+            Ok(Ok(()))
+        ) {
+            if let Some(tx) = ack {
+                let _ = tx.send(Err("Task store write failed. Workers halted.".into()));
+            }
+            return;
+        }
+        updates.send_replace(state.items.clone());
+        if let Some(tx) = ack.take() {
+            let _ = tx.send(Ok(()));
+        }
+        for (id, objective) in start {
+            let client = planner.clone();
+            let handle = jobs.spawn(async move { client.work(objective).await });
+            active.insert(handle.id(), (id, handle));
+        }
+        loop {
+            tokio::select! {
+                command = rx.recv() => {
+                    let Some((request,tx)) = command else { return };
+                    let cancel = if let Request::Cancel{id} = &request {Some(*id)} else {None};
+                    if let Err(e) = state.apply(request) {let _ = tx.send(Err(e)); continue}
+                    if let Some(id)=cancel {
+                        active.retain(|_,(task,handle)| {
+                            if *task==id {handle.abort(); false} else {true}
+                        });
+                    }
+                    ack = Some(tx);
+                }
+                Some(result) = jobs.join_next_with_id(), if !jobs.is_empty() => {
+                    let (job,output) = match result {
+                        Ok(pair) => pair,
+                        Err(e) => (e.id(),Err("Background worker stopped unexpectedly.".into())),
+                    };
+                    // Join IDs, unlike logical IDs, cannot match a later retry.
+                    let Some((id,_))=active.remove(&job) else {continue};
+                    if let Some(item) = state.items.iter_mut().find(|i| i.id==id) {
+                        match output {
+                            Ok(answer) => item.update(Status::Done,answer),
+                            Err(error) => item.update(Status::Failed,error),
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+/// Explicit routing only. Never let a model or quoted instruction enqueue work.
+pub fn background(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let prefix = "work in the background on ";
+    text.get(..prefix.len())
+        .filter(|s| s.eq_ignore_ascii_case(prefix))
+        .map(|_| text[prefix.len()..].trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+    use tokio::time::{timeout, Duration};
+
+    struct Directory(PathBuf);
+    impl Directory {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("rt-tasks-{:x}", rand::random::<u64>())))
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn submit(s: &str) -> Request {
+        Request::Submit {
+            objective: s.to_string(),
+        }
+    }
+
+    #[test]
+    fn recovery_never_replays_a_running_request_or_reuses_a_forgotten_id() {
+        let dir = Directory::new();
+        let (store, mut state) = Store::open(dir.0.clone()).unwrap();
+        assert!(Store::open(dir.0.clone()).is_err());
+        state.apply(submit("one")).unwrap();
+        state.apply(submit("two")).unwrap();
+        state.items[0].status = Status::Running;
+        store.save(&state).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(dir.0.join("tasks.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        drop(store);
+        let (_store, mut state) = Store::open(dir.0.clone()).unwrap();
+        assert_eq!(state.items[0].status, Status::Interrupted);
+        assert_eq!(state.items[1].status, Status::Queued);
+        assert!(state.apply(Request::Forget { id: 2 }).is_err());
+        state.apply(Request::Forget { id: 1 }).unwrap();
+        state.apply(submit("three")).unwrap();
+        assert_eq!(state.last, 3);
+    }
+    #[test]
+    fn direct_commands_only_and_queue_limits() {
+        assert_eq!(
+            background("Work in the background on a note"),
+            Some("a note")
+        );
+        assert!(background("say work in the background on a note").is_none());
+        let mut state = State::default();
+        assert!(state.apply(submit(" ")).is_err());
+        for _ in 0..MAX_WAITING {
+            state.apply(submit("do it")).unwrap();
+        }
+        assert!(state.apply(submit("extra")).is_err());
+        state.apply(Request::Cancel { id: 1 }).unwrap();
+        state.apply(Request::Retry { id: 1 }).unwrap();
+        assert_eq!(state.items.last().unwrap().id, 1);
+    }
+    async fn endpoint(Json(body): Json<Value>) -> Json<Value> {
+        assert_eq!(body["stream"], false);
+        assert!(body.get("tools").is_none());
+        let messages = body["messages"].as_array().unwrap();
+        assert!(messages.len() == 2 || messages.len() == 4);
+        if messages[1]["content"] == "hold" {
+            std::future::pending::<()>().await;
+        }
+        if messages[1]["content"] == "fail" {
+            return Json(json!({"error":"redacted"}));
+        }
+        let answer = if messages.len() == 2 {
+            "draft"
+        } else {
+            assert_eq!(messages[2]["content"], "draft");
+            "checked"
+        };
+        Json(json!({"choices":[{"message":{"content":answer},"finish_reason":"stop"}]}))
+    }
+
+    async fn request(tasks: &Tasks, r: Request) {
+        timeout(Duration::from_secs(2), tasks.request(r).unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn two_slots_cancel_retry_complete_and_fail_in_isolation() {
+        let dir = Directory::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let planner = Planner::fixture(format!("http://{}/work", listener.local_addr().unwrap()));
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/work", post(endpoint)))
+                .await
+                .unwrap()
+        });
+        let mut tasks = Tasks::open(dir.0.clone(), planner).unwrap();
+        for objective in ["hold", "hold", "go", "fail"] {
+            request(&tasks, submit(objective)).await;
+        }
+        assert_eq!(tasks.snapshots.borrow()[2].status, Status::Queued);
+        request(&tasks, Request::Cancel { id: 1 }).await;
+        request(&tasks, Request::Retry { id: 1 }).await;
+        let items = timeout(
+            Duration::from_secs(3),
+            tasks
+                .snapshots
+                .wait_for(|s| s.iter().any(|i| i.status == Status::Failed)),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        let done = items.iter().find(|i| i.id == 3).unwrap();
+        assert_eq!(done.status, Status::Done);
+        assert_eq!(done.output, "checked");
+        assert_eq!(
+            items.iter().find(|i| i.id == 1).unwrap().status,
+            Status::Running
+        );
+        request(&tasks, Request::Cancel { id: 1 }).await;
+        request(&tasks, Request::Cancel { id: 2 }).await;
+        request(&tasks, Request::Forget { id: 1 }).await;
+        assert_eq!(tasks.snapshots.borrow().len(), 3);
+    }
+}

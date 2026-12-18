@@ -28,5 +28,7 @@ pub enum Action {
     FocusApp { app: App },
     SnapWindow { app: App, layout: Layout },
     DescribeDesktop,
+    InspectUi { app: App },
+    ActivateControl { app: App, handle: String },
     TypeText { app: App, text: String },
 }

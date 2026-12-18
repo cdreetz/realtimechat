@@ -503,3 +503,44 @@ fn spoken_app_aliases_and_dictation_punctuation() {
         false,
     );
 }
+
+#[test]
+fn speculative_accessibility_calls_are_held_and_dropped_on_revisions() {
+    let mut e = listening(true);
+    e.push(partial("Find the save button"), 1);
+    let id = plan(&e.push(Input::Tick, 130), true);
+    let inspect = Action::InspectUi { app: App::Editor };
+    let activate = Action::ActivateControl {
+        app: App::Editor,
+        handle: "button-1".into(),
+    };
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id,
+                calls: vec![inspect.clone(), activate.clone()]
+            },
+            140
+        )
+        .is_empty());
+    let next = plan(
+        &e.push(commit("Tell me how I can save manually"), 170),
+        false,
+    );
+    assert_ne!(id, next);
+    assert_eq!(e.stats().actions, 0);
+    let op = dispatch(
+        &e.push(
+            Input::ModelDone {
+                id: next,
+                calls: vec![inspect.clone(), activate],
+            },
+            200,
+        ),
+        inspect,
+        false,
+    );
+    assert_eq!(e.push(Input::Interrupt, 201), [Effect::Interrupted]);
+    assert!(e.push(result(op), 220).is_empty());
+    assert_eq!(e.stats().actions, 1);
+}

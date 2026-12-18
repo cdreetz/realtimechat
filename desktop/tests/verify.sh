@@ -4,7 +4,8 @@
 set -eu
 SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
 LOCAL_MODEL="${LOCAL_MODEL:-}"
-unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY
+unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
+      RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
 cargo fmt --all --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -22,7 +23,10 @@ else
     cargo build --locked --release -p realtime-desktop
 fi
 sh tests/desktop.sh
+sh tests/controls.sh
+python3 tests/interruptions.py
 node --test ui/tests/audio.test.cjs
+node tests/ui-work.cjs
 target/release/realtime-desktop >"$HOME/rt-server-$$.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -f "$HOME/rt-server-$$.log"' EXIT

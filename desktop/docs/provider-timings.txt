@@ -1,0 +1,54 @@
+No partial
+TRIAL {"final_to_token_ms": 40.599317000214796, "final_to_pcm_ms": 736.5620529999433, "model_to_action_ms": 1414.2423909997888}
+TRIAL {"final_to_token_ms": 31.58175399994434, "final_to_pcm_ms": 729.5519869999225, "model_to_action_ms": 1156.054194999797}
+TRIAL {"final_to_token_ms": 0.2849540001079731, "final_to_pcm_ms": 721.1548320001384, "model_to_action_ms": 1250.4142339998907}
+TRIAL {"final_to_token_ms": 38.24256699999751, "final_to_pcm_ms": 739.7694400001456, "model_to_action_ms": 1189.2686279998088}
+TRIAL {"final_to_token_ms": 37.313611999707064, "final_to_pcm_ms": 672.3225069999899, "model_to_action_ms": 944.4630410002901}
+TRIAL {"final_to_token_ms": 34.033275000183494, "final_to_pcm_ms": 735.6478890001199, "model_to_action_ms": 1093.09177599971}
+TRIAL {"final_to_token_ms": 37.34751999991204, "final_to_pcm_ms": 737.1664600000258, "model_to_action_ms": 983.6428150001666}
+TRIAL {"final_to_token_ms": 27.503772999807552, "final_to_pcm_ms": 728.322905999903, "model_to_action_ms": 1140.2535090001038}
+final_to_token_ms median 35.7 p95 40.6
+final_to_pcm_ms median 732.6 p95 739.8
+model_to_action_ms median 1148.2 p95 1414.2
+800 ms stable partial
+TRIAL {"final_to_token_ms": 36.71555500022805, "final_to_pcm_ms": 731.5799719999632, "model_to_action_ms": 744.7039150001729}
+TRIAL {"final_to_token_ms": 41.16809400011334, "final_to_pcm_ms": 733.4213089998229, "model_to_action_ms": 552.4576299999353}
+TRIAL {"final_to_token_ms": 31.72568299987688, "final_to_pcm_ms": 728.6052369995559, "model_to_action_ms": 346.35511899978155}
+TRIAL {"final_to_token_ms": 36.67302700023356, "final_to_pcm_ms": 747.1251440001652, "model_to_action_ms": 330.4371910003283}
+TRIAL {"final_to_token_ms": 30.70942800013654, "final_to_pcm_ms": 730.6406130001051, "model_to_action_ms": 423.77165200014133}
+TRIAL {"final_to_token_ms": 54.729221999878064, "final_to_pcm_ms": 580.0195130000247, "model_to_action_ms": 284.561665000183}
+TRIAL {"final_to_token_ms": 30.897015999926225, "final_to_pcm_ms": 732.7068199997484, "model_to_action_ms": 330.821141999877}
+TRIAL {"final_to_token_ms": 0.1098120001188363, "final_to_pcm_ms": 704.0117390001797, "model_to_action_ms": 353.62956100016163}
+final_to_token_ms median 34.2 p95 54.7
+final_to_pcm_ms median 731.1 p95 747.1
+model_to_action_ms median 350.0 p95 744.7
+native stop to clear_audio ms n 250 median 0.139 p95 0.24 max 1.774
+panel stop to clear_audio ms n 250 median 0.068 p95 0.096 max 0.237
+No stale model or approval actions observed across 500 interruptions
+Unpacked v3, final only during concurrent build
+TRIAL {"final_to_token_ms": 39.19744799986802, "final_to_pcm_ms": 724.4515420002244, "model_to_action_ms": 3204.2553690002933}
+TRIAL {"final_to_token_ms": 27.803117000075872, "final_to_pcm_ms": 732.8461130000505, "model_to_action_ms": 989.7397790000468}
+TRIAL {"final_to_token_ms": 25.133965000350145, "final_to_pcm_ms": 734.9967380000635, "model_to_action_ms": 1163.8866080002117}
+TRIAL {"final_to_token_ms": 0.12396100009937072, "final_to_pcm_ms": 742.2685559999991, "model_to_action_ms": 988.8662399998793}
+TRIAL {"final_to_token_ms": 37.55552699976761, "final_to_pcm_ms": 742.4250829999437, "model_to_action_ms": 1211.266754999997}
+final_to_token_ms median 27.8 p95 39.2
+final_to_pcm_ms median 735.0 p95 742.4
+model_to_action_ms median 1163.9 p95 3204.3
+Unpacked v3, 800 ms stable partial
+TRIAL {"final_to_token_ms": 27.488121999795112, "final_to_pcm_ms": 740.9602769998855, "model_to_action_ms": 452.4806209997223}
+TRIAL {"final_to_token_ms": 33.06126100005713, "final_to_pcm_ms": 720.2427910001461, "model_to_action_ms": 393.63894200005234}
+TRIAL {"final_to_token_ms": 36.20821300000898, "final_to_pcm_ms": 745.6476000002112, "model_to_action_ms": 318.0914640001902}
+TRIAL {"final_to_token_ms": 46.19244300010905, "final_to_pcm_ms": 721.5619240000706, "model_to_action_ms": 234.2288049999297}
+TRIAL {"final_to_token_ms": 33.79141000004893, "final_to_pcm_ms": 733.4910049999053, "model_to_action_ms": 228.20599499982563}
+final_to_token_ms median 33.8 p95 46.2
+final_to_pcm_ms median 733.5 p95 745.6
+model_to_action_ms median 318.1 p95 452.5
+Unpacked v3, final only after build finished
+TRIAL {"final_to_token_ms": 54.50570199991489, "final_to_pcm_ms": 703.9790439998797, "model_to_action_ms": 978.1385119999868}
+TRIAL {"final_to_token_ms": 44.03602000002138, "final_to_pcm_ms": 735.3578570000536, "model_to_action_ms": 963.9961499997298}
+TRIAL {"final_to_token_ms": 38.891184000021894, "final_to_pcm_ms": 741.4562730000398, "model_to_action_ms": 993.3672359998127}
+TRIAL {"final_to_token_ms": 28.593330000148853, "final_to_pcm_ms": 731.5098650001346, "model_to_action_ms": 909.4083750001118}
+TRIAL {"final_to_token_ms": 25.5591430000095, "final_to_pcm_ms": 736.4384819998122, "model_to_action_ms": 987.3159260000648}
+final_to_token_ms median 38.9 p95 54.5
+final_to_pcm_ms median 735.4 p95 741.5
+model_to_action_ms median 978.1 p95 993.4

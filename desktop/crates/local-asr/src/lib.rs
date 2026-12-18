@@ -9,6 +9,74 @@ pub use native::Recognizer;
 const INPUT_HZ: usize = 24_000;
 const MAX_SAMPLES: usize = INPUT_HZ * 45;
 
+// A complete multiword hypothesis can loop even twice. Require an independent
+// decode to confirm the phrase, never execute a substring of the original.
+#[cfg(any(feature = "whisper", test))]
+fn repeated_phrase(text: &str) -> Option<Vec<&str>> {
+    let words = text
+        .split_whitespace()
+        .map(|w| w.trim_end_matches(['.', '!', '?', ',']))
+        .collect::<Vec<_>>();
+    if words.len() < 6
+        || words.len() > 96
+        || words.iter().any(|w| {
+            ["type", "write", "tight"]
+                .iter()
+                .any(|v| w.eq_ignore_ascii_case(v))
+        })
+    {
+        return None;
+    }
+    (3..=words.len() / 2)
+        .find(|&n| {
+            words.len().is_multiple_of(n)
+                && words[n..]
+                    .iter()
+                    .zip(&words)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+        .map(|n| words[..n].to_vec())
+}
+
+#[cfg(any(feature = "whisper", test))]
+fn confirms_phrase(words: &[&str], retry: &str) -> bool {
+    words.len() == retry.split_whitespace().count()
+        && words
+            .iter()
+            .zip(retry.split_whitespace())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b.trim_end_matches(['.', '!', '?', ','])))
+}
+
+#[cfg(any(feature = "whisper", test))]
+fn dangling(text: &str) -> bool {
+    text.split_whitespace().next_back().is_some_and(|word| {
+        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        [
+            "a", "an", "the", "my", "and", "then", "to", "on", "in", "into", "for", "with",
+        ]
+        .iter()
+        .any(|article| word.eq_ignore_ascii_case(article))
+    })
+}
+
+#[cfg(any(feature = "whisper", test))]
+fn extends_fragment(fragment: &str, retry: &str) -> bool {
+    if dangling(retry) || repeated_tail(retry) {
+        return false;
+    }
+    let mut prefix = fragment.split_whitespace().collect::<Vec<_>>();
+    if prefix.len() < 2 || retry.split_whitespace().count() <= prefix.len() {
+        return false;
+    }
+    // The last article or preposition can shift. Preserve all other words,
+    // including negation and the speaker's initial framing.
+    prefix.pop();
+    prefix.iter().zip(retry.split_whitespace()).all(|(a, b)| {
+        a.trim_end_matches(['.', ',', ':'])
+            .eq_ignore_ascii_case(b.trim_end_matches(['.', ',', ':']))
+    })
+}
+
 // A short encoder window can occasionally cause a loop such as "Remember
 // To Remember To ...". Withhold it from command matching and remote planning.
 #[cfg(any(feature = "whisper", test))]
@@ -118,6 +186,37 @@ fn resample(input: &[i16], output: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_phrases_require_confirmation_and_exclude_dictation() {
+        let words = repeated_phrase("Start the browser. Start the browser!").unwrap();
+        assert!(confirms_phrase(&words, "Start the browser."));
+        assert!(!confirms_phrase(&words, "Start the editor."));
+        assert!(!confirms_phrase(&words, "Start the browser and more"));
+        assert!(repeated_phrase("Type in Notes, yes yes. Type in Notes, yes yes.").is_none());
+        assert!(repeated_phrase("Start the editor. Start the calculator.").is_none());
+    }
+
+    #[test]
+    fn recover_only_unambiguous_completions() {
+        assert!(dangling("Please tell me about the."));
+        assert!(!dangling("Bring up Files."));
+        assert!(extends_fragment("Set it on the", "Set it on my desk."));
+        assert!(extends_fragment(
+            "Could you fetch the",
+            "Could you fetch me a cup?"
+        ));
+        assert!(!extends_fragment(
+            "Don't launch the",
+            "Launch the editor now."
+        ));
+        assert!(!extends_fragment("Please open the", "Please open up my"));
+        assert!(!extends_fragment(
+            "Look at my",
+            "Look at the desk desk desk desk"
+        ));
+        assert!(!extends_fragment("The", "The Terminal window."));
+    }
 
     #[test]
     fn detects_runaway_decoding_without_truncating_normal_corrections() {

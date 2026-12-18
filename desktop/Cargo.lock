@@ -1137,6 +1137,7 @@ dependencies = [
  "dbus",
  "libc",
  "rt-protocol",
+ "serde_json",
  "x11rb",
 ]
 

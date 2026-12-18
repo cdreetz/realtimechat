@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+serde_json = "1"
 rt-protocol = { path = "../protocol" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

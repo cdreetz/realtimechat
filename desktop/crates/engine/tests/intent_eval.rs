@@ -1,0 +1,142 @@
+//! Replay cumulative prefixes, just like an incremental speech recognizer.
+//! No credentials or OS actions. Only the first local action counts.
+use rt_engine::{Effect, Engine, Input};
+use rt_protocol::{Action, App, Layout};
+use std::time::Instant;
+
+fn target(label: &str, name: &str) -> Option<Action> {
+    if label == "reject" {
+        return None;
+    }
+    if label == "describe" {
+        return Some(Action::DescribeDesktop);
+    }
+    let app = match name {
+        "editor" => App::Editor,
+        "notes" => App::Notes,
+        "browser" => App::Browser,
+        "files" => App::Files,
+        "calculator" => App::Calculator,
+        "terminal" => App::Terminal,
+        _ => panic!("missing target"),
+    };
+    Some(match label {
+        "open" => Action::OpenApp { app },
+        "focus" => Action::FocusApp { app },
+        "left" => Action::SnapWindow {
+            app,
+            layout: Layout::Left,
+        },
+        "right" => Action::SnapWindow {
+            app,
+            layout: Layout::Right,
+        },
+        "max" => Action::SnapWindow {
+            app,
+            layout: Layout::Maximize,
+        },
+        _ => panic!("invalid label"),
+    })
+}
+
+#[test]
+fn local_intent_evaluation() {
+    let mut engine = Engine::new(false);
+    let mut positives = 0;
+    let mut correct = 0;
+    let mut negatives = 0;
+    let mut timing = Vec::new();
+    for line in include_str!("../data/intent-eval.tsv")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+    {
+        let mut row = line.split('\t');
+        let expected = target(row.next().unwrap(), row.next().unwrap());
+        let text = row.next().unwrap();
+        engine.push(Input::SpeechStart, 0);
+        for (n, end) in text
+            .match_indices(' ')
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .enumerate()
+        {
+            let effects = engine.push(
+                Input::Transcript {
+                    text: text[..end].into(),
+                    is_final: false,
+                },
+                n as u64 * 180,
+            );
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::Execute { .. })),
+                "premature action for {text}"
+            );
+        }
+        let input = Input::Transcript {
+            text: text.into(),
+            is_final: true,
+        };
+        let start = Instant::now();
+        let effects = engine.push(input, 4000);
+        timing.push(start.elapsed().as_nanos());
+        let actual = effects.into_iter().find_map(|e| match e {
+            Effect::Execute { action, .. } => Some(action),
+            _ => None,
+        });
+        if expected.is_some() {
+            positives += 1;
+            if actual.is_some() {
+                assert_eq!(expected, actual, "wrong action for {text}");
+                correct += 1;
+            } else {
+                println!("abstained: {text}");
+            }
+        } else {
+            assert_eq!(actual, None, "false positive for {text}");
+            negatives += 1;
+        }
+    }
+    timing.sort_unstable();
+    println!("local intents: {correct}/{positives} correct, 0/{negatives} false positives, 0 premature actions. Final dispatch p50={} ns p95={} ns",timing[timing.len()/2],timing[timing.len()*95/100]);
+    assert!(correct * 100 >= positives * 85);
+}
+
+#[test]
+fn dictation_confusion_is_final_only() {
+    let mut engine = Engine::new(true);
+    engine.push(Input::SpeechStart, 0);
+    engine.mark_voice();
+    let text = "Tight in Notes, Meet me at seven.";
+    assert!(engine
+        .push(
+            Input::Transcript {
+                text: text.into(),
+                is_final: false
+            },
+            100
+        )
+        .is_empty());
+    assert!(engine.push(Input::Tick, 500).is_empty());
+    let out = engine.push(
+        Input::Transcript {
+            text: text.into(),
+            is_final: true,
+        },
+        600,
+    );
+    assert!(matches!(out.as_slice(), [Effect::Execute {
+        action: Action::TypeText { app: App::Notes, text },
+        early:false, ..
+    }] if text == "Meet me at seven."));
+    engine.push(Input::SpeechStart, 700);
+    let typed = engine.push(
+        Input::Transcript {
+            text: text.into(),
+            is_final: true,
+        },
+        800,
+    );
+    assert!(!typed
+        .iter()
+        .any(|event| matches!(event, Effect::Execute { .. })));
+}

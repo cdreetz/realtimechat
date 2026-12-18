@@ -1,8 +1,13 @@
 //! WindowServer for discovery and direct Accessibility messages for changes.
 //! These APIs work from the action thread without running a Cocoa event loop.
+use super::{
+    controls::{safe_label, Control, LIMIT},
+    Guard,
+};
 use super::{describe, span, Action, App, APPS};
 use core_foundation::{
-    base::{CFRange, CFType, CFTypeID, CFTypeRef, TCFType},
+    array::{CFArray, CFArrayRef},
+    base::{CFIndex, CFRange, CFType, CFTypeID, CFTypeRef, TCFType},
     boolean::CFBoolean,
     dictionary::CFDictionary,
     number::CFNumber,
@@ -104,11 +109,12 @@ fn windows() -> Result<WindowList> {
 }
 
 // Launch Services opens only a fixed .app path, with no user arguments.
-fn open(app: App) -> Result<String> {
+fn open(app: App, guard: &Guard) -> Result<String> {
+    guard.check()?;
     let mut child = Command::new("/usr/bin/open")
         .arg(bundle(app))
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("RT_CHAT_API_KEY")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -125,6 +131,7 @@ fn open(app: App) -> Result<String> {
             let cutoff = Instant::now() + Duration::from_millis(350);
             let mut delay = Duration::from_millis(5);
             while Instant::now() < cutoff {
+                guard.check()?;
                 if windows()?.foreground == Some(app) {
                     return Ok(format!("Opened {app:?}"));
                 }
@@ -135,9 +142,10 @@ fn open(app: App) -> Result<String> {
                 "{app:?} launch requested, no active window verified yet"
             ));
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || guard.check().is_err() {
             let _ = child.kill();
             let _ = child.wait();
+            guard.check()?;
             return Err("Launch Services timed out. Check the desktop before retrying".into());
         }
         thread::sleep(Duration::from_millis(3));
@@ -148,9 +156,10 @@ pub fn available() -> Result<()> {
     windows().map(|_| ())
 }
 
-pub(super) fn execute(action: &Action) -> Result<String> {
+pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let list = windows()?;
     let app = match *action {
+        Action::InspectUi { .. } | Action::ActivateControl { .. } => unreachable!(),
         Action::DescribeDesktop => {
             return Ok(describe(
                 list.supported.iter().map(|&(app, _)| app),
@@ -165,7 +174,7 @@ pub(super) fn execute(action: &Action) -> Result<String> {
     let mut matching = list.supported.iter().filter(|&&(a, _)| a == app);
     let Some(&(_, pid)) = matching.next() else {
         if matches!(action, Action::OpenApp { .. }) {
-            return open(app);
+            return open(app, guard);
         }
         return Err(format!("No visible {app:?} window on this Space"));
     };
@@ -177,9 +186,11 @@ pub(super) fn execute(action: &Action) -> Result<String> {
             }
             // Focus without another process when Accessibility is available.
             if !trusted() {
-                return open(app);
+                return open(app, guard);
             }
-            Element::app(pid)?.set("AXFrontmost", &CFBoolean::true_value())?;
+            let target = Element::app(pid)?;
+            guard.check()?;
+            target.set("AXFrontmost", &CFBoolean::true_value())?;
             Ok(format!("Requested focus for {app:?}"))
         }
         Action::SnapWindow { layout, .. } => {
@@ -196,7 +207,9 @@ pub(super) fn execute(action: &Action) -> Result<String> {
             // SAFETY: these AXValue tags match CGPoint and CGSize in AXValue.h.
             let size = owned(unsafe { AXValueCreate(2, ptr::from_ref(&size).cast()) })?;
             let point = owned(unsafe { AXValueCreate(1, ptr::from_ref(&position).cast()) })?;
+            guard.check()?;
             window.set("AXSize", &size)?;
+            guard.check()?;
             window.set("AXPosition", &point)?;
             Ok(format!("Requested {layout:?} placement for {app:?}"))
         }
@@ -220,14 +233,22 @@ pub(super) fn execute(action: &Action) -> Result<String> {
             }
             // AXSelectedText operates on this specific object, even if focus
             // moves to another application. Never generate a keyboard event.
+            guard.check()?;
             field.set("AXSelectedText", &CFString::new(text))?;
             Ok(format!(
                 "Inserted {} characters in {app:?}",
                 text.chars().count()
             ))
         }
-        Action::DescribeDesktop => unreachable!(),
+        _ => unreachable!(),
     }
+}
+
+pub(super) fn preflight() -> Result<()> {
+    if !trusted() {
+        return Err("Accessibility denied. Allow this app or its launcher in System Settings → Privacy & Security → Accessibility, restart it, then retry.".into());
+    }
+    Ok(())
 }
 
 fn trusted() -> bool {
@@ -259,9 +280,7 @@ fn owned(value: CFTypeRef) -> Result<CFType> {
 struct Element(CFType);
 impl Element {
     fn app(pid: i32) -> Result<Self> {
-        if !trusted() {
-            return Err("Enable Accessibility for this process in System Settings → Privacy & Security → Accessibility".into());
-        }
+        preflight()?;
         // SAFETY: AXUIElementCreateApplication returns an owned AXUIElement.
         Self::new(owned(unsafe { AXUIElementCreateApplication(pid) })?)
     }
@@ -340,6 +359,16 @@ impl Element {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
+    fn AXUIElementCopyAttributeValues(
+        element: CFTypeRef,
+        key: CFStringRef,
+        index: CFIndex,
+        count: CFIndex,
+        out: *mut CFArrayRef,
+    ) -> i32;
+    fn AXUIElementCopyActionNames(element: CFTypeRef, out: *mut CFArrayRef) -> i32;
+    fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> i32;
     fn AXIsProcessTrusted() -> u8;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
@@ -353,4 +382,197 @@ extern "C" {
     fn AXValueCreate(tag: u32, value: *const c_void) -> CFTypeRef;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetValue(value: CFTypeRef, tag: u32, out: *mut c_void) -> u8;
+}
+
+// Retained AX elements identify exact remote objects. Repeating a search by
+// title could target a replacement control after the user approves.
+pub(super) struct Identity {
+    pid: i32,
+    window: Element,
+    node: Element,
+    checked: Option<i32>,
+}
+
+// SAFETY: only retained immutable CoreFoundation values and AXUIElement
+// references cross the thread boundary. The application serializes workers.
+// No run loop, observer, callback or AppKit view is transferred.
+unsafe impl Send for Identity {}
+
+fn target(app: App) -> Result<(i32, Element)> {
+    let desktop = windows()?;
+    let mut matches = desktop.supported.iter().filter(|(a, _)| *a == app);
+    let Some(&(_, pid)) = matches.next() else {
+        return Err("No matching window is visible".into());
+    };
+    if matches.next().is_some() {
+        return Err("Keep one visible target window open".into());
+    }
+    let owner = Element::app(pid)?;
+    let window = owner
+        .child("AXFocusedWindow")
+        .or_else(|_| owner.child("AXMainWindow"))?;
+    window.require_standard()?;
+    Ok((pid, window))
+}
+
+impl Element {
+    fn children(&self) -> Result<Vec<Element>> {
+        let key = CFString::new("AXChildren");
+        let mut raw = ptr::null();
+        // SAFETY: key and element are valid and the output is owned on success.
+        check(
+            unsafe {
+                AXUIElementCopyAttributeValues(
+                    self.0.as_CFTypeRef(),
+                    key.as_concrete_TypeRef(),
+                    0,
+                    64,
+                    &mut raw,
+                )
+            },
+            "Inspect children",
+        )?;
+        if raw.is_null() {
+            return Ok(vec![]);
+        }
+        // SAFETY: the Create/Copy rule transfers the array and its elements
+        // remain alive while the iterator takes its own retained references.
+        let array: CFArray = unsafe { CFArray::wrap_under_create_rule(raw) };
+        Ok(array
+            .iter()
+            .take(64)
+            .filter_map(|v| {
+                let obj = unsafe { CFType::wrap_under_get_rule(*v) };
+                Element::new(obj).ok()
+            })
+            .collect())
+    }
+
+    fn supports_press(&self) -> Result<bool> {
+        let mut raw = ptr::null();
+        // SAFETY: AX copies a retained array of CFString action names.
+        check(
+            unsafe { AXUIElementCopyActionNames(self.0.as_CFTypeRef(), &mut raw) },
+            "Read supported actions",
+        )?;
+        if raw.is_null() {
+            return Ok(false);
+        }
+        let list: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(raw) };
+        let press = CFString::new("AXPress");
+        Ok(list.iter().any(|name| *name == press))
+    }
+
+    fn name(&self, key: &str) -> Option<String> {
+        Some(
+            self.attribute(key)
+                .ok()?
+                .downcast::<CFString>()?
+                .to_string(),
+        )
+    }
+
+    fn button(&self, pid: i32, window: &Element) -> Result<(&'static str, String, Option<i32>)> {
+        let role = match self.name("AXRole").as_deref() {
+            Some("AXButton") => "button",
+            Some("AXCheckBox") => "checkbox",
+            Some("AXRadioButton") => "radio",
+            _ => return Err("Unsupported control role".into()),
+        };
+        let mut owner = 0;
+        // SAFETY: valid AX element and writable pid slot.
+        check(
+            unsafe { AXUIElementGetPid(self.0.as_CFTypeRef(), &mut owner) },
+            "Read control owner",
+        )?;
+        if owner != pid
+            || self.child("AXWindow")?.0 != window.0
+            || self.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
+            || self.attribute("AXHidden").ok() == Some(CFBoolean::true_value().into_CFType())
+            || matches!(
+                self.name("AXSubrole").as_deref(),
+                Some("AXCloseButton" | "AXMinimizeButton" | "AXZoomButton" | "AXFullScreenButton")
+            )
+            || !self.supports_press()?
+        {
+            return Err("Button is unavailable".into());
+        }
+        let label = ["AXTitle", "AXDescription"]
+            .into_iter()
+            .filter_map(|k| self.name(k))
+            .find(|s| safe_label(s))
+            .ok_or("No usable button label")?;
+        let checked = if role == "button" {
+            None
+        } else {
+            let value = self.attribute("AXValue")?;
+            Some(
+                value
+                    .downcast::<CFNumber>()
+                    .and_then(|n| n.to_i32())
+                    .or_else(|| {
+                        value
+                            .downcast::<CFBoolean>()
+                            .map(|b| i32::from(bool::from(b)))
+                    })
+                    .ok_or("Unable to verify toggle state")?,
+            )
+        };
+        Ok((role, label, checked))
+    }
+}
+
+pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
+    let (pid, window) = target(app)?;
+    let mut queue = std::collections::VecDeque::from(window.children()?);
+    let mut out = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(650);
+    for _ in 0..256 {
+        guard.check()?;
+        if Instant::now() >= deadline || out.len() >= LIMIT {
+            break;
+        }
+        let Some(node) = queue.pop_front() else {
+            break;
+        };
+        if let Ok((role, label, checked)) = node.button(pid, &window) {
+            let identity = Identity {
+                pid,
+                window: Element(window.0.clone()),
+                node,
+                checked,
+            };
+            out.push(Control {
+                label,
+                role,
+                identity,
+            });
+        } else if let Ok(children) = node.children() {
+            queue.extend(
+                children
+                    .into_iter()
+                    .take(256usize.saturating_sub(queue.len())),
+            );
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>) -> Result<()> {
+    let id = &control.identity;
+    let (pid, window) = target(app)?;
+    if pid != id.pid || id.window.0 != window.0 {
+        return Err("Window changed. Inspect again".into());
+    }
+    let (role, label, checked) = id.node.button(pid, &window)?;
+    if role != control.role || label != control.label || checked != id.checked {
+        return Err("Control changed. Inspect again".into());
+    }
+    let action = CFString::new("AXPress");
+    verify()?;
+    // SAFETY: dispatch only the fixed action to the retained, rechecked object.
+    check(
+        unsafe { AXUIElementPerformAction(id.node.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },
+        "Press",
+    )
 }

@@ -26,7 +26,7 @@ pub(crate) fn is_stop(text: &str) -> bool {
     .any(|phrase| text.eq_ignore_ascii_case(phrase))
 }
 
-fn app(word: &str) -> Option<App> {
+pub(super) fn app(word: &str) -> Option<App> {
     Some(match word {
         "editor" | "textedit" | "xedit" => App::Editor,
         "browser" | "safari" | "chromium" => App::Browser,
@@ -40,9 +40,14 @@ fn app(word: &str) -> Option<App> {
 
 // Match a fixed command prefix in the original text. Never reparse dictated
 // payload as commands, and preserve its exact case, punctuation and spacing.
-fn dictation(text: &str) -> Option<(App, &str)> {
+fn dictation(text: &str, voice: bool) -> Option<(App, &str)> {
     let (verb, rest) = text.split_once(char::is_whitespace)?;
-    if !verb.eq_ignore_ascii_case("type") && !verb.eq_ignore_ascii_case("write") {
+    // Acoustically confusable "tight in Notes" remains final-only and
+    // always goes to the same explicit review as "type in Notes".
+    if !(verb.eq_ignore_ascii_case("type")
+        || verb.eq_ignore_ascii_case("write")
+        || (voice && verb.eq_ignore_ascii_case("tight")))
+    {
         return None;
     }
     let (preposition, rest) = rest.trim_start().split_once(char::is_whitespace)?;
@@ -60,9 +65,22 @@ fn dictation(text: &str) -> Option<(App, &str)> {
     (!payload.is_empty()).then_some((app, payload))
 }
 
-pub(crate) fn parse(text: &str, is_final: bool) -> Intent {
+pub(crate) fn parse(text: &str, is_final: bool, voice: bool) -> Intent {
+    let mut intent = grammar(text, is_final, voice);
+    // Statistical inference has no authority during speech. Keep the
+    // current command's exact grammar and any existing clause queue intact.
+    if is_final && !intent.complete && intent.actions.is_empty() {
+        if let Some(action) = super::classifier::predict(text) {
+            intent.actions.push(action);
+            intent.complete = true;
+        }
+    }
+    intent
+}
+
+fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
     let mut result = Intent::default();
-    if let Some((app, payload)) = dictation(text) {
+    if let Some((app, payload)) = dictation(text, voice) {
         // Keep dictation out of speculative planner requests and previews.
         result.complete = true;
         if is_final {

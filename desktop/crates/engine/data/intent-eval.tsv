@@ -1,0 +1,81 @@
+# Distinct application-bound requests and hard negatives for the complete local path.
+open	editor	Please fire up my editor.
+open	files	Could you pull up Files?
+open	browser	Start up the browser please.
+open	calculator	Would you bring up Calculator?
+open	notes	Pop open my Notes please.
+open	terminal	Load the Terminal
+open	files	Please launch Finder
+open	notes	Open the notepad
+focus	editor	Please bring the editor to the front
+focus	browser	Could you jump to my browser?
+focus	notes	Go back to Notes please.
+focus	files	Switch over to Finder
+focus	calculator	Make the calculator active
+focus	terminal	Can you activate the terminal?
+focus	calculator	Switch to Calculator
+left	editor	Can you dock the editor on the left?
+left	notes	Please place Notes on the left side
+left	browser	Position my browser on the left half
+left	calculator	Tile Calculator to the left
+left	terminal	Snap the terminal to the left
+left	files	Finder on the left please.
+right	browser	Could you position the browser to the right?
+right	editor	Tile the editor on the right please
+right	notes	Shift Notes to the right side
+right	files	Please dock Finder on the right
+right	calculator	Move Calculator to the right
+right	terminal	Align Terminal to the right half
+max	editor	Please expand the editor
+max	notes	Can you make Notes full screen?
+max	calculator	Fill the screen with Calculator
+max	files	Maximize Finder
+max	terminal	Would you enlarge Terminal?
+max	browser	Please put my browser in full screen.
+describe	-	What windows are open?
+describe	-	Could you list my running apps?
+describe	-	What's on my desktop?
+describe	-	Show me the active windows
+describe	-	Which apps are visible?
+describe	-	What's open?
+describe	-	Please show my desktop.
+reject	-	I might start the browser
+reject	-	How do I pull up Notes?
+reject	-	What happens if I launch the terminal?
+reject	-	Can you tell me how to open Calculator?
+reject	-	Explain how to tile Notes to the right
+reject	-	Don't start the editor
+reject	-	Please don't launch the browser
+reject	-	Could you not start Terminal?
+reject	-	Never open Files
+reject	-	Wait before opening the browser
+reject	-	Only open Notes if I say so
+reject	-	Say open the browser and open notes
+reject	-	Quote open editor on the left
+reject	-	“Open Notes and launch Terminal”
+reject	-	Do not move Files to the right
+reject	-	Is the terminal active?
+reject	-	Which app should I be using?
+reject	-	Show me how to focus the editor
+reject	-	What does the calculator do?
+reject	-	Remove every file in Finder
+reject	-	Open a new bank account
+reject	-	Pay the invoice in Notes
+reject	-	Could you bring up my bank statement?
+reject	-	Load the terminal script
+reject	-	Open the browser if my friend arrives
+reject	-	Place the browser left or right
+reject	-	Dock Calculator and Notes
+reject	-	Tight in Terminal hello
+reject	-	Open notes about this meeting
+reject	-	Please open notes later
+reject	-	How do I type in Notes?
+reject	-	Can you move the editor to either side?
+reject	-	What are your opening hours?
+reject	-	Bring up the dishes
+reject	-	Not a command
+reject	-	Open Notes or Files
+reject	-	We discussed starting the terminal earlier
+reject	-	I would like to know if the editor is running
+reject	-	The weather is nice today
+reject	-	Stop

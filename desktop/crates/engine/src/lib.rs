@@ -59,6 +59,7 @@ pub enum Effect {
     Done,
 }
 
+mod classifier;
 mod intent;
 mod speech;
 pub mod vad;
@@ -109,6 +110,7 @@ struct Plan {
 #[derive(Default)]
 struct Turn {
     phase: Phase,
+    voice: bool,
     text: String,
     intent: Intent,
     updated_ms: u64,
@@ -144,6 +146,14 @@ impl Engine {
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// Enable acoustic confusion handling for this microphone utterance only.
+    /// The default after every SpeechStart is verbatim input.
+    pub fn mark_voice(&mut self) {
+        if self.turn.phase == Phase::Listening {
+            self.turn.voice = true;
+        }
     }
 
     /// Feed cumulative ASR snapshots, callbacks, or a periodic monotonic clock
@@ -258,7 +268,7 @@ impl Engine {
             self.turn.text.clear();
             self.turn.text.push_str(text);
         }
-        let next = intent::parse(text, is_final);
+        let next = intent::parse(text, is_final, self.turn.voice);
         let agreed = next
             .actions
             .iter()

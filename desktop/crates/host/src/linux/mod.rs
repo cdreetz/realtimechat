@@ -1,7 +1,12 @@
 //! EWMH desktop control. One X11 connection per action, with pipelined window lookup.
 mod atspi;
 
+use super::{
+    controls::{safe_label, Control, LIMIT},
+    Guard,
+};
 use super::{describe, span, Action, App, Layout, APPS};
+pub(super) use atspi::Identity;
 use std::{
     env,
     error::Error,
@@ -191,16 +196,18 @@ impl Display {
         Ok(())
     }
 
-    fn focus(&self, id: Window) -> Result<()> {
+    fn focus(&self, id: Window, guard: &Guard) -> Result<()> {
         // The previous active ID can remain published while a new window is
         // mapping. Queue the request even in that case and verify the result.
+        guard.check()?;
         self.send(id, self.atoms._NET_ACTIVE_WINDOW, [2, 0, 0, 0, 0])?;
-        self.ready(|| Ok(self.active()? == Some(id)))
+        self.ready(guard, || Ok(self.active()? == Some(id)))
     }
 
-    fn ready(&self, mut probe: impl FnMut() -> Result<bool>) -> Result<()> {
+    fn ready(&self, guard: &Guard, mut probe: impl FnMut() -> Result<bool>) -> Result<()> {
         let limit = Instant::now() + Duration::from_millis(350);
         while !probe()? {
+            guard.check()?;
             if Instant::now() >= limit {
                 return Err(
                     "Could not verify the requested window change in time, check the desktop"
@@ -212,7 +219,7 @@ impl Display {
         Ok(())
     }
 
-    fn snap(&self, id: Window, layout: Layout) -> Result<()> {
+    fn snap(&self, id: Window, layout: Layout, guard: &Guard) -> Result<()> {
         let a = &self.atoms;
         let index = self
             .values(self.root, a._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL)?
@@ -232,6 +239,7 @@ impl Display {
         let y = *top;
 
         // Unmaximize first, then request exact client dimensions (excluding decorations).
+        guard.check()?;
         self.send(
             id,
             a._NET_WM_STATE,
@@ -257,12 +265,13 @@ impl Display {
             return Err("Invalid desktop dimensions".into());
         }
         // NorthWestGravity, all four fields present, source = pager.
+        guard.check()?;
         self.send(
             id,
             a._NET_MOVERESIZE_WINDOW,
             [1 | (15 << 8) | (2 << 12), x, y, w, h],
         )?;
-        self.ready(|| {
+        self.ready(guard, || {
             let g = self.conn.get_geometry(id)?.reply()?;
             let p = self
                 .conn
@@ -276,9 +285,10 @@ impl Display {
         })
     }
 
-    fn execute(&self, action: &Action) -> Result<String> {
+    fn execute(&self, action: &Action, guard: &Guard) -> Result<String> {
         let windows = self.windows()?;
         let app = match *action {
+            Action::ActivateControl { .. } | Action::InspectUi { .. } => unreachable!(),
             Action::DescribeDesktop => {
                 let active = self.active()?;
                 let foreground = windows
@@ -294,11 +304,12 @@ impl Display {
         let mut matching = windows.iter().filter(|(_, candidate)| *candidate == app);
         let Some(&(id, _)) = matching.next() else {
             if matches!(action, Action::OpenApp { .. }) {
+                guard.check()?;
                 launch(app)?;
                 // Openbox publishes the stacking list before it maps and
                 // activates the new client. Returning on list membership alone
                 // lets a following focus action race the launch's late focus.
-                self.ready(|| {
+                self.ready(guard, || {
                     let Some(active) = self.active()? else {
                         return Ok(false);
                     };
@@ -315,11 +326,11 @@ impl Display {
         };
         match action {
             Action::OpenApp { .. } | Action::FocusApp { .. } => {
-                self.focus(id)?;
+                self.focus(id, guard)?;
                 Ok(format!("Focused {app:?}"))
             }
             Action::SnapWindow { layout, .. } => {
-                self.snap(id, *layout)?;
+                self.snap(id, *layout, guard)?;
                 Ok(format!("Placed {app:?} {layout:?}"))
             }
             Action::TypeText { text, .. } => {
@@ -332,15 +343,21 @@ impl Display {
                         "No verified editor PID. Use gedit or Mousepad for dictation".into(),
                     );
                 };
-                atspi::insert(app, *pid, text)?;
+                atspi::insert(app, *pid, text, guard)?;
                 Ok(format!(
                     "Inserted {} characters in {app:?}",
                     text.chars().count()
                 ))
             }
-            Action::DescribeDesktop => unreachable!(),
+            _ => unreachable!(),
         }
     }
+}
+
+pub(super) fn preflight() -> std::result::Result<(), String> {
+    atspi::bus()
+        .map(|_| ())
+        .map_err(|e| format!("AT-SPI unavailable. {e}"))
 }
 
 pub fn available() -> std::result::Result<(), String> {
@@ -349,10 +366,50 @@ pub fn available() -> std::result::Result<(), String> {
         .map_err(|e| format!("X11 unavailable. {e}"))
 }
 
-pub(super) fn execute(action: &Action) -> std::result::Result<String, String> {
+pub(super) fn execute(action: &Action, guard: &Guard) -> std::result::Result<String, String> {
     Display::connect()
-        .and_then(|d| d.execute(action))
+        .and_then(|d| d.execute(action, guard))
         .map_err(|e| e.to_string())
+}
+
+fn target(app: App) -> Result<(Window, u32)> {
+    let d = Display::connect()?;
+    let ids = d
+        .windows()?
+        .into_iter()
+        .filter_map(|(id, a)| (a == app).then_some(id))
+        .collect::<Vec<_>>();
+    let [window] = ids.as_slice() else {
+        return Err("Keep one target window open".into());
+    };
+    if d.conn.get_window_attributes(*window)?.reply()?.map_state != MapState::VIEWABLE {
+        return Err("Show the target window first".into());
+    }
+    let pid = d.values(*window, d.atoms._NET_WM_PID, AtomEnum::CARDINAL)?;
+    let [pid] = pid.as_slice() else {
+        return Err("No verified desktop application PID".into());
+    };
+    let path = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    if !programs(app)
+        .iter()
+        .any(|p| std::fs::canonicalize(p).is_ok_and(|exe| exe == path))
+    {
+        return Err("Unsupported application executable".into());
+    }
+    Ok((*window, *pid))
+}
+
+pub(super) fn scan(app: App, guard: &Guard) -> std::result::Result<Vec<Control>, String> {
+    let (window, pid) = target(app).map_err(|e| e.to_string())?;
+    atspi::scan(window, pid, guard).map_err(|e| e.to_string())
+}
+
+pub(super) fn press(
+    app: App,
+    control: &Control,
+    verify: &dyn Fn() -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    atspi::press(app, control, verify).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

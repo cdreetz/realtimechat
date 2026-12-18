@@ -1,0 +1,88 @@
+name: Desktop verification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['desktop/**', '.github/workflows/desktop.yml', 'sample/female.wav']
+  push:
+    paths: ['desktop/**', '.github/workflows/desktop.yml', 'sample/female.wav']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: desktop
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Install isolated desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core \
+            libclang-dev cmake sox espeak-ng python3-websockets
+          rustup target add aarch64-apple-darwin
+          rustup component add clippy rustfmt
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.66.0
+          echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
+          echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Verify model integrity
+        run: |
+          curl -fsSL --retry 3 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin -o "$RUNNER_TEMP/tiny.en.bin"
+          echo "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  $RUNNER_TEMP/tiny.en.bin" | sha256sum -c -
+      - name: Run Rust, recognition, timing, X11 and browser checks
+        run: |
+          export PATH="$(dirname "$(command -v node)"):$HOME/.cargo/bin:/usr/bin:$PATH"
+          LOCAL_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/verify.sh
+          sh tests/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: realtime-desktop-linux-x86_64
+          path: desktop/target/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test Rust, native linking and local recognition
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --all --check
+          cargo test --workspace --locked --all-features
+          cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+      - name: Build and validate the Mac application
+        run: |
+          RT_LOCAL_ASR=1 packaging/macos/build.sh
+          packaging/macos/smoke.sh
+          app=$(find dist -name 'Realtime Desktop.app' -type d -print -quit)
+          test -n "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          mkdir -p target/packages
+          ditto -c -k --keepParent "$app" target/packages/realtime-desktop-mac.zip
+          cd target/packages
+          shasum -a 256 realtime-desktop-mac.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: realtime-desktop-macos-${{ runner.arch }}-adhoc
+          path: desktop/target/packages/*
+          if-no-files-found: error
+          retention-days: 7
