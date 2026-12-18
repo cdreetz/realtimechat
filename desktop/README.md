@@ -4,7 +4,19 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-**Start on the Mac.** To open an app without granting window access, choose **Session settings → Launch only → Apply and restart** and type “Open Calculator.” To move windows, use [Use Tested Build.command](Use%20Tested%20Build.command). It reveals the selected Build 43 app in Finder. After enabling it in Settings, return to Terminal and press Return to check that exact app and its helper.
+**Start on the Mac.** The private voice shortcut opens in Preview, where the actions are simulated. Choose the mode that fits the task.
+
+| I want to | What to do |
+| --- | --- |
+| Find the app macOS wants | Double-click [Show Selected Voice App.command](Show%20Selected%20Voice%20App.command). Finder highlights the exact **Realtime Desktop.app** used by the voice shortcut. |
+| Launch Calculator | In **Session settings**, choose **Launch only**, then **Apply and restart**. Type “Open Calculator.” Window access is optional for this. |
+| Move real windows with Build 43 | [Use Tested Build.command](Use%20Tested%20Build.command) selects Build 43 and opens the permission pane if needed. Drag the highlighted app into **Device Control and Data Access** (formerly **Accessibility**). Turn it on and press Return in Terminal. Look for **Window control passed**. |
+| Talk to the agent | Save drafts in other copies. Double-click [Try Realtime Voice.command](Try%20Realtime%20Voice.command). It can start a billed Prime H200. In Build 43, keep **Remote inference** selected. For window placement after the check passes, clear **Launch only**, check **Enable live desktop control for this session**, then **Apply and restart → Start mic**. |
+
+Screen Recording is only needed for image-based features. The [Mac setup guide](packaging/macos/README.md#choose-a-verified-development-build) explains which app has permission, how to change versions and how to reconnect. The optional [Build 51](docs/validation.md#build-51-on-macos) adds a draggable app icon and a window-access check.
+
+<details>
+<summary>Earlier Mac builds and the actions tested in each one</summary>
 
 [Build 50](docs/validation.md#build-50-on-macos) placed two new Chrome windows side by side while a recorded question was still playing. The Mac test used a helper with window access and restored the original windows and focus. Timing depends on how the speech is recognized. This [optional development build](packaging/macos/README.md#choose-a-verified-development-build) requires its own permission check.
 
@@ -25,6 +37,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 The [Build 38 results](docs/validation.md#builds-37-and-38-on-macos) cover same-window follow-ups, startup animation, changed documents and separate preview and vision tests. If the app still says it needs access after you enabled it, use the [setup comparison](packaging/macos/README.md#try-voice-on-this-development-mac) to check the exact copies that are running and the one selected for voice.
 
 The [Build 36 test record](docs/validation.md#build-36-decoder-progress) covers the audio behind each private speech update, early motion of an existing Calculator window, a spoken answer, a typed follow-up and Stop. Eight of nine recorded trials moved the window before the final transcript. The record includes a late move and recognition errors. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+
+</details>
 
 | Where | What runs there |
 | --- | --- |

@@ -55,6 +55,8 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ### Choose a verified development build
 
+**Which app goes in Settings?** Double-click [Show Selected Voice App.command](../../Show%20Selected%20Voice%20App.command) to highlight the current **Realtime Desktop.app** in Finder. Drag that whole app into the permission pane. The shortcut leaves every app open and preserves your selection. Copies can have the same name and different signatures.
+
 For the tested Chrome workflow, double-click **[Use Tested Build.command](../../Use%20Tested%20Build.command)**. It selects Build 43, checks window access and, if needed, reveals that exact app in Finder and opens the window permission pane. Drag the highlighted **Realtime Desktop.app** into **Device Control and Data Access** and switch it on. Earlier macOS versions call the pane **Accessibility**. Moving windows does not require Screen Recording.
 
 After turning on the switch, return to the shortcut’s Terminal window and press **Return**. It checks the same signed app and its helper once. Look for **Window control passed**. If it still says access is needed, click **+** in the permission pane, press **Shift-Command-G** and paste the full path printed in Terminal. Another copy with the same name may already have access. Leave it enabled.
@@ -69,6 +71,10 @@ The two shortcuts share a selection. A new ZIP alone does not change it. From th
 The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46, 48, 49 and 50.
 
 For help with the current selection, run `./"Set Up Realtime Desktop.command" --guide`. It checks window access for that exact copy and opens Finder and the permission pane if needed. Press **f** then **Return** to reveal the same app again. Press **Return** after switching it on to check once. This leaves the selected build unchanged.
+
+After the window check passes, save your drafts in older copies and open **Try Realtime Voice.command**. If it offers **Quit and Continue**, review the listed copies. In Build 43, keep **Remote inference** selected, uncheck **Launch only**, check **Enable live desktop control for this session**, then choose **Apply and restart**. In Build 48 and newer choose **Live control** in the mode selector instead. Start the mic only when ready.
+
+[Build 51](../../docs/validation.md#build-51-on-macos) adds a floating window-access guide. To try it with its original ZIP, run `./"Set Up Realtime Desktop.command" --use-verified 51`. When window access is missing, choose **Set up window access…** in the running app. Drag the guide's app icon into Settings or choose **Show in Finder**. Turn on the app, then use **Check access**. A successful check leaves the current mode unchanged.
 
 To try paired Chrome placement during speech, select [Build 50](../../docs/validation.md#build-50-on-macos) with `./"Set Up Realtime Desktop.command" --use-verified 50` and its original ZIP. Use the guide to verify that copy before testing full control. **Use Tested Build.command** returns to Build 43.
 

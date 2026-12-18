@@ -1,5 +1,67 @@
 # Desktop validation
 
+## Build 51 on macOS
+
+**All three replays of the previously failing Chrome request issued one early simulated pair and answered the question.** Two still missed the strict transcript-growth check. This is a development preview. [Measurements and checks](build51-mac.json) · [Setup instructions](../packaging/macos/README.md#choose-a-verified-development-build).
+
+### Which copy has access?
+
+The selected voice app remained Build 43. On macOS 27.2.1 the fresh Finder probes reported window access for Build 22 and its helper. Builds 43 and 51 still needed permission. Both older running copies passed the read-only recovery check. No app was asked to quit. Screen Recording is a separate permission for visual requests.
+
+[Show Selected Voice App.command](../Show%20Selected%20Voice%20App.command) highlights the selected copy in Finder. Build 51 adds a floating panel with a draggable app icon, a Finder button and a check of the running copy. The offscreen AppKit tests covered the guide. Granting access by dragging into the real Settings pane remains unverified.
+
+The Apple Silicon ZIP from `b8ffcbd` passed the signature, deployment, dependency notices, bridge, Launch Services, WebKit preview and restart checks. The build took 47.66 seconds with two Cargo jobs. An isolated selection test switched 43 → 51 → 51 → 43 and rejected a substituted ZIP. The app is ad hoc signed. Developer ID signing, notarization, microphone capture, speaker playback, real screen review and live control in the Finder-launched Build 51 remain unverified.
+
+### Mac helper with the private Prime H200
+
+A fresh H200 took 88.3 seconds from request through authentication. It ran Whisper small.en, Qwen3-1.7B and Piper, with Qwen3-VL-4B available for reviewed images. The [unfiltered test](../tests/early_chrome_voice.py) used the signed helper in Preview. Times start with the first paced synthetic frame. The action in these trials was a simulated request for two new Chrome windows side by side.
+
+| Recording | First action | Lead over last audible frame | Final transcript | First answer text | Strict growth |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Single take + 40 ms, trial 1 | 4,494 ms | 1,308 ms | 6,510 ms | 6,700 ms | Failed |
+| Single take + 40 ms, trial 2 | 4,518 ms | 1,285 ms | 6,530 ms | 6,691 ms | Failed |
+| Single take + 40 ms, trial 3 | 4,503 ms | 1,300 ms | 6,534 ms | 6,692 ms | Passed |
+| Two clauses | 4,422 ms | 1,339 ms | 6,421 ms | 6,581 ms | Passed |
+
+A short, unstable launch phrase now holds back speculative conversation. The single-take fixture previously caused an unexpected planner request. That refusal did not recur in these three trials. On the first two, the recognized action was stable but the question diverged from the expected prefix after the twelfth word at dispatch. Both trials count as strict failures. A separate two-clause replay stopped after the simulated action, cleared audio in 0.42 ms and stayed quiet for another 2.69 seconds of input.
+
+The [signed panel preview](../tests/mac_voice_preview.py) forwarded all 18 partial transcripts. The first arrived at 764 ms. Calculator launch and placement were simulated at 1,749 and 2,800 ms. Final recognition arrived at 4,680 ms, answer text at 4,868 ms and audio at 5,264 ms. Stop took 2 ms and the typed follow-up took 4 ms.
+
+### Spoken Stop, tasks and reviewed images
+
+- The [Stop probe](../tests/remote_stop.py) ran five pinned eSpeak NG clips and one Piper clip twice each through the packaged helper. All 12 partials matched the requested phrase, muted the session, cleared audio and returned to idle. From first audio frame to clear, the median was 762 ms and the range was 742–1,161 ms. Recognition to mute took a median 0.02 ms. This excludes 250 ms of preparation and any physical speaker drain.
+- In the [combined request](../tests/mac_mail_voice.py), the Mac preview simulated Chrome 5.24 seconds before input ended. It proposed a Gmail search without opening mail. A real three-city forecast returned text 93 ms after final recognition and audio 441 ms after it. End-of-speech processing was slower than the lookup. From the first frame of padding, the gateway took 300 ms to commit, another 707 ms to finish recognition, and the first reply audio reached the Mac after 1.45 seconds.
+- The [server task](../tests/remote_tasks_preview.py) survived helper exit. Submission to acknowledgment took 80 ms, acknowledgment to completion 973 ms and reattachment 323 ms. The temporary task was removed.
+- Two [synthetic vision checks](../tests/mac_visual_button.py) used the separate Mac vision test binary from `37ea4ae`. The vision test source was unchanged. Reviewed image answers took 621 and 406 ms. Each run simulated one approved press and rejected two unusable targets. No personal display was captured and no desktop button was pressed. Both Prime machines were released.
+
+### Recognition timing on a single H200
+
+The [optional schedule](../crates/local-asr/README.md) uses estimated speech onset to shift the fourth and later recognition passes by up to 80 ms. [Paced comparison](../tests/asr_onset_compare.py) used two Chrome recordings, Calculator and “Stop now.” Each had 0, 40 or 80 ms of added lead-in, clean or with seeded low-level noise. Each condition ran twice in opposite orders. The same synthetic voices repeat throughout. No microphone, desktop or planner was involved in this phase.
+
+| ASR socket measurement | Current schedule | Experimental schedule |
+| --- | ---: | ---: |
+| Correct final transcript | 48/48 | 48/48 |
+| Two growing literal Chrome prefixes before speech ended, clean | 7/12 | 12/12 |
+| Same check with noise | 10/12 | 12/12 |
+| Median full “Stop now” partial from input start | 665.23 ms | 665.14 ms |
+| Median commit to final across all recordings | 245.76 ms | 244.44 ms |
+
+The first three cuts matched at 600, 800 and 1,000 ms in every trial. The fourth cut moved in 32 of the 48 pairs. Where both schedules yielded growth, the median paired change in lead time was −0.66 ms across 17 pairs. Two stale decodes occurred on each side. The final commit superseded 32 and 34 in-flight decodes respectively. No final audio was lost. The full-phrase metric does not measure cancellation. A shorter “Stop” can halt the controller earlier.
+
+[Controller replay](../tests/asr_onset_preview.py) then used the actual Rust helper in Linux Preview, its own voice detector and the two isolated recognition servers. Each of the six clean conditions per schedule required an early simulated pair with a growing question at dispatch, then Stop, idle and silence through the rest of the clip. The raw recognition check can count a later recovery from a revision. The controller check measures the evidence at the instant it takes action.
+
+Every preview trial produced one simulated pair. The current schedule dispatched before the final transcript in five of six trials and passed the stricter test in two. The experiment dispatched early in six of six and passed five. Four misses involved early actions without confirmed growth at dispatch. One current-schedule action arrived after final recognition. The harness failed these five cases before sending Stop. All seven that reached Stop passed, remaining quiet for at least 2.13 seconds.
+
+**Keep the change experimental.** The median paired difference across all six matched requests was 167 ms later with the new schedule. It brought one late command forward by 1.59 seconds but delayed two others by more than half a second. These replays use the same synthetic speaker and fixed vocabulary. They establish neither live microphone accuracy nor a latency win.
+
+### Linux verification and changes after packaging
+
+The second full [Linux verification run](../tests/verify.sh) finished in 267 seconds. It passed 487 Rust release tests, 13 additional gateway timing tests and 23 Node tests. Across the release and timing runs, 11 tests were ignored. The final separate launcher checks passed 148 tests and the comparison tool passed eight offline checks. The static Linux preview helper was built separately for the GPU host.
+
+The Linux interruption test found no stale actions in 500 cases. Median time to clear audio was 0.159 ms for the native Stop endpoint and 0.065 ms for the panel command, 250 trials each. A separate voice interruption took 40.5 ms. These timings exclude audio hardware. With a delayed launch fixture, the first reply took 42.71 ms while the action receipt took 506.01 ms.
+
+A subsequent source change (`ec7840b`) reports both confirmed activation and failed movement in Launch only. Its 14 placement tests passed, including failed, revised and preview requests. This change is **not in the Build 51 ZIP**.
+
 ## Build 50 on macOS
 
 **Two new Chrome windows reached opposite sides of the screen 867 ms before the last audible input frame.** The app handled both windows in one operation. An independent observer checked their identities and positions twice, closed only the two untouched blank test windows, and verified the original windows and foreground app. This was one guarded run on an idle Apple Silicon Mac. [Measurements and hashes](build50-mac.json) · [Window access setup](../packaging/macos/README.md#choose-a-verified-development-build)
