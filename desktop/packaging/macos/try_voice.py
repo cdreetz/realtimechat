@@ -15,7 +15,7 @@ import provision
 DIST = Path(__file__).resolve().parents[2] / "dist"
 BUNDLE = DIST / "realtime-inference-linux-sm90.tar.gz"
 # This development launcher uses the tested non-instrumented release archive.
-EXPECTED = "0b4497a883745b78fb1ac34fe91e2b7bd4f92c57af5032c57bdb886d6de5ad16"
+EXPECTED = "9ea3f20bf673358db3fad61537c1b418620d6a812112d3f2fd096a9c08739724"
 LIFETIME = 45
 
 # The actual server is detached by provision.py. Only the readiness check
