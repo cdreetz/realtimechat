@@ -293,6 +293,17 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         if !tail.contains(&"actually") {
             if voice && !connector && !while_clause {
                 confirm_previous = true;
+            } else if voice
+                && !is_final
+                && layout.is_some()
+                && (tail.contains(&"|") || tokens.last() == Some(&"|"))
+                && tail
+                    .iter()
+                    .all(|w| matches!(*w, "|" | "and" | "then" | "while"))
+            {
+                // A detached "and..." can turn into a correction. Keep
+                // the last snap provisional without delaying a launch.
+                result.settled = result.actions.len() - 1;
             } else {
                 result.settled = result.actions.len();
             }

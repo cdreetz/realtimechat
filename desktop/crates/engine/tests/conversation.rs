@@ -191,6 +191,55 @@ fn voice_punctuation_and_unfinished_words_do_not_commit_a_layout() {
 }
 
 #[test]
+fn voice_dangling_connectors_can_be_revised_before_placement() {
+    let prefix = "Move the editor left";
+    for suffix in [". And...", ", then", " and.", " and then...", ". While..."] {
+        let mut e = listening(false);
+        e.mark_voice();
+        e.push(partial(&format!("{prefix}.")), 200);
+        no_effects_except_preview(&e.push(partial(&format!("{prefix}{suffix}")), 400));
+        no_effects_except_preview(&e.push(partial(&format!("{prefix}. Actually...")), 600));
+        let corrected = format!("{prefix}. Actually maximize it.");
+        dispatch(
+            &e.push(commit(&corrected), 800),
+            Action::SnapWindow {
+                app: App::Editor,
+                layout: Layout::Maximize,
+            },
+            false,
+        );
+        assert_eq!(e.stats().actions, 1);
+    }
+}
+
+#[test]
+fn voice_dangling_connector_keeps_launch_and_releases_layout_on_next_clause() {
+    let mut e = listening(false);
+    e.mark_voice();
+    e.push(partial("Launch editor left."), 200);
+    let effects = e.push(partial("Launch editor left. And..."), 400);
+    let id = dispatch(&effects, OPEN, true);
+    assert!(e.push(result(id), 450).is_empty());
+    let text = "Launch editor left. And open notes.";
+    let id = dispatch(&e.push(partial(text), 600), LEFT, true);
+    assert!(e.push(result(id), 650).is_empty());
+    dispatch(&e.push(commit(text), 800), NOTES, false);
+}
+
+#[test]
+fn unpunctuated_speech_and_typed_connectors_keep_early_placement() {
+    for (voice, suffix) in [(true, " and"), (false, ". And...")] {
+        let mut e = listening(false);
+        if voice {
+            e.mark_voice();
+        }
+        e.push(partial("Snap editor left"), 200);
+        let text = format!("Snap editor left{suffix}");
+        dispatch(&e.push(partial(&text), 400), LEFT, true);
+    }
+}
+
+#[test]
 fn spoken_connectors_and_recognized_next_commands_still_overlap() {
     let mut e = listening(false);
     e.mark_voice();
