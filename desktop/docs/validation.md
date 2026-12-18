@@ -1,5 +1,26 @@
 # Desktop validation
 
+## Build 6 on Apple Silicon
+
+**The signed development package passed Mac preview. The real placement tests ran on Linux.** macOS 27.2.1 reported Accessibility unavailable to this helper. Check setup in the packaged app reported the same restriction. The panel showed two preview receipts for opening Calculator and moving it to the top right.
+
+- The incremental two-job build took 31.80 seconds and peaked at 831,029,248 bytes resident. The arm64 ZIP has SHA-256 `db195112544db1edaf1165e0e7f2a0548c551bcf1dceb16f0e8c21d5e60f2d6c`. Fresh extraction passed Launch Services, architecture, deployment target, signature, silent WebKit, restart and Stop checks. This is an ad hoc signature.
+- The packaged helper simulated seven Calculator actions, three window actions and three control actions. Preview cannot establish whether a particular Mac can open or move a window.
+- Six [late-focus trials](../tests/awareness_live.py) on private Xvfb displays suspended Openbox. XCalc missed focus verification after 351–355 ms. The late window stayed put after “Move it to the top right.” The explicit recovery “Move Calculator to the top right” located the same window at (720, 0) with size 720 × 450. The left placement was (0, 0) at 720 × 900.
+- In a [control selection test](../tests/window_planner.py), a synthetic GTK window offered one button. After label review, a Prime hosted GPT-OSS-20B request returned index 1 in 581 ms excluding the test relay and human review. A separate approval produced one verified button press.
+- The Prime CPU validation run took 196.913 seconds with 261 release Rust tests, nine additional timing tests, 23 Node audio tests and a 200-turn soak. Across 250 trials per Stop route, native Stop to audio clear measured 0.166 ms median and 0.318 ms p95. Panel Stop measured 0.073 and 0.107 ms. No stale actions were observed.
+
+### Voice replay on a disposable Linux desktop
+
+One of the first three requests timed out at six seconds. The cause remains unknown. All 13 subsequent trials completed all four commands with eSpeak input and Whisper tiny.en. The [raw records](build6-voice.jsonl) retain the first attempt. The medians below use only the 13 complete trials. Final transcript time includes the utterance itself.
+
+| Spoken request | First audio input to final transcript | Final transcript to receipt |
+| --- | ---: | ---: |
+| Open the calculator | 1,882.45 ms | 35.90 ms |
+| Move it to the top right | 2,041.10 ms | 5.47 ms |
+| Can you see my desktop? | 1,969.77 ms | 0.23 ms |
+| Move window one to the left | 2,238.94 ms | 5.72 ms |
+
 ## Build 5 on macOS 27.2.1
 
 **The Apple Silicon app launched in preview. Live Mac window control is still unverified.** The bundled helper reported Accessibility denied under the test launcher. That result cannot establish the permission state of another copy of the app. The test did not capture microphone input, inspect personal windows or move Apple Calculator.

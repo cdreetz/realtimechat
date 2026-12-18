@@ -14,6 +14,10 @@ Choose **Details** beside the planner name to see the configured transcription, 
 
 **Check setup** identifies the build, mode and Accessibility status. To isolate desktop control from speech and planning, use typed commands with live control enabled. Try “List my windows” and pick a number, for example “Move window two to the left.” Numbers expire after 30 seconds. If the app cannot confirm focus, the receipt distinguishes a missing app window from an app that is still behind another window. [Window identification and limits](../../docs/host.md#other-visible-windows)
 
+In Build 6 the first example fills in “Open Calculator and move it to the top right.” Press Enter to submit. If macOS can’t confirm the launch, use **List my windows**. If Calculator appears, use its number or say “Move Calculator to the top right.” This makes a fresh request for an existing window. Unconfirmed launches do not authorize a move by pronoun.
+
+With the mic off, **List my windows → Inspect** checks for supported buttons in that window. Inspecting a window by number stays local. Check the control before choosing **Review → Press once**. For optional planner assistance, see [numbered buttons](../../docs/host.md#numbered-buttons). The live macOS Accessibility checks still need a test account.
+
 ### Returning to the Mac
 
 When the Mac or its displays go to sleep, or another login session takes over, the app retires the helper and removes the WebKit controller. This ends capture and playback and invalidates the conversation, approvals and pending foreground work. An action already submitted to macOS can still finish. Merely switching apps leaves the session available.
