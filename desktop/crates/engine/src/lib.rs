@@ -10,17 +10,45 @@ pub use veto::retracts_or_reports;
 #[derive(Debug, Clone)]
 pub enum Input {
     SpeechStart,
-    Transcript { text: String, is_final: bool },
-    ModelText { id: u64, text: String },
-    ModelDone { id: u64, calls: Vec<Action> },
-    ModelError { id: u64, error: String },
-    ActionResult { id: u64, ok: bool, detail: String },
+    Transcript {
+        text: String,
+        is_final: bool,
+    },
+    /// A final question routed by the controller. The planner receives
+    /// neither its text nor its response.
+    LocalQuestion,
+    LocalAnswer {
+        id: u64,
+        text: String,
+    },
+    ModelText {
+        id: u64,
+        text: String,
+    },
+    ModelDone {
+        id: u64,
+        calls: Vec<Action>,
+    },
+    ModelError {
+        id: u64,
+        error: String,
+    },
+    ActionResult {
+        id: u64,
+        ok: bool,
+        detail: String,
+    },
     Interrupt,
     Tick,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    /// Resolve this turn outside of the chat model. Only a matching
+    /// LocalAnswer can complete this request.
+    LocalQuestion {
+        id: u64,
+    },
     /// Clear this turn's context, cancel outstanding host work and stop playback.
     Reset {
         turn: u64,
@@ -80,7 +108,7 @@ use intent::Intent;
 use speech::Phrases;
 use std::collections::VecDeque;
 
-const MAX_INPUT_BYTES: usize = 16 * 1024;
+pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ACTIONS: usize = 12;
 const MAX_ROUNDS: usize = 5;
@@ -161,6 +189,7 @@ struct Turn {
     speculations: usize,
     speculative_failure: bool,
     plan: Option<Plan>,
+    local_question: Option<u64>,
     rounds: usize,
     pending: VecDeque<Action>,
     active: Option<u64>,
@@ -220,6 +249,12 @@ impl Engine {
     /// next SpeechStart, even if an earlier failure prevented dispatch.
     pub fn private_input(&self) -> bool {
         self.private_input
+    }
+
+    /// Literal editor payloads always use the reviewed dictation path,
+    /// even when they contain words that resemble other requests.
+    pub fn is_dictation(&self, text: &str) -> bool {
+        intent::dictation(text.trim(), self.turn.voice).is_some()
     }
 
     /// Bind a model request to a single named launch. Only the host can
@@ -293,6 +328,35 @@ impl Engine {
             }
             Input::Transcript { text, is_final } if self.turn.phase == Phase::Listening => {
                 self.transcript(text, is_final, now_ms, &mut out);
+            }
+            Input::LocalQuestion if self.turn.phase == Phase::Listening => {
+                self.cancel_plan(&mut out);
+                if let Some(id) = self.turn.active {
+                    out.push(Effect::CancelAction { id });
+                }
+                if !self.turn.intent.actions.is_empty() {
+                    out.push(Effect::Preview { actions: vec![] });
+                }
+                self.next_id += 1;
+                self.private_input = true;
+                self.recent_window = None;
+                self.turn = Turn {
+                    phase: Phase::Committed,
+                    local_question: Some(self.next_id),
+                    ..Turn::default()
+                };
+                out.push(Effect::LocalQuestion { id: self.next_id });
+            }
+            Input::LocalAnswer { id, text } if self.turn.local_question == Some(id) => {
+                if !text.is_empty() && text.len() <= MAX_OUTPUT_BYTES {
+                    self.reply(text, &mut out);
+                    self.turn.phrases.flush(&mut out);
+                } else {
+                    out.push(Effect::Error {
+                        message: "Invalid local answer.".into(),
+                    });
+                }
+                self.finish(&mut out);
             }
             Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
                 self.turn.active = None;

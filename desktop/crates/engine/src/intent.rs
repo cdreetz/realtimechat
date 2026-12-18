@@ -70,7 +70,7 @@ pub(super) fn app(word: &str) -> Option<App> {
 
 // Match a fixed command prefix in the original text. Never reparse dictated
 // payload as commands, and preserve its exact case, punctuation and spacing.
-fn dictation(text: &str, voice: bool) -> Option<(App, &str)> {
+pub(super) fn dictation(text: &str, voice: bool) -> Option<(App, &str)> {
     let (verb, rest) = text.split_once(char::is_whitespace)?;
     // Acoustically confusable "tight in Notes" remains final-only and
     // always goes to the same explicit review as "type in Notes".
