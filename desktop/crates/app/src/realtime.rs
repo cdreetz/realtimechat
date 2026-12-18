@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     net::TcpStream,
-    sync::mpsc::{Receiver, Sender},
+    sync::{
+        mpsc::{Receiver, Sender},
+        oneshot,
+    },
     time::{timeout, timeout_at, Instant},
 };
 use tokio_tungstenite::{
@@ -294,15 +297,105 @@ impl RemoteSegment {
     }
 }
 
+async fn dial_asr(cfg: &Config) -> Result<Socket, RemoteFailure> {
+    let req = request(cfg, "intent=transcription").map_err(RemoteFailure::Fatal)?;
+    dial(req).await.map_err(remote_failure)
+}
+
+/// A single private transport for an explicit pending mic gesture. No
+/// recognizer, input channel or session.update exists before the grant.
+pub struct PreparedMic {
+    grant: Option<oneshot::Sender<()>>,
+    result: oneshot::Receiver<Result<Socket, RemoteFailure>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PreparedMic {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl PreparedMic {
+    pub fn new(cfg: Arc<Config>) -> Self {
+        let (grant, mut claimed) = oneshot::channel();
+        let (reply, result) = oneshot::channel();
+        let expires = Instant::now() + Duration::from_secs(4);
+        let lifetime = cfg.lifetime.clone();
+        let task = lifetime.spawn(async move {
+            let dial = dial_asr(&cfg);
+            tokio::pin!(dial);
+            let mut socket = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(expires) => return,
+                grant = &mut claimed => {
+                    if grant.is_ok() {
+                        let _ = reply.send(dial.await);
+                    }
+                    return;
+                }
+                opened = &mut dial => match opened {
+                    Ok(ws) => ws,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        return;
+                    }
+                },
+            };
+            // Never buffer a transcript on an unclaimed socket. A remote
+            // close before activation discards this transport without
+            // starting a reconnect loop or replaying any audio.
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(expires) => return,
+                    packet = socket.next() => match packet {
+                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
+                        Some(Ok(Message::Text(_) | Message::Binary(_))) => {
+                            let _ = reply.send(Err(RemoteFailure::Fatal(
+                                "Unexpected speech before microphone activation.".into(),
+                            )));
+                            return;
+                        }
+                        _ => return,
+                    },
+                    grant = &mut claimed => {
+                        if grant.is_ok() {
+                            let _ = reply.send(Ok(socket));
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+        Self {
+            grant: Some(grant),
+            result,
+            task,
+        }
+    }
+
+    async fn claim(mut self) -> Option<Result<Socket, RemoteFailure>> {
+        let _ = self.grant.take()?.send(());
+        (&mut self.result).await.ok()
+    }
+}
+
 pub async fn remote_transcribe(
     cfg: Arc<Config>,
     generation: u64,
     mut frames: Receiver<Audio>,
     tx: Sender<Event>,
+    prepared: Option<PreparedMic>,
 ) -> Result<(), RemoteFailure> {
     use RemoteFailure::{Fatal, Lost};
-    let req = request(&cfg, "intent=transcription").map_err(Fatal)?;
-    let mut ws = dial(req).await.map_err(remote_failure)?;
+    let mut ws = match prepared {
+        Some(prepared) => match prepared.claim().await {
+            Some(opened) => opened?,
+            None => dial_asr(&cfg).await?,
+        },
+        None => dial_asr(&cfg).await?,
+    };
     let update = Message::Text(transcription_session(&cfg).to_string().into());
     remote_send(&mut ws, update, None).await?;
     let mut heartbeat = Heartbeat::new(Instant::now());

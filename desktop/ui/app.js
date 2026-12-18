@@ -242,8 +242,15 @@ function cutSpeech() {
   audio.clear();
 }
 
+function supportsMicPrepare() {
+  return capabilities?.remote === true && capabilities.mic_prepare === true;
+}
+
 function stopMic(notify = true, event) {
-  ++micRequest;
+  const request = micRequest++;
+  // Preparation owns no capture and generates no mic acknowledgement.
+  // Stop and disconnect already invalidate the reservation server-side.
+  if (notify && mic === "pending" && supportsMicPrepare()) send({ type: "mic_cancel", id: request });
   if (notify && mic === "active" && send({ type: "mic", enabled: false })) micTransitions.push(false);
   audio.stopMic();
   mic = "off";
@@ -266,15 +273,21 @@ $("mic").onclick = async () => {
   clearTimeout(timer);
   latestDraft = null;
   if (typedPartial) stopAll();
+  if (!capabilities?.voice) return;
   notice("");
   const request = ++micRequest;
+  const prepare = supportsMicPrepare();
   setSpeechLink();
   mic = "pending";
   status();
   try {
+    // Only an explicit Start click can warm the private speech connection.
+    // The helper cannot consume audio until this same request is granted.
+    if (prepare && !send({ type: "mic_prepare", id: request })) return stopMic(false);
     if (!await audio.startMic() || request !== micRequest) return;
     mic = "active";
-    if (!send({ type: "mic", enabled: true })) return stopMic(false);
+    const command = prepare ? { type: "mic_start", id: request } : { type: "mic", enabled: true };
+    if (!send(command)) return stopMic(false);
     micTransitions.push(true);
     status();
   } catch (error) {

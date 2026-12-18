@@ -31,6 +31,15 @@ use tokio::{
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Client {
+    MicPrepare {
+        id: u64,
+    },
+    MicCancel {
+        id: u64,
+    },
+    MicStart {
+        id: u64,
+    },
     Mic {
         enabled: bool,
     },
@@ -370,6 +379,8 @@ struct Session {
     speech_generation: u64,
     vad: Vad,
     recovery: Recovery,
+    mic_request: u64,
+    prepared: Option<realtime::PreparedMic>,
     mic: Option<Worker<Audio>>,
     tts: bool,
     speech: Option<SpeechWorker>,
@@ -402,6 +413,8 @@ impl Session {
             speech_generation: 0,
             vad: Vad::default(),
             recovery: Recovery::default(),
+            mic_request: 0,
+            prepared: None,
             mic: None,
             tts: false,
             speech: None,
@@ -437,6 +450,9 @@ pub async fn run(
     let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")});
+    if s.cfg.remote {
+        ready["mic_prepare"] = json!(true);
+    }
     if s.cfg.voice_quiet_gate {
         ready["voice_quiet_gate_ms"] = json!(rt_engine::VOICE_QUIET_GATE_MS);
     }
@@ -521,6 +537,7 @@ impl Session {
         self.disconnected = true;
         self.active.take();
         self.cancel_plan();
+        self.prepared = None;
         self.mic = None;
         self.speech = None;
     }
@@ -687,14 +704,33 @@ impl Session {
             _ if self.awaiting_stop.is_some() => (),
             Client::Task(request) => self.task(request),
             Client::Stop => self.stop_foreground(),
+            Client::MicPrepare { id } => {
+                if self.cfg.remote
+                    && self.mic.is_none()
+                    && id > self.mic_request
+                    && id < (1 << 53)
+                    && !self.stop_pending()
+                {
+                    self.mic_request = id;
+                    self.prepared = None;
+                    self.prepared = Some(realtime::PreparedMic::new(self.cfg.clone()));
+                }
+            }
+            Client::MicCancel { id } => {
+                if id == self.mic_request {
+                    self.prepared = None;
+                }
+            }
+            Client::MicStart { id } => {
+                if id == self.mic_request && !self.stop_pending() {
+                    if let Some(prepared) = self.prepared.take() {
+                        self.enable_mic(Some(prepared));
+                    }
+                }
+            }
             Client::Mic { enabled: true } => {
-                if self.turn.typed {
-                    self.drive(Input::Interrupt)
-                }
-                if self.mic.is_none() {
-                    self.start_mic();
-                }
-                self.rest();
+                self.prepared = None;
+                self.enable_mic(None);
             }
             Client::Mic { enabled: false } => {
                 self.stop_mic();
@@ -704,6 +740,7 @@ impl Session {
                 self.rest();
             }
             Client::Text { text, done } => {
+                self.prepared = None;
                 if self.mic.is_some() {
                     self.stop_mic()
                 }
@@ -886,12 +923,22 @@ impl Session {
         self.cfg.key.is_some() || self.cfg.local_asr()
     }
 
-    fn start_mic(&mut self) {
+    fn enable_mic(&mut self, prepared: Option<realtime::PreparedMic>) {
+        if self.turn.typed {
+            self.drive(Input::Interrupt)
+        }
+        if self.mic.is_none() {
+            self.start_mic(prepared);
+        }
+        self.rest();
+    }
+
+    fn start_mic(&mut self, prepared: Option<realtime::PreparedMic>) {
         if !self.has_asr() {
             self.fail_mic("No recognizer configured.");
             return;
         }
-        self.spawn_recognizer(Duration::ZERO);
+        self.spawn_recognizer(Duration::ZERO, prepared);
         self.emit(json!({"type":"mic","enabled":true}));
     }
 
@@ -910,11 +957,11 @@ impl Session {
             return;
         };
         if self.controller_live() {
-            self.spawn_recognizer(delay);
+            self.spawn_recognizer(delay, None);
         }
     }
 
-    fn spawn_recognizer(&mut self, delay: Duration) {
+    fn spawn_recognizer(&mut self, delay: Duration, prepared: Option<realtime::PreparedMic>) {
         self.asr_generation += 1;
         let generation = self.asr_generation;
         // The cloud stream serializes commits by item. Allow one bounded
@@ -928,7 +975,9 @@ impl Session {
                 tokio::time::sleep(delay).await;
             }
             let failure = if cfg.remote {
-                match realtime::remote_transcribe(cfg, generation, frames, tx.clone()).await {
+                match realtime::remote_transcribe(cfg, generation, frames, tx.clone(), prepared)
+                    .await
+                {
                     Err(realtime::RemoteFailure::Lost) => Event::MicLost { generation },
                     Err(realtime::RemoteFailure::Fatal(error)) => {
                         Event::MicError { generation, error }
@@ -952,6 +1001,7 @@ impl Session {
 
     fn disable_mic(&mut self, spoken: Option<&'static str>) {
         self.asr_generation += 1;
+        self.prepared = None;
         self.mic = None;
         self.recovery = Recovery::default();
         self.vad.reset();
@@ -1036,7 +1086,7 @@ impl Session {
                 // A new segment can beat the previous provider final. Replace
                 // its socket so even an out-of-order commit cannot leak across.
                 if self.turn.waiting.is_some() {
-                    self.start_mic();
+                    self.start_mic(None);
                 }
                 self.drive(Input::SpeechStart);
                 self.turn.voice = true;
@@ -1592,6 +1642,44 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn microphone_preparation_is_private_single_use_and_stop_fenced() {
+        let (mut local, _events) = session().await;
+        local.client(Client::MicPrepare { id: 1 });
+        assert!(local.prepared.is_none());
+        let (mut s, mut events) = session_with_speech(true).await;
+        for id in [0, 1 << 53] {
+            s.client(Client::MicPrepare { id });
+            assert!(s.prepared.is_none());
+        }
+        s.client(Client::MicPrepare { id: 1 });
+        s.client(Client::MicPrepare { id: 2 });
+        s.client(Client::MicCancel { id: 1 });
+        s.client(Client::MicStart { id: 1 });
+        s.frame(&[0; FRAME_SAMPLES * 2]);
+        assert!(s.prepared.is_some() && s.mic.is_none() && events.try_recv().is_err());
+        s.client(Client::MicCancel { id: 2 });
+        s.client(Client::MicPrepare { id: 2 });
+        s.client(Client::MicStart { id: 2 });
+        assert!(s.prepared.is_none() && s.mic.is_none());
+        s.client(Client::MicPrepare { id: 3 });
+        s.native_stop(1);
+        assert!(s.prepared.is_none());
+        s.client(Client::MicPrepare { id: 4 });
+        s.client(Client::MicStart { id: 3 });
+        assert!(s.prepared.is_none() && s.mic.is_none());
+        s.awaiting_stop = None;
+        s.client(Client::MicPrepare { id: 5 });
+        s.client(Client::MicStart { id: 5 });
+        assert!(s.mic.is_some() && s.prepared.is_none());
+        let generation = s.asr_generation;
+        s.client(Client::MicStart { id: 5 });
+        assert_eq!(s.asr_generation, generation);
+        s.client(Client::Stop);
+        s.client(Client::MicStart { id: 5 });
+        assert!(s.mic.is_none());
+    }
+
     #[test]
     fn flapping_speech_is_bounded_even_when_each_handshake_succeeds() {
         let mut r = Recovery::default();
@@ -1638,7 +1726,7 @@ mod tests {
     async fn expired_recovery_cannot_be_revived_by_quiet_or_late_events() {
         for stop in ["panel", "tick", "frame"] {
             let (mut s, mut output) = session_with_speech(true).await;
-            s.spawn_recognizer(Duration::from_secs(60));
+            s.spawn_recognizer(Duration::from_secs(60), None);
             let initial = s.asr_generation;
             s.handle(Event::MicLost {
                 generation: initial,
@@ -1676,7 +1764,7 @@ mod tests {
     async fn private_link_loss_revokes_post_endpoint_approval() {
         for fatal in [false, true] {
             let (mut s, _output) = session_with_speech(true).await;
-            s.spawn_recognizer(Duration::from_secs(60));
+            s.spawn_recognizer(Duration::from_secs(60), None);
             s.drive(Input::SpeechStart);
             s.turn.voice = true;
             s.transcript("type into notes: hello".into(), true);

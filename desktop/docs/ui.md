@@ -25,6 +25,12 @@ When a browser freezes the page or puts it in its history cache, the panel drops
 
 In the Mac app, the toolbar **Stop** and Control+Command+period use the authenticated native stop endpoint. The server interrupts the foreground turn and sends a `native_stop` event with a fresh 128-bit receipt to the panel. The panel cancels microphone startup, active capture, scheduled keyboard submissions, pending reviews and queued playback before returning `ack_stop` with the same receipt. It sends no second Stop. The server ignores stale foreground commands until that acknowledgement. A late or replayed receipt cannot resume input. A permission prompt can outlive the request. If access is granted afterward, the panel releases that stream immediately and waits for a fresh **Start mic**.
 
+## Starting private speech recognition
+
+Clicking **Start mic** lets the helper begin the private server handshake while the panel requests microphone access. The server receives an authenticated WebSocket connection. It receives no recognition settings or audio until the microphone starts. If the prompt takes over four seconds, the unused connection expires and the helper opens a fresh one on approval. Denial, cancellation, Stop, typing or disconnection revoke the pending request. A delayed grant cannot start a different session.
+
+The panel uses this path only when the private helper advertises `mic_prepare`. A request ID links `mic_prepare` to one `mic_start` or `mic_cancel` on that controller. Local recognition, direct API mode and older clients keep the existing start sequence.
+
 ## If private speech recognition drops
 
 **Controller connected** means the panel can reach the desktop helper. Its connection to the private speech service can fail separately. **Speech paused** means voice commands, including a spoken Stop, cannot get through. Use the **Stop** button, Escape in the panel or the Mac stop shortcut to end capture.

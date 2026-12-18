@@ -35,6 +35,12 @@ async function test() {
       window.sourceStarts = 0;
       const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       navigator.mediaDevices.getUserMedia = async options => {
+        window.preflight?.push("permission");
+        if (window.delayDenial) {
+          window.delayDenial = false;
+          await new Promise(resolve => { window.denyPermission = resolve; });
+          throw new DOMException("Synthetic denial", "NotAllowedError");
+        }
         const stream = await capture(options);
         window.tracks.push(...stream.getAudioTracks());
         if (window.delayPermission) {
@@ -55,7 +61,7 @@ async function test() {
       };
     });
 
-    let wire, acknowledgeStop, heartbeatMode, remote = false, watchPCM = false;
+    let wire, acknowledgeStop, heartbeatMode, micPrepare, remote = false, watchPCM = false;
     const commands = [], voices = [], pulses = [];
     const send = message => wire.send(JSON.stringify(message));
     const ack = enabled => send({ type: "mic", enabled });
@@ -95,7 +101,7 @@ async function test() {
         }
         const message = JSON.parse(raw);
         if (message.type === "auth") route.send(JSON.stringify({ type: "ready", live: false, voice: true,
-          heartbeat: mode && true, remote, local_asr: !remote, tts: true, tasks: true, agent: false,
+          heartbeat: mode && true, remote, mic_prepare: micPrepare, local_asr: !remote, tts: true, tasks: true, agent: false,
           model: "fixture", platform: "linux" }));
         if (message.type === "heartbeat") {
           pulses.push(message.id);
@@ -109,7 +115,8 @@ async function test() {
           route.send(JSON.stringify({ type: "metric", label: mode + " pulse " + ++count, ms: 1 }));
         }
         if (message.type === "tts") settings.push(message.enabled);
-        if (["mic", "stop", "ack_stop", "text", "approve", "task"].includes(message.type)) commands.push(message);
+        if (["mic", "mic_prepare", "mic_start", "mic_cancel", "stop", "ack_stop", "text", "approve", "task"]
+          .includes(message.type)) commands.push(message);
         if (message.type === "ack_stop") acknowledgeStop?.(message);
       });
     });
@@ -681,8 +688,141 @@ async function test() {
     await page.locator("#reconnect").waitFor();
     assert.equal(await hint.textContent(), "");
     assert.equal((await tracks()).at(-1), "ended");
+
+    // Legacy private helpers above use mic:true. A local helper must keep
+    // using that command even if it happens to advertise the new flag.
+    heartbeatMode = undefined;
+    micPrepare = true;
+    remote = false;
+    const local = commands.length;
+    await page.locator("#reconnect").click();
+    await page.locator("#connection.online").waitFor();
+    await start();
+    ack(true);
+    await nativeStop(78);
+    assert.deepEqual(commands.slice(local), [{ type: "mic", enabled: true }, { type: "ack_stop", id: 78 }]);
+    stopped();
+    await wire.close();
+    await page.locator("#reconnect").waitFor();
+
+    remote = true;
+    const prepared = commands.length;
+    await page.locator("#reconnect").click();
+    await page.locator("#connection.online").waitFor();
+    // Record ordering in the browser too. A socket observer alone cannot
+    // prove that preparation preceded the call to getUserMedia.
+    await page.evaluate(() => {
+      const socket = window.sockets.at(-1);
+      const send = socket.send.bind(socket);
+      const log = window.preflight = [];
+      let active = false;
+      socket.send = raw => {
+        if (typeof raw === "string") {
+          const command = JSON.parse(raw);
+          if (command.type !== "tts") log.push(command);
+          if (command.type === "mic_start") active = true;
+          if (["mic", "stop", "ack_stop", "mic_prepare"].includes(command.type)) active = false;
+        } else if (!active) log.push("unexpected PCM");
+        return send(raw);
+      };
+    });
+    const log = () => page.evaluate(() => window.preflight);
+    const ids = new Set();
+    async function pending(deny = false) {
+      await page.evaluate(deny => {
+        window.grantPermission = window.denyPermission = null;
+        window.delayDenial = deny;
+        window.delayPermission = !deny;
+      }, deny);
+      const mark = (await log()).length;
+      await mic.click();
+      await page.waitForFunction(() => !!(window.grantPermission || window.denyPermission));
+      const events = (await log()).slice(mark);
+      const id = events[0]?.id;
+      assert.ok(Number.isSafeInteger(id) && id > 0 && !ids.has(id));
+      ids.add(id);
+      assert.deepEqual(events, [{ type: "mic_prepare", id }, "permission"]);
+      return id;
+    }
+    const release = async () => {
+      await page.evaluate(() => window.grantPermission());
+      await page.waitForFunction(() => window.tracks.at(-1).readyState === "ended");
+    };
+    const denied = await pending(true);
+    await page.evaluate(() => window.denyPermission());
+    await page.locator("#notice").filter({ hasText: "Synthetic denial" }).waitFor();
+    assert.deepEqual((await log()).at(-1), { type: "mic_cancel", id: denied });
+
+    // Cancel two pending requests. Resolve both after the next grant.
+    const oldDenial = await pending(true);
+    await page.evaluate(() => { window.staleDenial = window.denyPermission; });
+    await mic.click();
+    assert.deepEqual((await log()).at(-1), { type: "mic_cancel", id: oldDenial });
+    const oldGrant = await pending();
+    await mic.click();
+    assert.deepEqual((await log()).at(-1), { type: "mic_cancel", id: oldGrant });
+    await start();
+    const fresh = (await log()).at(-1).id;
+    assert.ok(Number.isSafeInteger(fresh) && !ids.has(fresh));
+    ids.add(fresh);
+    assert.deepEqual((await log()).slice(-3), [
+      { type: "mic_prepare", id: fresh }, "permission", { type: "mic_start", id: fresh }
+    ]);
+    ack(true);
+    await page.evaluate(() => { window.staleDenial(); window.grantPermission(); });
+    await page.waitForFunction(() => window.tracks.at(-2).readyState === "ended");
+    assert.equal((await tracks()).at(-1), "live");
+    assert.equal(await page.locator("#notice").isVisible(), false);
+    speak("Prepared private speech");
+    await page.getByText("Prepared private speech", { exact: true }).waitFor();
+    assert.deepEqual((await log()).at(-1), { type: "mic_start", id: fresh });
+    await mic.click();
+    assert.deepEqual((await log()).at(-1), { type: "mic", enabled: false });
+
+    const nextGrant = await pending();
+    await page.evaluate(() => window.grantPermission());
+    await mic.locator("span").filter({ hasText: "Mic off" }).waitFor();
+    assert.deepEqual((await log()).at(-1), { type: "mic_start", id: nextGrant });
+    ack(false); // delayed off for the previous start
+    ack(true);
+    speak("Prepared restart");
+    await page.getByText("Prepared restart", { exact: true }).waitFor();
+    await page.locator("#stop").click();
+    stopped();
+
+    // Each of these already invalidates the reservation in the helper.
+    // A stale grant must neither send mic_start nor add a second cancel.
+    await pending();
+    await page.locator("#stop").click();
+    stopped();
+    await release();
+    assert.deepEqual((await log()).slice(-2), ["permission", { type: "stop" }]);
+    await pending();
+    await page.locator("#text").fill("Typed override");
+    await page.locator("#text").press("Enter");
+    await release();
+    assert.deepEqual((await log()).slice(-3), [
+      "permission", { type: "stop" }, { type: "text", text: "Typed override", final: true }
+    ]);
+    stopped();
+    await pending();
+    await nativeStop(79);
+    stopped();
+    await release();
+    assert.deepEqual((await log()).slice(-2), ["permission", { type: "ack_stop", id: 79 }]);
+    assert.deepEqual(commands.slice(prepared), (await log()).filter(item => item !== "permission"));
+    const disconnect = commands.length;
+    const lost = await pending();
+    await wire.close();
+    await page.locator("#reconnect").waitFor();
+    await page.locator("#reconnect").click();
+    await page.locator("#connection.online").waitFor();
+    await release();
+    await nativeStop(80);
+    assert.deepEqual(commands.slice(disconnect), [{ type: "mic_prepare", id: lost }, { type: "ack_stop", id: 80 }]);
+    assert.ok((await tracks()).every(state => state === "ended"));
     assert.deepEqual(errors, []);
-    console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat and private speech recovery passed.");
+    console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat, private preflight and speech recovery passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();
