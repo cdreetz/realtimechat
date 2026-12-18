@@ -14,6 +14,14 @@ When the Mac or its displays go to sleep, or another login session takes over, t
 
 After wake, choose **Restart preview**. The button becomes available once the system, displays and your session are active again. The new helper has a fresh session link and starts with live control off. Check the provider connection and task list before starting the microphone or re-enabling live control. If the private launcher exited because SSH disconnected, rerun the launcher instead.
 
+## Try voice on this development Mac
+
+Quit any earlier copy. In the checkout's `desktop` folder double-click **Try Realtime Voice.command** and keep its Terminal window open. This shortcut expects the Prime CLI installed via uv, a signed-in account, the built app in `dist` and the matching Linux inference archive. Keep the shortcut in this folder. The Mac ZIP alone does not include a voice server.
+
+If a temporary preview server is available through the developer's local hint, the shortcut borrows it until that sandbox expires. Otherwise opening the shortcut requests **one billed Prime H200 for up to 45 minutes**. Allow time for GPU placement, package verification and model downloads. Quitting the app releases a server created by this launch. An interrupted connection may leave the sandbox allocated until timeout. This development launcher pins the tested Linux archive's SHA-256 in `try_voice.py`. Update the pin after verifying a new release.
+
+Wait for **Controller connected** and **Private server configured**. Select **Start mic** and grant microphone permission. Try “Open Calculator and open the editor on the left.” Look for the first action as you finish speaking. Preview simulates the actions and sends speech to your private server. **Stop** ends capture. To try real window changes, follow [Enable live control](#enable-live-control).
+
 ## Connect to a private inference server
 
 Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. The app itself never allocates a GPU.
