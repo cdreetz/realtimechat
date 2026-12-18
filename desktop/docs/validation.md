@@ -1,5 +1,96 @@
 # Desktop validation
 
+## Native Stop and spoken actions on Apple Silicon
+
+**Development build `6643c4d`, December 18 UTC.** The ZIP SHA-256 is `00ee297e231d56530f6dc9df6a6619b47c6b649b44d333760f890316a30abf5d`. The two-job incremental build took 21.27 s at nice 15 and the preview audit took 2.43 s. The helper used an authenticated SSH tunnel to the packaged Prime H200 service with Whisper small.en, Qwen3 1.7B Q8 and Piper. A separate decoder comparison shared the GPU. See [per-trial results and both archive hashes](correction-final-validation.json).
+
+| Synthetic input to the Mac helper | Result |
+| --- | --- |
+| Three spoken command sequences | 9/9 ordered previews |
+| First completed preview from clip start | Median 1,754 ms |
+| First preview lead over final transcript | Median 2,357 ms, range 2,335–2,499 ms |
+| Spoken Stop, five phrases twice | 10/10 reached mic-off and cleared audio on partials |
+| Clip start to clear-audio on spoken Stop | Median 860 ms, range 725–1,184 ms |
+| One arithmetic question | First text 155 ms and first PCM 506 ms after final transcript |
+| Local background tasks using the private model | Two completed jobs restored on restart |
+
+The hosted GPT-OSS 20B planner passed 6/6 clean text turns with median first text at 537 ms. Hosted Qwen3 30B A3B Instruct passed 5/6 with a median of 375 ms. Both passed a separate Calculator preview and draft/review test. These checks used Prime Inference. They do not verify direct OpenAI access.
+
+The latest change rejects “take that back” in both command routes. It also prevents a pending native Stop from admitting a new persistent job, accepting a stale host result or starting a planner request. Cancellation of an existing job stays available. On 12 Prime vCPUs, 176 standard release tests passed plus two opt-in X11 cases and one real Whisper check. All 23 Node audio tests and Chromium checks passed. Across 500 loopback interruptions there were zero stale actions. Native Stop to clear-audio was 0.149 ms median and 0.219 ms p95. The [10,000-turn stress test](correction-final-soak.json) ran for 8.729 s with simulated providers.
+
+This ZIP is signed ad hoc. Real Mac controls, physical audio, actual sleep and wake, Apple distribution signing, notarization and broader spoken accuracy remain open. The action probes ran in preview with synthetic input. Audible latency and OS action completion are unknown.
+
+### Paced synthetic speech on the H200
+
+The Linux preview helper built from `6643c4d` ran on the same Prime guest as the private service for these four sequential sessions. These times exclude the Mac and its network connection. The audio column measures the median from final transcript to the first PCM buffer for questions and follow-ups only. It excludes playback.
+
+| Profile and input voice | Passed / scored | First PCM | Misses |
+| --- | ---: | ---: | --- |
+| [Broader eSpeak](correction-wide-h200-espeak.jsonl) | 21/21 | 301 ms | None |
+| [Broader Piper](correction-wide-h200-piper.jsonl) | 20/21 | 305 ms | “What country is it in?” became “Blocked country, is it him?” |
+| [Harder eSpeak](correction-h200-espeak.jsonl) | 7/12 | 252 ms | One date correction, three follow-ups and an unrecognized layout request |
+| [Harder Piper](correction-h200-piper.jsonl) | 8/10 completed | 299 ms | Two follow-ups, then a false Stop on turn 11. Turn 12 never ran. |
+
+Both broader runs passed all five revised layouts, two negative requests and two interruptions. The harder Piper recording of “Never move the editor window without asking me” triggered a “Never mind.” partial 424 ms into the turn. Capture stopped before any planner request or desktop operation. That run failed. The missing two turns are excluded from the scored denominator. The [first-partial comparison](acoustic.md#first-partial) reproduced this error at five context margins.
+
+Across the harder profiles, five of six missed spoken answers followed word-accurate final transcripts. Both voices got “Friday” for two days after Thursday. A follow-up requires the preceding answer to pass. The lexical grader rejects competing labels in the same reply. The recordings and fixed prompts measure regressions on these cases, not general accuracy.
+
+### How much did conversation history matter?
+
+The [private text comparison](correction-isolated-h200.jsonl) sent the same three question pairs in a continuous conversation or three independent sessions. The [test](../tests/private_corrections.py) ran three repeats per setting, totaling 108 answers across 36 sessions. It sent one final at a time without speculative speech input. No action ran. Each condition had a median of about 25 ms from final to first text on the same H200 host.
+
+| Input | Six-turn history | Separate pairs |
+| --- | ---: | ---: |
+| Clean fixture | 14/18 | 12/18 |
+| Same words with eSpeak transcript punctuation and casing | 11/18 | 6/18 |
+| Recorded eSpeak transcripts including word errors | 7/18 | 6/18 |
+
+Shortening history did not improve these results. Scores varied across repeats. This small comparison supports testing a stronger planner with paced audio and representative corrections before changing how much history the client sends.
+
+## Prior correction checkpoint on Prime CPU
+
+**Development build `4fb79ba`, December 18 UTC.** The preceding Apple Silicon ZIP has SHA-256 `1258b7f99927689643d062b1815c6932a98c54077632e4ae00f3a23970b66b63`. Its incremental build took 20.20 seconds with two jobs at nice 15. The timed command reported 472 MiB maximum resident memory. The build directory used 299 MiB. The 2.25-second ZIP audit passed the ad hoc signature, entitlement, dependency inventory, WebKit, silent audio and simulated suspension checks. See the [individual results](correction-validation.json).
+
+The Mac handled end-of-speech detection, the command grammar and action previews. It sent a synthetic recording over an authenticated SSH tunnel to a private 14-vCPU Prime Linux guest running Whisper small.en, Qwen3 1.7B Q8 and Piper. This CPU comparison used a temporary launcher with CPU inference selected explicitly. The distributed NVIDIA launcher continues to require CUDA. A separate four-thread recognition comparison ran concurrently on that host.
+
+| Mac helper observation | Trial 1 | Trial 2 | Trial 3 |
+| --- | ---: | ---: | ---: |
+| First partial from clip start | 1,092 ms | 834 ms | 836 ms |
+| First completed preview from clip start | 2,008 ms | 1,956 ms | 2,813 ms |
+| Lead over the final transcript | 2,317 ms | 2,411 ms | 1,388 ms |
+| Correct ordered previews | 3/3 | 3/3 | 3/3 |
+
+The [action probe](../tests/remote_action.py) checks opening Calculator, opening the editor and moving the editor to the left. Real Mac window changes, microphone input, speaker playback and physical sleep were outside these tests. The Mac Accessibility check reported unavailable. Developer ID signing and notarization also remain open.
+
+### Hosted planners
+
+These [six synthetic text turns](../tests/hosted_corrections.py) isolate reasoning from speech recognition. Each answered question is followed by a related question in the same session. A follow-up requires a hit on the preceding question. The lexical grader excludes replies that mention a competing label. Neither planner emitted a desktop action. The [separate provider check](../tests/hosted_preview.py) tested an arithmetic question, a single simulated Calculator launch, and a background draft and review. The provider was Prime Inference in both cases.
+
+| Hosted model | Self-corrections | Follow-ups | Median first text across six turns | Preview completion after final input | Draft and review |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-OSS 20B | 3/3 | 3/3 | 497 ms | 0.48 ms | 873 ms |
+| Qwen3 30B A3B Instruct | 3/3 | 2/3 | 376 ms | 805 ms | 1,137 ms |
+
+The launch test gives both planners a partial transcript about 475 ms before the final. A verified call can be waiting when the final arrives. The table reports a single launch per model. These numbers exclude native application startup. Direct OpenAI service access remains unverified on this build.
+
+### Stop and action integrity
+
+The native Stop handler now signals a registered operation before the session reads its next input. A deterministic regression holds that read back while injecting an approval, a pending preview or a late planner result. The test also checks that the controller can resume after acknowledging Stop. A separate regression withdraws an in-flight launch on a changed partial or final and rejects the stale host result.
+
+On a separate 12-vCPU Prime Linux host, 175 standard release Rust tests passed. Two opt-in X11 cases and one real Whisper recognition test also passed. The seven overlapping timing-feature passes are excluded. All 23 Node audio tests and the Chromium checks passed. The [10,000-turn loopback run](correction-soak.json) used simulated providers and took 8.59 s. It completed 6,000 turns, stopped 3,000 and disconnected in 1,000.
+
+- Across 500 interruptions, no stale planner or approval action ran. Native Stop to clear-audio on loopback was 0.150 ms median and 0.216 ms p95 across 250 requests. The other 250 panel Stops were 0.059 ms median and 0.088 ms p95. Neither measures spoken Stop latency.
+- All 24 shutdown cycles completed without duplicate worker calls. After 6.2 s of simulated suspension, the helper rejected buffered commands and closed the old connection in 0.425 ms.
+- The in-process Rust scheduler took 1.032 µs median and 1.062 µs p95 from simulated speech onset through two supplied partials to dispatch over 25,000 samples. This excludes acoustic recognition, network time and execution.
+
+### Harder synthetic speech
+
+The following tests ran the Linux preview client and inference on the same Prime CPU guest. The original 21-turn profile scored [20/21 with eSpeak](correction-wide-espeak.jsonl) and [19/21 with Piper](correction-wide-piper.jsonl). All ten corrected layouts, four negative requests and four intentional interruptions passed. The three misses involved inaccurate recognition. The [12-turn profile](../tests/corrected_voice.py) adds self-corrections, dependent answers, interrupted inputs, negative requests and revised layouts. It records exact preview completions separately from dispatches and cancellations. These results still fail the quality threshold.
+
+- The [initial Piper run](correction-before-piper.jsonl) split the fourth utterance after “Madrid”. In the identical PCM, 16 quiet frames were followed by seven high-frequency frames before voicing resumed. The detector reached its 420 ms endpoint after the first five high-frequency frames. The [new run](correction-cpu-piper.jsonl) retained the full question, including “so where is my interview?” and answered it correctly. A later date calculation failed. The first partial of “Never move the editor window without asking me” was “Never mind.” The harness observed mic-off at about 535 ms with no action. Nine of ten completed turns passed. Turn 11 failed before a final transcript and turn 12 did not run.
+- The [eSpeak run](correction-cpu-espeak.jsonl) passed seven of twelve. It missed a self-correction and all three follow-ups. For the browser request the recognizer returned “But the browser…” and the helper took no action. Both negative commands and both intentional interruptions passed.
+- The same private Qwen model passed [5/6 clean text turns and 2/6 replayed eSpeak transcripts](correction-private-planner.jsonl) in separate text-only sessions. Each question was sent as a single final. Neither session emitted an action. Even clean text failed the relative date calculation. The sample is too small to quantify the contribution of transcription versus model variation.
+
 ## Private speech recovery on Apple Silicon and H200
 
 **Development preview, December 18 UTC.** The packaged Mac helper ran over an authenticated SSH tunnel to a dedicated Prime H200. A test relay cut the first recognizer connection immediately after forwarding one nonempty partial. The service used Whisper small.en, Qwen3 1.7B Q8 and Piper. All audio input was synthetic. No personal files, microphone, speakers or real Mac controls participated. See [individual trials](speech-recovery-validation.json).

@@ -1,0 +1,14 @@
+{"profile":"clean","turn":1,"kind":"question","answer_hit":true,"hit":true,"first_token_ms":244.78,"final_to_token_ms":244.6,"final_to_reply_ms":288.37}
+{"profile":"clean","turn":2,"kind":"follow","answer_hit":true,"hit":true,"first_token_ms":184.28,"final_to_token_ms":183.86,"final_to_reply_ms":226.9}
+{"profile":"clean","turn":4,"kind":"question","answer_hit":true,"hit":true,"first_token_ms":231.52,"final_to_token_ms":227.44,"final_to_reply_ms":292.72}
+{"profile":"clean","turn":5,"kind":"follow","answer_hit":true,"hit":true,"first_token_ms":196.41,"final_to_token_ms":196.19,"final_to_reply_ms":240.03}
+{"profile":"clean","turn":9,"kind":"question","answer_hit":true,"hit":true,"first_token_ms":237.72,"final_to_token_ms":237.5,"final_to_reply_ms":282.04}
+{"profile":"clean","turn":10,"kind":"follow","answer_hit":false,"hit":false,"first_token_ms":188.97,"final_to_token_ms":188.72,"final_to_reply_ms":233.41}
+{"profile":"clean","summary":true,"actions":0,"failed_turns":[10],"launcher_ready_ms":20.38,"scores":{"question":[3,3],"follow":[2,3]},"follow_answers":2,"first_token_ms":{"n":6,"median":213.97,"p95":244.78,"max":244.78},"final_to_token_ms":{"n":6,"median":211.81,"p95":244.6,"max":244.6},"final_to_reply_ms":{"n":6,"median":261.04,"p95":292.72,"max":292.72}}
+{"profile":"espeak","turn":1,"kind":"question","answer_hit":false,"hit":false,"first_token_ms":53.46,"final_to_token_ms":53.26,"final_to_reply_ms":95.58}
+{"profile":"espeak","turn":2,"kind":"follow","answer_hit":false,"hit":false,"first_token_ms":182.27,"final_to_token_ms":180.7,"final_to_reply_ms":226.11}
+{"profile":"espeak","turn":4,"kind":"question","answer_hit":true,"hit":true,"first_token_ms":243.09,"final_to_token_ms":242.68,"final_to_reply_ms":307.51}
+{"profile":"espeak","turn":5,"kind":"follow","answer_hit":false,"hit":false,"first_token_ms":197.78,"final_to_token_ms":197.52,"final_to_reply_ms":241.95}
+{"profile":"espeak","turn":9,"kind":"question","answer_hit":true,"hit":true,"first_token_ms":273.98,"final_to_token_ms":273.72,"final_to_reply_ms":316.46}
+{"profile":"espeak","turn":10,"kind":"follow","answer_hit":false,"hit":false,"first_token_ms":190.2,"final_to_token_ms":189.89,"final_to_reply_ms":237.5}
+{"profile":"espeak","summary":true,"actions":0,"failed_turns":[1,2,5,10],"launcher_ready_ms":3.95,"scores":{"question":[2,3],"follow":[0,3]},"follow_answers":0,"first_token_ms":{"n":6,"median":193.99,"p95":273.98,"max":273.98},"final_to_token_ms":{"n":6,"median":193.7,"p95":273.72,"max":273.72},"final_to_reply_ms":{"n":6,"median":239.72,"p95":316.46,"max":316.46}}

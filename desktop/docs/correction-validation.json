@@ -1,0 +1,349 @@
+{
+  "date_utc": "2026-12-18",
+  "development_preview_only": true,
+  "macos": {
+    "build": {
+      "seconds": 20.2,
+      "nice": 15,
+      "jobs": 2,
+      "max_rss_bytes": 495370240,
+      "build_directory_mib": 299
+    },
+    "zip_audit": {
+      "architecture": "arm64",
+      "build": "1",
+      "checks": {
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "unavailable",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed"
+      },
+      "inventory": {
+        "dependencies": 138,
+        "files": 249,
+        "without_notice_files": 0
+      },
+      "local_asr": false,
+      "sha256": "1258b7f99927689643d062b1815c6932a98c54077632e4ae00f3a23970b66b63",
+      "status": "preview_passed",
+      "version": "0.1.0",
+      "seconds": 2.25
+    },
+    "prime_inference": {
+      "openai/gpt-oss-20b": {
+        "preview": {
+          "launcher_ready_ms": 33.68,
+          "arithmetic_first_token_ms": 684.69,
+          "arithmetic_reply_ms": 726.57,
+          "incremental_text": true,
+          "partial_to_model_start_ms": 122.64,
+          "partial_to_final_ms": 473.77,
+          "final_to_action_ms": 0.47,
+          "final_to_preview_done_ms": 0.48,
+          "final_to_preview_summary_ms": 0.49,
+          "preview_done_to_summary_ms": 0.01,
+          "worker_running_ms": 8.42,
+          "worker_draft_review_ms": 873.4
+        },
+        "corrected_text": [
+          {
+            "turn": 1,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 507.36,
+            "final_to_token_ms": 507.11,
+            "final_to_reply_ms": 544.89
+          },
+          {
+            "turn": 2,
+            "kind": "follow",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 346.87,
+            "final_to_token_ms": 346.4,
+            "final_to_reply_ms": 371.34
+          },
+          {
+            "turn": 4,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 486.35,
+            "final_to_token_ms": 485.92,
+            "final_to_reply_ms": 526.89
+          },
+          {
+            "turn": 5,
+            "kind": "follow",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 632.25,
+            "final_to_token_ms": 631.89,
+            "final_to_reply_ms": 675.28
+          },
+          {
+            "turn": 9,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 380.23,
+            "final_to_token_ms": 379.78,
+            "final_to_reply_ms": 421.52
+          },
+          {
+            "turn": 10,
+            "kind": "follow",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 572.56,
+            "final_to_token_ms": 571.12,
+            "final_to_reply_ms": 590.03
+          },
+          {
+            "summary": true,
+            "status": "passed",
+            "turns": 6,
+            "actions": 0,
+            "failed_turns": [],
+            "launcher_ready_ms": 190.23,
+            "scores": {
+              "question": [
+                3,
+                3
+              ],
+              "follow": [
+                3,
+                3
+              ]
+            },
+            "follow_answers": 3,
+            "first_token_ms": {
+              "n": 6,
+              "median": 496.86,
+              "p95": 632.25,
+              "max": 632.25
+            },
+            "final_to_token_ms": {
+              "n": 6,
+              "median": 496.51,
+              "p95": 631.89,
+              "max": 631.89
+            },
+            "final_to_reply_ms": {
+              "n": 6,
+              "median": 535.89,
+              "p95": 675.28,
+              "max": 675.28
+            }
+          }
+        ]
+      },
+      "qwen/qwen3-30b-a3b-instruct-2507": {
+        "preview": {
+          "launcher_ready_ms": 36.05,
+          "arithmetic_first_token_ms": 617.67,
+          "arithmetic_reply_ms": 761.78,
+          "incremental_text": true,
+          "partial_to_model_start_ms": 136.47,
+          "partial_to_final_ms": 487.64,
+          "final_to_action_ms": 804.55,
+          "final_to_preview_done_ms": 804.58,
+          "final_to_preview_summary_ms": 804.58,
+          "preview_done_to_summary_ms": 0.01,
+          "worker_running_ms": 9.15,
+          "worker_draft_review_ms": 1136.63
+        },
+        "corrected_text": [
+          {
+            "turn": 1,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 377.34,
+            "final_to_token_ms": 377.12,
+            "final_to_reply_ms": 470.82
+          },
+          {
+            "turn": 2,
+            "kind": "follow",
+            "answer_hit": false,
+            "hit": false,
+            "first_token_ms": 346.14,
+            "final_to_token_ms": 345.88,
+            "final_to_reply_ms": 410.25
+          },
+          {
+            "turn": 4,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 374.3,
+            "final_to_token_ms": 374.04,
+            "final_to_reply_ms": 496.47
+          },
+          {
+            "turn": 5,
+            "kind": "follow",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 426.25,
+            "final_to_token_ms": 425.97,
+            "final_to_reply_ms": 549.02
+          },
+          {
+            "turn": 9,
+            "kind": "question",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 339.07,
+            "final_to_token_ms": 338.85,
+            "final_to_reply_ms": 426.47
+          },
+          {
+            "turn": 10,
+            "kind": "follow",
+            "answer_hit": true,
+            "hit": true,
+            "first_token_ms": 381.92,
+            "final_to_token_ms": 381.44,
+            "final_to_reply_ms": 461.07
+          },
+          {
+            "summary": true,
+            "status": "failed",
+            "turns": 6,
+            "actions": 0,
+            "failed_turns": [
+              2
+            ],
+            "launcher_ready_ms": 34.26,
+            "scores": {
+              "question": [
+                3,
+                3
+              ],
+              "follow": [
+                2,
+                3
+              ]
+            },
+            "follow_answers": 2,
+            "first_token_ms": {
+              "n": 6,
+              "median": 375.82,
+              "p95": 426.25,
+              "max": 426.25
+            },
+            "final_to_token_ms": {
+              "n": 6,
+              "median": 375.58,
+              "p95": 425.97,
+              "max": 425.97
+            },
+            "final_to_reply_ms": {
+              "n": 6,
+              "median": 465.94,
+              "p95": 549.02,
+              "max": 549.02
+            }
+          }
+        ]
+      }
+    },
+    "private_prime_cpu": {
+      "gateway": "Linux CPU test stack with Whisper small.en, Qwen3 1.7B Q8 and Piper. A four-thread offline ASR probe was active on the same VM.",
+      "probe": "tests/remote_action.py",
+      "synthetic_action": [
+        {
+          "first_partial_ms": 1092.13,
+          "first_preview_done_ms": 2007.78,
+          "final_ms": 4324.47,
+          "before_final_ms": 2316.69,
+          "actions": 3
+        },
+        {
+          "first_partial_ms": 833.66,
+          "first_preview_done_ms": 1956.43,
+          "final_ms": 4367.07,
+          "before_final_ms": 2410.64,
+          "actions": 3
+        },
+        {
+          "first_partial_ms": 836.1,
+          "first_preview_done_ms": 2813.16,
+          "final_ms": 4200.88,
+          "before_final_ms": 1387.72,
+          "actions": 3
+        }
+      ]
+    }
+  },
+  "prime_linux_cpu": {
+    "vcpus": 12,
+    "verify_sh": "passed",
+    "rust": {
+      "standard_release": 175,
+      "additional_x11": 2,
+      "additional_whisper": 1,
+      "duplicate_timing_feature_passes_excluded": 7
+    },
+    "node_audio": 23,
+    "dispatch_ns": {
+      "n": 25000,
+      "first": {
+        "p50": 1032,
+        "p95": 1062,
+        "p99": 1081
+      },
+      "held": {
+        "p50": 1061,
+        "p95": 1092,
+        "p99": 1112
+      },
+      "vad": {
+        "p50": 1032,
+        "p95": 1042,
+        "p99": 1052
+      }
+    },
+    "stop_ms": {
+      "native_clear": {
+        "n": 250,
+        "p50": 0.15,
+        "p95": 0.216,
+        "max": 0.633
+      },
+      "panel_clear": {
+        "n": 250,
+        "p50": 0.059,
+        "p95": 0.088,
+        "max": 0.203
+      },
+      "native_ack": {
+        "n": 250,
+        "p50": 0.164,
+        "p95": 0.231,
+        "max": 0.662
+      },
+      "stale_operations": 0
+    },
+    "clean_shutdowns": 24,
+    "worker_replays": 0,
+    "frozen_helper": {
+      "seconds": 6.2,
+      "close_ms_after_resume": 0.425
+    }
+  }
+}

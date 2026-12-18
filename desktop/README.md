@@ -16,7 +16,9 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 ## Current release status
 
-The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and a simulated suspend and restart. The packaged Mac helper exchanged synthetic speech, preview actions and background jobs with a separate Prime H200. Three trials completed nine preview actions in order. The first completed a median 2.38 seconds before the final transcript. Physical sleep, the Mac microphone and speakers, live Accessibility actions, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
+The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and a simulated suspend and restart. The packaged Mac helper exchanged synthetic speech, preview actions and background jobs with a separate Prime H200. Three trials completed nine preview actions in order. The first completed a median 2.36 seconds before the final transcript. All ten intentional spoken Stops cleared audio. In a separate Linux speech test, the recognizer mistook “Never move…” for “Never mind” and turned off capture. Follow-up accuracy also remains below the release threshold.
+
+Physical sleep, the Mac microphone and speakers, live Accessibility actions, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
 
 The Mac app ends its session when the computer or displays sleep, or when your login session becomes inactive. After returning, choose **Restart preview**. Check the provider connection and explicitly re-enable the microphone or live control when ready. Accepted server tasks continue on the gateway while it remains running.
 

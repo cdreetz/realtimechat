@@ -1,5 +1,39 @@
 # Scoring paced speech recordings
 
+## Short finals and false Stops
+
+The [H200 comparison](correction-asr-h200.jsonl) tested Whisper small.en on 38 synthetic clips per voice with interim decodes enabled. All 38 archived recordings across both voices matched their expected PCM hashes. Each variant changed only final decodes up to three seconds (27 per voice). Longer spans reuse the baseline result. The medians below include all 38 cases per voice, including silence. They measure final decoding only. The GPU also served other tests during part of this 184.6-second run.
+
+| Setting | Exact eSpeak | Exact Piper | Exact follow-ups | eSpeak median | Piper median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Packaged setting | 30/38 | 29/38 | 9/12 | 162.2 ms | 149.4 ms |
+| Disable timestamps | 30/38 | 29/38 | 9/12 | 132.2 ms | 130.9 ms |
+| Beam width 3 | 30/38 | 29/38 | 9/12 | 194.0 ms | 188.4 ms |
+| Trim | 28/38 | 30/38 | 7/12 | 151.6 ms | 156.1 ms |
+
+Disabling timestamps reduced the combined word edits from 21 to 20 with no change in simulated actions or final Stop classification. The experiment leaves the packaged setting unchanged. The [CPU comparison](correction-asr-cpu.jsonl) used four Whisper threads on a 14-vCPU host, with no interim decodes. It emulated the CUDA short-final context policy and took 12 min 52 s. Baseline medians were 2,152 and 2,154 ms. That earlier command matcher missed “actually puts it on the right” on eSpeak turn 17. The paired tests use simulated host acknowledgments and cannot measure spoken answer quality.
+
+### First partial
+
+The [H200 onset test](correction-onsets-h200.jsonl) examined only the first available interim transcript. Each synthetic voice had five Stop phrases at four offsets and 13 other inputs. A single early snapshot can miss a Stop that the next partial recognizes. The [CPU test](correction-onsets-cpu.jsonl) used two offsets per phrase.
+
+| Context margin | Piper early Stops | Piper false Stops | eSpeak early Stops | eSpeak false Stops |
+| --- | ---: | ---: | ---: | ---: |
+| 136 | 12/20 | 3/13 | 6/20 | 0/13 |
+| 192 | 13/20 | 3/13 | 6/20 | 0/13 |
+| 1500 | 17/20 | 5/13 | 6/20 | 0/13 |
+
+With 300 ms of leading silence, Piper’s “Never move the editor…” and “Never mind” both yielded “Never mind.” at all five settings. For eSpeak, three pairs had identical audio hashes at the first snapshot. Widening the context alone cannot resolve this ambiguity. The current client continues to stop immediately and requires explicit microphone restart.
+
+Run from the desktop source tree on a provisioned host. Copy the two probe binaries to the equivalent paths on the GPU host if built separately.
+
+```sh
+python3 tests/asr_finals.py --cuda --build-only /tmp/rt-asr-finals
+python3 tests/asr_onsets.py --cuda --build-only /tmp/rt-asr-onsets
+python3 tests/asr_finals.py --cuda --probe /tmp/rt-asr-finals --model "$RT_WHISPER_MODEL" --voice espeak piper --require-match
+python3 tests/asr_onsets.py --cuda --probe /tmp/rt-asr-onsets --model "$RT_WHISPER_MODEL" --voice piper espeak --pads 136 192 256 384 1500 --jitter
+```
+
 ## H200 recognition context
 
 The [paired CUDA sweep](remote-gpu-context.jsonl) ran Whisper small.en at five audio context settings on the same 48 synthetic clips. It used the Rust recognition code with the gateway’s prebuilt CUDA library, a fixed voice activity boundary and separate first and final decodes. Each voice had 19 complete recordings and five related prefixes. The offline test omits any interim text feedback to endpoint detection. A background service and compilation shared the host for parts of the run.
