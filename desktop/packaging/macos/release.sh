@@ -16,7 +16,8 @@ archive=RealtimeDesktop-macOS.zip
 zip="$temp/$archive"
 packaging/macos/smoke.sh "$app"
 for item in "$app" "$app/Contents/Helpers/realtime-desktop"; do
-    codesign --verify --strict --test-requirement='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
+    # codesign treats a requirement without a leading "=" as a file path.
+    codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
 done
 xcrun notarytool submit "$zip" --keychain-profile "$RT_NOTARY_PROFILE" --wait --output-format json > "$temp/submission.json"
 if [[ $(plutil -extract status raw -o - "$temp/submission.json") != Accepted ]]; then
@@ -29,5 +30,9 @@ spctl --assess --type execute --verbose=2 "$app"
 ditto -c -k --keepParent --sequesterRsrc "$app" "$temp/release.zip"
 mv "$temp/release.zip" "$zip"
 (cd "$temp"; shasum -a 256 "$archive" > "$archive.sha256")
+# Check the final archive after stapling and repacking, before replacing dist.
+audit=("$zip" --require-notarized --sha256 "$(awk 'NR == 1 {print $1}' "$zip.sha256")")
+if [[ ${RT_LOCAL_ASR:-1} == 1 ]]; then audit+=(--expect-local-asr); fi
+python3 packaging/macos/acceptance.py "${audit[@]}"
 python3 packaging/macos/publish.py "$temp" dist
 echo "Stapled release archive and checksum ready in dist."

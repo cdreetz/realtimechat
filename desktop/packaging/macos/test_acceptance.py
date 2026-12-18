@@ -28,6 +28,7 @@ class Acceptance(unittest.TestCase):
         }
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
         self.smoke = app.SMOKE
+        self.entitlements = plistlib.dumps({"com.apple.security.device.audio-input": True})
         self.host = (0, b"")
         self.fail = None
 
@@ -50,6 +51,11 @@ class Acceptance(unittest.TestCase):
         if command[0] == "/usr/bin/ditto":
             with zipfile.ZipFile(command[-2]) as package:
                 package.extractall(command[-1])
+        if "--entitlements" in command:
+            self.assertEqual(command, ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml",
+                                       work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop"])
+            self.assertEqual(options.get("capture"), "entitlements")
+            return 0, self.entitlements
         if "--smoke-test" in command:
             self.assertEqual(command[0], work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop")
             return 0, self.smoke
@@ -81,6 +87,7 @@ class Acceptance(unittest.TestCase):
         self.host = 1, b"Accessibility denied."
         report = self.probe("--expect-local-asr")
         self.assertEqual(report["status"], "preview_passed")
+        self.assertEqual(report["checks"]["entitlements"], "passed")
         self.assertEqual(report["checks"]["host"], "unavailable")
         self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
         self.probe("--require-host", failure="host")
@@ -94,6 +101,11 @@ class Acceptance(unittest.TestCase):
         report = self.probe("--live-calculator", "--require-notarized")
         self.assertEqual(report["status"], "calculator_passed")
         self.assertEqual(report["checks"]["notarization"], "passed")
+        bundle = self.cmds[0][-1] / app.NAME
+        self.assertEqual([cmd for cmd in self.cmds if "-R" in cmd], [
+            ["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + app.DEVELOPER, item]
+            for item in (bundle, bundle / "Contents/Helpers/realtime-desktop")
+        ])
         self.assertEqual([cmd[-1] for cmd in self.cmds[-3:]],
                          ["--smoke-test", "--check-host", "--check-calculator"])
         self.fail = "--check-calculator"
@@ -108,6 +120,15 @@ class Acceptance(unittest.TestCase):
         self.smoke = app.SMOKE
         self.fail = "--smoke-test"
         self.probe(failure="smoke")
+
+    def test_launcher_requires_a_signed_boolean_audio_entitlement(self):
+        self.package()
+        for raw in (b"", b"raw diagnostic", plistlib.dumps({}),
+                    plistlib.dumps({"com.apple.security.device.audio-input": False}),
+                    plistlib.dumps({"com.apple.security.device.audio-input": "true"})):
+            self.entitlements = raw
+            self.probe("--require-notarized", failure="entitlements")
+            self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
 
     def test_digest_paths_and_symlinks_rejected_before_extraction(self):
         self.package()

@@ -29,6 +29,7 @@ HINTS = {
     "extract": "Verify free space and the ZIP. Extract the original archive with ditto.",
     "bundle": "Rebuild the app with build.sh. Check the bundle ID, versions, icon and microphone description.",
     "signature": "Rebuild and sign both the launcher and helper. Keep the signed app intact when archiving.",
+    "entitlements": "Sign the AppKit launcher with the audio-input entitlement from Entitlements.plist.",
     "notarization": "Use the final Developer ID release ZIP after notarization and stapling.",
     "architecture": "Build the Mac app and helper for the architecture of the test process.",
     "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
@@ -118,11 +119,11 @@ def inventory(resources, local):
 
 def run(command, work, timeout=15, capture=None):
     # Never inherit provider configuration, proxy credentials or DYLD overrides.
-    # Only inspect the fixed smoke marker and host denial reason in memory.
+    # Inspect entitlements, the smoke marker and host denial reason in memory.
     # Calculator output is discarded at the OS boundary.
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work)}
     with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE if capture == "smoke" else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if capture in ("smoke", "entitlements") else subprocess.DEVNULL,
                           stderr=subprocess.PIPE if capture == "host" else subprocess.DEVNULL,
                           start_new_session=True) as process:
         try:
@@ -165,10 +166,18 @@ def audit(app, work, options, report, stage):
     verify = ["/usr/bin/codesign", "--verify", "--strict"]
     check([*verify, helper], work)
     check([*verify, "--deep", app], work)
+    stage("entitlements")
+    # The launcher owns WKWebView capture. Inspect its actual signature, since
+    # a valid signature and a usage description can both exist without audio.
+    raw = check(["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", launcher],
+                work, capture="entitlements")
+    require(raw)
+    signed = plistlib.loads(raw)
+    require(isinstance(signed, dict) and signed.get("com.apple.security.device.audio-input") is True)
     if options.require_notarized:
         stage("notarization")
         for item in [app, helper]:
-            check([*verify, "--test-requirement=" + DEVELOPER, item], work)
+            check([*verify, "-R", "=" + DEVELOPER, item], work)
         check(["/usr/bin/xcrun", "stapler", "validate", app], work, timeout=60)
         check(["/usr/sbin/spctl", "--assess", "--type", "execute", app], work, timeout=60)
 
