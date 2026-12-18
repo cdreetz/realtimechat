@@ -436,7 +436,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             return
         }
         let id = generation
-        web?.evaluateJavaScript("document.getElementById('stop')?.click()")
+        // The helper issues one ordered Stop to the panel and returns 204
+        // after acknowledgement. A second JS click could cancel a fresh turn.
         var req = URLRequest(url: link.stopURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 1.5
@@ -485,7 +486,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         shutDown()
         lifetime.retiring.notify(queue: .main) {
             let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
-            print(ok ? "Native preview, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
+            print(ok ? "Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
             exit(ok ? 0 : 1)
         }
     }
@@ -499,7 +500,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
-        let valid = webView === web && type == .microphone && frame.isMainFrame && origin.protocol == "http" &&
+        let valid = !test && webView === web && type == .microphone && frame.isMainFrame && origin.protocol == "http" &&
             origin.host == "127.0.0.1" && origin.port == session?.port
         decisionHandler(valid ? .prompt : .deny)
     }
@@ -528,13 +529,63 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         else { return exitTest(false) }
         let check = """
         for (let i=0; i<100; i++) {
-          if (document.querySelector('#connection.online')) {
-            return document.querySelector('#mode').textContent === "Preview only" &&
-              document.querySelector('#status').textContent === "Keyboard mode" && !location.hash;
-          }
+          if (document.querySelector('#connection.online')) break;
           await new Promise(resolve => setTimeout(resolve, 100));
         }
-        return false;
+        if (!document.querySelector('#connection.online') || location.hash ||
+            document.querySelector('#mode').textContent !== "Preview only" ||
+            document.querySelector('#status').textContent !== "Keyboard mode") return false;
+
+        // Exercise the shipped capture processor on this page's origin and CSP.
+        // The graph has no microphone, output channels or playback destination.
+        const ctx = new AudioContext({ latencyHint: "interactive" });
+        let source, node, timer, ended = false;
+        async function probe() {
+          if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") return false;
+          await ctx.resume();
+          if (ended || ctx.state !== "running") return false;
+          await ctx.audioWorklet.addModule("/mic.js");
+          if (ended || ctx.state !== "running") return false;
+          source = ctx.createConstantSource();
+          source.offset.value = 0;
+          node = new AudioWorkletNode(ctx, "pcm-input", {
+            channelCount: 1, channelCountMode: "explicit", numberOfOutputs: 0
+          });
+          return new Promise(resolve => {
+            let packets = 0;
+            node.onprocessorerror = node.port.onmessageerror = () => resolve(false);
+            node.port.onmessage = ({ data }) => {
+              // The processor permits twelve unacknowledged packets. Acknowledge
+              // the first two, then require exactly twelve more before overrun.
+              if (data?.overrun) return resolve(packets === 14);
+              if (packets >= 14 || data?.seq !== packets + 1 || data.rms !== 0 ||
+                  !Number.isFinite(data.time) || !(data.pcm instanceof ArrayBuffer) ||
+                  data.pcm.byteLength !== 960 || new Uint8Array(data.pcm).some(n => n !== 0)) {
+                return resolve(false);
+              }
+              if (++packets <= 2) node.port.postMessage(data.seq);
+            };
+            source.connect(node);
+            source.start();
+          });
+        }
+        try {
+          const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+          return await Promise.race([probe(), timeout]);
+        } finally {
+          ended = true;
+          clearTimeout(timer);
+          if (source) {
+            try { source.stop(); } catch {}
+            source.disconnect();
+          }
+          if (node) {
+            node.port.onmessage = node.port.onmessageerror = node.onprocessorerror = null;
+            node.port.close();
+            node.disconnect();
+          }
+          await ctx.close();
+        }
         """
         webView.callAsyncJavaScript(check, arguments: [:], in: nil, in: .page) { result in
             guard case .success(let ready) = result, ready as? Bool == true else { return self.exitTest(false) }

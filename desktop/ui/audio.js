@@ -1,6 +1,11 @@
 const OUTPUT_RATE = 24000;
 const MAX_PLAY_AHEAD = 30;
 const INITIAL_LEAD = 0.012;
+// Device startup can take longer than a route change on an open stream.
+// Check packet delivery, not volume. A quiet room is healthy input.
+const FIRST_PACKET_MS = 3000;
+const PACKET_GAP_MS = 1500;
+const INPUT_PAUSED = "Microphone input paused. Check the device and start it again.";
 
 // Share one device-rate context so that the browser can apply echo cancellation.
 // Capture, speech and the WebSocket have independent lifetimes.
@@ -79,15 +84,25 @@ export class SessionAudio {
       const track = stream.getAudioTracks()[0];
       if (!track || track.readyState === "ended") throw new Error("Microphone disconnected.");
       track.onended = () => fail("Microphone disconnected.");
-      track.onmute = () => fail("Microphone input paused. Check the device and start it again.");
+      track.onmute = () => fail(INPUT_PAUSED);
       node.onprocessorerror = () => fail("Microphone processing stopped.");
+      // A live track can arrive muted, or stop feeding the graph without
+      // firing an event. The audio clock itself may freeze. Use one periodic
+      // check per granted stream and reject late packets between checks.
+      let deadline = performance.now() + FIRST_PACKET_MS;
+      const stalled = () => fail(track.muted ? INPUT_PAUSED :
+        "No audio packets from the microphone. Check the device and start it again.");
       node.port.onmessage = ({ data }) => {
         if (this.request !== request) return;
         if (data.overrun || ctx.currentTime - data.time >= 0.24) {
           fail("Microphone fell behind. Start it again to continue.");
           return;
         }
+        const now = performance.now();
+        if (now >= deadline) return stalled();
         node.port.postMessage(data.seq);
+        if (track.muted) return;
+        deadline = now + PACKET_GAP_MS;
         this.duck(data.rms);
         this.frame(data);
       };
@@ -97,6 +112,11 @@ export class SessionAudio {
         filter.frequency.value = 10500;
         source.connect(filter).connect(node);
       } else source.connect(node);
+      this.capture.watchdog = setInterval(() => {
+        if (this.request !== request) return;
+        if (track.readyState === "ended") return fail("Microphone disconnected.");
+        if (performance.now() >= deadline) stalled();
+      }, 500);
       return true;
     } catch (error) {
       this.stopMic();
@@ -126,6 +146,7 @@ export class SessionAudio {
     const capture = this.capture;
     if (!capture) return;
     this.capture = null;
+    clearInterval(capture.watchdog);
     for (const track of capture.stream.getTracks()) {
       track.onended = track.onmute = null;
       track.stop();

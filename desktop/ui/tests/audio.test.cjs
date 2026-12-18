@@ -214,3 +214,123 @@ test("late mic permission after Stop releases immediately", async t => {
   assert.equal(await pending, false);
   assert.equal(stopped, true);
 });
+
+// Run the real capture callbacks against a frozen audio clock. Advance the
+// independent watchdog clock explicitly, without sleeping or opening a device.
+function captureDevice({ muted = false, permission } = {}) {
+  let now = 0;
+  const checks = new Set(), errors = [], sent = [], tracks = [];
+  const DeviceAudio = vm.runInNewContext(read("audio.js").replace("export class", "class") + "\nSessionAudio", {
+    performance: { now: () => now },
+    setInterval(callback, delay) {
+      assert.equal(delay, 500);
+      checks.add(callback);
+      return callback;
+    },
+    clearInterval(callback) { checks.delete(callback); },
+    navigator: { mediaDevices: { async getUserMedia() {
+      if (permission) await permission();
+      const track = { muted, readyState: "live", stop() { this.readyState = "ended"; } };
+      tracks.push(track);
+      return { getAudioTracks: () => [track], getTracks: () => [track] };
+    } } },
+    AudioWorkletNode: class {
+      port = { postMessage() {}, close() {} };
+      disconnect() {}
+    }
+  });
+  const audio = new DeviceAudio({ frame: packet => sent.push(packet), micError: error => errors.push(error) });
+  audio.context = {
+    state: "running", currentTime: 1, sampleRate: 24000,
+    audioWorklet: { async addModule() {} },
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; },
+    async close() {}
+  };
+  return {
+    audio, checks, errors, sent, tracks,
+    advance(ms, fire = true) {
+      now += ms;
+      if (fire) for (const check of [...checks]) check();
+    },
+    packet() {
+      audio.capture.node.port.onmessage({ data: { rms: 0, pcm: new ArrayBuffer(960), seq: sent.length + 1, time: 1 } });
+    }
+  };
+}
+
+test("no permission deadline, but a granted graph must deliver its first packet", async () => {
+  let grant, prompt;
+  const pending = new Promise(resolve => { prompt = resolve; });
+  const d = captureDevice({ permission: () => new Promise(resolve => { grant = resolve; prompt(); }) });
+  const starting = d.audio.startMic();
+  await pending;
+  d.advance(60000);
+  assert.equal(d.checks.size, 0);
+  grant();
+  assert.equal(await starting, true);
+  assert.equal(d.checks.size, 1);
+  d.advance(2999);
+  assert.equal(d.tracks[0].readyState, "live");
+  d.advance(1);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.match(d.errors[0], /No audio packets/);
+  assert.equal(d.checks.size, 0);
+});
+
+test("a track acquired muted cannot keep capture alive with silent packets", async () => {
+  const d = captureDevice({ muted: true });
+  await d.audio.startMic();
+  for (let i = 0; i < 149; i++) {
+    d.advance(20);
+    d.packet();
+  }
+  assert.equal(d.sent.length, 0);
+  d.advance(20);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.match(d.errors[0], /input paused/);
+  assert.equal(d.checks.size, 0);
+});
+
+test("normal silence stays live until packets stop without a device event", async () => {
+  const d = captureDevice();
+  await d.audio.startMic();
+  const [watchdog] = d.checks;
+  for (let i = 0; i < 250; i++) {
+    d.advance(20);
+    d.packet();
+  }
+  assert.equal(d.sent.length, 250);
+  assert.deepEqual([...d.checks], [watchdog]);
+  d.advance(1500);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.equal(d.errors.length, 1);
+  assert.equal(d.checks.size, 0);
+});
+
+test("a late packet cannot revive a stalled stream before the next watchdog tick", async () => {
+  const d = captureDevice();
+  await d.audio.startMic();
+  d.packet();
+  d.advance(1600, false);
+  d.packet();
+  assert.equal(d.sent.length, 1);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.equal(d.errors.length, 1);
+});
+
+test("callbacks queued before Stop cannot close a new capture", async () => {
+  const d = captureDevice();
+  await d.audio.startMic();
+  const [old] = d.checks;
+  d.audio.stopMic();
+  assert.equal(d.checks.size, 0);
+  d.advance(5000);
+  await d.audio.startMic();
+  old();
+  d.packet();
+  assert.equal(d.errors.length, 0);
+  assert.equal(d.tracks[1].readyState, "live");
+  d.audio.close();
+  assert.equal(d.tracks[1].readyState, "ended");
+  assert.equal(d.checks.size, 0);
+});

@@ -14,7 +14,9 @@ packaging/macos/install.sh
 
 The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller API-only build. The app accepts a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
 
-The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not register the global shortcut, contact an external model, enable microphone capture or change windows.
+The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not register the global shortcut or contact an external model. During this check the launcher denies all media capture requests.
+
+The embedded WebKit page loads the bundled `/mic.js` AudioWorklet from its own loopback server. A zero-valued source feeds the processor with no connection to playback. The test checks consecutive 960-byte silent packets and acknowledges the first two. It then withholds acknowledgements and expects exactly twelve further packets before the processor reports an overrun. This exercises the queue limit and the return path for acknowledgements. Missing worklet support, incorrect packets or a five-second timeout fail the check. No microphone, camera or user input is involved.
 
 The installer verifies the signature and copies the app into `~/Applications`. Quit a previous installation and use `packaging/macos/install.sh --replace` to update it. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
 
@@ -28,7 +30,7 @@ python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip --expect-lo
 
 The script extracts a private copy with `ditto`. It verifies both signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. A local Whisper build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model. Omit `--expect-local-asr` to accept an API-only build.
 
-The extracted AppKit launcher must authenticate to its own server, remove the token from the URL, acknowledge Stop and exit cleanly. The script then runs the extracted helper's non-prompting `--check-host`. A normal Accessibility denial is reported as `unavailable` during preview. Add `--require-host` to fail on denial. Other preflight errors always fail.
+The extracted AppKit launcher must authenticate to its own server, remove the token from the URL, pass the silent AudioWorklet check, acknowledge Stop and exit cleanly. The script rejects older preview markers that omit the audio check. It then runs the extracted helper's non-prompting `--check-host`. A normal Accessibility denial is reported as `unavailable` during preview. Add `--require-host` to fail on denial. Other preflight errors always fail.
 
 For a release check, use the final stapled ZIP and configure Accessibility on the isolated test host first. This next command **opens or focuses Calculator** and inspects supported buttons. It leaves Calculator open, presses no buttons and never sends labels to a model. It also requires Developer ID signatures, stapling and Gatekeeper acceptance. The system tools may contact Apple to validate trust. For an ad hoc live test, omit `--require-notarized`.
 
@@ -60,7 +62,9 @@ Restart and quit close the helper’s input pipe first. The launcher waits for e
 
 ## Secrets and routing
 
-The launcher reads the session URL on a private stdout pipe. It only accepts an exact loopback origin with a per-launch token and confines navigation to the corresponding controller. It uses a nonpersistent WebKit data store and rejects camera and cross-origin capture. The stop endpoint uses an authenticated native request independent of WebKit. If that request fails, the launcher shuts down the helper. The helper also monitors its input pipe for launcher exit.
+The launcher reads the session URL on a private stdout pipe. It only accepts an exact loopback origin with a per-launch token and confines navigation to the corresponding controller. It uses a nonpersistent WebKit data store and rejects camera and cross-origin capture.
+
+The launcher sends Stop directly to the authenticated Rust endpoint. The helper interrupts the foreground turn immediately. It ignores queued foreground commands until the panel acknowledges the latest numbered Stop. If an active controller fails to acknowledge within 900 ms, the endpoint returns HTTP 503. The launcher requires HTTP 204 from its own endpoint and closes the helper and panel on failure. The helper also monitors its input pipe for launcher exit. Already submitted OS actions may still finish.
 
 An API key stays in the native session and child environment unless you choose to save it. The launcher never inserts the API key into JavaScript, process arguments, preferences or the session link. **Remove saved API key** deletes the app’s Keychain item and returns to preview. It does not revoke the service key. A key supplied separately in the launch environment is still available to that environment.
 

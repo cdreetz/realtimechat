@@ -50,6 +50,16 @@ async function test() {
     const [url] = await Promise.race([
       once(stdout, "line"), once(child, "exit").then(() => { throw Error("server startup failed"); })
     ]);
+    // Exercise the native endpoint independently of the page's Stop button.
+    const link = new URL(url);
+    const token = new URLSearchParams(link.hash.slice(1)).get("token");
+    async function nativeStop() {
+      const response = await fetch(new URL("/stop", link.origin), {
+        method: "POST", headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(2500), redirect: "error"
+      });
+      assert.equal(response.status, 204, "controller failed to acknowledge native Stop");
+    }
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
       args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
@@ -75,6 +85,7 @@ async function test() {
       setTimeout(() => reject(Error("worker did not start")), 6000).unref();
     })]);
     await page.locator("#stop").click();
+    await nativeStop();
     assert.match(await row.innerText(), /running/i);
     await row.getByRole("button", { name: "Cancel" }).click();
     await row.getByRole("button", { name: "Retry" }).click();
@@ -91,6 +102,12 @@ async function test() {
     assert.match(await page.locator("#approval").textContent(), /planner/);
     await page.getByRole("button", { name: "Decline" }).click();
     await page.locator("#steps li.failed, #steps li.cancelled").first().waitFor();
+    await text.fill("Type in editor Stopped");
+    await text.press("Enter");
+    await page.locator("#approval").waitFor();
+    await nativeStop();
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    assert.equal(await page.locator("#steps li.done").count(), 0);
     await text.fill("Type in editor Draft");
     await text.press("Enter");
     await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -109,7 +126,7 @@ async function test() {
     await other.getByRole("button", { name: "Confirm removal" }).click();
     await other.locator("#task-list details").waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
-    console.log("Chromium task cancellation, retry, persistence, forget, inspect consent, dictation edit and reconnect passed");
+    console.log("Chromium native Stop, task cancellation, retry, persistence, forget, inspect consent, dictation edit and reconnect passed");
     await require("./ui-speech.cjs")(browser, url);
   } finally {
     await browser?.close();

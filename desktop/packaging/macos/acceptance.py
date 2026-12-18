@@ -17,7 +17,7 @@ import unicodedata
 import zipfile
 
 NAME = "Realtime Desktop.app"
-SMOKE = b"Native preview, authenticated stop and graceful shutdown passed"
+SMOKE = b"Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed"
 DEVELOPER = ("anchor apple generic and certificate leaf"
              "[field.1.2.840.113635.100.6.1.13] exists")
 ACCESS_HINT = ("Use a logged-in test desktop. Verify Accessibility for the test launcher "
@@ -33,7 +33,7 @@ HINTS = {
     "architecture": "Build the Mac app and helper for the architecture of the test process.",
     "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
-    "smoke": "Use an unlocked graphical session. Close other test copies and check the bundled helper and WebKit.",
+    "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
     "host": ACCESS_HINT,
     "calculator": "Use the basic Calculator layout on the test desktop. Check Accessibility and retry.",
     "cleanup": "Remove the temporary test copy after closing any remaining test processes.",

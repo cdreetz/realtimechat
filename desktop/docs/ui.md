@@ -17,11 +17,15 @@ The browser requests echo cancellation. Use headphones if replies trigger speech
 
 Use **Stop** or Escape in this tab to cut playback, stop microphone capture and request cancellation. This shortcut is local to the page. An OS action already dispatched may complete. Sending keyboard input pauses microphone capture to keep two input sources from competing for one turn. Streaming keyboard input on a live desktop can move focus to another application while you are typing. Leave streaming off for ordinary text entry. On disconnection the mic shuts down and the panel does not replay past input. Reload to start a new session.
 
+In the Mac app, the toolbar **Stop** and Control+Command+period use the authenticated native stop endpoint. The server interrupts the foreground turn and sends a numbered `native_stop` event to the panel. The panel cancels microphone startup, active capture, scheduled keyboard submissions, pending reviews and queued playback before returning `ack_stop` with the same number. It sends no second Stop. The server ignores stale foreground commands until that acknowledgement. A permission prompt can outlive the request. If access is granted afterward, the panel releases that stream immediately and waits for a fresh **Start mic**.
+
 ## Timing and transport
 
 The previous browser client buffered about 128 ms of mono Float32 audio before encoding it as base64 JSON. This client uses an AudioWorklet and transfers 20 ms of mono signed little-endian 24 kHz PCM per binary frame (480 samples, 960 bytes). Fractional input sample positions carry between render quanta. These are packet sizes. End-to-end latency also includes capture, inference, network and host time. The browser stops capture if worklet messages or outgoing audio fall behind by about 250 ms.
 
 The worklet allows up to 12 unacknowledged packets. If the page cannot keep up or the audio device pauses, the panel stops the active exchange and shows a notice. Start the mic again to continue. Input before the interruption is never automatically spliced into a new utterance.
+
+Device monitoring starts after the user grants access and the audio graph connects. There is no permission countdown. A newly connected device gets three seconds to supply its first unmuted packet. After that, a gap of 1.5 seconds without a packet ends capture even if the device never sends a disconnect event. The panel checks every 500 ms and checks each arriving packet against the same deadline. A quiet room still produces valid packets. After switching inputs or waking a paused device, check the selected microphone and choose **Start mic** if capture stopped.
 
 Replies use the same PCM format. The first packet gets a 12 ms scheduling lead. Subsequent packets use the same Web Audio clock. A playback underrun increases the scheduling lead for that turn up to 80 ms. After two consecutive loud mic packets the browser briefly lowers playback volume while the server detects speech. Cancellation disconnects the output, stops every scheduled source and discards incomplete samples. If queued playback exceeds 30 seconds or 2,048 sources, the panel cuts that reply’s audio and keeps showing the text.
 
@@ -39,7 +43,9 @@ node ui/tests/mic-restart.cjs
 node tests/ui.cjs "$url"
 ```
 
-Use Node 22 with playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). The restart check serves the UI on loopback, opens a simulated microphone, delays the server's acknowledgements and injects stale transcripts and PCM. It verifies that the new capture survives the previous Stop, then checks that recognizer failure and disconnection end capture. The preview suite checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. Neither test calls a speech API or controls a live desktop.
+Use Node 22 with playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). The audio tests advance a simulated device clock to cover initial mute, missing packets, quiet input, pending permission and cleanup across restarts. The restart check serves the UI on loopback, opens a simulated microphone, delays the server's acknowledgements and injects stale transcripts and PCM. It verifies that the new capture survives the previous Stop and that recognizer failure and disconnection end capture. It also exercises native Stop during a delayed permission grant, playback, approval and a queued keyboard submission. The preview suite checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. These tests use no speech API or live desktop.
+
+For a native release check, open the installed app from Finder on an isolated Mac with a local recognition model. Verify microphone permission denial and retry. Grant permission after a Stop if the prompt remains open and confirm the microphone indicator clears. While listening, switch between built-in and USB or Bluetooth audio, then disconnect the active device. Verify that the replacement supplies speech or the panel shuts capture down and allows a fresh start. Interrupt a spoken reply with global Stop, then sleep and wake the Mac. Check that old speech stays silent.
 
 ## Actions, editing and tasks
 

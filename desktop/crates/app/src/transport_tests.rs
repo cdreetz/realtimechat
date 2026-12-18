@@ -173,6 +173,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
         piper: None,
         tasks: None,
         stop: tokio::sync::watch::channel(0).0,
+        stopped: tokio::sync::watch::channel(0).0,
         key: Some("fake".into()),
         #[cfg(feature = "local-asr")]
         recognizer: None,
@@ -367,10 +368,9 @@ async fn native_stop_requires_private_link_and_revokes_approval() {
             .status(),
         403
     );
-    assert_eq!(
-        stop().bearer_auth("private").send().await.unwrap().status(),
-        204
-    );
+    let receipt = tokio::spawn(stop().bearer_auth("private").send());
+    let barrier = read(&mut tab).await;
+    assert_eq!(barrier["type"], "native_stop");
     loop {
         let item = read(&mut tab).await;
         if item["status"] == "cancelled" {
@@ -379,11 +379,90 @@ async fn native_stop_requires_private_link_and_revokes_approval() {
         }
     }
     command(&mut tab, json!({"type":"approve","id":id,"allow":true})).await;
-    command(&mut tab, json!({"type":"stop"})).await;
+    command(&mut tab, json!({"type":"mic","enabled":true})).await;
+    command(
+        &mut tab,
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    )
+    .await;
+    command(&mut tab, json!({"type":"ack_stop","id":0})).await;
+    command(
+        &mut tab,
+        json!({"type":"text","text":"Open Browser","final":true}),
+    )
+    .await;
     loop {
         let item = read(&mut tab).await;
         assert_ne!(item["status"], "running");
         if item["state"] == "idle" {
+            break;
+        }
+    }
+    command(&mut tab, json!({"type":"ack_stop","id":barrier["id"]})).await;
+    assert_eq!(receipt.await.unwrap().unwrap().status(), 204);
+    command(
+        &mut tab,
+        json!({"type":"text","text":"Open Calculator","final":true}),
+    )
+    .await;
+    loop {
+        let item = read(&mut tab).await;
+        assert_ne!(item["type"], "error", "{item}");
+        assert_ne!(item["enabled"], true, "{item}");
+        if item["type"] == "transcript" {
+            assert_eq!(item["text"], "Open Calculator");
+        }
+        if item["type"] == "action" {
+            assert_eq!(item["action"]["app"], "calculator");
+            if item["status"] == "done" {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_stop_reports_unresponsive_panel_and_requires_latest_receipt() {
+    let host = fixture().await;
+    let mut tab = connect(&host, "private").await;
+    assert_eq!(read(&mut tab).await["type"], "ready");
+    let http = reqwest::Client::new();
+    let stop = || {
+        http.post(format!("http://{host}/stop"))
+            .bearer_auth("private")
+            .send()
+    };
+    let first = tokio::spawn(stop());
+    let stale = read(&mut tab).await;
+    assert_eq!(stale["type"], "native_stop");
+    assert_eq!(first.await.unwrap().unwrap().status(), 503);
+    let second = tokio::spawn(stop());
+    let next = loop {
+        let msg = read(&mut tab).await;
+        if msg["type"] == "native_stop" {
+            break msg;
+        }
+    };
+    assert_ne!(next["id"], stale["id"]);
+    command(&mut tab, json!({"type":"ack_stop","id":stale["id"]})).await;
+    command(
+        &mut tab,
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    )
+    .await;
+    command(&mut tab, json!({"type":"ack_stop","id":next["id"]})).await;
+    assert_eq!(second.await.unwrap().unwrap().status(), 204);
+    command(&mut tab, json!({"type":"mic","enabled":true})).await;
+    loop {
+        let msg = read(&mut tab).await;
+        assert!(
+            !matches!(
+                msg["type"].as_str(),
+                Some("transcript" | "action" | "error")
+            ),
+            "{msg}"
+        );
+        if msg["type"] == "mic" && msg["enabled"] == true {
             break;
         }
     }

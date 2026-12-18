@@ -181,20 +181,20 @@ function interruptMessages() {
   messages.clear();
 }
 
-function stopAll() {
+function stopAll(notify = true) {
   clearTimeout(timer);
   typedPartial = turnActive = false;
   latestDraft = null;
   ++voiceGeneration;
   cutSpeech();
-  if (send({ type: "stop" }) && mic === "active") micTransitions.push(false);
+  if (notify && send({ type: "stop" }) && mic === "active") micTransitions.push(false);
   interruptMessages();
   phase = "idle";
   // Stop already closes capture server-side. A second mic-off would leave
   // an extra acknowledgment racing the next permission request.
   stopMic(false);
 }
-$("stop").onclick = stopAll;
+$("stop").onclick = () => stopAll();
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !event.isComposing) stopAll();
 });
@@ -580,6 +580,13 @@ function receive(event) {
     case "action": step(m); break;
     case "tasks": tasks(m.items); break;
     case "metric": metric(m); break;
+    case "native_stop":
+      // The server discards older commands until this acknowledgement.
+      // A discarded mic command will never get its ordinary response.
+      micTransitions.length = 0;
+      stopAll(false);
+      send({ type: "ack_stop", id: m.id });
+      break;
     case "clear_audio":
       turnActive = false;
       cutSpeech();

@@ -47,6 +47,9 @@ enum Client {
         allow: bool,
     },
     Task(tasks::Request),
+    AckStop {
+        id: u64,
+    },
     Stop,
 }
 
@@ -206,6 +209,7 @@ struct Session {
     tx: Sender<Event>,
     outbound: Sender<Message>,
     disconnected: bool,
+    awaiting_stop: Option<u64>,
     clock: Instant,
     started: Instant,
     asr_generation: u64,
@@ -235,6 +239,7 @@ impl Session {
             tx,
             outbound,
             disconnected: false,
+            awaiting_stop: None,
             clock: Instant::now(),
             started: Instant::now(),
             asr_generation: 0,
@@ -251,7 +256,11 @@ impl Session {
     }
 }
 
-pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
+pub async fn run(
+    socket: WebSocket,
+    cfg: Arc<Config>,
+    mut emergency: tokio::sync::watch::Receiver<u64>,
+) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut events) = mpsc::channel(64);
     let (outbound, mut output) = mpsc::channel(96);
@@ -262,7 +271,6 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
             }
         }
     });
-    let mut emergency = cfg.stop.subscribe();
     let mut snapshots = cfg.tasks.as_ref().map(|t| t.snapshots.clone());
     let mut s = Session::new(cfg, tx, outbound);
     s.emit(
@@ -278,7 +286,10 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
     while !s.disconnected {
         tokio::select! {
             biased;
-            _ = emergency.changed() => s.client(Client::Stop),
+            _ = emergency.changed() => {
+                let id = *emergency.borrow_and_update();
+                s.native_stop(id);
+            },
             _ = &mut writer => break,
             _ = time.tick() => s.tick(),
             update = async { snapshots.as_mut().unwrap().changed().await }, if snapshots.is_some() => {
@@ -296,7 +307,11 @@ pub async fn run(socket: WebSocket, cfg: Arc<Config>) {
                     Ok(command) => s.client(command),
                     Err(_) => s.error("Invalid client message."),
                 },
-                Some(Ok(Message::Binary(frame))) => s.frame(&frame),
+                Some(Ok(Message::Binary(frame))) => {
+                    if s.awaiting_stop.is_none() {
+                        s.frame(&frame)
+                    }
+                },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
                 _ => break,
             },
@@ -381,13 +396,38 @@ impl Session {
         }
     }
 
+    fn native_stop(&mut self, id: u64) {
+        // HTTP and WebSocket are separate connections. Discard older input
+        // until the controller has seen this exact stop and flushed local work.
+        self.awaiting_stop = Some(id);
+        self.emit(json!({"type":"native_stop","id":id}));
+        self.stop_foreground();
+    }
+
+    fn stop_foreground(&mut self) {
+        self.stop_mic();
+        self.drive(Input::Interrupt);
+    }
+
     fn client(&mut self, command: Client) {
         match command {
-            Client::Task(request) => self.task(request),
-            Client::Stop => {
-                self.stop_mic();
-                self.drive(Input::Interrupt);
+            Client::AckStop { id } => {
+                if self.awaiting_stop == Some(id) {
+                    self.awaiting_stop = None;
+                    self.cfg.stopped.send_replace(id);
+                }
             }
+            // Preferences and cancelling a worker remain valid across Stop.
+            Client::Tts { enabled } => {
+                self.tts = enabled && (self.cfg.key.is_some() || self.cfg.piper.is_some());
+                if !self.tts {
+                    self.drop_voice();
+                }
+            }
+            Client::Task(request @ tasks::Request::Cancel { .. }) => self.task(request),
+            _ if self.awaiting_stop.is_some() => (),
+            Client::Task(request) => self.task(request),
+            Client::Stop => self.stop_foreground(),
             Client::Mic { enabled: true } => {
                 if self.turn.typed {
                     self.drive(Input::Interrupt)
@@ -403,12 +443,6 @@ impl Session {
                     self.drive(Input::Interrupt)
                 }
                 self.rest();
-            }
-            Client::Tts { enabled } => {
-                self.tts = enabled && (self.cfg.key.is_some() || self.cfg.piper.is_some());
-                if !self.tts {
-                    self.drop_voice();
-                }
             }
             Client::Text { text, done } => {
                 if self.mic.is_some() {

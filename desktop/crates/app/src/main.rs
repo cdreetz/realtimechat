@@ -32,6 +32,7 @@ struct Config {
     chat: Option<model::Planner>,
     tasks: Option<tasks::Tasks>,
     stop: tokio::sync::watch::Sender<u64>,
+    stopped: tokio::sync::watch::Sender<u64>,
     realtime_url: String,
     asr_model: String,
     voice_model: String,
@@ -101,6 +102,7 @@ impl Config {
                 .map(|m| tasks::Tasks::start(m.worker()?))
                 .transpose()?,
             stop: tokio::sync::watch::channel(0).0,
+            stopped: tokio::sync::watch::channel(0).0,
             chat,
             authority,
             realtime_url: "wss://api.openai.com/v1/realtime".into(),
@@ -235,8 +237,22 @@ async fn stop(headers: HeaderMap, State(config): State<Arc<Config>>) -> StatusCo
     {
         return StatusCode::FORBIDDEN;
     }
-    config.stop.send_modify(|n| *n = n.wrapping_add(1));
-    StatusCode::NO_CONTENT
+    let mut stopped = config.stopped.subscribe();
+    let mut id = 0;
+    config.stop.send_modify(|n| {
+        *n += 1;
+        id = *n;
+    });
+    // If the controller is unresponsive, the native launcher must close the
+    // helper and WebView. Never claim success simply for queuing the signal.
+    if config.controller.available_permits() > 0 {
+        return StatusCode::NO_CONTENT;
+    }
+    let result = timeout(Duration::from_millis(900), stopped.wait_for(|n| *n >= id)).await;
+    match result {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 async fn protect(
@@ -295,6 +311,8 @@ async fn upgrade(
 }
 
 async fn authenticate(mut socket: WebSocket, config: Arc<Config>) {
+    // Stop may overtake the authentication exchange and queued input.
+    let emergency = config.stop.subscribe();
     let Ok(Some(Ok(Message::Text(raw)))) = timeout(Duration::from_secs(4), socket.recv()).await
     else {
         return;
@@ -314,5 +332,5 @@ async fn authenticate(mut socket: WebSocket, config: Arc<Config>) {
             .await;
         return;
     };
-    session::run(socket, config).await;
+    session::run(socket, config, emergency).await;
 }

@@ -37,6 +37,10 @@ async function test() {
       navigator.mediaDevices.getUserMedia = async options => {
         const stream = await capture(options);
         window.tracks.push(...stream.getAudioTracks());
+        if (window.delayPermission) {
+          window.delayPermission = false;
+          await new Promise(resolve => { window.grantPermission = resolve; });
+        }
         return stream;
       };
       const start = AudioBufferSourceNode.prototype.start;
@@ -44,12 +48,31 @@ async function test() {
         ++window.sourceStarts;
         return start.apply(this, args);
       };
+      const stop = AudioBufferSourceNode.prototype.stop;
+      AudioBufferSourceNode.prototype.stop = function(...args) {
+        if (this.buffer.duration > 1) window.longSourceStopped = true;
+        return stop.apply(this, args);
+      };
     });
 
-    let wire;
+    let wire, acknowledgeStop;
     const commands = [];
     const send = message => wire.send(JSON.stringify(message));
     const ack = enabled => send({ type: "mic", enabled });
+    async function nativeStop(id) {
+      const response = new Promise(resolve => { acknowledgeStop = resolve; });
+      send({ type: "native_stop", id });
+      const reply = await Promise.race([response, new Promise((_, reject) => {
+        setTimeout(() => reject(Error("Missing native stop acknowledgement")), 4000).unref();
+      })]);
+      acknowledgeStop = null;
+      assert.deepEqual(reply, { type: "ack_stop", id });
+    }
+    function stopped() {
+      ack(false);
+      send({ type: "clear_audio" });
+      send({ type: "state", state: "idle" });
+    }
     function speak(text) {
       send({ type: "clear_audio" });
       send({ type: "state", state: "hearing" });
@@ -63,7 +86,8 @@ async function test() {
         const message = JSON.parse(raw);
         if (message.type === "auth") send({ type: "ready", live: false, voice: true, local_asr: true,
           tts: true, tasks: false, agent: false, model: "fixture", platform: "linux" });
-        if (message.type === "mic" || message.type === "stop") commands.push(message);
+        if (["mic", "stop", "ack_stop", "text", "approve"].includes(message.type)) commands.push(message);
+        if (message.type === "ack_stop") acknowledgeStop?.(message);
       });
     });
 
@@ -134,8 +158,60 @@ async function test() {
     await page.getByText("Reconnected voice", { exact: true }).waitFor();
     await page.locator("#stop").click();
     assert.deepEqual(await tracks(), Array(5).fill("ended"));
+    stopped();
+
+    // No local click on Stop. The native command must cancel an outstanding
+    // permission call before acknowledging, even without an active track.
+    await page.evaluate(() => { window.delayPermission = true; });
+    await mic.click();
+    await page.waitForFunction(() => !!window.grantPermission);
+    const before = commands.length;
+    await nativeStop(71);
+    await page.evaluate(() => window.grantPermission());
+    await page.waitForFunction(() => window.tracks.every(track => track.readyState === "ended"));
+    assert.deepEqual(commands.slice(before), [{ type: "ack_stop", id: 71 }]);
+
+    // Delay the server's mic:false until a genuinely fresh start is in
+    // flight. The new microphone must remain usable.
+    await start();
+    stopped();
+    ack(true);
+    speak("After native stop");
+    await page.getByText("After native stop", { exact: true }).waitFor();
+    assert.equal((await tracks()).at(-1), "live");
+    wire.send(Buffer.alloc(240000, 32));
+    send({ type: "action", id: 34, status: "approval", ms: 0,
+      action: { kind: "type_text", app: "editor", text: "Pending review" } });
+    await page.locator("#approval").waitFor();
+    const active = commands.length;
+    await nativeStop(72);
+    assert.deepEqual(commands.slice(active), [{ type: "ack_stop", id: 72 }]);
+    assert.equal((await tracks()).at(-1), "ended");
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.longSourceStopped), true);
+    stopped();
+
+    // Freeze only the test page's timers so even a zero-delay typing
+    // callback remains pending until after the server-only stop arrives.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.evaluate(() => {
+      document.querySelector("#stream").click();
+      const draft = document.querySelector("#text");
+      draft.value = "Open Notes";
+      draft.dispatchEvent(new Event("input"));
+    });
+    const typing = commands.length;
+    await nativeStop(73);
+    stopped();
+    await page.clock.runFor(200);
+    // A second acknowledgement fences any browser sends from the timer.
+    await nativeStop(74);
+    assert.deepEqual(commands.slice(typing), [
+      { type: "ack_stop", id: 73 }, { type: "ack_stop", id: 74 }
+    ]);
     assert.deepEqual(errors, []);
-    console.log("Delayed microphone restart, stale PCM, capture shutdown and reconnect passed.");
+    console.log("Microphone restart, capture shutdown, reconnect and native Stop during permission, review, playback and typing passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();

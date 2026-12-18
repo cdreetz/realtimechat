@@ -101,9 +101,11 @@ class Acceptance(unittest.TestCase):
 
     def test_authentication_requires_positive_smoke_marker(self):
         self.package()
-        self.smoke = b"raw diagnostic"
-        self.probe("--live-calculator", failure="smoke")
-        self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+        for old in [b"raw diagnostic", b"Native preview, authenticated stop and graceful shutdown passed"]:
+            self.smoke = old
+            self.probe("--live-calculator", failure="smoke")
+            self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+        self.smoke = app.SMOKE
         self.fail = "--smoke-test"
         self.probe(failure="smoke")
 

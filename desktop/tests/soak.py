@@ -149,6 +149,9 @@ class Panel:
             msg = json.loads(await self.ws.recv())
             self.fixture.check()
             actual = msg["type"]
+            if actual == "native_stop":
+                await self.send(type="ack_stop", id=msg["id"])
+                continue
             if actual == "tasks":
                 assert len(msg["items"]) <= 1, msg
                 self.task = next(iter(msg["items"]), None)

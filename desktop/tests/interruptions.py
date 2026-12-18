@@ -41,7 +41,7 @@ async def main(binary, home):
     app = await asyncio.create_subprocess_exec(binary, "--launcher", env={
         "PATH": os.environ["PATH"], "HOME": home, "RT_CHAT_BASE_URL": endpoint,
     }, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-    samples = {"native": [], "panel": []}
+    samples = {"native": [], "panel": [], "acknowledged": []}
     try:
         url = (await app.stdout.readline()).decode().strip()
         origin, _, key = url.partition("/#token=")
@@ -72,11 +72,16 @@ async def main(binary, home):
                                   f"Authorization: Bearer {key}\r\nContent-Length: 0\r\n"
                                   "Connection: close\r\n\r\n").encode())
                     await writer.drain()
-                    assert b" 204 " in await reader.readline()
-                    writer.close()
-                    await writer.wait_closed()
+                    barrier = await until("native_stop")
+                    await send(type="text", text="Open Terminal", final=True)
+                    await send(type="ack_stop", id=barrier["id"])
                 await until("clear_audio")
                 samples[mode].append((time.perf_counter_ns()-started)/1e6)
+                if mode == "native":
+                    assert b" 204 " in await reader.readline()
+                    samples["acknowledged"].append((time.perf_counter_ns()-started)/1e6)
+                    writer.close()
+                    await writer.wait_closed()
                 await until("state", state="idle")
 
             await send(type="auth", token=key)
@@ -105,7 +110,8 @@ async def main(binary, home):
             app.kill()
             await app.wait()
     for mode, values in samples.items():
-        print(mode, "stop to clear_audio ms", "n", len(values),
+        label = "native stop through clear_audio and HTTP 204" if mode == "acknowledged" else mode + " stop to clear_audio"
+        print(label, "ms", "n", len(values),
               "median", round(statistics.median(values), 3),
               "p95", round(sorted(values)[math.ceil(.95*len(values))-1], 3),
               "max", round(max(values), 3))

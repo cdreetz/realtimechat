@@ -1,11 +1,14 @@
 // Run against an API-free preview server, with its tokenized URL as argv[2].
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 async function test(url) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
-    args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
+    args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+      "--autoplay-policy=no-user-gesture-required"]
   });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
@@ -18,6 +21,13 @@ async function test(url) {
       assert.equal(new URL(page.url()).hash, "");
       assert.equal(await page.locator("#mode").innerText().then(s => s.toLowerCase()), "preview only");
       assert.equal(await page.locator("#status").innerText(), "Keyboard mode");
+      // Exercise the exact silent probe from the launcher against the shipped
+      // assets and CSP. Native WebKit still has its own acceptance gate.
+      const swift = readFileSync(join(__dirname, "../packaging/macos/main.swift"), "utf8");
+      const script = swift.match(/let check = """([\s\S]+?)"""/);
+      assert.ok(script, "missing native WebKit smoke probe");
+      assert.equal(await page.evaluate("(async () => {" + script[1] + "})()"), true,
+        "silent Worklet delivery or acknowledgement failed");
       await page.screenshot({ path: "/tmp/ui-home.png" });
 
       const text = page.locator("#text");

@@ -16,6 +16,8 @@ Each cycle covers ten foreground turns, two authenticated connections and one ba
 
 The fixture sends the first token of two streaming replies, then withholds a valid desktop tool call. The client uses the WebSocket **Stop** command on one turn and the authenticated native HTTP stop endpoint on the other. The fixture attempts to finish both responses after cancellation. A cancelled transport can close before the late bytes arrive. The test rejects unexpected action events, stale reply text and duplicate final replies throughout the cycle.
 
+The client acknowledges the server's numbered native Stop over the existing WebSocket. With an active controller, the HTTP request needs this acknowledgement to succeed. The separate `tests/interruptions.py` probe also submits a terminal command between notification and acknowledgement to simulate input already queued on the other connection. That command must never dispatch. It records when the client has seen both the playback reset and the HTTP response.
+
 The same controller stops a pending approval, retries its obsolete ID against a new prompt and submits the current approval twice. The test requires exactly one simulated insertion. A separate multi-action command withholds the final transcript until the first action finishes. The remaining actions must execute once in order. The background task either completes draft and review or gets cancelled mid-draft, alternating each cycle. The client checks the outcome and forgets the task. The fixture checks request counts after every cycle.
 
 ## Reading the report
