@@ -331,6 +331,12 @@ async fn run_once(
     planner: &Planner,
     stop: &mut watch::Receiver<bool>,
 ) -> Option<(&'static str, bool)> {
+    // On Linux current_exe() can return a path ending in " (deleted)"
+    // after an atomic update. Re-exec the running image itself so monitor
+    // restarts keep the same build and cannot switch to its replacement.
+    #[cfg(target_os = "linux")]
+    let exe = Path::new("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
     let Ok(exe) = env::current_exe() else {
         return Some(("Cannot locate model monitor.", false));
     };

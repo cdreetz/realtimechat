@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 from socketserver import ThreadingUnixStreamServer
 import stat
@@ -350,7 +351,19 @@ async def host(binary, reject=False):
                 await asyncio.wait_for(app.wait(), 3)
 
 
-async def recover_foreground(binary, fault):
+async def recover_foreground(binary, fault, *, replace_running_copy=False):
+    if replace_running_copy:
+        # The caller's build and the server fixture stay untouched. A
+        # restart must still run the old helper after a package upgrade.
+        with tempfile.TemporaryDirectory() as folder:
+            installed = Path(folder) / "realtime-desktop"
+            shutil.copy2(binary, installed)
+            await _recover_foreground(str(installed), fault, installed)
+    else:
+        await _recover_foreground(binary, fault, None)
+
+
+async def _recover_foreground(binary, fault, disposable):
     async with host(binary) as (ui, fake):
         for gate in ("bg", "fg", "warm"):
             fake.gate(gate)
@@ -358,6 +371,12 @@ async def recover_foreground(binary, fault):
         await ui.status("ready", "ready")
         old = fake.rows("start", "fg")[0]["nonce"]
         assert alive(fake.home / old)
+        if disposable is not None:
+            replacement = disposable.with_suffix(".new")
+            replacement.write_bytes(b"placeholder for a replacement package")
+            replacement.chmod(0o600)
+            os.replace(replacement, disposable)
+            assert os.readlink(f"/proc/{ui.app.pid}/exe").endswith(" (deleted)")
         mark = len(ui.events)
         (fake.home / (fault + "-" + old)).touch()
         if fault == "stall":
@@ -514,6 +533,9 @@ async def exercise(binary):
     await cancel_during_load(binary)
     await reject_model_replacement(binary)
     await recover_foreground(binary, "monitor")
+    if sys.platform == "linux":
+        await recover_foreground(binary, "monitor", replace_running_copy=True)
+        print("Model monitor recovered after replacing the running Linux helper on disk.")
     await asyncio.wait_for(recover_foreground(binary, "stall"), 26)
     print("Passed managed GGUF startup, role isolation, gated requests, crash recovery, "
           "cold cancellation, model replacement refusal, monitor loss, stalled health, "
