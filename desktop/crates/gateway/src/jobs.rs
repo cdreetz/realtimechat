@@ -56,10 +56,14 @@ pub(super) fn start(
         async move {
             // Share capacity with non-streaming worker requests. No slot
             // is consumed by persistence, polling, or a waiting objective.
-            let _permit = slots
-                .acquire_owned()
-                .await
-                .map_err(|_| "Worker unavailable.".to_owned())?;
+            let _permit = attempt
+                .while_active(async {
+                    slots
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| "Worker unavailable.".to_owned())
+                })
+                .await?;
             if attempt.cancelled() {
                 return Err("Background task cancelled.".into());
             }
@@ -345,6 +349,79 @@ mod tests {
         let after = snapshot(jobs.read(&HeaderMap::new()).await).await;
         assert_eq!(after, retried);
         assert_eq!(after["items"][0]["status"], "running");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_stalled_review_releases_the_shared_worker_slot() {
+        use crate::Capacity;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::{TcpListener, TcpStream},
+        };
+
+        async fn receive(listener: &TcpListener, messages: usize) -> TcpStream {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut request = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = size.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!((1..4096).contains(&length));
+            let mut bytes = vec![0; length];
+            request.read_exact(&mut bytes).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["stream"], false);
+            assert_eq!(body["messages"].as_array().unwrap().len(), messages);
+            request.into_inner()
+        }
+
+        timeout(Duration::from_secs(5), async {
+            let dir = Directory::new();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}/v1", listener.local_addr().unwrap());
+            let worker = Provider::new(&base, None, "fixture".into(), None).unwrap();
+            let pool = Capacity::new(Duration::from_secs(5));
+            let _other = pool.admit(false).await.unwrap();
+            let jobs = start(dir.0.clone(), worker, pool.workers.clone()).unwrap();
+            let empty = snapshot(jobs.read(&HeaderMap::new()).await).await;
+            let running = snapshot(jobs.apply(submit(&empty)).await).await;
+            let mut draft = receive(&listener, 2).await;
+            let answer = r#"{"choices":[{"message":{"content":"draft"},"finish_reason":"stop"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+            draft.write_all(response.as_bytes()).await.unwrap();
+            drop(draft);
+            let mut review = receive(&listener, 4).await;
+            review
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n{")
+                .await
+                .unwrap();
+            let mut waiter = Box::pin(pool.admit(false));
+            assert!(futures_util::poll!(waiter.as_mut()).is_pending());
+            let _foreground = pool.admit(true).await.unwrap();
+            let cancelled =
+                snapshot(jobs.apply(edit(&running, Request::Cancel { id: 1 })).await).await;
+            assert_eq!(cancelled["items"][0]["status"], "cancelled");
+            assert_eq!(cancelled["items"][0]["output"], "");
+            let _admitted = waiter.await.unwrap();
+            // Wait for the real upstream TCP close, not just a freed permit.
+            let kind = review.read_u8().await.unwrap_err().kind();
+            assert!(matches!(
+                kind,
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+            ));
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch, Notify},
     task::JoinSet,
 };
 
@@ -340,35 +340,64 @@ impl Store {
 
 // One entry per accepted, unprocessed Cancel (including duplicates). Bounded by
 // the command channel. Only admission and dispatch share this lock, never I/O.
-type PendingCancels = Arc<Mutex<Vec<u64>>>;
+#[derive(Default)]
+struct PendingCancels {
+    ids: Mutex<Vec<u64>>,
+    changed: Notify,
+}
 
 // Only the active join entry owns the strong reference. A retry of the same
 // logical ID gets a fresh token and cannot reauthorize an older worker.
 pub struct Attempt {
     id: u64,
-    cancels: PendingCancels,
+    cancels: Arc<PendingCancels>,
     live: std::sync::Weak<()>,
     revoked: Arc<AtomicBool>,
 }
 
 impl Attempt {
     pub fn cancelled(&self) -> bool {
-        let pending = self.cancels.lock().unwrap();
+        let pending = self.cancels.ids.lock().unwrap();
         self.revoked.load(Ordering::Acquire)
             || pending.contains(&self.id)
             || self.live.strong_count() == 0
+    }
+
+    /// Drop a slot wait or in-flight provider request as soon as Cancel is
+    /// admitted, even while the queue writer is blocked persisting another
+    /// result. Only the writer can acknowledge a durable cancellation.
+    pub async fn while_active<T>(
+        &self,
+        operation: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let cancelled = async {
+            loop {
+                // notify_waiters covers notifications after creation of this
+                // future, including the gap between checking and awaiting.
+                let changed = self.cancels.changed.notified();
+                if self.cancelled() {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err("Background task cancelled.".into()),
+            result = operation => result,
+        }
     }
 }
 
 pub struct Tasks {
     commands: mpsc::Sender<Command>,
-    cancels: PendingCancels,
+    cancels: Arc<PendingCancels>,
     pub snapshots: watch::Receiver<Vec<Item>>,
 }
 
 struct Inbox {
     commands: mpsc::Receiver<Command>,
-    cancels: PendingCancels,
+    cancels: Arc<PendingCancels>,
     updates: watch::Sender<Vec<Item>>,
     revoked: Arc<AtomicBool>,
 }
@@ -416,7 +445,7 @@ impl Tasks {
     fn channel(state: &State, revoked: Arc<AtomicBool>) -> (Self, Inbox) {
         let (commands, rx) = mpsc::channel(16);
         let (updates, snapshots) = watch::channel(state.items.clone());
-        let cancels = PendingCancels::default();
+        let cancels = Arc::new(PendingCancels::default());
         let inbox = Inbox {
             commands: rx,
             cancels: cancels.clone(),
@@ -440,9 +469,11 @@ impl Tasks {
             .try_reserve()
             .map_err(|_| "Task service is busy or unavailable.")?;
         if let Request::Cancel { id } = request {
-            let mut pending = self.cancels.lock().unwrap();
+            let mut pending = self.cancels.ids.lock().unwrap();
             pending.push(id);
             slot.send((request, tx));
+            drop(pending);
+            self.cancels.changed.notify_waiters();
         } else {
             slot.send((request, tx));
         }
@@ -507,7 +538,7 @@ async fn run<F>(
             // A cancel may already be behind the command that freed this slot,
             // or it may have arrived during fsync. Leave the committed Running
             // record for that command to cancel in FIFO order, without billing.
-            let pending = inbox.cancels.lock().unwrap();
+            let pending = inbox.cancels.ids.lock().unwrap();
             if inbox.revoked.load(Ordering::Acquire) {
                 return;
             }
@@ -536,7 +567,7 @@ async fn run<F>(
                     };
                     // Join IDs, unlike logical IDs, cannot match a later retry.
                     let Some((id,_,_))=active.remove(&job) else {continue};
-                    if inbox.cancels.lock().unwrap().contains(&id) {
+                    if inbox.cancels.ids.lock().unwrap().contains(&id) {
                         continue;
                     }
                     if let Some(item) = state.items.iter_mut().find(|i| i.id==id) {
@@ -549,7 +580,7 @@ async fn run<F>(
                 command = inbox.commands.recv() => {
                     let Some((request, tx)) = command else { return };
                     if let Request::Cancel { id } = request {
-                        let mut pending = inbox.cancels.lock().unwrap();
+                        let mut pending = inbox.cancels.ids.lock().unwrap();
                         let index = pending.iter().position(|&n| n == id).unwrap();
                         // Retire this attempt before withdrawing the pending
                         // marker. A worker can never observe a gap between them.
@@ -611,10 +642,18 @@ where
         json!({"role":"system","content":"Answer the user's background request directly. Follow the requested format, length and word count exactly. Give only the requested result, without introductions or extra advice. Be honest about uncertainty. You cannot browse, access the desktop or take external actions."}),
         json!({"role":"user","content":objective}),
     ];
-    let draft = complete(client, endpoint, key, model, &messages, attempt, &ready).await?;
+    let draft = attempt
+        .while_active(complete(
+            client, endpoint, key, model, &messages, attempt, &ready,
+        ))
+        .await?;
     messages.push(json!({"role":"assistant","content":draft}));
     messages.push(json!({"role":"user","content":"Check that your answer is correct and matches my original request, including its word count and format. Fix any errors. Return only the final answer, without commentary or extra explanation. Keep it under 300 words."}));
-    complete(client, endpoint, key, model, &messages, attempt, &ready).await
+    attempt
+        .while_active(complete(
+            client, endpoint, key, model, &messages, attempt, &ready,
+        ))
+        .await
 }
 
 async fn complete<F>(
@@ -1022,6 +1061,93 @@ mod tests {
                 let item = saved.items.iter().find(|i| i.id == id).unwrap();
                 assert_eq!(item.status, Status::Cancelled);
             }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_drops_a_silent_provider_while_another_completion_is_syncing() {
+        timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (requests, mut received) = mpsc::unbounded_channel();
+            let provider = Router::new().route(
+                "/chat/completions",
+                post(move |_: Json<Value>| {
+                    let requests = requests.clone();
+                    async move {
+                        // Keep the HTTP handler alive without sending headers.
+                        // Its drop is observable only after client disconnect.
+                        let (held, closed) = oneshot::channel();
+                        requests.send(closed).unwrap();
+                        std::future::pending::<()>().await;
+                        let _ = held.send(());
+                    }
+                }),
+            );
+            let server =
+                tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+            let dir = Directory::new();
+            let (store, mut state) = Store::open(dir.0.clone()).unwrap();
+            state.apply(submit("held")).unwrap();
+            state.apply(submit("other")).unwrap();
+            let (tasks, inbox) = Tasks::channel(&state, Arc::default());
+            let (pause, paused) = oneshot::channel();
+            let (resume, wait) = std::sync::mpsc::channel();
+            let gate = Mutex::new(Some((pause, wait)));
+            let pool = Arc::new(tokio::sync::Semaphore::new(1));
+            let slots = pool.clone();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let runner = tokio::spawn(run(
+                state,
+                inbox,
+                move |snapshot| {
+                    if snapshot.items[1].status == Status::Done {
+                        if let Some((pause, wait)) = gate.lock().unwrap().take() {
+                            pause.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                        }
+                    }
+                    store.save(snapshot)
+                },
+                move |objective, attempt| {
+                    let slots = slots.clone();
+                    let client = client.clone();
+                    let base = base.clone();
+                    async move {
+                        if objective == "other" {
+                            return Ok("finished".into());
+                        }
+                        let _slot = slots.acquire_owned().await.unwrap();
+                        work(&client, &base, None, "fixture", objective, &attempt).await
+                    }
+                },
+            ));
+            let closed = received.recv().await.unwrap();
+            paused.await.unwrap();
+            assert_eq!(pool.available_permits(), 0);
+            let mut cancel = tasks.request(Request::Cancel { id: 1 }).unwrap();
+            // The writer cannot consume this command or abort any join yet.
+            // The provider socket and slot must still be released promptly.
+            assert!(closed.await.is_err());
+            assert_eq!(pool.available_permits(), 1);
+            assert!(matches!(
+                cancel.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert_eq!(tasks.snapshots.borrow()[0].status, Status::Running);
+            resume.send(()).unwrap();
+            cancel.await.unwrap().unwrap();
+            assert_eq!(tasks.snapshots.borrow()[0].status, Status::Cancelled);
+            assert_eq!(tasks.snapshots.borrow()[1].status, Status::Done);
+            drop(tasks);
+            runner.await.unwrap();
+            let (_, saved) = Store::open(dir.0.clone()).unwrap();
+            assert_eq!(saved.items[0].status, Status::Cancelled);
+            assert_eq!(saved.items[1].output, "finished");
+            assert!(received.try_recv().is_err());
+            server.abort();
         })
         .await
         .unwrap();
