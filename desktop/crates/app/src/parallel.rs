@@ -1,5 +1,6 @@
-//! Split a complete local desktop plan and an independent question. Only a plain
-//! Chrome activation can qualify here before the final voice transcript.
+//! Split a complete local desktop plan and an independent question. A plain
+//! Chrome activation and a literal new left/right Chrome window have separate
+//! evidence checks before the final voice transcript.
 //! Only the independently validated question is a conversation prompt. The caller must enforce
 //! Access::Conversation even if the provider returns a tool call.
 use crate::model::{self, Access};
@@ -381,6 +382,19 @@ pub(super) struct ChromeLead {
 }
 
 impl ChromeLead {
+    fn new(command: String, question: &str, complete: bool) -> Self {
+        Self {
+            complete,
+            command,
+            question: question
+                .trim_end_matches(['?', '.', '!', ','])
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase(),
+        }
+    }
+
     pub(super) fn extends(&self, previous: &Self) -> bool {
         self.complete
             && self.command == previous.command
@@ -415,24 +429,192 @@ pub(super) fn chrome_lead(input: &str, chat: bool) -> Option<ChromeLead> {
         } else {
             return None;
         };
-        Some(ChromeLead {
-            complete,
-            command,
-            question: pair
-                .second
-                .trim_end_matches(['?', '.', '!', ','])
-                .split_ascii_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_ascii_lowercase(),
-        })
+        Some(ChromeLead::new(command, pair.second, complete))
     })
+}
+
+/// A new window is a separate side effect. Require a literal first clause
+/// and one independent question. The caller still needs two fresh decodes
+/// with both additional voiced audio and a growing question.
+pub(super) fn new_chrome_lead(
+    input: &str,
+    chat: bool,
+) -> Option<(rt_protocol::ChromeMode, ChromeLead)> {
+    use rt_protocol::{ChromeMode, Layout};
+
+    let text = input.trim_start_matches(' ');
+    if !chat
+        || input.len() > 384
+        || !text.get(..5)?.eq_ignore_ascii_case("open ")
+        || input.contains(char::is_control)
+    {
+        return None;
+    }
+    let pair = clauses(text).next()?;
+    // The general splitter tolerates runs of punctuation. For early
+    // creation only allow a single comma or period at the join.
+    let join = text.strip_prefix(pair.first)?;
+    if !join
+        .trim_start_matches(' ')
+        .strip_prefix([',', '.'])
+        .unwrap_or(join)
+        .starts_with(' ')
+    {
+        return None;
+    }
+    let command = pair
+        .first
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let layout = match command.as_str() {
+        "open a new chrome window on the left" | "open a new google chrome window on the left" => {
+            Layout::Left
+        }
+        "open a new chrome window on the right"
+        | "open a new google chrome window on the right" => Layout::Right,
+        _ => return None,
+    };
+    let mode = ChromeMode::NewWindowAt(layout);
+    if crate::mail_intent::sensitive(input)
+        || crate::weather_intent::sensitive(input)
+        || crate::weather_intent::clipped_voice(input)
+        || rt_engine::visual_request(input)
+    {
+        return None;
+    }
+    let complete = question_complete(pair.second)?;
+    let lead = ChromeLead::new(command, pair.second, complete);
+    if lead.question.contains(" as long as")
+        || lead.question.contains(" in case")
+        || lead.question.split_ascii_whitespace().any(|word| {
+            matches!(
+                word,
+                "background"
+                    | "provided"
+                    | "assuming"
+                    | "depending"
+                    | "otherwise"
+                    | "whether"
+                    | "once"
+            )
+        })
+    {
+        return None;
+    }
+    if complete {
+        let (steps, question) = plan(input)?;
+        if steps != [Action::Chrome { mode }] || question != pair.second {
+            return None;
+        }
+    }
+    Some((mode, lead))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rt_protocol::{App, ChromeMode, Layout};
+
+    #[test]
+    fn new_chrome_lead_requires_word_growth_and_agrees_with_the_final_plan() {
+        for (command, layout) in [
+            ("Open a new Chrome window on the left", Layout::Left),
+            (
+                "Open a new Google Chrome window on the right",
+                Layout::Right,
+            ),
+        ] {
+            let mode = ChromeMode::NewWindowAt(layout);
+            let initial = format!("{command} and what is");
+            let (first_mode, first) = new_chrome_lead(&initial, true).unwrap();
+            assert_eq!(first_mode, mode);
+            assert!(!first.complete);
+            let expanded = command.to_ascii_uppercase().replace("NEW", "NEW  ");
+            let input = format!("{expanded}, and also What is gravity?");
+            let (second_mode, second) = new_chrome_lead(&input, true).unwrap();
+            assert_eq!(second_mode, mode);
+            assert!(second.extends(&first));
+            assert!(!second.extends(&second));
+            assert!(chrome_lead(&input, true).is_none());
+            assert!(new_chrome_lead(&input, false).is_none());
+            assert_eq!(
+                plan(&input),
+                Some((vec![Action::Chrome { mode }], "What is gravity?".into()))
+            );
+            for (question, grows) in [
+                ("what is gravity like on Mars?", true),
+                ("what is gravitational force?", false),
+                ("what is gravity", false),
+                ("why is Mars red?", false),
+            ] {
+                let input = format!("{command}. Also {question}");
+                let (_, next) = new_chrome_lead(&input, true).unwrap();
+                assert_eq!(next.extends(&second), grows, "{input}");
+            }
+        }
+        let initial = "Open a new Chrome window on the left and explain";
+        let (_, first) = new_chrome_lead(initial, true).unwrap();
+        for revised in [
+            "Open a new Google Chrome window on the left and explain gravity",
+            "Open a new Chrome window on the right and explain gravity",
+        ] {
+            let (_, next) = new_chrome_lead(revised, true).unwrap();
+            assert!(!next.extends(&first), "{revised}");
+        }
+    }
+
+    #[test]
+    fn new_chrome_lead_excludes_other_commands_and_uncertain_questions() {
+        for command in [
+            "Open Chrome",
+            "Open a new Chrome window",
+            "Open Chrome on the left",
+            "Open a new Chrome window on the top left",
+            "Open a new Chrome window on the left or right",
+            "Open a new Chrome window on the left...",
+            "Open a new Chrome window on the left, then maximize it",
+            "Open two Chrome windows side by side",
+            "Open a new Chrome window and place it on the left",
+            "Open a new Safari window on the left",
+            "Open a new Chrome window on the right if possible",
+            "Please open a new Chrome window on the right",
+            "Do not open a new Chrome window on the right",
+            "She said open a new Chrome window on the right",
+            "“Open a new Chrome window on the right”",
+        ] {
+            let input = format!("{command} and explain gravity");
+            assert!(new_chrome_lead(&input, true).is_none(), "{input}");
+        }
+        let command = "Open a new Chrome window on the left";
+        for question in [
+            "",
+            "explain gravity and why is Mars red",
+            "what is the weather in Texas",
+            "what is the way?",
+            "what is mail?",
+            "what is on my screen?",
+            "explain gravity in the background",
+            "what is gravity stop",
+            "explain gravity actually never mind",
+            "explain gravity assuming possible",
+            "explain gravity as long as possible",
+            "explain gravity in case of emergency",
+            "explain gravity only if possible",
+            "explain gravity unless busy",
+            "explain gravity and close Chrome",
+            "what did she say?",
+            "explain\ngravity",
+        ] {
+            let input = format!("{command} and {question}");
+            assert!(new_chrome_lead(&input, true).is_none(), "{input}");
+        }
+        let reversed = format!("Explain gravity and also {command}");
+        assert!(new_chrome_lead(&reversed, true).is_none());
+        let oversized = format!("{command} and explain {}", "x".repeat(384));
+        assert!(new_chrome_lead(&oversized, true).is_none());
+    }
 
     #[test]
     fn isolates_only_the_independent_question() {

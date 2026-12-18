@@ -83,17 +83,37 @@ impl Vad {
         self.active_frames * FRAME_SAMPLES
     }
 
+    /// Voiced milliseconds through this decode's sample cutoff, only while
+    /// the input is still active. Compare two counts to require fresh speech
+    /// rather than counting newer buffered frames or silence as progress.
+    pub fn active_decode_ms(&self, samples: usize) -> Option<usize> {
+        if !self.speaking() || self.quiet_ms() >= 140 {
+            return None;
+        }
+        // A multi-clause question has longer Whisper passes. Accommodate
+        // one 340 ms decoder stride plus a frame of transport jitter. Never
+        // bridge a 140 ms pause in the unseen speech after the cutoff.
+        let ms = self.voiced_at(samples, 18)?;
+        let lag = (self.segment_samples() - samples) / FRAME_SAMPLES;
+        if (0..=lag).any(|shift| (self.recent_voice >> shift) & 0x7f == 0) {
+            return None;
+        }
+        (ms != 0).then_some(ms)
+    }
+
     /// Match a remote decode to the detector at its exact input cutoff.
     /// Neither later speech nor newer audio buffered in transport can
     /// establish continuity for an older recognition result.
     pub(super) fn decoded_voice_ms(&self, samples: usize) -> Option<usize> {
+        self.voiced_at(samples, 12)
+    }
+
+    fn voiced_at(&self, samples: usize, max_lag: usize) -> Option<usize> {
         if self.continued || samples == 0 || !samples.is_multiple_of(FRAME_SAMPLES) {
             return None;
         }
         let lag = self.segment_samples().checked_sub(samples)? / FRAME_SAMPLES;
-        // 240 ms for one recognition interval plus two frames of jitter.
-        // Require speech within the last 140 ms at the cutoff as well as now.
-        if lag > 12 || (self.recent_voice >> lag) & 0x7f == 0 {
+        if lag > max_lag || (self.recent_voice >> lag) & 0x7f == 0 {
             return None;
         }
         let newer = (self.recent_voice & ((1 << lag) - 1)).count_ones() as usize;
@@ -241,5 +261,74 @@ impl Vad {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_decode_tracks_only_voice_through_the_exact_cutoff() {
+        let mut vad = Vad::default();
+        let tone: [i16; FRAME_SAMPLES] =
+            std::array::from_fn(|i| if i % 48 < 24 { 3000 } else { -3000 });
+        for _ in 0..5 {
+            vad.push(&[0; FRAME_SAMPLES]);
+        }
+        for _ in 0..15 {
+            vad.push(&tone);
+        }
+        let cutoff = vad.segment_samples();
+        assert_eq!(cutoff, 20 * FRAME_SAMPLES);
+        assert_eq!(vad.active_decode_ms(cutoff), Some(300));
+        assert_eq!(vad.active_decode_ms(0), None);
+        assert_eq!(vad.active_decode_ms(cutoff - 1), None);
+        assert_eq!(vad.active_decode_ms(cutoff + FRAME_SAMPLES), None);
+        for _ in 0..12 {
+            vad.push(&tone);
+        }
+        assert_eq!(vad.active_decode_ms(cutoff), Some(300));
+        assert_eq!(vad.active_decode_ms(vad.segment_samples()), Some(540));
+        vad.push(&tone);
+        assert_eq!(vad.decoded_voice_ms(cutoff), None);
+        for _ in 0..5 {
+            vad.push(&tone);
+        }
+        assert_eq!(vad.active_decode_ms(cutoff), Some(300));
+        vad.push(&tone);
+        assert_eq!(vad.active_decode_ms(cutoff), None);
+        vad.reset();
+        assert_eq!(vad.active_decode_ms(cutoff), None);
+    }
+
+    #[test]
+    fn active_decode_rejects_a_pause_even_when_the_cutoff_was_voiced() {
+        let mut vad = Vad {
+            active_frames: 20,
+            voiced_frames: 20,
+            recent_voice: (1 << 20) - 1,
+            ..Vad::default()
+        };
+        let cutoff = vad.segment_samples();
+        for _ in 0..6 {
+            vad.push(&[0; FRAME_SAMPLES]);
+        }
+        assert_eq!(vad.quiet_ms(), 120);
+        assert_eq!(vad.active_decode_ms(cutoff), Some(400));
+        assert_eq!(vad.active_decode_ms(vad.segment_samples()), Some(400));
+        vad.continued = true;
+        assert_eq!(vad.active_decode_ms(cutoff), None);
+        vad.continued = false;
+        vad.push(&[0; FRAME_SAMPLES]);
+        assert_eq!(vad.quiet_ms(), 140);
+        assert_eq!(vad.decoded_voice_ms(cutoff), Some(400));
+        assert_eq!(vad.active_decode_ms(cutoff), None);
+        // A resumption must not hide the pause between capture and decode.
+        let tone =
+            std::array::from_fn::<_, FRAME_SAMPLES, _>(|i| if i % 48 < 24 { 3000 } else { -3000 });
+        vad.push(&tone);
+        assert_eq!(vad.quiet_ms(), 0);
+        assert_eq!(vad.active_decode_ms(cutoff), None);
     }
 }
