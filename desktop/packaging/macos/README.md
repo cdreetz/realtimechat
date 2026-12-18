@@ -12,9 +12,9 @@ packaging/macos/smoke.sh
 packaging/macos/install.sh
 ```
 
-The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller API-only build. The app accepts a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
+The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller build without Whisper. Both builds support local GGUF planning. Model weights and the llama-server executable are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It tests URL validation, model routing, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
 
-The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not register the global shortcut or contact an external model. During this check the launcher denies all media capture requests.
+The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It checks for local commands, keyboard input, no managed model status, hidden tasks and disabled voice replies. It ignores provider settings, skips global shortcut registration and denies all media capture requests. A successful smoke test gives no assurance that an external model or server executable works.
 
 The embedded WebKit page loads the bundled `/mic.js` AudioWorklet from its own loopback server. A zero-valued source feeds the processor with no connection to playback. The test checks consecutive 960-byte silent packets and acknowledges the first two. It then withholds acknowledgements and expects exactly twelve further packets before the processor reports an overrun. This exercises the queue limit and the return path for acknowledgements. Missing worklet support, incorrect packets or a five-second timeout fail the check. No microphone, camera or user input is involved.
 
@@ -28,7 +28,7 @@ Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs cod
 python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip --expect-local-asr
 ```
 
-The script extracts a private copy with `ditto`. It verifies both signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. A local Whisper build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model. Omit `--expect-local-asr` to accept an API-only build.
+The script extracts a private copy with `ditto`. It verifies both signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. A local Whisper build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model. Omit `--expect-local-asr` to accept a build without Whisper.
 
 The extracted AppKit launcher must authenticate to its own server, remove the token from the URL, pass the silent AudioWorklet check, acknowledge Stop and exit cleanly. The script rejects older preview markers that omit the audio check. It then runs the extracted helper's non-prompting `--check-host`. A normal Accessibility denial is reported as `unavailable` during preview. Add `--require-host` to fail on denial. Other preflight errors always fail.
 
@@ -52,6 +52,28 @@ Accessibility decisions can differ between a command-line test launcher and an a
 5. Start with “Open Calculator”. Review control labels and destinations before approving inspection, activation or dictation. **Stop** in the toolbar or Control+Command+period stops the foreground turn, including the mic and pending approvals. The toolbar reports conflicts if another app owns this shortcut. Escape works in the panel. **Tasks** has individual cancellation controls for independent workers. Actions already handed to macOS may complete.
 6. Close the window or quit to end the host process. Tasks have durable state. Read [the panel guide](../../docs/ui.md) for retention, cancellation and retry behavior.
 
+## Run the planner and workers locally
+
+Use a trusted, compatible macOS build of `llama-server` and a GGUF model that supports tool calls. The server must support Unix socket paths in `--host`, `--jinja`, `--reasoning off`, `--no-ui`, `--no-slots` and `--load-mode none`. It runs with your account’s permissions. The app’s signature covers the bundled helper. Verify external software and weights separately.
+
+Quit the app first. Set both absolute paths in the launch environment. A Finder launch does not inherit a terminal’s shell settings. To test the installed app, replace the example paths and run the executable directly from a terminal in an isolated, logged-in Mac test session.
+
+```sh
+(
+  unset RT_CHAT_BASE_URL RT_CHAT_MODEL RT_CHAT_API_KEY RT_WARM_PLANNER
+  unset RT_WORKER_BASE_URL RT_WORKER_MODEL RT_WORKER_API_KEY
+  RT_LLAMA_SERVER="/absolute/path/to/llama-server" \
+  RT_GGUF_MODEL="/absolute/path/to/model.gguf" \
+  "$HOME/Applications/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+)
+```
+
+The launcher rejects a missing or relative path and any of the seven settings above, even an empty value. The helper checks the files. A configuration error stops startup. **Check setup** gives a redacted hint. Relaunch with corrected settings. **Restart preview** keeps the same launch environment.
+
+The helper starts separate planner and worker servers on private Unix sockets. Allow memory for both. Check that the panel shows **Local GGUF**, **Planner ready** and **Workers ready**. While models load or restart, try “Open Calculator” in preview. The built-in command should appear as previewed. Then ask a conversational question, start a short draft in **Tasks**, and confirm the draft completes independently. If a server repeatedly fails, its indicator shows **failed**. Check the executable, model, supported flags and available memory before restarting. There is no automatic switch to a remote planner.
+
+Managed planning and workers need no API key. In this mode **Use OpenAI for speech** enables only speech paths without a local override. Without local Whisper, the microphone sends audio to OpenAI. Without local Piper, enabled voice replies send text to OpenAI. Leave OpenAI off to keep unconfigured speech paths disabled. When both local speech paths are selected, the launcher withholds the OpenAI key and omits `--api` even if the checkbox is on. The helper clears inherited credentials before starting the model processes.
+
 ## Check setup privately
 
 Open **Check setup** for the local permission state, the last helper access check, provider types and the last launch problem. No request goes to a provider during this check. The app translates the last part of the helper’s error stream into a fixed description and never displays the raw stream. The selectable summary excludes keys, file paths, addresses, task text and transcripts.
@@ -70,7 +92,9 @@ The launcher requires HTTP 204 from its own endpoint and closes the helper and p
 
 An API key stays in the native session and child environment unless you choose to save it. The launcher never inserts the API key into JavaScript, process arguments, preferences or the session link. **Remove saved API key** deletes the app’s Keychain item and returns to preview. It does not revoke the service key. A key supplied separately in the launch environment is still available to that environment.
 
-Explicit environment overrides are intended for managed deployments. `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL`, `RT_CHAT_API_KEY`, `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL`, `RT_WORKER_API_KEY`, `RT_STATE_DIR`, `RT_WARM_PLANNER`, `RT_ASR_MODEL`, `RT_VOICE_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL` pass through to the helper. `RT_WHISPER_MODEL` supplies the initial path for local recognition builds. A custom chat endpoint enables planning independently of the OpenAI checkbox. Use trusted endpoints and Python executables only. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. The smoke test ignores all provider configuration.
+Outside managed GGUF mode, the seven chat, worker and warm-up variables in the example above pass through to the helper. A custom chat endpoint enables planning independently of the OpenAI checkbox. Both modes pass through `RT_STATE_DIR`, `RT_ASR_MODEL`, `RT_VOICE_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL`. A local Piper voice requires a trusted Python executable, the voice model and its adjacent JSON configuration.
+
+`RT_WHISPER_MODEL` supplies the initial path to a GGML Whisper model for local recognition builds. A build without Whisper refuses to start a session if this variable is set, even with OpenAI enabled. Install a recognition build or explicitly unset the variable and relaunch. Use trusted endpoints and executables only. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. The smoke test ignores all provider configuration.
 
 ## Signed distribution
 

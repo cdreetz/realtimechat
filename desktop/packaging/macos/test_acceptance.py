@@ -121,6 +121,22 @@ class Acceptance(unittest.TestCase):
         self.fail = "--smoke-test"
         self.probe(failure="smoke")
 
+    def test_smoke_process_receives_no_model_paths_or_credentials(self):
+        # Exercise run() itself. The archive tests mock that entire boundary.
+        work = self.zip.parent
+        inherited = {key: "private-value" for key in (
+            "RT_LLAMA_SERVER", "RT_GGUF_MODEL", "RT_CHAT_API_KEY", "RT_WORKER_API_KEY",
+            "OPENAI_API_KEY", "RT_WHISPER_MODEL", "RT_PIPER_MODEL", "DYLD_INSERT_LIBRARIES",
+        )}
+        with patch.dict(app.os.environ, inherited), patch.object(app.subprocess, "Popen") as spawn:
+            process = spawn.return_value.__enter__.return_value
+            process.communicate.return_value = (app.SMOKE, b"")
+            process.returncode = 0
+            self.assertEqual(app.run(["launcher", "--smoke-test"], work, capture="smoke"), (0, app.SMOKE))
+        self.assertEqual(spawn.call_args.kwargs["env"], {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work),
+        })
+
     def test_launcher_requires_a_signed_boolean_audio_entitlement(self):
         self.package()
         for raw in (b"", b"raw diagnostic", plistlib.dumps({}),

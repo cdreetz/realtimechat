@@ -5,7 +5,12 @@ import WebKit
 
 @MainActor
 final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
-    private let test = CommandLine.arguments.contains("--smoke-test")
+    private let helperConfig = HelperConfiguration(
+        environment: ProcessInfo.processInfo.environment,
+        smokeTest: CommandLine.arguments.contains("--smoke-test"),
+        supportsWhisper: Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true
+    )
+    private var test: Bool { helperConfig.smokeTest }
     private let state = NSTextField(labelWithString: "Starting preview…")
     private let area = NSView()
     private var window: NSWindow!
@@ -72,9 +77,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        if !test && Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true {
-            localModel = ProcessInfo.processInfo.environment["RT_WHISPER_MODEL"]
-        }
+        localModel = helperConfig.supportsWhisper ? helperConfig.initialWhisper : nil
         preview()
         if test {
             DispatchQueue.main.asyncAfter(deadline: .now() + 35) { self.exitTest(false) }
@@ -127,9 +130,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let childAccess = helperTrusted.map { $0 ? "Passed" : "Failed. Reopen the installed app after granting access." }
             ?? "Checked when enabling live control"
         let speech = localModel != nil ? "Local Whisper" : (apiKey != nil ? "OpenAI" : "Off")
-        let planner = env["RT_CHAT_BASE_URL"] != nil ? "Custom endpoint" : (apiKey != nil ? "OpenAI" : "Local commands")
-        let workers = apiKey == nil && env["RT_CHAT_BASE_URL"] == nil ? "Off" :
-            (env["RT_WORKER_BASE_URL"] != nil ? "Separate endpoint" : "Same endpoint as planner")
+        let planner: String
+        let workers: String
+        if helperConfig.managedModels {
+            planner = helperConfig.issue == nil ? "Local GGUF" : "Check local model settings"
+            workers = helperConfig.issue == nil ? "Separate local GGUF server" : "Unavailable"
+        } else {
+            planner = env["RT_CHAT_BASE_URL"] != nil ? "Custom endpoint" : (apiKey != nil ? "OpenAI" : "Local commands")
+            workers = apiKey == nil && env["RT_CHAT_BASE_URL"] == nil ? "Off" :
+                (env["RT_WORKER_BASE_URL"] != nil ? "Separate endpoint" : "Same endpoint as planner")
+        }
         let voice = env["RT_PIPER_MODEL"] != nil ? "Local Piper" : (apiKey != nil ? "OpenAI" : "Off")
         let server = session == nil ? "Not connected" : (live ? "Live control" : "Preview only")
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
@@ -191,11 +201,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func settings() {
+        guard !test else { return }
         stop()
         let dialog = NSAlert()
         dialog.messageText = "Session settings"
         dialog.informativeText = "Applying changes restarts the session. Live control lets the agent open and move windows during speech. Some actions require additional review."
-        let api = NSButton(checkboxWithTitle: "Use OpenAI for planning and AI voice", target: nil, action: nil)
+        let apiTitle = helperConfig.managedModels ? "Use OpenAI for speech" : "Use OpenAI for planning and AI voice"
+        let api = NSButton(checkboxWithTitle: apiTitle, target: nil, action: nil)
         api.state = apiKey == nil ? .off : .on
         let key = NSSecureTextField()
         key.placeholderString = "OpenAI API key, or leave blank to use saved key"
@@ -205,13 +217,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let model = NSTextField(string: localModel ?? "")
         model.placeholderString = "Optional absolute path to a local Whisper GGML model"
         modelField = model
-        let local = Bundle.main.object(forInfoDictionaryKey: "RTLocalASR") as? Bool == true
-        var disclosure = "OpenAI can receive text, app context and worker requests. Without a local recognizer, enabling OpenAI also sends microphone audio. API usage can cost money."
-        if ProcessInfo.processInfo.environment["RT_CHAT_BASE_URL"] != nil {
-            disclosure += " A custom planner is enabled in this app’s launch environment even with OpenAI off."
-        }
-        if ProcessInfo.processInfo.environment["RT_WORKER_BASE_URL"] != nil {
-            disclosure += " Background task text goes to a separate worker endpoint."
+        let local = helperConfig.supportsWhisper
+        var disclosure: String
+        if helperConfig.managedModels {
+            disclosure = "Planning and background tasks use separate local GGUF servers. Use only trusted server and model files. With OpenAI on, microphone audio goes to OpenAI unless you use local Whisper. Voice replies send text to OpenAI unless you use local Piper. API charges may apply."
+        } else {
+            disclosure = "OpenAI can receive text, app context and worker requests. Without a local recognizer, enabling OpenAI also sends microphone audio. API usage can cost money."
+            if ProcessInfo.processInfo.environment["RT_CHAT_BASE_URL"] != nil {
+                disclosure += " A custom planner is enabled in this app’s launch environment even with OpenAI off."
+            }
+            if ProcessInfo.processInfo.environment["RT_WORKER_BASE_URL"] != nil {
+                disclosure += " Background task text goes to a separate worker endpoint."
+            }
         }
         let explanation = NSTextField(wrappingLabelWithString: disclosure)
         explanation.preferredMaxLayoutWidth = 385
@@ -281,6 +298,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         state.toolTip = nil
         lastFailure = nil
         startupIssue = .unknown
+        // Never fall back to a remote planner on a partial local configuration.
+        if let issue = helperConfig.issue {
+            failed(issue)
+            return
+        }
         // Even rapid restarts wait for the old task-store owner to exit.
         lifetime.retiring.notify(queue: .main) {
             guard id == self.generation else { return }
@@ -329,24 +351,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func launch(_ id: Int) {
+        guard let launch = helperConfig.launch(live: live, apiKey: apiKey, whisper: localModel) else {
+            failed(helperConfig.issue ?? StartupIssue.managed.rawValue)
+            return
+        }
         let child = Process()
         let out = Pipe()
         let control = Pipe()
         let errors = Pipe()
         let diagnostics = DispatchGroup()
         child.executableURL = helper
-        child.arguments = ["--launcher"] + (live ? ["--live"] : []) + (apiKey == nil ? [] : ["--api"])
-        let source = ProcessInfo.processInfo.environment
-        var allowed = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "SHELL", "LC_ALL"])
-        if !test {
-            allowed.formUnion(["RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_CHAT_API_KEY", "RT_ASR_MODEL",
-                               "RT_VOICE_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL", "RT_WORKER_BASE_URL",
-                               "RT_WORKER_API_KEY", "RT_WORKER_MODEL", "RT_WARM_PLANNER", "RT_STATE_DIR"])
-        }
-        var environment = source.filter { allowed.contains($0.key) }
-        environment["OPENAI_API_KEY"] = apiKey
-        environment["RT_WHISPER_MODEL"] = localModel
-        child.environment = environment
+        child.arguments = launch.arguments
+        child.environment = launch.environment
         child.standardOutput = out
         child.standardInput = control
         child.standardError = errors
@@ -534,6 +550,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         if (!document.querySelector('#connection.online') || location.hash ||
             document.querySelector('#mode').textContent !== "Preview only" ||
+            document.querySelector('#model').textContent !== "Local commands" ||
+            document.querySelector('#inference').textContent.trim() ||
+            !document.querySelector('#task-toggle').hidden ||
+            !document.querySelector('#speaker').disabled ||
             document.querySelector('#status').textContent !== "Keyboard mode") return false;
 
         // Exercise the shipped capture processor on this page's origin and CSP.
