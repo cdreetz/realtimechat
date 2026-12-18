@@ -18,11 +18,14 @@ import tempfile
 import unicodedata
 import zipfile
 
+# The audit also runs under python -I, which omits the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signing
+
 NAME = "Realtime Desktop.app"
 SMOKE = b"Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed"
 RESTART = b"Workspace suspension and explicit preview restart passed"
-DEVELOPER = ("anchor apple generic and certificate leaf"
-             "[field.1.2.840.113635.100.6.1.13] exists")
+STREAMED = b"Streamed preview, ordered receipts, interruption and clean restart passed"
 ACCESS_HINT = ("The test launcher cannot use the desktop. Check its access separately "
                "from the permission shown by the app in Check setup.")
 APP_HINT = ("Check this build in System Settings → Privacy & Security → Device Control and Data Access "
@@ -43,6 +46,7 @@ HINTS = {
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
     "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
     "restart": "Rebuild the launcher and helper together. Verify that preview can restart after suspension.",
+    "streamed_preview": "Verify streaming, Calculator preview receipts, Stop and clean restart in the bundled WebKit panel.",
     "launch_services": "Check that macOS can open the extracted app in an unlocked test session and finish both preview checks.",
     "host": ACCESS_HINT,
     "app_access": APP_HINT,
@@ -73,6 +77,8 @@ def arguments(argv):
     parser.add_argument("archive", type=Path, help="Trusted ZIP produced by build.sh or release.sh")
     parser.add_argument("--sha256", help="Expected digest obtained separately from the trusted builder")
     parser.add_argument("--expect-local-asr", action="store_true", help="Require the local Whisper build")
+    parser.add_argument("--allow-legacy-smoke", action="store_true",
+                        help="Also accept older two-marker archives without the streamed WebKit check")
     parser.add_argument("--require-notarized", action="store_true",
                         help="Require Developer ID, stapling and Gatekeeper checks")
     parser.add_argument("--require-host", action="store_true",
@@ -267,8 +273,7 @@ def audit(app, work, options, report, stage):
     require(isinstance(signed, dict) and signed.get("com.apple.security.device.audio-input") is True)
     if options.require_notarized:
         stage("notarization")
-        for item in [app, helper]:
-            check([*verify, "-R", "=" + DEVELOPER, item], work)
+        require(signing.verify(app, release=True))
         check(["/usr/bin/xcrun", "stapler", "validate", app], work, timeout=60)
         check(["/usr/sbin/spctl", "--assess", "--type", "execute", app], work, timeout=60)
 
@@ -297,12 +302,18 @@ def audit(app, work, options, report, stage):
 
     stage("smoke")
     output = check([launcher, "--smoke-test"], work, capture="smoke", timeout=45)
-    require(SMOKE in output.splitlines())
+    markers = output.splitlines()
+    require(SMOKE in markers)
     stage("restart")
-    require(RESTART in output.splitlines())
+    require(RESTART in markers)
+    stage("streamed_preview")
+    if options.allow_legacy_smoke and markers == [SMOKE, RESTART]:
+        report["checks"]["streamed_preview"] = "legacy_not_exercised"
+    else:
+        require(markers == [SMOKE, RESTART, STREAMED])
 
     stage("launch_services")
-    require(launch_services_output(app, work, "--smoke-test").splitlines() == [SMOKE, RESTART])
+    require(launch_services_output(app, work, "--smoke-test").splitlines() == markers)
 
     stage("app_access")
     access = report["launch_services_access"] = app_access(app, work, report["build"])

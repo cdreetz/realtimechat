@@ -1261,7 +1261,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         lifetime.retiring.notify(queue: .main) {
             let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
             print(ok ? "Native preview, silent AudioWorklet, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
-            if ok { print("Workspace suspension and explicit preview restart passed") }
+            if ok {
+                print("Workspace suspension and explicit preview restart passed")
+                print("Streamed preview, ordered receipts, interruption and clean restart passed")
+            }
             exit(ok ? 0 : 1)
         }
     }
@@ -1348,13 +1351,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             if test {
                 switch smokePhase {
                 case .first:
-                    checkAudio(web)
+                    checkPreview(web, restarted: false)
                 case .restarting(let previous):
                     guard let active = session, active.token != previous, !active.panel.live,
                           !active.panel.voice, !lifecycle.requiresPreview, setup.isEnabled,
                           service?.isRunning == true else { return exitTest(false) }
-                    smokePhase = .stoppingSecond
-                    stop()
+                    checkPreview(web, restarted: true)
                 default: exitTest(false)
                 }
             }
@@ -1364,6 +1366,97 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             state.toolTip = state.stringValue
         case .invalid: failed("Couldn’t verify the control panel. The session was closed. Restart preview.")
         case .starting: break
+        }
+    }
+
+    // Only --smoke-test enters here. Exercise the normal page controls in
+    // WebKit's isolated world. No page hooks, socket access or device input.
+    private func checkPreview(_ webView: WKWebView, restarted: Bool) {
+        guard test, !live, session?.panel.voice == false, session?.panel.remote == false,
+              connection == .ready, webView === web else { return exitTest(false) }
+        let exercise = """
+        const el = id => document.getElementById(id);
+        const visible = node => node && node.getClientRects().length > 0 &&
+          getComputedStyle(node).visibility === "visible";
+        const safe = () => !location.hash && el("connection").classList.contains("online") &&
+          el("connection").dataset.remote === "false" && el("mode").textContent === "Preview only" &&
+          el("model").textContent === "Local commands" && el("task-toggle").hidden &&
+          el("speaker").disabled && el("approval").hidden && el("notice").hidden;
+        const idle = () => el("status").textContent === "Keyboard mode";
+        const draft = el("text"), stream = el("stream"), steps = el("steps"), log = el("messages");
+        const fresh = () => safe() && idle() && !draft.value && !stream.checked &&
+          !steps.childElementCount && !log.childElementCount && el("tentative").hidden &&
+          !el("waiting").hidden && !el("examples").hidden && el("metrics").hidden;
+        if (!fresh()) return false;
+        if (restarted) {
+          // Allow queued UI updates to land before accepting the new session.
+          await new Promise(resolve => setTimeout(resolve, 150));
+          return fresh();
+        }
+        const deadline = performance.now() + 6500;
+        async function waitFor(condition) {
+          while (safe() && performance.now() < deadline) {
+            if (condition()) return true;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          return false;
+        }
+        function type(text) {
+          draft.value = text;
+          draft.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        const partial = text => draft.value === text && log.lastElementChild?.matches(".user.partial") &&
+          log.lastElementChild.querySelector("p").textContent === text;
+        const receipt = (row, label, early) => visible(row) && row.matches("li.done") &&
+          row.querySelector("strong").textContent === label &&
+          row.querySelector("p").textContent === "Preview only. No desktop changes." &&
+          row.querySelector("small").textContent.startsWith("Previewed") &&
+          row.querySelector("small").textContent.includes("Early") === early;
+        const launch = "Open Calculator", lead = "Open Calculator and";
+        const request = "Open Calculator and move it left and explain gravity";
+        const answer = "Check Desktop actions for the window request. Connect a conversation model to answer the question.";
+        stream.click();
+        if (draft.disabled || !stream.checked) return false;
+        type(launch);
+        if (!await waitFor(() => partial(launch) && !el("tentative").hidden)) return false;
+        if (steps.childElementCount || log.childElementCount !== 1) return false;
+        type(lead);
+        if (!await waitFor(() => partial(lead) && receipt(steps.firstElementChild, launch, true))) return false;
+        const first = steps.firstElementChild;
+        if (steps.childElementCount !== 1 || log.childElementCount !== 1) return false;
+        type(request);
+        el("send").click();
+        const complete = () => steps.childElementCount === 2 && steps.firstElementChild === first &&
+          receipt(first, launch, true) && receipt(steps.lastElementChild, "Move Calculator to the left", false) &&
+          log.firstElementChild?.matches(".user:not(.partial):not(.cut)") &&
+          log.firstElementChild.querySelector("p").textContent === request &&
+          log.children[1]?.matches(".assistant:not(.partial):not(.cut)") && visible(log.children[1]) &&
+          log.children[1].querySelector("p").textContent === answer;
+        if (!await waitFor(() => idle() && complete() && log.childElementCount === 2 && !draft.value)) return false;
+
+        // Interrupt a new proposal with the actual panel Stop control.
+        // A stale reply, third launch or hidden pending proposal fails.
+        type(launch);
+        if (!await waitFor(() => partial(launch) && !el("tentative").hidden)) return false;
+        if (!visible(el("stop")) || el("stop").disabled) return false;
+        el("stop").click();
+        const cut = log.lastElementChild;
+        return safe() && idle() && complete() && log.childElementCount === 3 &&
+          cut.matches(".user.cut:not(.partial)") && el("tentative").hidden &&
+          getComputedStyle(cut.querySelector(".author"), "::after").content.includes("Interrupted");
+        """
+        webView.callAsyncJavaScript(exercise, arguments: ["restarted": restarted], in: nil, in: .defaultClient) {
+            [weak self, weak webView] result in
+            guard let self, let webView, webView === self.web, !self.exiting else { return }
+            guard case .success(let ok) = result, ok as? Bool == true, self.connection == .ready else {
+                return self.exitTest(false)
+            }
+            if restarted {
+                self.smokePhase = .stoppingSecond
+                self.stop()
+            } else {
+                self.checkAudio(webView)
+            }
         }
     }
 

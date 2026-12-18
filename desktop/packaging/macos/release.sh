@@ -14,11 +14,8 @@ packaging/macos/build.sh "$temp"
 app="$temp/Realtime Desktop.app"
 archive=RealtimeDesktop-macOS.zip
 zip="$temp/$archive"
+python3 packaging/macos/signing.py --release "$app"
 packaging/macos/smoke.sh "$app"
-for item in "$app" "$app/Contents/Helpers/realtime-desktop"; do
-    # codesign treats a requirement without a leading "=" as a file path.
-    codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
-done
 xcrun notarytool submit "$zip" --keychain-profile "$RT_NOTARY_PROFILE" --wait --output-format json > "$temp/submission.json"
 if [[ $(plutil -extract status raw -o - "$temp/submission.json") != Accepted ]]; then
     echo "Apple did not accept the submission. Check notarytool history before retrying." >&2

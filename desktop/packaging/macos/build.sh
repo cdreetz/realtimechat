@@ -83,9 +83,12 @@ done
 identity=${RT_SIGN_IDENTITY:--}
 sign=(codesign --force --sign "$identity" --options runtime)
 if [[ "$identity" != - ]]; then sign+=(--timestamp); fi
-"${sign[@]}" "$contents/Helpers/realtime-desktop"
+# A loose Mach-O can otherwise acquire a new hash-suffixed signing identifier
+# on each build. The launcher continues to take its identifier from Info.plist.
+"${sign[@]}" --identifier com.cdreetz.RealtimeDesktop.helper "$contents/Helpers/realtime-desktop"
 "${sign[@]}" --entitlements "$src/Entitlements.plist" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+python3 "$src/signing.py" "$app"
 ditto -c -k --keepParent --sequesterRsrc "$app" "$temp/RealtimeDesktop-macOS.zip"
 python3 "$src/publish.py" "$temp" "$output"
 echo "Built $output/$name and $output/RealtimeDesktop-macOS.zip"

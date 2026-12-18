@@ -15,6 +15,7 @@ cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/linux/test_verify.py
 python3 packaging/macos/test_acceptance.py
+python3 packaging/macos/test_signing.py
 python3 packaging/macos/test_connect.py
 python3 packaging/macos/test_provision.py
 python3 packaging/macos/test_try_voice.py

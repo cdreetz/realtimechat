@@ -40,7 +40,7 @@ class Acceptance(unittest.TestCase):
             "NSMicrophoneUsageDescription": "Microphone",
         }
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
-        self.smoke = app.SMOKE + b"\n" + app.RESTART
+        self.smoke = b"\n".join([app.SMOKE, app.RESTART, app.STREAMED])
         self.launch_output = self.smoke + b"\n"
         self.access_output = b"Build 12 | Accessibility allowed | Helper passed\n"
         self.launch_status = 0
@@ -139,6 +139,7 @@ class Acceptance(unittest.TestCase):
         report = self.probe("--expect-local-asr")
         self.assertEqual(report["status"], "preview_passed")
         self.assertEqual(report["checks"]["restart"], "passed")
+        self.assertEqual(report["checks"]["streamed_preview"], "passed")
         self.assertEqual(report["checks"]["launch_services"], "passed")
         smoke = [cmd for cmd in self.cmds if "--smoke-test" in cmd]
         self.assertEqual(len(smoke), 2)
@@ -196,18 +197,22 @@ class Acceptance(unittest.TestCase):
 
     def test_explicit_calculator_follows_smoke_and_preflight(self):
         self.package()
-        report = self.probe("--live-calculator", "--require-notarized")
+        with patch.object(app.signing, "verify", return_value=True) as verify:
+            report = self.probe("--live-calculator", "--require-notarized")
         self.assertEqual(report["status"], "calculator_passed")
         self.assertEqual(report["checks"]["notarization"], "passed")
         bundle = self.cmds[0][-1] / app.NAME
-        self.assertEqual([cmd for cmd in self.cmds if "-R" in cmd], [
-            ["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + app.DEVELOPER, item]
-            for item in (bundle, bundle / "Contents/Helpers/realtime-desktop")
-        ])
+        verify.assert_called_once_with(bundle, release=True)
         self.assertEqual([cmd[-1] for cmd in self.cmds[-4:]],
                          ["--smoke-test", "--check-access", "--check-host", "--check-calculator"])
         self.fail = "--check-calculator"
         self.probe("--live-calculator", failure="calculator")
+
+    def test_mismatched_signers_block_release_before_any_launch(self):
+        self.package()
+        with patch.object(app.signing, "verify", return_value=False):
+            self.probe("--require-notarized", failure="notarization")
+        self.assertFalse(any("--smoke-test" in cmd or "stapler" in cmd for cmd in self.cmds))
 
     def test_shell_access_cannot_certify_finder_launch(self):
         self.package()
@@ -253,9 +258,36 @@ class Acceptance(unittest.TestCase):
             self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
             self.assertFalse(any("/usr/bin/open" in cmd for cmd in self.cmds))
 
+    def test_both_launches_require_the_streamed_preview(self):
+        self.package()
+        current = self.smoke
+        previous = b"\n".join([app.SMOKE, app.RESTART])
+        self.smoke = previous
+        self.probe("--live-calculator", failure="streamed_preview")
+        self.assertFalse(any("/usr/bin/open" in cmd for cmd in self.cmds))
+        self.probe("--allow-legacy-smoke", failure="launch_services")
+        self.launch_output = previous
+        result = self.probe("--allow-legacy-smoke")
+        self.assertEqual(result["checks"]["streamed_preview"], "legacy_not_exercised")
+        self.smoke = current
+        for flags in ([], ["--allow-legacy-smoke"]):
+            self.probe(*flags, failure="launch_services")
+        self.launch_output = current
+        result = self.probe("--allow-legacy-smoke")
+        self.assertEqual(result["checks"]["streamed_preview"], "passed")
+
+    def test_stream_marker_cannot_be_spoofed_or_duplicated_in_legacy_mode(self):
+        self.package()
+        for lines in ([app.STREAMED, app.SMOKE, app.RESTART],
+                      [app.SMOKE, app.RESTART, app.STREAMED, app.STREAMED],
+                      [app.SMOKE, app.RESTART, app.STREAMED + b"?"]):
+            self.smoke = self.launch_output = b"\n".join(lines)
+            self.probe("--allow-legacy-smoke", failure="streamed_preview")
+            self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+
     def test_launch_services_needs_its_own_fresh_positive_result(self):
         self.package()
-        # The first smoke and even the second stderr contain both markers.
+        # The first smoke and even the second stderr contain all markers.
         for output in (b"", b"raw diagnostic", app.SMOKE, app.RESTART, self.smoke + b"?",
                        self.smoke + b"\n" + self.smoke, b"x" * 65536 + self.smoke):
             self.launch_output = output

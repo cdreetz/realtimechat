@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path("packaging/macos").resolve()))
-from acceptance import RESTART, SMOKE, run
+from acceptance import RESTART, SMOKE, STREAMED, run
 
 launcher = Path(sys.argv[1]).resolve() / "Contents/MacOS/RealtimeDesktop"
 try:
@@ -30,6 +30,9 @@ if status or SMOKE not in output.splitlines():
     raise SystemExit("Native smoke test failed or did not confirm graceful shutdown.")
 if RESTART not in output.splitlines():
     raise SystemExit("Native smoke test did not confirm workspace suspension and restart.")
+if output.splitlines() != [SMOKE, RESTART, STREAMED]:
+    raise SystemExit("Native smoke test did not confirm streamed preview, Stop and clean restart.")
 print(SMOKE.decode())
 print(RESTART.decode())
+print(STREAMED.decode())
 PY
