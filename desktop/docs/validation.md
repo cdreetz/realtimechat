@@ -1,5 +1,40 @@
 # Desktop validation
 
+## Build 36 decoder progress
+
+**The six planned runs all verified both moves. Five finished the first move before the final transcript.** [Evidence and trial data](build36-decoder.json) · [How movement is authorized](engine.md#a-stable-move-after-a-verified-launch).
+
+On December 18 the Build 36 development app used the same recorded request and existing Calculator window as Build 35. The new private H200 gateway reports the number of samples each partial actually decoded. The Mac matches those positions to recent voice activity. A client cannot use future, continuing-chunk or repeated sample counts as evidence for this optimization. An old gateway can still send ordinary transcripts.
+
+| Planned runs | Live test controller, 6 runs | Signed bridge preview, 3 runs |
+| --- | ---: | ---: |
+| First transcript | 980 ms | 764 ms |
+| Launch dispatch | 1,778.5 ms | 1,749 ms |
+| Left dispatch | 2,831.5 ms | 2,801 ms |
+| Final transcript | 4,696.5 ms | 4,669 ms |
+| Left dispatch lead, paired | 1,859 ms | 1,855 ms |
+| First synthesized PCM | 5,152.5 ms | 5,138 ms |
+
+Medians start at the beginning of audio input except for the paired lead. Four live runs used no added silence, one used 40 ms and one used 60 ms. In the sixth run the left move started 3 ms **after** the final. The test still verified focus, placement, the answer, the typed top-right move, Stop and restoration. The exact reason for the missed deadline is unknown.
+
+Three additional zero-offset runs measured the gap between decoded and relayed audio. All three beat the final transcript. The nine relevant partials arrived 200–220 ms behind relayed audio. During independent window checks the gap grew to 220–240 ms. Five of nine reached the 240 ms limit. The relay cannot measure frames still queued on the Mac. The new progress rows give decoded samples, samples relayed on receipt and samples relayed after verification. The check stayed enabled.
+
+Across all nine trials the same real window and focus were restored, and eight beat the timing target. This does not demonstrate a cold launch or success on a different application, and it leaves same-app document changes untested. The controller used recorded speech and synthetic test phrases. Preview via Launch Services had no permission to move windows. The selected Finder copy and its permissions were unchanged.
+
+### What the recognizer heard
+
+The five-offset diagnostic received 90 advancing sample positions and five correct normalized finals. The 20 and 80 ms offsets again produced unsupported interim guesses and failed the safety check. These two timings were excluded from real window tests.
+
+The [alignment test](../tests/recognition_phase.py) compared the pinned recording and one fresh synthesis of the same question. Both unshifted passes on the pinned recording had a single substitution. Moving 5, 10 or 15 ms of added silence to the front produced six matches in six trials. The fresh recording matched in all eight passes. Within each recording the tests preserved every speech sample and the total frame count. Alignment alone can change recognition on this clip. No offset was added to normal microphone input.
+
+### Private inference and interruption
+
+The authenticated H200 profile became ready in 121.695 seconds. Six mixed trials passed on another fresh synthesis, including cancellation of a synthetic vision request and a fresh response. The original pinned sample still produced one substitution in each of three mixed replays. Median GPU service timings were 10.33 ms to chat text, 28.69 ms for worker completion, 185.63 ms to speech PCM, 204.29 ms from ASR commit to final and 279.25 ms to the first image response. These component measurements exclude the Mac audio path.
+
+All three private tasks were running after their first client exited. Median acknowledgement took 79.86 ms, completion after acknowledgement 949.22 ms, and reattachment 325.64 ms. Reattachment was 79 ms slower than the preceding three-run sample. These small samples on separate temporary hosts do not establish a trend.
+
+The Prime Linux suite passed in 253.393 seconds, including 425 release Rust passes, 11 separate gateway timing passes and 23 Node audio passes. No stale action was observed across 500 interruptions. Median native Stop to clear-audio event took 0.140 ms and panel Stop took 0.061 ms. Voice barge-in took 40.5 ms. Subsequent focused tests covered the new relay measurements, alignment script and launcher archive selection. These do not measure real microphone pickup or speaker latency.
+
 ## Build 35 early movement
 
 **Development only.** [Trial data, both build hashes and failures](build35-movement.json). The revised archive passed all six scheduled Mac trials. A separate synthetic speech diagnostic rejected four of ten partial sequences. Treat both findings as specific to the recordings and the test conditions.

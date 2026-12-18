@@ -4,7 +4,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-The [Build 35 test record](docs/validation.md#build-35-early-movement) covers early motion of an existing Calculator window, an answer during the same turn, a typed follow-up and Stop. It explains which speech offsets failed and why the recorded test leaves live microphone behavior unverified. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
+The [Build 36 test record](docs/validation.md#build-36-decoder-progress) covers the audio behind each private speech update, early motion of an existing Calculator window, a spoken answer, a typed follow-up and Stop. Eight of nine recorded trials moved the window before the final transcript. The record includes a late move and recognition errors. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.
 
 | Where | What runs there |
 | --- | --- |
