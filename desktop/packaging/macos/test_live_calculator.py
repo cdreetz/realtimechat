@@ -104,6 +104,7 @@ class Guards(unittest.TestCase):
         desk.cleanup()
         replacement = Mock()
         desk.owned = old
+        desk.window = 7
         old.isTerminated.return_value = False
         desk.calculators.return_value = [replacement]
         with self.assertRaisesRegex(live.Failure, "calculator_changed"):
@@ -111,20 +112,38 @@ class Guards(unittest.TestCase):
         old.terminate.assert_not_called()
         replacement.terminate.assert_not_called()
 
-    def test_cleanup_restores_original_before_quitting_verified_instance(self):
+    def window_fixture(self):
         desk = live.Desktop.__new__(live.Desktop)
-        desk.window, desk.activation_options = None, 2
-        desk.original, desk.owned, desk.workspace = Mock(), Mock(), Mock()
+        desk.width, desk.window, desk.activation_options = 1440, None, 2
+        desk.original, desk.owned, desk.workspace, desk.quartz = Mock(), Mock(), Mock(), Mock()
+        desk.original.processIdentifier.return_value = 51
+        desk.owned.processIdentifier.return_value = 42
         desk.original.isTerminated.return_value = False
         desk.owned.isTerminated.return_value = False
         desk.calculators = Mock(return_value=[desk.owned])
         desk.tick = Mock()
+        q = desk.quartz
+        q.kCGWindowListOptionOnScreenOnly, q.kCGWindowListExcludeDesktopElements = 1, 16
+        row = {q.kCGWindowOwnerPID: 42, q.kCGWindowLayer: 0, q.kCGWindowNumber: 7,
+               q.kCGWindowBounds: {"X": 25}}
+        terminal = {q.kCGWindowOwnerPID: 51, q.kCGWindowLayer: 0, q.kCGWindowNumber: 8}
+        q.CGWindowListCopyWindowInfo.return_value = [row, terminal]
         front = desk.workspace.frontmostApplication
         front.return_value = desk.owned
-        desk.original.activateWithOptions_.side_effect = lambda _: setattr(front, "return_value", desk.original)
+
+        def restore(_):
+            front.return_value = desk.original
+            q.CGWindowListCopyWindowInfo.return_value = [terminal, row]
+
+        desk.original.activateWithOptions_.side_effect = restore
+        return desk, row, terminal
+
+    def test_cleanup_restores_original_before_quitting_verified_instance(self):
+        desk, _, _ = self.window_fixture()
+        self.assertTrue(desk.positioned(None))
 
         def quit_owned():
-            self.assertIs(front(), desk.original)
+            self.assertIs(desk.workspace.frontmostApplication(), desk.original)
             desk.owned.isTerminated.return_value = True
             return True
 
@@ -133,19 +152,27 @@ class Guards(unittest.TestCase):
         desk.owned.terminate.assert_called_once()
         desk.original.terminate.assert_not_called()
 
+    def test_frontmost_app_without_front_window_is_not_an_early_launch(self):
+        desk, calculator, terminal = self.window_fixture()
+        desk.quartz.CGWindowListCopyWindowInfo.return_value = [terminal, calculator]
+        self.assertFalse(desk.positioned(None))
+        self.assertIsNone(desk.window)
+        desk.cleanup()
+        desk.owned.terminate.assert_not_called()
+
+    def test_focus_and_cleanup_fail_if_background_window_was_replaced(self):
+        desk, calculator, _ = self.window_fixture()
+        self.assertTrue(desk.positioned(None))
+        desk.original.activateWithOptions_(2)
+        calculator[desk.quartz.kCGWindowNumber] = 9
+        for check in (desk.restore, desk.cleanup):
+            with self.assertRaisesRegex(live.Failure, "window_replaced"):
+                check()
+        desk.owned.terminate.assert_not_called()
+
     def test_readback_pins_pid_window_and_position(self):
-        desk = live.Desktop.__new__(live.Desktop)
-        desk.owned, desk.workspace, desk.quartz = Mock(), Mock(), Mock()
-        desk.width, desk.window = 1440, None
-        desk.original = Mock()
-        desk.owned.processIdentifier.return_value = 42
-        desk.owned.isTerminated.return_value = False
-        desk.calculators = Mock(return_value=[desk.owned])
-        desk.workspace.frontmostApplication.return_value = desk.owned
+        desk, row, _ = self.window_fixture()
         q = desk.quartz
-        row = {q.kCGWindowOwnerPID: 42, q.kCGWindowLayer: 0, q.kCGWindowNumber: 7,
-               q.kCGWindowBounds: {"X": 25}}
-        q.CGWindowListCopyWindowInfo.return_value = [row]
         self.assertTrue(desk.positioned("left"))
         self.assertFalse(desk.positioned("right"))
         row[q.kCGWindowBounds]["X"] = 720
@@ -195,7 +222,7 @@ class Guards(unittest.TestCase):
                                     ("Open Calculator", True), ("Focus Calculator", True),
                                     ("Move Calculator left", True), ("Move Calculator right", True)])
         desk.restore.assert_called_once()
-        for failure in [dict(status="failed"), dict(detail="Calculator is already in front"),
+        for failure in [dict(status="failed"), dict(early=False), dict(detail="Calculator is already in front"),
                         dict(action=dict(kind="open_app", app="terminal"))]:
             commands.clear()
             ws.recv.side_effect = list(map(json.dumps, [READY, events[1], {**events[2], **failure}]))

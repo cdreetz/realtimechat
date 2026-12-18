@@ -139,26 +139,37 @@ class Desktop:
         require(self.workspace.frontmostApplication() in (self.original, self.owned),
                 "unexpected_focus")
 
-    def positioned(self, side):
+    def read_window(self, front):
+        """Return the same Calculator window only when both sources agree on focus."""
         self.verify()
-        if self.workspace.frontmostApplication() != self.owned:
-            return False
         q = self.quartz
-        windows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, 0)
-        matches = [w for w in windows if w.get(q.kCGWindowOwnerPID) == self.owned.processIdentifier()
-                   and w.get(q.kCGWindowLayer) == 0]
+        flags = q.kCGWindowListOptionOnScreenOnly | q.kCGWindowListExcludeDesktopElements
+        # WindowServer orders windows front to back. Filtering by Calculator
+        # first would accept it behind another window during a focus change.
+        windows = [w for w in q.CGWindowListCopyWindowInfo(flags, 0)
+                   if w.get(q.kCGWindowLayer) == 0]
+        matches = [w for w in windows if w.get(q.kCGWindowOwnerPID) == self.owned.processIdentifier()]
         require(len(matches) <= 1, "ambiguous_window")
         if not matches:
-            return False
+            return None
         number = matches[0][q.kCGWindowNumber]
+        require(self.window is None or number == self.window, "window_replaced")
+        if (self.workspace.frontmostApplication() != front
+                or windows[0].get(q.kCGWindowOwnerPID) != front.processIdentifier()):
+            return None
+        return matches[0]
+
+    def positioned(self, side):
+        window = self.read_window(self.owned)
+        if window is None:
+            return False
         if self.window is None:
-            self.window = number
-        require(number == self.window, "window_replaced")
+            self.window = window[self.quartz.kCGWindowNumber]
         # Calculator can constrain its width. Check both horizontal origins
         # in logical points, allowing for the Dock at the edge of the display.
         if side is None:
             return True
-        x = matches[0][q.kCGWindowBounds]["X"]
+        x = window[self.quartz.kCGWindowBounds]["X"]
         expected = 0 if side == "left" else self.width / 2
         return abs(x - expected) <= self.width / 10
 
@@ -166,19 +177,18 @@ class Desktop:
         self.verify()
         require(not self.original.isTerminated(), "original_app_closed")
         if self.workspace.frontmostApplication() != self.original:
+            require(self.positioned(None), "calculator_changed")
             self.original.activateWithOptions_(self.activation_options)
-        self.wait(lambda: self.workspace.frontmostApplication() == self.original,
+        self.wait(lambda: self.read_window(self.original) is not None,
                   "focus_restore_failed")
 
     def cleanup(self):
         # Never quit by name or PID. A failed identity check leaves the
         # unknown process alone for the disposable account operator.
-        if self.owned is None:
+        if self.owned is None or self.window is None:
             return
-        if self.window is not None and self.workspace.frontmostApplication() == self.owned:
-            require(self.positioned(None), "calculator_changed")
         self.restore()
-        self.verify()
+        require(self.read_window(self.original) is not None, "calculator_changed")
         require(self.owned.terminate(), "quit_failed")
         self.wait(self.owned.isTerminated, "quit_timeout")
         require(self.workspace.frontmostApplication() == self.original, "focus_restore_failed")
