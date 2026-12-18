@@ -382,6 +382,9 @@ struct Turn {
     first_action: bool,
     chrome_lead: Option<crate::parallel::ChromeLead>,
     private_chrome_lead: Option<chrome::Observation>,
+    // A malformed search can already contain a sender. Keeping it local
+    // is independent of recognizing a valid Chrome activation prefix.
+    mail_private: bool,
     mail_context: bool,
     mail_revised: bool,
     early_chrome: Option<EarlyChrome>,
@@ -1163,11 +1166,13 @@ impl Session {
         // A later ASR rewrite can drop the mailbox words while retaining a
         // sender. Keep it local for this turn, including a rewritten task.
         let dictation = self.engine.is_dictation(&text);
-        let mail_lead = (!done && !dictation && crate::mail_intent::sensitive(&text))
+        let mail_partial = !done && !dictation && crate::mail_intent::sensitive(&text);
+        self.turn.mail_private |= mail_partial;
+        let mail_lead = mail_partial
             .then(|| crate::parallel::mail_chrome_lead(&text))
             .flatten();
         self.turn.mail_context |= mail_lead.is_some();
-        let mail_only = self.turn.mail_context
+        let mail_only = self.turn.mail_private
             && !text.trim().is_empty()
             && !(done && rt_engine::chrome_request(&text) == Some(rt_protocol::ChromeMode::Open));
         // A visual button request can contain words like "weather". Keep
@@ -1544,7 +1549,7 @@ impl Session {
             self.turn.mail_revised |= chrome::vetoed(text)
                 || (self.turn.mail_context && !crate::mail_intent::interrupted_search(text));
         }
-        let ordinary = eligible && !self.turn.mail_context;
+        let ordinary = eligible && !self.turn.mail_private;
         let new_window = (ordinary && self.cfg.remote && !self.cfg.limited)
             .then(|| crate::parallel::new_chrome_lead(text, self.cfg.chat.is_some()))
             .flatten();
@@ -1609,7 +1614,7 @@ impl Session {
             let update = op.update("cancelled", detail);
             drop(op);
             self.emit(update);
-        } else if early.mode != rt_protocol::ChromeMode::Open || self.turn.mail_context {
+        } else if early.mode != rt_protocol::ChromeMode::Open || self.turn.mail_private {
             // A completed creation can't be undone. A retraction must
             // invalidate its follow-up authority even if ASR oscillates.
             if let Some((receipt, _)) = &mut early.result {

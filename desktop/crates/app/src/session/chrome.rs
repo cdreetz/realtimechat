@@ -268,6 +268,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mail_chrome_privacy_starts_before_a_valid_launch_prefix() {
+        for initial in [
+            "Open Chrome and go to my email and find the last email from Jeff one",
+            "Find the last email from Jeff.",
+            "Check my e-mail for Jeff.",
+        ] {
+            for replacement in [
+                "Explain Jeff.",
+                "Open Chrome and explain Jeff.",
+                "Work in the background on researching Jeff.",
+            ] {
+                let (mut s, mut out, _frames) = fixture(false).await;
+                hypothesis(&mut s, initial);
+                assert!(s.turn.mail_private && !s.turn.mail_context, "{initial}");
+                for text in [
+                    replacement.to_owned(),
+                    format!("{} today", replacement.trim_end_matches('.')),
+                ] {
+                    feed(&mut s, 10);
+                    hypothesis(&mut s, &text);
+                    s.clock -= Duration::from_secs(1);
+                    s.drive(Input::Tick);
+                    assert!(s.plan.is_none() && s.parallel.is_none() && s.active.is_none());
+                }
+                s.transcript(replacement.into(), true);
+                assert!(
+                    s.turn.output.contains("Gmail sender search"),
+                    "{replacement}"
+                );
+                assert!(s.history.is_empty() && s.plan.is_none() && s.mail.is_none());
+                assert!(s.active.is_none() && s.parallel.is_none() && s.turn.forecast.is_none());
+                while let Ok(Message::Text(message)) = out.try_recv() {
+                    let row: Value = serde_json::from_str(&message).unwrap();
+                    assert!(!matches!(row["type"].as_str(), Some("error" | "action")));
+                    if row["type"] != "transcript" {
+                        assert!(!message.contains("Jeff"));
+                    }
+                }
+                s.client(Client::Stop);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_privacy_is_not_evidence_or_a_correction_veto() {
+        for case in ["private", "final", "stop"] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            hypothesis(&mut s, "Hey can you open Chrome and go to my e-mail");
+            assert!(s.turn.mail_private && !s.turn.mail_context && !s.turn.mail_revised);
+            assert!(s.turn.private_chrome_lead.is_none());
+            feed(&mut s, 10);
+            match case {
+                "private" => {
+                    mail_begin(&mut s);
+                }
+                "final" => {
+                    s.transcript(format!("{SEARCH} from Jeff."), true);
+                    assert!(!s.parallel.as_ref().unwrap().early);
+                    assert!(s.plan.is_none() && s.history.is_empty());
+                }
+                _ => {
+                    hypothesis(&mut s, "Stop.");
+                    assert!(s.mic.is_none() && !s.turn.mail_private && !s.turn.voice);
+                    assert!(s.parallel.is_none() && s.mail.is_none() && s.plan.is_none());
+                }
+            }
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
     async fn mail_chrome_cannot_rearm_after_a_changed_request() {
         for change in [
             "Don't open Chrome and go to my email and find the last one?",
