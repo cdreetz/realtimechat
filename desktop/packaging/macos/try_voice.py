@@ -612,6 +612,22 @@ def recheck_target(path, identity):
         raise connect.Failure(str(error)) from None
 
 
+def preview_steps(build):
+    """Describe the shipped Mac controls. The bridge always starts in preview."""
+    if int(build) < 28:
+        return "Wait for Controller connected. Check Session settings before starting the mic."
+    if int(build) < 48:
+        choose = ("In Session settings, check Launch only and leave "
+                  "“Enable live desktop control for this session” unchecked.")
+    else:
+        choose = "Choose “Set up Launch only…” if shown, or open Session settings. Select Launch only."
+    return ("Wait for Controller connected. The mic starts off.\n"
+            "Preview only · Choose Start mic to talk without opening apps.\n"
+            f"Open real apps · {choose}\n"
+            "Keep Remote inference selected → Apply and restart → Start mic. "
+            "Launch only lets commands open apps immediately, without moving windows or typing into apps.")
+
+
 def create(client):
     from prime_sandboxes import CreateSandboxRequest
     request = CreateSandboxRequest(
@@ -748,16 +764,18 @@ def run(client, existing=None, check_only=False, *, identity=None):
             raise provision.Failure("The Mac build changed during setup. Reopen this shortcut.")
         if existing is not None and warm_server() != existing:
             raise provision.Failure("The saved preview server changed during setup. No new GPU requested.")
-        if not check_only:
-            print(f"Opening Realtime Desktop · Build {before[0]} after the private server check. "
-                  "Keep this window open. In the app, wait for Controller connected, then choose Start mic. "
-                  "Quit the app to disconnect.", flush=True)
         args = [sandbox] + (["--check-only"] if check_only else [])
         options = {}
         if owned:
             options["provisioned_profile"] = "prime-vision-small-en-v1"
         if not check_only:
-            options["verify_target"] = lambda path: recheck_target(path, before)
+            def verify_target(path):
+                recheck_target(path, before)
+                print(f"Opening Realtime Desktop · Build {before[0]} with private voice. "
+                      "Keep this window open. Quit the app to disconnect.", flush=True)
+                print(preview_steps(before[0]), flush=True)
+
+            options["verify_target"] = verify_target
         return connect.main(args, **options)
     finally:
         if owned:

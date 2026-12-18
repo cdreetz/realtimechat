@@ -33,12 +33,49 @@ class Trial(unittest.TestCase):
         return context.start()
 
     def test_warm_never_deleted_or_reprovisioned(self):
+        self.preflight.return_value = ("43", ("identity",))
         self.assertEqual(voice.run(self.client, self.sandbox, check_only=True), 0)
         self.create.assert_not_called()
         self.provision.assert_not_called()
         self.ready.assert_called_once_with(self.sandbox)
         self.connect.assert_called_once_with([self.sandbox, "--check-only"])
+        self.assertNotIn("Start mic", str(voice.print.call_args_list))
         self.client.delete.assert_not_called()
+
+    def test_verified_preview_explains_the_actual_opt_in_without_switching_modes_or_builds(self):
+        for build in ("28", "43", "46", "48", "50"):
+            with self.subTest(build=build), patch.object(voice, "save_selection") as save:
+                voice.print.reset_mock()
+                self.connect.reset_mock()
+                self.preflight.return_value = (build, ("identity",))
+                self.assertEqual(voice.run(self.client, self.sandbox), 0)
+                self.connect.assert_called_once_with([self.sandbox], verify_target=unittest.mock.ANY)
+                self.assertNotIn("Start mic", str(voice.print.call_args_list))
+                self.connect.call_args.kwargs["verify_target"](voice.connect.APP)
+                output = "\n".join(call.args[0] for call in voice.print.call_args_list)
+                for text in (f"Build {build}", "private voice", "Preview only", "mic starts off",
+                             "Session settings", "Launch only", "Keep Remote inference selected",
+                             "Apply and restart → Start mic", "without moving windows or typing"):
+                    self.assertIn(text, output)
+                self.assertEqual("unchecked" in output, int(build) < 48)
+                self.assertEqual("Set up Launch only…" in output, int(build) >= 48)
+                self.assertNotIn("window control ready", output.lower())
+                save.assert_not_called()
+                self.create.assert_not_called()
+
+    def test_changed_or_duplicate_copy_at_handoff_gets_no_start_instructions(self):
+        self.preflight.return_value = ("43", ("identity",))
+        self.assertEqual(voice.run(self.client, self.sandbox), 0)
+        verify = self.connect.call_args.kwargs["verify_target"]
+        self.preflight.return_value = ("43", ("different",))
+        with self.assertRaises(voice.connect.Failure):
+            verify(voice.connect.APP)
+        self.preflight.side_effect = voice.provision.Failure(voice.DUPLICATE)
+        with self.assertRaisesRegex(voice.connect.Failure, "already running"):
+            verify(voice.connect.APP)
+        self.assertNotIn("Start mic", str(voice.print.call_args_list))
+        self.assertNotIn("Opening Realtime Desktop", str(voice.print.call_args_list))
+        self.create.assert_not_called()
 
     def test_own_session_cleans_up_after_quit(self):
         self.assertEqual(voice.run(self.client), 0)

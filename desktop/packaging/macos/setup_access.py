@@ -18,6 +18,8 @@ DEVELOPMENT = './"Set Up Realtime Desktop.command" --use-development'
 INSTALLED = "~/Applications/Realtime Desktop.app"
 SCREEN_PANE = "Screen & System Audio Recording"
 TESTED_BUILD = "43"
+VOICE_MODES = ("Preview works without window access. To open real apps without it, "
+               "choose Launch only in Session settings. Neither mode can move windows or type into apps.")
 
 
 def control_pane(major):
@@ -242,24 +244,28 @@ def voice_summary(bundle, build, via_bridge):
         major = int(platform.mac_ver()[0].split(".")[0])
         app, helper, screen = status(bundle, build, screen_supported=major >= 14)
     except (FAIL, OSError, ValueError, subprocess.SubprocessError):
-        return [f"Build {build} · Finder permissions unknown. Use Check setup in the app."]
+        return [f"Build {build} · Finder permissions unknown. Use Check setup in the app.", VOICE_MODES]
     states = ["Window control " + ("ready" if app and helper else "unavailable")]
     if screen is None:
         states.append("Visual controls require macOS 14 or newer")
     else:
-        states.append("Screen Recording " + ("allowed" if screen else "needed"))
+        states.append("Screen Recording " + ("allowed" if screen else "needed for screenshots"))
         if not app and not screen:
             states[-1] += f" ({SCREEN_PANE})"
     installed = bundle == voice.installed_bundle()
-    source = f" · {INSTALLED}" if installed else ""
+    numbered = bundle.parent.name == f"Mac Build {build}"
+    source = f" · {INSTALLED}" if installed else (f" · dist/Mac Build {build}" if numbered else "")
     lines = [f"Selected Build {build}{source} · Finder · " + " · ".join(states)]
+    if not (app and helper):
+        lines.append(VOICE_MODES)
     step = next_permission(major, app, helper, screen)
     if step:
-        lines.append("Preview works without these grants.")
         lines.append(instruction(build, step))
+        if not app and (installed or numbered):
+            lines.append(f"Use the app in {bundle.parent.name}. A switch for another copy may not apply.")
         lines.append("Click +, press Shift-Command-G and paste this exact app path.")
         lines.append(str(bundle))
-        if major >= 14 and (installed or bundle.parent.name == f"Mac Build {build}"):
+        if major >= 14 and (installed or numbered):
             lines.append(f"Keep grants for other copies. Select this one in Finder with {REVEAL}")
     elif app and not helper:
         lines.append(helper_step(build))

@@ -419,11 +419,29 @@ class SetupTests(TestCase):
         self.assertIn("helper failed", older)
         setup.voice.local_tool.assert_not_called()
 
+    def test_voice_missing_control_guides_to_only_the_verified_location(self):
+        numbered = setup.voice.DIST / "Mac Build 43/Realtime Desktop.app"
+        for app, source, other in ((numbered, "dist/Mac Build 43", setup.INSTALLED),
+                                   (self.installed, setup.INSTALLED, "Mac Build 43")):
+            self.answers(build="43")
+            text = "\n".join(setup.voice_summary(app, "43", True))
+            for word in (source, str(app), "Window control unavailable", "Preview works",
+                         "Launch only", "Session settings", "Neither mode can move windows",
+                         "A switch for another copy may not apply", "Device Control and Data Access"):
+                self.assertIn(word, text)
+            self.assertLess(text.index("Launch only"), text.index("System Settings"))
+            self.assertNotIn(other, text)
+            self.assertNotIn("Window control ready", text)
+        setup.voice.bind_installed.assert_not_called()
+        setup.voice.unbind_installed.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
     def test_voice_summary_unknown_on_timeouts_or_wrong_receipt_never_leaks_diagnostics(self):
         for result in [b"private", setup.subprocess.TimeoutExpired("private", 10), OSError("private")]:
             setup.probe.side_effect = [result]
             text = "\n".join(setup.voice_summary(self.bundle, "28", False))
             self.assertIn("unknown", text)
+            self.assertIn("Launch only", text)
             self.assertNotIn("private", text)
             self.assertNotIn("ready", text)
 
