@@ -1,8 +1,10 @@
-"""Opt-in tests on a logged-in Mac with existing Accessibility access.
+"""Opt-in tests on a Mac connected to a private vision sandbox.
 
 Use Python 3.10+ with -IB. Supply only trusted release test binaries built
-locally from this tree. Creates two temporary AppKit fixtures. Never captures
-a display, accepts an image path or passes provider credentials to the host.
+locally from this tree. --synthetic-only tests reviewed answers and button
+proposals using compiled fixtures without window access. --host-test also
+creates two AppKit fixtures and needs existing Accessibility access. Neither
+captures a display, accepts an image path or passes credentials to the host.
 """
 import argparse
 from contextlib import ExitStack
@@ -87,7 +89,8 @@ def app_run(app, env, test, pattern, data=b""):
         raise Failure(f"{test} failed")
     rows = re.findall(pattern, child.stdout, re.M)
     check(len(rows) == 1, "Missing test result")
-    return [int(value) for value in rows[0]]
+    groups = rows[0] if isinstance(rows[0], tuple) else (rows[0],)
+    return [int(value) for value in groups]
 
 
 def native(args, clean, private, verify):
@@ -130,15 +133,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sandbox")
     parser.add_argument("--app-test", type=Path, required=True)
-    parser.add_argument("--host-test", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--host-test", type=Path)
+    mode.add_argument("--synthetic-only", action="store_true")
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     args = parser.parse_args()
     check(sys.platform == "darwin" and re.fullmatch("[a-z0-9]{16,48}", args.sandbox),
           "Requires macOS and a Prime sandbox ID")
     args.app_test = args.app_test.resolve(strict=True)
-    args.host_test = args.host_test.resolve(strict=True)
-    check(re.fullmatch("realtime_desktop-[a-f0-9]{16}", args.app_test.name)
-          and re.fullmatch("rt_host-[a-f0-9]{16}", args.host_test.name), "Use Cargo test binaries")
+    check(re.fullmatch("realtime_desktop-[a-f0-9]{16}", args.app_test.name), "Use a Cargo app test binary")
+    if args.host_test:
+        args.host_test = args.host_test.resolve(strict=True)
+        check(re.fullmatch("rt_host-[a-f0-9]{16}", args.host_test.name), "Use a Cargo host test binary")
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -158,8 +164,16 @@ def main():
         clean = dict(HOME=stack.enter_context(TemporaryDirectory()), PATH="/usr/bin:/bin")
         private = dict(clean, HOME=stack.enter_context(TemporaryDirectory()), NO_PROXY="*",
                        RT_REMOTE_PROFILE=profile, RT_REMOTE_API_KEY=key, RT_REMOTE_MODEL="qwen",
-                       RT_TEST_OWNED_MODEL="1", RT_REMOTE_BASE_URL=f"http://127.0.0.1:{port}/v1")
+                       RT_REMOTE_BASE_URL=f"http://127.0.0.1:{port}/v1")
+        if args.host_test:
+            private["RT_TEST_OWNED_MODEL"] = "1"
         for _ in range(args.repeat):
+            if args.synthetic_only:
+                verify()
+                elapsed, = app_run(
+                    args.app_test, private, "session::tests::private_gpu_reviewed_card",
+                    rb"^Reviewed synthetic card verified in (\d+) ms from share to answer$")
+                print(json.dumps(dict(share_to_answer_ms=elapsed)), flush=True)
             verify()
             ms, x, y = app_run(args.app_test, private, "vision::tests::private_gpu_point_card",
                                rb"^point_ms=(\d+) x=(\d+) y=(\d+)$")
@@ -175,7 +189,8 @@ def main():
                                      rb"^missing_rejected=(\d+) local_color_veto=(\d+)$")
             check(rejected + veto == 2, "Missing button verified")
             print(json.dumps(dict(no_usable_point=rejected, local_color_veto=veto)), flush=True)
-            print(json.dumps(native(args, clean, private, verify)), flush=True)
+            if args.host_test:
+                print(json.dumps(native(args, clean, private, verify)), flush=True)
             verify()
 
 
