@@ -14,10 +14,16 @@ python3 packaging/linux/test_verify.py
 python3 packaging/macos/test_acceptance.py
 python3 packaging/macos/test_connect.py
 python3 packaging/macos/test_check_cpu.py
+python3 packaging/macos/test_live_calculator.py
 python3 tests/test_continuous_voice.py
 python3 tests/test_heldout_voice.py
 python3 tests/corrected_voice.py --remote --check
 python3 tests/test_compare_continuous.py
+python3 tests/test_compare_corrections.py
+python3 tests/test_asr_onsets.py
+python3 tests/test_private_prompt_ab.py
+python3 tests/test_isolated_voice.py
+python3 tests/test_question_gate.py
 python3 tests/score_voice.py --self-test
 python3 tests/score_voice.py docs/acoustic-replay.jsonl
 cargo clippy --locked --workspace --all-targets -- -D warnings
