@@ -26,6 +26,7 @@ python3 tests/test_compare_corrections.py
 python3 tests/test_compare_quiet.py
 python3 tests/test_asr_onsets.py
 python3 tests/test_asr_alignment.py
+python3 tests/test_asr_first_tokens.py
 python3 tests/test_private_prompt_ab.py
 python3 tests/test_isolated_voice.py
 python3 tests/test_question_gate.py
@@ -70,6 +71,7 @@ python3 tests/launch_scope.py
 python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/remote.py
+python3 tests/test_remote_tasks_preview.py target/release/realtime-desktop
 python3 tests/speech_recovery.py
 python3 tests/managed.py target/release/realtime-desktop
 python3 tests/soak.py --turns 200
