@@ -40,7 +40,7 @@ Streaming keyboard input starts disabled because an early app launch can take fo
 
 ## Run speech recognition locally
 
-The optional `local-asr` feature links whisper.cpp through whisper-rs. It needs CMake, a C++ toolchain, Clang and libclang. Supply a trusted English GGML model in the [whisper.cpp format](https://huggingface.co/ggerganov/whisper.cpp/tree/main). The example uses tiny.en. Weights are separate from this repo.
+The optional `local-asr` feature links whisper.cpp through whisper-rs. It needs CMake, a C++ toolchain, Clang and libclang. Supply a trusted English GGML model in the [whisper.cpp format](https://huggingface.co/ggerganov/whisper.cpp/tree/main). The example uses tiny.en. For longer conversations, start with base.en on a CPU similar to the [test host](docs/continuous.md). It was faster than small.en in a [matched comparison](docs/acoustic.md). Weights are separate from this repo.
 
 ```sh
 cargo build --locked --release -p realtime-desktop --features local-asr

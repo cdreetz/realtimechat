@@ -52,6 +52,8 @@ Use `--live` to allow changes to the host desktop. On Linux the process needs th
 
 ## Verifying real services
 
+For sustained speech, use the [continuous voice test](continuous.md) after preparing both model servers. It keeps one microphone connection open across repeated questions, follow-ups, background work and interruptions. The recorded runs use base.en and the preview planner prefix.
+
 The following runs against the configured models. It synthesizes the spoken input, checks the spoken answer and live tool stream, starts two background tasks, restarts the process, verifies persisted answers and removes only its temporary test data. The default mode is preview. The Linux harness creates a fresh virtual display and checks the actual Calculator window. Use it only on an isolated test host.
 
 ```sh

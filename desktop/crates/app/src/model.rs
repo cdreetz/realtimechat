@@ -408,11 +408,59 @@ pub fn access(text: &str) -> Access {
     }
 }
 
+/// Short references can repeatedly point at different answers ("summarize
+/// that", "what does it mean?"). A small planner tends to copy an earlier
+/// answer when shown every identical question. Focus those prompts on the
+/// last two exchanges. Keep the full session history for later recall.
+fn conversational_context<'a>(history: &'a [Value], text: &str) -> &'a [Value] {
+    if history.len() <= 4 {
+        return history;
+    }
+    let clean = text.to_ascii_lowercase();
+    let words: Vec<_> = clean
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let near = words.len() <= 12
+        && words
+            .iter()
+            .any(|w| matches!(*w, "that" | "it" | "this" | "those" | "these" | "them"))
+        && !words.iter().any(|w| {
+            matches!(
+                *w,
+                "first"
+                    | "earlier"
+                    | "previous"
+                    | "past"
+                    | "original"
+                    | "before"
+                    | "previously"
+                    | "remember"
+                    | "recall"
+                    | "asked"
+                    | "said"
+                    | "history"
+                    | "conversation"
+                    | "back"
+                    | "both"
+                    | "all"
+                    | "compare"
+                    | "ago"
+                    | "again"
+            )
+        });
+    if near {
+        &history[history.len() - 4..]
+    } else {
+        history
+    }
+}
+
 pub fn conversation(history: &[Value], text: &str) -> Vec<Value> {
     let mut out = vec![
         json!({"role":"system","content":"Answer the user's question directly in one or two short spoken sentences. Give the answer first. You cannot take any actions."}),
     ];
-    out.extend_from_slice(history);
+    out.extend_from_slice(conversational_context(history, text));
     out.push(json!({"role":"user","content":text}));
     out
 }
@@ -577,6 +625,36 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_references_do_not_discard_recall_history() {
+        let history: Vec<_> = (0..12)
+            .map(|i| {
+                json!({
+                    "role":if i%2==0 {"user"} else {"assistant"},"content":i.to_string()
+                })
+            })
+            .collect();
+        for near in [
+            "Can you make it shorter?",
+            "What is one more than that?",
+            "Rephrase those.",
+        ] {
+            let prompt = conversation(&history, near);
+            assert_eq!(&prompt[1..5], &history[8..]);
+            assert_eq!(prompt.len(), 6);
+        }
+        for recall in [
+            "What was that first suggestion?",
+            "Do you remember it?",
+            "Compare them all.",
+            "What did I say earlier?",
+            "What did I say about that before?",
+            "Where can I get lunch?",
+        ] {
+            assert_eq!(conversation(&history, recall).len(), 14);
+        }
+        assert_eq!(messages(&history, "Focus it", &[], false).len(), 14);
+    }
     #[test]
     fn duplicate_terminal_metadata_neither_mutates_nor_replays_tools() {
         let mut d = Decoder::default();
