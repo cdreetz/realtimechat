@@ -226,6 +226,18 @@ struct WindowResult {
     ok: bool,
 }
 
+// A split request can finish speaking before its host receipt arrives.
+// Neither half alone establishes a target for the next utterance.
+#[derive(Clone, Copy)]
+enum ParallelWindow {
+    Pending {
+        app: App,
+        wire: u64,
+        placement_follows: bool,
+    },
+    Received(WindowResult),
+}
+
 /// Per-turn state is dropped on the next speech onset. No task awaits a
 /// network request, speech synthesizer or host operation in this scheduler.
 #[derive(Default)]
@@ -265,6 +277,7 @@ pub struct Engine {
     turn: Turn,
     private_input: bool,
     recent_window: Option<WindowResult>,
+    parallel_window: Option<ParallelWindow>,
 }
 
 impl Engine {
@@ -281,6 +294,7 @@ impl Engine {
             turn: Turn::default(),
             private_input: false,
             recent_window: None,
+            parallel_window: None,
         }
     }
 
@@ -349,6 +363,80 @@ impl Engine {
             .checked_sub(usize::from(t.active.is_some()))
     }
 
+    /// Bind only the verified prefix or host operation adopted for this
+    /// final split. The next input must commit the independent question.
+    pub fn bind_parallel_window(&mut self, steps: &[Action], wire: Option<u64>) {
+        if self.turn.phase != Phase::Listening {
+            return;
+        }
+        self.parallel_window = None;
+        let app = match steps {
+            [Action::OpenApp { app }] => *app,
+            [Action::OpenApp { app }, Action::SnapWindow { app: target, .. }] if app == target => {
+                *app
+            }
+            _ => return,
+        };
+        let Some(done) = self.confirmed_prefix(steps) else {
+            return;
+        };
+        if done == steps.len() {
+            if wire.is_none() {
+                self.parallel_window = self
+                    .turn
+                    .window_result
+                    .filter(|r| r.ok && r.target == intent::WindowRef::App(app))
+                    .map(ParallelWindow::Received);
+            }
+        } else if let Some(wire) = wire.filter(|&id| id != 0) {
+            self.parallel_window = Some(ParallelWindow::Pending {
+                app,
+                wire,
+                placement_follows: done == 0 && steps.len() == 2,
+            });
+        }
+    }
+
+    /// The driver allocates increasing wire IDs. A successful launch in a
+    /// pair must hand off to a fresh placement before any reference is valid.
+    pub fn parallel_result(&mut self, wire: u64, ok: bool, next_wire: Option<u64>, now_ms: u64) {
+        let Some(ParallelWindow::Pending {
+            app,
+            wire: expected,
+            placement_follows,
+        }) = self.parallel_window
+        else {
+            return;
+        };
+        if wire != expected {
+            return;
+        }
+        self.parallel_window = None;
+        if self.turn.phase == Phase::Listening {
+            return;
+        }
+        if ok && placement_follows {
+            if let Some(next) = next_wire.filter(|&next| next > wire) {
+                self.parallel_window = Some(ParallelWindow::Pending {
+                    app,
+                    wire: next,
+                    placement_follows: false,
+                });
+            }
+        } else if next_wire.is_none() {
+            let result = WindowResult {
+                target: intent::WindowRef::App(app),
+                at: now_ms,
+                ok,
+            };
+            if self.turn.phase == Phase::Idle {
+                self.recent_window = Some(result);
+            } else {
+                self.parallel_window = Some(ParallelWindow::Received(result));
+            }
+        }
+    }
+
     /// Bind a model request to a single named launch. Only the host can
     /// report its outcome. A revision drops the bound plan with its ID.
     pub fn bind_launch(&mut self, id: u64, app: App) {
@@ -385,9 +473,17 @@ impl Engine {
     /// even if cancellation raced a provider or the desktop.
     pub fn push(&mut self, input: Input, now_ms: u64) -> Vec<Effect> {
         let mut out = Vec::new();
+        if self.parallel_window.is_some()
+            && self.turn.phase == Phase::Listening
+            && !matches!(input, Input::LocalQuestion)
+            && !matches!(input, Input::IndependentQuestion { .. } if self.online)
+        {
+            self.parallel_window = None;
+        }
         match input {
             Input::SpeechStart => {
                 self.cancel_plan(&mut out);
+                self.parallel_window = None;
                 self.private_input = false;
                 self.turn = Turn {
                     phase: Phase::Listening,
@@ -478,6 +574,7 @@ impl Engine {
                     self.turn.phrases.ready(&mut out);
                     self.turn.phrases.flush(&mut out);
                 } else {
+                    self.parallel_window = None;
                     out.push(Effect::Error {
                         message: "Invalid local answer.".into(),
                     });
@@ -822,6 +919,7 @@ impl Engine {
         self.turn.phrases.flush(out);
         if calls.is_empty() {
             if plan.bytes == 0 {
+                self.parallel_window = None;
                 self.summarize(out);
             } else {
                 self.finish(out);
@@ -851,6 +949,7 @@ impl Engine {
         if self.turn.phase == Phase::Listening {
             self.turn.speculative_failure = true;
         } else {
+            self.parallel_window = None;
             out.push(Effect::Error { message: error });
             self.finish(out);
         }
@@ -1110,12 +1209,17 @@ impl Engine {
     // Only a completed plan or a local summary can release the last phrase.
     // Stream errors also end the turn, but must discard any unfinished words.
     fn finish(&mut self, out: &mut Vec<Effect>) {
+        if let Some(ParallelWindow::Received(result)) = self.parallel_window {
+            self.recent_window = Some(result);
+            self.parallel_window = None;
+        }
         self.turn = Turn::default();
         out.push(Effect::Done);
     }
 
     fn interrupt(&mut self, out: &mut Vec<Effect>) {
         self.cancel_plan(out);
+        self.parallel_window = None;
         self.recent_window = None;
         self.turn = Turn::default();
         out.push(Effect::Interrupted);

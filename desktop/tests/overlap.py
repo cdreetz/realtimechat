@@ -30,6 +30,9 @@ from desktop_awareness import DESCRIBE, Panel
 COMMAND = "Open Calculator and explain gravity"
 PLACE = "Open Calculator and move it left"
 LEFT_FRAME = (0, 0, 720, 900)
+RIGHT_FRAME = (720, 0, 720, 900)
+MOVE_RIGHT = "Move it to the right."
+RIGHT = {"kind": "snap_window", "app": "calculator", "layout": "right"}
 NEXT_QUESTION = "What is gravity?"
 FRESH_QUESTION = "What is a comet?"
 MODEL = "overlap-fixture"
@@ -46,7 +49,7 @@ def delta(text, final=False):
 
 
 @asynccontextmanager
-async def question(connections, expected):
+async def question(connections, expected, *, after_gravity=False):
     reader, writer = await asyncio.wait_for(connections.get(), 3)
     try:
         assert await reader.readline() == b"POST /v1/chat/completions HTTP/1.1\r\n"
@@ -57,7 +60,11 @@ async def question(connections, expected):
         request = json.loads(await reader.readexactly(size))
         assert set(request) == {"messages", "model", "stream", "max_completion_tokens"}
         assert request["model"] == MODEL and request["stream"] is True
-        system, user = request["messages"]
+        system, *history, user = request["messages"]
+        assert history == ([
+            {"role": "user", "content": "explain gravity"},
+            {"role": "assistant", "content": FIRST + REST},
+        ] if after_gravity else [])
         assert set(system) == {"role", "content"} and system["role"] == "system"
         assert "no tools" in system["content"] and "calculator" not in json.dumps(request).lower()
         assert user == {"role": "user", "content": expected}
@@ -173,6 +180,25 @@ async def exercise(ui, connections, env, wm, scenario):
                 await asyncio.sleep(0.45)
             await ui.barrier()
             assert stopped(wm) and not visible(env, "XCalc")
+        if variant == "followup_late":
+            # Answer a second, unrelated question before the old launch
+            # can finish. Its later placement still belongs to turn one.
+            await ui.transcript(FRESH_QUESTION, True)
+            await ui.expect("metric", label="Model start")
+            async with question(connections, FRESH_QUESTION, after_gravity=True) as (_, fresh):
+                prefix, suffix = "A comet", " is an icy body orbiting the Sun."
+                fresh.write(HTTP + delta(prefix))
+                await fresh.drain()
+                await ui.expect("reply", text=prefix, final=False)
+                fresh.write(delta(suffix, final=True))
+                await fresh.drain()
+                answer = await ui.expect("reply", text=prefix + suffix)
+                if not answer["final"]:
+                    answer = await ui.expect("reply", text=prefix + suffix, final=True)
+                assert not answer.get("interrupted")
+            mark("unrelated_final_ms")
+            await ui.barrier()
+            assert stopped(wm) and not visible(env, "XCalc")
         if failure:
             # Wait for the real host verification deadline, not a presumed
             # delay. A failed launch consumes the placement permanently.
@@ -236,6 +262,30 @@ async def exercise(ui, connections, env, wm, scenario):
         aligned = all(abs(a - b) <= 24 for a, b in zip(before, LEFT_FRAME))
         assert aligned == (not stop and not failure), (scenario, before)
     await ui.barrier()
+    if variant in ("followup", "followup_stop", "followup_late"):
+        # The usual Describe below starts a new turn. Check what “it” means
+        # first, after confirming that Calculator really moved left.
+        assert connections.empty()
+        if variant == "followup_stop":
+            await ui.send(type="stop")
+            await ui.expect("mic", enabled=False)
+            await ui.barrier()
+            mark("after_stop_ms")
+        mark("followup_sent_ms")
+        if variant == "followup":
+            await ui.transcript(MOVE_RIGHT, True)
+            detail = await receipt(ui, RIGHT)
+            assert detail == "Placed Calculator Right"
+            await completed(ui, detail)
+            before = frame(env, original)
+            assert all(abs(a - b) <= 24 for a, b in zip(before, RIGHT_FRAME)), before
+        else:
+            # Panel.refusal also rejects previews, Model start and actions.
+            await ui.refusal(MOVE_RIGHT, "which app")
+            assert frame(env, original) == before
+        mark("followup_done_ms")
+        assert connections.empty() and await active(env, "XCalc") == original
+        timings["followup_frame"] = before
     await ui.transcript("What's open?", True)
     detail = await receipt(ui, DESCRIBE)  # Cross the serialized host lane.
     assert detail == "Supported windows [Calculator]. Foreground Calculator."
@@ -282,7 +332,8 @@ async def main(binary):
     untouched = None
     for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn", "slow_launch",
                      "place_finish", "place_early_same_turn", "place_next_turn",
-                     "place_early_next_turn", "place_stop", "place_stop_followup", "place_failure"):
+                     "place_early_next_turn", "place_stop", "place_stop_followup", "place_failure",
+                     "place_followup", "place_followup_stop", "place_followup_late"):
         timings = await asyncio.wait_for(trial(binary, scenario), 25)
         if scenario == "stop":
             # Identical Openbox and Xvfb setup, with no positioning request.

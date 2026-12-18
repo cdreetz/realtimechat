@@ -93,14 +93,33 @@ impl Session {
             return;
         };
         if done == steps.len() {
+            // The final can arrive after both early receipts. Preserve the
+            // host's original timestamp and never launch the app again.
+            self.engine.bind_parallel_window(&steps, None);
             return;
         }
+        // Only adopt a host operation from this turn. A launch detached by
+        // an earlier turn may be for the same app and must never qualify.
+        let previous = self.parallel.as_ref().map(|op| op.wire_id);
+        self.dispatch_sequence(&steps, done);
+        if let Some(op) = &self.parallel {
+            if Some(op.wire_id) != previous
+                && op.action == steps[done]
+                && op.work.is_some()
+                && !op.cancelled.load(Ordering::Acquire)
+            {
+                self.engine.bind_parallel_window(&steps, Some(op.wire_id));
+            }
+        }
+    }
+
+    fn dispatch_sequence(&mut self, steps: &[Action], done: usize) {
         let [Action::OpenApp { app }, Action::SnapWindow {
             app: target,
             layout,
-        }] = steps.as_slice()
+        }] = steps
         else {
-            if let [action] = steps.as_slice() {
+            if let [action] = steps {
                 self.start_parallel(action.clone());
             }
             return;

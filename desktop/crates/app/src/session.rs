@@ -1056,11 +1056,16 @@ impl Session {
                         && op.action == (Action::OpenApp { app: *app })
                 });
                 let status = if result.is_ok() { "done" } else { "failed" };
+                let wire = op.wire_id;
+                let verified = result.is_ok() && !op.cancelled.load(Ordering::Acquire);
+                let at = self.clock.elapsed().as_millis() as u64;
                 self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
                 drop(op);
                 if let Some((app, layout)) = next {
                     self.place_after_launch(app, layout);
                 }
+                let following = self.parallel.as_ref().map(|op| op.wire_id);
+                self.engine.parallel_result(wire, verified, following, at);
             }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
@@ -3275,6 +3280,115 @@ mod tests {
             assert_eq!(s.history.len(), 2);
             for private in ["Calculator", "local only", "unconfirmed"] {
                 assert!(!json!(&s.history).to_string().contains(private));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn split_question_references_only_the_verified_window_on_the_next_turn() {
+        use rt_protocol::Layout;
+        let open = Action::OpenApp {
+            app: App::Calculator,
+        };
+        let move_to = |layout| Action::SnapWindow {
+            app: App::Calculator,
+            layout,
+        };
+        let left = move_to(Layout::Left);
+        let receipt = |id| Event::Host {
+            id,
+            result: Ok("verified".into()),
+        };
+        let answer = |s: &mut Session| {
+            let id = s.plan.as_ref().unwrap().0;
+            s.handle(Event::Model(Input::ModelText {
+                id,
+                text: "Gravity pulls masses together.".into(),
+            }));
+            s.handle(Event::Model(Input::ModelDone { id, calls: vec![] }));
+            assert_eq!(s.turn.output, "Gravity pulls masses together.");
+        };
+        for (order, early) in [
+            ("answer", 0),
+            ("host", 0),
+            ("answer", 1),
+            ("host", 1),
+            ("host", 2),
+            ("expired", 2),
+            ("failure", 1),
+            ("stop", 0),
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            let gate = s.cfg.lifetime.host.clone();
+            let _guard = gate.clone().acquire_owned().await.unwrap();
+            gate.close();
+            // Inject host and planner events synchronously. Even on panic the
+            // closed gate prevents any real desktop operation.
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            for (prefix, expected) in [
+                ("Open Calculator", &open),
+                ("Open Calculator and move it left", &left),
+            ]
+            .into_iter()
+            .take(early)
+            {
+                s.transcript(prefix.into(), false);
+                s.transcript(format!("{prefix} and"), false);
+                let op = s.active.as_ref().unwrap();
+                assert!(op.early);
+                assert_eq!(&op.action, expected);
+                let id = op.id;
+                s.handle(receipt(id));
+            }
+            s.transcript(
+                "Open Calculator and move it left and explain gravity".into(),
+                true,
+            );
+            assert!(s.turn.question_only && s.active.is_none());
+            if order != "host" {
+                answer(&mut s);
+            }
+            if early == 0 {
+                let op = s.parallel.as_ref().unwrap();
+                assert_eq!(op.action, open);
+                let id = op.id;
+                s.handle(receipt(id));
+            }
+            if early < 2 {
+                let op = s.parallel.as_ref().unwrap();
+                assert_eq!(op.action, left);
+                let id = op.id;
+                if order == "stop" {
+                    let flag = op.cancelled.clone();
+                    s.client(Client::Stop);
+                    assert!(flag.load(Ordering::Acquire));
+                } else if order == "failure" {
+                    s.handle(Event::Host {
+                        id,
+                        result: Err("unconfirmed".into()),
+                    });
+                }
+                // In the failure and Stop cases this success is stale.
+                s.handle(receipt(id));
+            }
+            assert!(s.active.is_none() && s.parallel.is_none());
+            if order == "host" {
+                answer(&mut s);
+            } else if order == "expired" {
+                s.clock -= Duration::from_secs(31);
+            }
+            ask(&mut s, "Move it to the top right.");
+            assert!(s.parallel.is_none() && s.plan.is_none());
+            if matches!(order, "answer" | "host") {
+                let op = s.active.as_ref().unwrap();
+                assert!(!op.early && op.work.is_some());
+                assert_eq!(op.action, move_to(Layout::TopRight));
+            } else {
+                assert!(s.active.is_none() && !s.turn.first_action);
+                assert!(s.turn.output.contains("Which app should I move?"));
+                assert_eq!(s.turn.output.contains("Calculator"), order == "failure");
             }
         }
     }

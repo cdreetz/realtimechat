@@ -350,6 +350,168 @@ fn needs_window(events: &[Effect]) -> &str {
     text
 }
 
+fn split_answer(e: &mut Engine, at: u64) {
+    let events = e.push(Input::LocalQuestion, at);
+    let [.., Effect::LocalQuestion { id }] = events.as_slice() else {
+        panic!("expected a local question, got {events:?}");
+    };
+    let answer = Input::LocalAnswer {
+        id: *id,
+        text: "Check Desktop actions.".into(),
+        speech: None,
+    };
+    assert_eq!(e.push(answer, at + 1).last(), Some(&Effect::Done));
+}
+
+#[test]
+fn parallel_window_requires_both_receipts_in_either_order() {
+    for host_first in [true, false] {
+        for steps in [vec![OPEN], vec![OPEN, LEFT]] {
+            let mut e = listening(true);
+            e.bind_parallel_window(&steps, Some(8));
+            let question = Input::IndependentQuestion {
+                text: "explain gravity".into(),
+            };
+            let id = plan(&e.push(question, 1), false);
+            let last = if steps.len() == 2 {
+                e.parallel_result(8, true, Some(10), 2);
+                e.parallel_result(8, false, None, 3); // Late duplicate.
+                10
+            } else {
+                8
+            };
+            e.push(token(id, "Mass attracts mass."), 4);
+            if host_first {
+                e.parallel_result(last, true, None, 5);
+            }
+            let done = e.push(Input::ModelDone { id, calls: vec![] }, 6);
+            assert_eq!(done.last(), Some(&Effect::Done));
+            if !host_first {
+                e.parallel_result(last, true, None, 7);
+            }
+            e.push(Input::SpeechStart, 8);
+            no_effects_except_preview(&e.push(partial("Move it right"), 9));
+            dispatch(&e.push(commit("Move it right"), 10), RIGHT, false);
+        }
+    }
+}
+
+#[test]
+fn completed_early_launch_keeps_its_age_and_only_accepts_an_outstanding_placement() {
+    for state in [
+        "done",
+        "old",
+        "duplicate",
+        "failed",
+        "withdrawn",
+        "placement",
+    ] {
+        let mut e = listening(false);
+        e.push(partial("Open editor"), 1);
+        let id = dispatch(&e.push(partial("Open editor and"), 2), OPEN, true);
+        if state == "withdrawn" {
+            assert!(e
+                .push(partial("Open Notes"), 3)
+                .contains(&Effect::CancelAction { id }));
+        } else {
+            e.push(
+                Input::ActionResult {
+                    id,
+                    ok: state != "failed",
+                    detail: "receipt".into(),
+                },
+                3,
+            );
+        }
+        if state == "placement" {
+            e.bind_parallel_window(&[OPEN, LEFT], Some(8));
+        } else {
+            e.bind_parallel_window(&[OPEN], (state == "duplicate").then_some(8));
+        }
+        split_answer(&mut e, 100);
+        e.parallel_result(8, true, None, 110);
+        e.push(Input::SpeechStart, 200);
+        let at = if state == "old" { 30_004 } else { 30_003 };
+        let events = e.push(commit("Move it right"), at);
+        if matches!(state, "done" | "placement") {
+            dispatch(&events, RIGHT, false);
+        } else {
+            needs_window(&events);
+        }
+    }
+}
+
+#[test]
+fn malformed_parallel_sequences_and_wire_handoffs_never_supply_a_target() {
+    let chrome = Action::Chrome {
+        mode: ChromeMode::Open,
+    };
+    for (steps, wire, next) in [
+        (vec![LEFT], Some(8), None),
+        (vec![chrome], Some(8), None),
+        (vec![NOTES, LEFT], Some(8), None),
+        (vec![OPEN, OPEN], Some(8), None),
+        (vec![OPEN], None, None),
+        (vec![OPEN], Some(7), None),
+        (vec![OPEN], Some(8), Some(9)),
+        (vec![OPEN, LEFT], Some(8), None),
+        (vec![OPEN, LEFT], Some(8), Some(8)),
+        (vec![OPEN, LEFT], Some(8), Some(7)),
+    ] {
+        let mut e = listening(false);
+        e.bind_parallel_window(&steps, wire);
+        split_answer(&mut e, 1);
+        e.parallel_result(8, true, next, 3);
+        if let Some(next) = next {
+            e.parallel_result(next, true, None, 4);
+        }
+        e.push(Input::SpeechStart, 5);
+        needs_window(&e.push(commit("Move it left"), 6));
+    }
+}
+
+#[test]
+fn parallel_failures_only_provide_a_hint_and_barge_in_retires_both_halves() {
+    for state in ["failure", "stop", "host", "answer", "error", "tool"] {
+        let mut e = listening(true);
+        e.bind_parallel_window(&[CALCULATOR], Some(8));
+        let question = Input::IndependentQuestion {
+            text: "explain gravity".into(),
+        };
+        let id = plan(&e.push(question, 1), false);
+        if state != "answer" {
+            e.parallel_result(8, state != "failure", None, 2);
+        }
+        e.push(token(id, "Gravity."), 3);
+        let done = Input::ModelDone { id, calls: vec![] };
+        if state != "host" {
+            let completion = match state {
+                "error" => Input::ModelError {
+                    id,
+                    error: "lost".into(),
+                },
+                "tool" => Input::ModelDone {
+                    id,
+                    calls: vec![NOTES],
+                },
+                _ => done.clone(),
+            };
+            e.push(completion, 4);
+        }
+        if state == "stop" {
+            e.push(Input::Interrupt, 5);
+        }
+        e.push(Input::SpeechStart, 6);
+        e.parallel_result(8, true, None, 7);
+        assert!(e.push(done, 8).is_empty());
+        let answer = e.push(commit("Move it left"), 9);
+        assert_eq!(
+            needs_window(&answer).contains("Calculator"),
+            state == "failure"
+        );
+    }
+}
+
 fn focus_window(target: &str) -> Action {
     Action::FocusWindow {
         target: target.into(),
