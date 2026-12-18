@@ -145,6 +145,11 @@ def serve():
         assert os.environ["HOME"] == os.environ["TMPDIR"] == str(sock.parent)
         assert Path.cwd() == sock.parent.resolve()
         assert CANARY not in str(os.environ) and CANARY not in str(sys.argv)
+        cache = sock.parent / ".cache" / "model"
+        cache.mkdir(parents=True)
+        (cache / "scratch").write_bytes(b"disposable")
+        # The external test directory and its event log must survive cleanup.
+        (cache / "outside").symlink_to(home, target_is_directory=True)
         # Never unlink the previous socket here. The supervisor must remove
         # a stale endpoint before starting the replacement.
         with Server(str(sock), Handler) as server:

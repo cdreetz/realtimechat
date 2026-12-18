@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::{
     env, fs,
     io::Read,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -384,8 +384,19 @@ async fn run_once(
             }
             let _ = timeout(Duration::from_secs(1), child.wait()).await;
         }
-        let _ = fs::remove_file(spec.dir.join(format!("{}.sock", spec.role.name())));
-        let _ = fs::remove_dir(&spec.dir);
+        // Recover a monitor's private home only when the server actually
+        // bound our socket. A failed mkdir does not confer ownership.
+        let socket = spec.dir.join(format!("{}.sock", spec.role.name()));
+        if spec
+            .dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.mode() & 0o777 == 0o700)
+            && socket
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_socket())
+        {
+            let _ = fs::remove_dir_all(&spec.dir);
+        }
     }
     reason.map(|why| (why, stable))
 }
@@ -469,7 +480,10 @@ pub fn child() -> Result<(), String> {
         let _ = process.wait();
         Ok(())
     })();
-    let _ = fs::remove_file(socket);
-    let _ = fs::remove_dir(dir);
+    // Only reached after we exclusively created this random 0700 home.
+    // A runtime can leave caches behind. Never follow their symlinks.
+    if fs::remove_dir_all(dir).is_err() {
+        return Err("Could not remove private model cache.".into());
+    }
     result
 }
