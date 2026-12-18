@@ -43,7 +43,9 @@ async function testInference(browser, url) {
   const look = { kind: "look", question: "What is on my screen?" };
   const file = { type: "action", status: "approval", id: 18, action: { kind: "desktop_file", corner: "top_right" },
     detail: "Open “<i>Demo</i>.txt” from the desktop?" };
-  let capture, review;
+  const mailPrompt = "Find the latest email from Jeff and check the weather in Austin this weekend.";
+  const mailTitle = "Open Gmail search in Chrome";
+  let capture, review, mail;
   await page.routeWebSocket("**/*", socket => {
     wire = socket;
     socket.onMessage(raw => {
@@ -61,6 +63,7 @@ async function testInference(browser, url) {
         else if (m.text === "In window 1, find undo.") send(disclose);
         else if (m.text === look.question) send(capture);
         else if (m.text === "Open the file on the top right of my desktop") send(file);
+        else if (m.text === mailPrompt) send(mail);
         else send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
       } else if (m.type === "approve") {
         decisions.push(m);
@@ -70,6 +73,9 @@ async function testInference(browser, url) {
           send({ ...press, id: 14 });
         } else if (m.id === file.id) {
           send({ ...file, status: m.allow ? "done" : "cancelled" });
+        } else if (m.id === mail?.id) {
+          send({ type: "action", id: m.id, early: false, action: { kind: "gmail_search" },
+            status: m.allow ? "done" : "cancelled" });
         } else if (m.id === capture?.id || m.id === review?.id) {
           const step = { type: "action", id: m.id, action: look };
           if (m.allow) send({ ...step, status: "running" });
@@ -304,6 +310,62 @@ async function testInference(browser, url) {
     await page.locator("#steps .done").filter({ hasText: "top right of the desktop" }).waitFor();
     assert.deepEqual(decisions.slice(3), [{ type: "approve", id: file.id, allow: true }]);
 
+    // The two actions share a turn, but only the Gmail search awaits consent.
+    const beforeMail = decisions.slice();
+    const openSearch = approval.getByRole("button", { name: "Open search once", exact: true });
+    async function checkSearch() {
+      await approval.getByText(mailTitle + "?", { exact: true }).waitFor();
+      assert.match(await approval.innerText(), /mail\.google\.com in Chrome/);
+      assert.equal(await approval.locator("pre").textContent(), "From: Jeff");
+      assert.equal(await openSearch.isEnabled(), true);
+      assert.doesNotMatch(await page.locator("#steps").textContent(), /Jeff/);
+    }
+    async function requestSearch(id) {
+      mail = { type: "action", id, status: "approval", early: false,
+        action: { kind: "gmail_search", text: "From: Jeff" },
+        detail: "Open mail.google.com in Chrome using its first signed-in Google account." };
+      await submit(mailPrompt);
+      await checkSearch();
+      await openSearch.evaluate(button => { window.oldSearch = button; });
+    }
+    async function clearedSearch() {
+      await approval.waitFor({ state: "hidden" });
+      assert.equal(await approval.locator("pre").count(), 0);
+      assert.doesNotMatch(await page.locator("#steps").textContent(), /Jeff/);
+      // Even a retained DOM reference must not authorize an expired action.
+      await page.evaluate(() => window.oldSearch.click());
+    }
+    await requestSearch(23);
+    const forecast = { type: "action", id: 24, early: false, action: { kind: "forecast" } };
+    send({ ...forecast, status: "running" });
+    await page.locator("#steps .running").getByText("Check the forecast").waitFor();
+    send({ ...forecast, status: "done" });
+    const answer = "Synthetic weekend forecast for Austin: sunny.";
+    send({ type: "reply", text: answer, final: true });
+    await page.locator("#messages .assistant").getByText(answer, { exact: true }).waitFor();
+    await page.locator("#steps .done").getByText("Check the forecast").waitFor();
+    await checkSearch();
+    assert.deepEqual(decisions, beforeMail);
+    await openSearch.click();
+    await page.locator("#steps .done").getByText(mailTitle, { exact: true }).waitFor();
+    await clearedSearch();
+    await requestSearch(25);
+    const expectedMail = [...beforeMail, { type: "approve", id: 23, allow: true }];
+    assert.deepEqual(decisions, expectedMail);
+    await page.locator("#stop").click();
+    await clearedSearch();
+    await requestSearch(26);
+    assert.equal(await page.locator("#steps .cancelled").getByText(mailTitle, { exact: true }).count(), 1);
+    assert.deepEqual(decisions, expectedMail);
+    await submit("Please open Calculator");
+    await page.locator("#messages .user").getByText("Please open Calculator", { exact: true }).waitFor();
+    await clearedSearch();
+    // Ordered socket round trip after the stale click, without a timing delay.
+    await submit("Open the calculator please");
+    await page.locator("#messages .user").getByText("Open the calculator please", { exact: true }).waitFor();
+    assert.equal(await page.locator("#steps .cancelled").getByText(mailTitle, { exact: true }).count(), 2);
+    assert.deepEqual(decisions, expectedMail);
+
     // Entirely synthetic. The reviewed image never enters a screenshot, log,
     // network request or assertion message, even when the test fails.
     const frame = await page.evaluate(() => {
@@ -434,7 +496,7 @@ async function testInference(browser, url) {
     assert.deepEqual(decisions, approved);
     assert.equal(await page.evaluate(() => window.captureAttempts), 0);
     assert.deepEqual(errors, []);
-    console.log("Chromium model details, launch-only, screenshot consent, desktop file review, narrow layout and reconnect passed.");
+    console.log("Chromium model details, launch-only, screenshot consent, desktop file review, Gmail approval with forecast, narrow layout and reconnect passed.");
   } finally {
     await page.close();
   }

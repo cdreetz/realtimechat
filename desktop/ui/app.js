@@ -142,9 +142,11 @@ function showPipeline() {
     const state = field === "voice" && name ? (tts ? " · On" : " · Off") : "";
     $("model-" + field).textContent = name ? name + state : "Not configured";
   }
-  $("local-tools").textContent = capabilities.limited
-    ? "Launch only. Opening apps, listing windows and reviewing screen questions are available."
-    : "Local window commands can start as you speak.";
+  $("local-tools").textContent = (capabilities.limited
+    ? "Launch only. Open apps, list windows or review a screen question or Gmail search."
+    : "Local window commands can start as you speak.") +
+    (capabilities.forecasts ? " Forecast requests send city coordinates to the National Weather Service." :
+      " Online forecasts are off.");
   $("planner-tools").hidden = !config.planner || !!capabilities.limited;
 }
 
@@ -259,7 +261,8 @@ function status() {
       "I can move windows and check controls. Screenshots need your approval.") +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
-      voice ? " Mic audio goes to the speech API." : " Speech API is off.");
+      voice ? " Mic audio goes to the speech API." : " Speech API is off.") +
+    (capabilities.api_voice && tts ? " Spoken replies go to the voice API." : "");
 }
 
 const audio = new SessionAudio({
@@ -522,6 +525,8 @@ function describe(action) {
     case "chrome": return action.mode === "pair" ? "Open two new Chrome windows side by side" :
       action.mode === "new_window" ? "Open a new Chrome window" : "Open Chrome";
     case "look": return "Answer a screen question";
+    case "gmail_search": return "Open Gmail search in Chrome";
+    case "forecast": return "Check the forecast";
     case "desktop_file": return "Open the file at the " + action.corner.replace("_", " ") + " of the desktop";
     case "inspect_window": return action.goal ? "Find a control in " + target : "Inspect " + target;
     case "press_control": return "Press control " + action.number;
@@ -700,6 +705,7 @@ function showApproval() {
     panel.append(edit);
   }
   const accept = element("button", sharing || review ? "Share once" : look ? "Capture once" :
+    action.kind === "gmail_search" ? "Open search once" :
     action.kind === "desktop_file" ? "Open once" : action.kind === "press_control" ? "Press once" : "Allow once");
   if (review) reviewImage(panel, pending, accept, valid);
   for (const button of [element("button", "Decline"), accept]) {
@@ -837,7 +843,7 @@ function step(event) {
     row.className = event.status;
     const state = {
       approval: "Needs approval", running: "Running", failed: "Failed", cancelled: "Cancelled",
-      done: capabilities.live ? "Done" : "Previewed"
+      done: capabilities.live || action.kind === "forecast" ? "Done" : "Previewed"
     }[event.status] || event.status;
     const meta = [state];
     if (early) meta.push("Early");
