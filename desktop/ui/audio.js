@@ -6,6 +6,8 @@ const INITIAL_LEAD = 0.012;
 const FIRST_PACKET_MS = 3000;
 const PACKET_GAP_MS = 1500;
 const INPUT_PAUSED = "Microphone input paused. Check the device and start it again.";
+const INPUT_GAP = "Microphone input interrupted. Check the device and start it again.";
+const MISSING_INPUT_MS = 240;
 
 // Share one device-rate context so that the browser can apply echo cancellation.
 // Capture, speech and the WebSocket have independent lifetimes.
@@ -89,12 +91,17 @@ export class SessionAudio {
       // A live track can arrive muted, or stop feeding the graph without
       // firing an event. The audio clock itself may freeze. Use one periodic
       // check per granted stream and reject late packets between checks.
-      let deadline = performance.now() + FIRST_PACKET_MS;
+      let deadline = performance.now() + FIRST_PACKET_MS, lastPacket;
       const stalled = () => fail(track.muted ? INPUT_PAUSED :
         "No audio packets from the microphone. Check the device and start it again.");
       node.port.onmessage = ({ data }) => {
         if (this.request !== request) return;
-        if (data.overrun || ctx.currentTime - data.time >= 0.24) {
+        if (data.gap) {
+          if (lastPacket !== undefined) fail(INPUT_GAP);
+          return;
+        }
+        const age = Math.max(0, ctx.currentTime - data.time) * 1000;
+        if (data.overrun || age >= MISSING_INPUT_MS) {
           fail("Microphone fell behind. Start it again to continue.");
           return;
         }
@@ -102,6 +109,14 @@ export class SessionAudio {
         if (now >= deadline) return stalled();
         node.port.postMessage(data.seq);
         if (track.muted) return;
+        // The render clock itself can pause across an audio route change.
+        // Subtract queued delivery time so a late but contiguous packet
+        // does not look like 240 ms of missing input between 20 ms frames.
+        const captured = now - age;
+        if (lastPacket !== undefined && captured - lastPacket >= MISSING_INPUT_MS + 20) {
+          return fail(INPUT_GAP);
+        }
+        lastPacket = captured;
         deadline = now + PACKET_GAP_MS;
         this.duck(data.rms);
         this.frame(data);

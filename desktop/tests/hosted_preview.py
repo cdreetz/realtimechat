@@ -90,7 +90,11 @@ async def arithmetic(ws, timings):
         text = event["text"]
         require(text and text.startswith(prefix), "Unexpected answer stream revision.")
         if event["final"]:
-            require(prefix and re.findall(r"\b[0-9]+\b", text) in (["42"], ["23", "19", "42"]), "Missing streamed arithmetic answer.")
+            require(prefix, "Arithmetic answer arrived without a streamed prefix.")
+            numbers = re.findall(r"\b[0-9]+\b", text)
+            require("42" in numbers, "Expected arithmetic result missing in digits.")
+            require(numbers in (["42"], ["23", "19", "42"]),
+                    "Arithmetic reply included unexpected or reordered numbers.")
             timings["arithmetic_reply_ms"] = elapsed(start)
             timings["incremental_text"] = first != text
             return

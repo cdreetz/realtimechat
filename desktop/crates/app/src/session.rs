@@ -104,6 +104,12 @@ pub enum Event {
         generation: u64,
         error: String,
     },
+    MicLost {
+        generation: u64,
+    },
+    MicReady {
+        generation: u64,
+    },
     Speech {
         generation: u64,
         chunk: Vec<u8>,
@@ -272,6 +278,73 @@ struct Turn {
     inspected: Option<rt_protocol::App>,
 }
 
+#[derive(Default, Debug, PartialEq)]
+enum SpeechLink {
+    #[default]
+    Active,
+    Reconnecting,
+    Waiting {
+        quiet: usize,
+    },
+}
+
+/// Owned by the controller, independently of one cancellable ASR socket.
+/// No audio may cross a reconnect, even when the TCP handshake succeeds.
+#[derive(Default)]
+struct Recovery {
+    link: SpeechLink,
+    attempts: usize,
+    connected: Option<Instant>,
+    deadline: Option<Instant>,
+}
+
+impl Recovery {
+    const RETRIES_MS: [u64; 4] = [100, 250, 500, 1000];
+    const RECOVERY_LIMIT: Duration = Duration::from_secs(12);
+    const STABLE: Duration = Duration::from_secs(10);
+
+    fn lost(&mut self, now: Instant) -> Option<Duration> {
+        if self.link == SpeechLink::Active
+            && self
+                .connected
+                .take()
+                .is_some_and(|at| now.duration_since(at) >= Self::STABLE)
+        {
+            self.attempts = 0;
+        }
+        let delay = Duration::from_millis(*Self::RETRIES_MS.get(self.attempts)?);
+        let end = *self.deadline.get_or_insert(now + Self::RECOVERY_LIMIT);
+        if now + delay >= end {
+            return None;
+        }
+        self.attempts += 1;
+        self.link = SpeechLink::Reconnecting;
+        Some(delay)
+    }
+
+    fn opened(&mut self, now: Instant) -> bool {
+        self.connected = Some(now);
+        if self.link == SpeechLink::Reconnecting {
+            self.link = SpeechLink::Waiting { quiet: 0 };
+            return true;
+        }
+        false
+    }
+
+    fn pause(&mut self, silent: bool) -> bool {
+        let SpeechLink::Waiting { quiet } = &mut self.link else {
+            return false;
+        };
+        *quiet = if silent { *quiet + 1 } else { 0 };
+        if *quiet < 600 / rt_engine::vad::FRAME_MS {
+            return false;
+        }
+        self.link = SpeechLink::Active;
+        self.deadline = None;
+        true
+    }
+}
+
 struct Session {
     cfg: Arc<Config>,
     engine: Engine,
@@ -286,6 +359,7 @@ struct Session {
     asr_generation: u64,
     speech_generation: u64,
     vad: Vad,
+    recovery: Recovery,
     mic: Option<Worker<Audio>>,
     tts: bool,
     speech: Option<SpeechWorker>,
@@ -317,6 +391,7 @@ impl Session {
             asr_generation: 0,
             speech_generation: 0,
             vad: Vad::default(),
+            recovery: Recovery::default(),
             mic: None,
             tts: false,
             speech: None,
@@ -465,6 +540,14 @@ impl Session {
     }
     fn tick(&mut self) {
         if !self.controller_live() {
+            return;
+        }
+        if self
+            .recovery
+            .deadline
+            .is_some_and(|end| Instant::now() >= end)
+        {
+            self.fail_mic("Speech did not recover. Check the server and start the mic again.");
             return;
         }
         // Model completion does not imply speech completion. Continue
@@ -631,6 +714,7 @@ impl Session {
                 text,
                 done,
             } if generation == self.asr_generation
+                && self.recovery.link == SpeechLink::Active
                 && self.turn.voice
                 && (done || !self.cfg.remote || self.turn.waiting.is_none()) =>
             {
@@ -638,6 +722,19 @@ impl Session {
             }
             Event::MicError { generation, error } if generation == self.asr_generation => {
                 self.fail_mic(&error)
+            }
+            Event::MicLost { generation }
+                if generation == self.asr_generation && self.mic.is_some() =>
+            {
+                self.recover_mic();
+            }
+            Event::MicReady { generation }
+                if generation == self.asr_generation && self.mic.is_some() =>
+            {
+                if self.recovery.opened(Instant::now()) {
+                    self.vad.reset();
+                    self.emit(json!({"type":"speech_link","state":"waiting"}));
+                }
             }
             Event::Speech { generation, chunk }
                 if generation == self.speech_generation && self.tts =>
@@ -742,6 +839,30 @@ impl Session {
             self.fail_mic("No recognizer configured.");
             return;
         }
+        self.spawn_recognizer(Duration::ZERO);
+        self.emit(json!({"type":"mic","enabled":true}));
+    }
+
+    fn recover_mic(&mut self) {
+        // A lost speech link cannot hear a Stop. Revoke the entire foreground
+        // turn, including speculation, approvals and already scheduled audio.
+        // Keep the user's current microphone grant only during bounded retry.
+        self.emit(json!({"type":"speech_link","state":"reconnecting"}));
+        self.turn.voice = false;
+        self.drive(Input::Interrupt);
+        self.vad.reset();
+        let Some(delay) = self.recovery.lost(Instant::now()) else {
+            self.fail_mic(
+                "Speech disconnected repeatedly. Check the server and start the mic again.",
+            );
+            return;
+        };
+        if self.controller_live() {
+            self.spawn_recognizer(delay);
+        }
+    }
+
+    fn spawn_recognizer(&mut self, delay: Duration) {
         self.asr_generation += 1;
         let generation = self.asr_generation;
         // The cloud stream serializes commits by item. Allow one bounded
@@ -751,24 +872,42 @@ impl Session {
         let tx = self.tx.clone();
         let cfg = self.cfg.clone();
         let task = self.cfg.lifetime.spawn(async move {
-            if let Err(error) = realtime::transcribe(cfg, generation, frames, tx.clone()).await {
-                let _ = tx.send(Event::MicError { generation, error }).await;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
             }
+            let failure = if cfg.remote {
+                match realtime::remote_transcribe(cfg, generation, frames, tx.clone()).await {
+                    Err(realtime::RemoteFailure::Lost) => Event::MicLost { generation },
+                    Err(realtime::RemoteFailure::Fatal(error)) => {
+                        Event::MicError { generation, error }
+                    }
+                    Ok(()) => return,
+                }
+            } else {
+                match realtime::transcribe(cfg, generation, frames, tx.clone()).await {
+                    Err(error) => Event::MicError { generation, error },
+                    Ok(()) => return,
+                }
+            };
+            let _ = tx.send(failure).await;
         });
         self.mic = Some(Worker { sender, task });
-        self.emit(json!({"type":"mic","enabled":true}));
     }
 
     fn stop_mic(&mut self) {
         self.asr_generation += 1;
         self.mic = None;
+        self.recovery = Recovery::default();
         self.vad.reset();
         self.emit(json!({"type":"mic","enabled":false}));
     }
 
     fn fail_mic(&mut self, reason: &str) {
+        // After an endpoint, turn.voice is false while a tool can still be
+        // waiting on approval. A broken private Stop path must revoke it too.
+        let interrupt = self.turn.voice || (self.cfg.remote && self.mic.is_some());
         self.stop_mic();
-        if self.turn.voice {
+        if interrupt {
             self.drive(Input::Interrupt)
         }
         self.error(reason);
@@ -778,12 +917,14 @@ impl Session {
         if !self.controller_live() {
             return;
         }
-        if self
-            .mic
-            .as_ref()
-            .is_some_and(|m| m.sender.try_send(audio).is_err())
-        {
-            self.fail_mic("Speech recognition fell behind. Start the mic to retry.");
+        if let Some(worker) = &self.mic {
+            match worker.sender.try_send(audio) {
+                Ok(()) => (),
+                // A terminal event is already on its way from this worker.
+                // Don't turn a retryable disconnect into a queue overflow.
+                Err(mpsc::error::TrySendError::Closed(_)) if self.cfg.remote => (),
+                Err(_) => self.fail_mic("Speech recognition fell behind. Start the mic to retry."),
+            }
         }
     }
 
@@ -795,9 +936,28 @@ impl Session {
             self.fail_mic("Expected 20 ms of mono 24 kHz PCM.");
             return;
         }
+        if self.recovery.link == SpeechLink::Reconnecting {
+            return;
+        }
         let mut frame = [0i16; FRAME_SAMPLES];
         for (sample, bytes) in frame.iter_mut().zip(bytes.chunks_exact(2)) {
             *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
+        }
+        if matches!(self.recovery.link, SpeechLink::Waiting { .. }) {
+            // A frame and the controller tick can become ready together.
+            if self
+                .recovery
+                .deadline
+                .is_some_and(|end| Instant::now() >= end)
+            {
+                self.fail_mic("Speech did not recover. Check the server and start the mic again.");
+                return;
+            }
+            if self.recovery.pause(self.vad.quiet_frame(&frame)) {
+                self.vad.reset();
+                self.emit(json!({"type":"speech_link","state":"ready"}));
+            }
+            return;
         }
         let sending = self.vad.speaking();
         let event = self.vad.push(&frame);
@@ -1222,10 +1382,121 @@ mod tests {
     use rt_protocol::App;
 
     async fn session() -> (Session, mpsc::Receiver<Message>) {
-        let cfg = crate::transport_tests::fixture_config().await;
+        session_with_speech(false).await
+    }
+
+    async fn session_with_speech(remote: bool) -> (Session, mpsc::Receiver<Message>) {
+        let cfg = crate::transport_tests::fixture_with_speech(remote).await;
         let (tx, _) = mpsc::channel(1);
         let (outbound, output) = mpsc::channel(64);
         (Session::new(cfg, tx, outbound), output)
+    }
+
+    #[test]
+    fn flapping_speech_is_bounded_even_when_each_handshake_succeeds() {
+        let mut r = Recovery::default();
+        let mut now = Instant::now();
+        assert!(!r.opened(now));
+        for ms in [100, 250, 500, 1000] {
+            assert_eq!(r.lost(now), Some(Duration::from_millis(ms)));
+            now += Duration::from_millis(ms);
+            assert!(r.opened(now));
+            for _ in 0..29 {
+                assert!(!r.pause(true));
+            }
+            assert!(!r.pause(false));
+            for _ in 0..29 {
+                assert!(!r.pause(true));
+            }
+            assert!(r.pause(true));
+            assert!(r.deadline.is_none());
+            now += Duration::from_secs(2);
+        }
+        assert_eq!(r.lost(now), None);
+    }
+
+    #[test]
+    fn stable_recovery_renews_budget_but_waiting_does_not() {
+        let t = Instant::now();
+        let mut r = Recovery::default();
+        assert!(r.lost(t).is_some());
+        assert!(r.opened(t + Duration::from_secs(1)));
+        assert_eq!(r.lost(t + Duration::from_millis(11750)), None);
+        assert_eq!(r.deadline, Some(t + Duration::from_secs(12)));
+
+        let mut r = Recovery::default();
+        assert!(r.lost(t).is_some());
+        let connected = t + Duration::from_millis(200);
+        assert!(r.opened(connected));
+        assert!((0..30).any(|_| r.pause(true)));
+        let again = connected + Duration::from_secs(10);
+        assert_eq!(r.lost(again), Some(Duration::from_millis(100)));
+        assert_eq!(r.deadline, Some(again + Duration::from_secs(12)));
+    }
+
+    #[tokio::test]
+    async fn expired_recovery_cannot_be_revived_by_quiet_or_late_events() {
+        for stop in ["panel", "tick", "frame"] {
+            let (mut s, mut output) = session_with_speech(true).await;
+            s.spawn_recognizer(Duration::from_secs(60));
+            let initial = s.asr_generation;
+            s.handle(Event::MicLost {
+                generation: initial,
+            });
+            let generation = s.asr_generation;
+            assert_ne!(initial, generation);
+            s.handle(Event::MicReady {
+                generation: initial,
+            });
+            assert_eq!(s.recovery.link, SpeechLink::Reconnecting);
+            s.handle(Event::MicReady { generation });
+            for _ in 0..29 {
+                s.frame(&[0; FRAME_SAMPLES * 2]);
+            }
+            s.recovery.deadline = Some(Instant::now());
+            match stop {
+                "panel" => s.client(Client::Stop),
+                "tick" => s.tick(),
+                _ => s.frame(&[0; FRAME_SAMPLES * 2]),
+            }
+            assert!(s.mic.is_none() && s.recovery.deadline.is_none());
+            while output.try_recv().is_ok() {}
+            s.handle(Event::MicReady { generation });
+            s.handle(Event::MicLost { generation });
+            s.handle(Event::Transcript {
+                generation,
+                text: "Open notes".into(),
+                done: true,
+            });
+            assert!(s.mic.is_none() && output.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn private_link_loss_revokes_post_endpoint_approval() {
+        for fatal in [false, true] {
+            let (mut s, _output) = session_with_speech(true).await;
+            s.spawn_recognizer(Duration::from_secs(60));
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.transcript("type into notes: hello".into(), true);
+            assert!(!s.turn.voice);
+            let op = s.active.as_ref().expect("approval");
+            let (id, cancelled) = (op.wire_id, op.cancelled.clone());
+            let generation = s.asr_generation;
+            s.handle(if fatal {
+                Event::MicError {
+                    generation,
+                    error: "Rejected".into(),
+                }
+            } else {
+                Event::MicLost { generation }
+            });
+            assert_eq!(s.mic.is_none(), fatal);
+            assert!(cancelled.load(Ordering::Acquire));
+            s.client(Client::Approve { id, allow: true });
+            assert!(s.active.is_none() && s.turn.results.is_empty());
+        }
     }
 
     #[test]

@@ -51,6 +51,7 @@ module.exports = async function testSpeech(browser, url) {
       if (m.type === "approve") decisions.push(m);
       if (m.type === "tts") settings.push(m.enabled);
       if (m.type === "mic") send(m);
+      if (m.type === "stop") send({ type: "mic", enabled: false });
       if (m.type === "text") {
         if (m.text === "Pending first") return;
         if (m.text === "Pending second") {

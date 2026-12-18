@@ -41,10 +41,11 @@
           <p id="hint">Checking desktop and voice access…</p>
         </div>
         <div class="controls">
-          <button id="mic" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
+          <button id="mic" aria-describedby="speech-link" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
           <button id="stop" disabled title="Stop and turn off the mic (Escape)"><b aria-hidden="true"></b>Stop<kbd>Esc</kbd></button>
         </div>
       </section>
+      <p id="speech-link" role="status" aria-live="polite" aria-atomic="true"></p>
       <div id="inference" role="status" aria-live="polite" aria-atomic="true">
         <span id="foreground"></span>
         <span id="background"></span>

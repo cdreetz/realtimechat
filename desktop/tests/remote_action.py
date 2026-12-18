@@ -3,6 +3,9 @@
 Run python3 tests/remote_action.py HELPER PCM_FILE with RT_REMOTE_* pointing
 at a private loopback tunnel. No device capture, playback or desktop access.
 Timings start at the first synthetic 20 ms frame sent to the packaged helper.
+Use --expect-recovery only with a server that drops the first ASR connection
+immediately after sending its first nonempty partial. In that mode the normal
+action timings start with a fresh recording after recovery on the same mic grant.
 """
 import argparse
 import asyncio
@@ -64,7 +67,7 @@ async def feed(ws, sample, start):
         await ws.send(sample[offset:offset + FRAME])
 
 
-async def measure(ws, sample):
+async def enable_mic(ws):
     await ws.send(json.dumps(dict(type="tts", enabled=False)))
     await ws.send(json.dumps(dict(type="mic", enabled=True)))
     item = await event(ws)
@@ -72,8 +75,64 @@ async def measure(ws, sample):
         item = await event(ws)
     require(item["type"] == "mic" and item["enabled"] is True, "Recognizer did not start.")
 
+
+async def recover(ws, sample):
+    partial = None
+
+    async def until_link(expected):
+        nonlocal partial
+        while True:
+            item = await event(ws)
+            kind = item["type"]
+            if kind == "speech_link":
+                require(item["state"] == expected, "Unexpected speech recovery transition.")
+                return monotonic()
+            if kind == "transcript" and expected == "reconnecting":
+                require(not item["final"] and partial is None, "Unexpected transcript before speech loss.")
+                if item["text"].strip():
+                    partial = monotonic()
+            elif kind == "preview":
+                require(expected == "reconnecting" or not item["actions"], "Stale preview during recovery.")
+            elif kind == "state":
+                require(expected == "reconnecting" or item["state"] != "hearing",
+                        "Speech resumed without a fresh recording.")
+            else:
+                require(kind in {"clear_audio", "metric", "tasks"}, "Unexpected output during speech recovery.")
+
+    start = monotonic()
+    sender = asyncio.create_task(feed(ws, sample, start))
+    try:
+        lost = await asyncio.wait_for(until_link("reconnecting"), 8)
+        require(partial is not None, "Speech disconnected before the first nonempty partial.")
+    finally:
+        sender.cancel()
+        result, = await asyncio.gather(sender, return_exceptions=True)
+        if isinstance(result, Exception):
+            raise result
+
+    waiting = await asyncio.wait_for(until_link("waiting"), 4)
+    quiet = monotonic()
+    sender = asyncio.create_task(feed(ws, bytes(40 * FRAME), quiet))
+    try:
+        ready = await asyncio.wait_for(until_link("ready"), 3)
+        # The first of 30 required 20 ms frames is sent at time zero.
+        require(ready - quiet >= 0.57, "Speech resumed before fresh quiet.")
+        await sender
+    finally:
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+
+    return dict(recovery_first_partial_ms=round((partial - start) * 1000, 2),
+                recovery_loss_ms=round((lost - partial) * 1000, 2),
+                recovery_reconnect_ms=round((waiting - lost) * 1000, 2),
+                recovery_quiet_ms=round((ready - quiet) * 1000, 2),
+                recovery_ready_ms=round((ready - lost) * 1000, 2))
+
+
+async def measure(ws, sample):
     partial = first = final = running = None
     completed = set()
+    hearing = False
     start = monotonic()
     sender = asyncio.create_task(feed(ws, sample, start))
     try:
@@ -83,14 +142,18 @@ async def measure(ws, sample):
             item = await event(ws)
             now = monotonic()
             kind = item["type"]
-            if kind == "transcript":
-                require(final is None, "Extra transcript after the endpoint.")
+            if kind == "state" and item["state"] == "hearing":
+                require(not hearing, "Unexpected second utterance.")
+                hearing = True
+            elif kind == "transcript":
+                require(hearing and final is None, "Transcript outside the measured utterance.")
                 if item["final"]:
                     require(first and item["text"].strip(), "No preview completed before final.")
                     final = now
                 elif item["text"].strip() and partial is None:
                     partial = now
             elif kind == "action":
+                require(partial is not None, "Action preceded the fresh partial.")
                 index = len(completed)
                 require(index < len(EXPECTED) and item["action"] == EXPECTED[index],
                         "Unexpected action or order.")
@@ -136,7 +199,7 @@ async def measure(ws, sample):
                 actions=len(completed))
 
 
-async def session(app, sample, model):
+async def session(app, sample, model, expect_recovery):
     line = (await asyncio.wait_for(app.stdout.readline(), 6)).decode("ascii").strip()
     link = re.fullmatch(r"(http://127\.0\.0\.1:[1-9][0-9]{0,4})/#token=([A-Za-z0-9]{32,128})", line)
     require(link, "Missing private helper link.")
@@ -148,10 +211,13 @@ async def session(app, sample, model):
         require(ready["type"] == "ready" and ready["live"] is False and ready["remote"] is True
                 and ready["local_asr"] is False and ready["voice"] is True and ready["model"] == model,
                 "Expected private-server preview mode.")
-        return await measure(ws, sample)
+        await enable_mic(ws)
+        result = await recover(ws, sample) if expect_recovery else {}
+        result.update(await measure(ws, sample))
+        return result
 
 
-async def run(helper, audio):
+async def run(helper, audio, expect_recovery=False):
     sample = fixture(audio)
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
     env = {key: os.getenv(key, "") for key in ("RT_REMOTE_BASE_URL", "RT_REMOTE_MODEL", "RT_REMOTE_API_KEY")}
@@ -163,7 +229,9 @@ async def run(helper, audio):
             str(helper.resolve(strict=True)), "--launcher", env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
-            result = await asyncio.wait_for(session(app, sample, env["RT_REMOTE_MODEL"]), 25)
+            result = await asyncio.wait_for(
+                session(app, sample, env["RT_REMOTE_MODEL"], expect_recovery),
+                40 if expect_recovery else 25)
         finally:
             app.stdin.close()
             try:
@@ -180,10 +248,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("helper", type=Path)
     parser.add_argument("audio", type=Path)
+    parser.add_argument("--expect-recovery", action="store_true",
+                        help="Require a deliberate disconnect after the first nonempty ASR partial.")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
-        print(json.dumps(asyncio.run(run(args.helper, args.audio)), separators=(",", ":")))
+        print(json.dumps(asyncio.run(run(args.helper, args.audio, args.expect_recovery)), separators=(",", ":")))
     except Check as error:
         sys.exit(str(error))
     except asyncio.TimeoutError:

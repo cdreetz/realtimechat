@@ -652,20 +652,32 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
     Ok(out)
 }
 
+impl Identity {
+    fn verify_target(&self, app: App) -> Result<()> {
+        let (pid, window) = target(app)?;
+        if pid != self.pid || self.window.0 != window.0 {
+            return Err("Window changed. Inspect again".into());
+        }
+        if context(app, pid, &window, &self.key)? != self.context {
+            return Err("Document changed. Inspect again".into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>) -> Result<()> {
     let id = &control.identity;
-    let (pid, window) = target(app)?;
-    if pid != id.pid || id.window.0 != window.0 {
-        return Err("Window changed. Inspect again".into());
-    }
-    if context(app, pid, &window, &id.key)? != id.context {
-        return Err("Document changed. Inspect again".into());
-    }
-    let (role, label, checked) = id.node.button(pid, &window)?;
+    id.verify_target(app)?;
+    let (role, label, checked) = id.node.button(id.pid, &id.window)?;
     if role != control.role || label != control.label || checked != id.checked {
         return Err("Control changed. Inspect again".into());
     }
     let action = CFString::new("AXPress");
+    // A retained toolbar can outlive a tab switch during the separate AX
+    // reads in button(). Recheck the active document before dispatch, with
+    // cancellation and expiration checks on both sides of the last IPCs.
+    verify()?;
+    id.verify_target(app)?;
     verify()?;
     // SAFETY: dispatch only the fixed action to the retained, rechecked object.
     check(

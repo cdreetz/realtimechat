@@ -144,4 +144,21 @@ cargo test --locked --release -p rt-gateway --features cuda --lib real_stream_re
 
 For spoken Stop validation, run `python3 tests/remote_stop.py` from `desktop/` on a Linux preview client with the same remote environment, eSpeak NG, SoX, Python websockets and the release desktop helper. It requires each of five synthetic phrases to disable the microphone and clear audio twice.
 
+To use the packaged Mac helper, generate the five clips on a Debian 12 test host with `python3 tests/remote_stop.py --write-clips /tmp/stop-clips`. Copy that directory to the Mac. Run the following in the private test environment with the gateway settings above. The test checks the clip hashes before opening the helper.
+
+```sh
+python3 tests/remote_stop.py --clips /tmp/stop-clips \
+    --binary "dist/Realtime Desktop.app/Contents/Helpers/realtime-desktop"
+```
+
+### Speech disconnection and latency
+
+The private recognizer accepts an idle connection before speech. Once audio arrives, eight seconds without more audio or a valid commit invalidates the fragment. Ping and Pong frames cannot keep a partial instruction alive. A committed segment has its own model deadline. The controller [discards interrupted speech](../../docs/ui.md#if-private-speech-recognition-drops).
+
+The ordinary preview regression `python3 tests/speech_recovery.py` exercises disconnects, a blackholed socket, late responses, a pending action, an independent worker and terminal authorization failures against controlled peers.
+
+For a real decoder test, start a dedicated gateway with `RT_GATEWAY_PORT=9042`. In the same disposable Linux guest run `python3 tests/cut_asr.py --listen 9041 --gateway 9042 --seconds 180` under a supervisor. Use a private tunnel to port 9041 and run `python3 tests/remote_action.py HELPER PCM --expect-recovery` on the client using its pinned synthetic clip. The relay closes the first recognition socket immediately after forwarding the first nonempty partial. The probe checks for a quiet pause, a fresh utterance on the same mic grant, three ordered preview actions and no replay. The relay makes one cut per invocation. Never insert it into a user session.
+
+For synthetic CPU measurements, add `--features asr-timing` when building `rt-gateway`. This test feature enables recognition and writes a numeric JSON row per completed decode to stderr. For a CUDA diagnostic build use `--features cuda,asr-timing`. The ordinary CUDA bundle omits these diagnostics. Socket-relative times include the first PCM, eligibility and completion. Other durations split model lock, scheduling, decode, join and send. `pending_ms` tracks queued audio. A provisional decode more than 500 ms behind is marked stale and withheld. The rows exclude audio, tokens, transcript text and credentials.
+
 For repeated turns use the [continuous test](../../docs/continuous.md) from a separate Linux preview client. Its loopback measurements exclude Mac network time, device capture and audible playback.

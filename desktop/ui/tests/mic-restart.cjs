@@ -55,7 +55,7 @@ async function test() {
       };
     });
 
-    let wire, acknowledgeStop, heartbeatMode;
+    let wire, acknowledgeStop, heartbeatMode, remote = false, watchPCM = false;
     const commands = [], voices = [], pulses = [];
     const send = message => wire.send(JSON.stringify(message));
     const ack = enabled => send({ type: "mic", enabled });
@@ -86,10 +86,16 @@ async function test() {
       let count = 0;
       voices.push(settings);
       route.onMessage(raw => {
-        if (typeof raw !== "string") return;
+        if (typeof raw !== "string") {
+          if (watchPCM && raw.byteLength === 960) {
+            watchPCM = false;
+            route.send(JSON.stringify({ type: "metric", label: "PCM continued", ms: 1 }));
+          }
+          return;
+        }
         const message = JSON.parse(raw);
         if (message.type === "auth") route.send(JSON.stringify({ type: "ready", live: false, voice: true,
-          heartbeat: mode && true, local_asr: true, tts: true, tasks: true, agent: false,
+          heartbeat: mode && true, remote, local_asr: !remote, tts: true, tasks: true, agent: false,
           model: "fixture", platform: "linux" }));
         if (message.type === "heartbeat") {
           pulses.push(message.id);
@@ -495,6 +501,7 @@ async function test() {
     assert.ok(pulses.every((id, i) => Number.isSafeInteger(id) && (!i || id > pulses[i - 1])));
     assert.equal(voices.at(-1).length, 1);
     heartbeatMode = "healthy";
+    remote = true;
     await page.locator("#reconnect").click();
     await page.getByText("healthy pulse 1", { exact: true }).waitFor();
     await page.evaluate(() => window.grantPermission());
@@ -502,8 +509,117 @@ async function test() {
     assert.equal(await mic.getAttribute("aria-pressed"), "false");
     await nativeStop(77);
     assert.deepEqual(commands.slice(mark + 2), [{ type: "stop" }, { type: "ack_stop", id: 77 }]);
+    stopped();
+
+    // A private recognition outage preserves the controller and device.
+    // Only a fresh onset after recovery can authorize another voice turn.
+    const link = state => send({ type: "speech_link", state });
+    const hint = page.locator("#speech-link[role=status]");
+    const review = { type: "action", id: 92, status: "approval", ms: 0,
+      action: { kind: "type_text", app: "editor", text: "Speech review" } };
+    const job = { id: 9, status: "running", objective: "Independent job", output: "" };
+    const speaker = page.locator("#speaker");
+    if (await speaker.getAttribute("aria-pressed") !== "true") await speaker.click();
+    const startRemote = commands.length;
+    await start();
+    ack(true);
+    const granted = await tracks();
+    send({ type: "tasks", items: [job] });
+    send({ type: "error", message: "Separate notice" });
+    speak("Request before outage");
+    send({ type: "reply", text: "Partial response", final: false });
+    await page.evaluate(() => { window.longSourceStopped = false; });
+    wire.send(Buffer.alloc(240000, 32));
+    send(review);
+    await page.locator("#approval").waitFor();
+    const started = await page.evaluate(() => {
+      window.oldApprove = document.querySelector("#approval button:last-child");
+      return window.sourceStarts;
+    });
+    link("reconnecting");
+    await hint.filter({ hasText: "speech is discarded" }).waitFor();
+    assert.equal(await page.evaluate(() => window.longSourceStopped), true);
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    await page.evaluate(() => window.oldApprove.click());
+    assert.equal(await page.locator(".assistant.cut").filter({ hasText: "Partial response" }).count(), 1);
+    send({ type: "clear_audio" });
+    send({ type: "state", state: "listening" });
+    link("waiting");
+    await hint.filter({ hasText: "Pause speaking" }).waitFor();
+    assert.equal(await page.locator("#status").textContent(), "Speech paused");
+    watchPCM = true;
+    await page.getByText("PCM continued", { exact: true }).waitFor();
+    speak("Discarded request");
+    send(review);
+    link("reconnecting");
+    await hint.filter({ hasText: "Reconnecting" }).waitFor();
+    link("waiting");
+    link("ready");
+    send({ type: "transcript", text: "Obsolete final", final: true });
+    wire.send(Buffer.alloc(960, 32));
+    send({ type: "tasks", items: [{ ...job, status: "done", output: "Finished independently" }] });
+    await page.locator("#worker-result").filter({ hasText: "Background result ready" }).waitFor();
+    assert.match(await hint.textContent(), /Speech ready.*won’t replay/);
+    assert.equal(await page.locator("#notice span").textContent(), "Separate notice");
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    assert.equal(await page.locator("#messages").filter({ hasText: /Discarded request|Obsolete final/ }).count(), 0);
+    assert.equal(await page.evaluate(() => window.sourceStarts), started);
+    assert.deepEqual(await tracks(), granted);
+    assert.deepEqual(commands.slice(startRemote), [{ type: "mic", enabled: true }]);
+    speak("After a fresh onset");
+    await page.getByText("After a fresh onset", { exact: true }).waitFor();
+    await page.waitForFunction(n => window.sourceStarts === n + 1, started);
+    assert.equal(await hint.textContent(), "");
+
+    // A break during an unfinished request clears the proposal. Typing
+    // is still available, and delayed recovery events cannot revive it.
+    send({ type: "clear_audio" });
+    send({ type: "state", state: "hearing" });
+    send({ type: "transcript", text: "Unfinished voice", final: false });
+    send({ type: "preview", actions: [{ kind: "open_app", app: "notes" }] });
+    await page.locator("#tentative").waitFor();
+    link("reconnecting");
+    await hint.filter({ hasText: "Reconnecting" }).waitFor();
+    assert.equal(await page.locator("#tentative").isVisible(), false);
+    assert.equal(await page.locator(".user.cut").filter({ hasText: "Unfinished voice" }).count(), 1);
+    await page.locator("#text").fill("Typed during outage");
+    await page.locator("#text").press("Enter");
+    // A delayed recognition matching the typed repeat byte for byte can
+    // arrive before the helper has processed the keyboard override's Stop.
+    const beforeRepeat = await page.evaluate(() => window.sourceStarts);
+    link("waiting");
+    link("ready");
+    speak("Typed during outage");
+    send({ ...review, id: 93 });
+    send({ type: "metric", label: "Before keyboard echo", ms: 1 });
+    await page.getByText("Before keyboard echo", { exact: true }).waitFor();
+    assert.equal(await page.locator("#messages").getByText("Typed during outage").count(), 0);
+    assert.equal(await page.locator("#approval").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.sourceStarts), beforeRepeat);
+    stopped();
+    link("ready");
+    send({ type: "state", state: "hearing" });
+    send({ type: "transcript", text: "Typed during outage", final: true });
+    await page.getByText("Typed during outage", { exact: true }).waitFor();
+    assert.equal(await hint.textContent(), "");
+    assert.equal((await tracks()).at(-1), "ended");
+    await start();
+    ack(true);
+    link("reconnecting");
+    await hint.filter({ hasText: "Reconnecting" }).waitFor();
+    await page.locator("#stop").click();
+    assert.equal(await hint.textContent(), "");
+    stopped();
+    await start();
+    ack(true);
+    link("reconnecting");
+    await hint.filter({ hasText: "Reconnecting" }).waitFor();
+    await wire.close();
+    await page.locator("#reconnect").waitFor();
+    assert.equal(await hint.textContent(), "");
+    assert.equal((await tracks()).at(-1), "ended");
     assert.deepEqual(errors, []);
-    console.log("Mic restart, native Stop, permission, freeze, history cache, delayed close and heartbeat passed.");
+    console.log("Mic restart, native Stop, permission, freeze, history cache, delayed close, heartbeat and private speech recovery passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();

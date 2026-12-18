@@ -137,6 +137,37 @@ function inference({ foreground, background }) {
   $("command-hint").textContent = foreground === "ready" ? "" : "Window commands still work.";
 }
 
+const speechHints = new Map([
+  ["reconnecting", "Reconnecting to speech recognition. The mic stays on, but speech is discarded. You can still type."],
+  ["waiting", "Pause speaking. Wait for speech recognition to be ready before repeating your request."],
+  ["ready", "Speech ready. Earlier audio won’t replay. Check actions before repeating your request."]
+]);
+let speechLink;
+
+function setSpeechLink(state) {
+  if (speechLink === state) return;
+  speechLink = state;
+  const hint = $("speech-link");
+  if (state) hint.dataset.state = state;
+  else delete hint.dataset.state;
+  hint.textContent = speechHints.get(state) || "";
+}
+
+function recoverSpeech(state) {
+  // This is a recognizer outage behind an intact controller. Keep sending
+  // fresh frames so the server can detect a pause. Never resend a turn.
+  if (!capabilities?.remote || mic !== "active" || micTransitions.length || !speechHints.has(state)) return;
+  if (state === "reconnecting") {
+    turnActive = false;
+    latestDraft = null;
+    phase = "idle";
+    cutSpeech();
+    interruptMessages();
+  } else if (!speechLink || speechLink === "ready") return;
+  setSpeechLink(state);
+  status();
+}
+
 function status() {
   const on = !!capabilities;
   const voice = capabilities?.voice;
@@ -169,6 +200,7 @@ function status() {
     !on ? "Session ended" :
     approvals.size ? "Review action" :
     mic === "pending" ? "Starting mic…" :
+    speechLink && speechLink !== "ready" ? "Speech paused" :
     phase === "hearing" ? (mic === "off" ? "Reading…" : "Hearing you") :
     playing ? "Speaking" :
     phase === "thinking" ? "Working…" :
@@ -208,6 +240,7 @@ function stopMic(notify = true) {
   if (notify && mic === "active" && send({ type: "mic", enabled: false })) micTransitions.push(false);
   audio.stopMic();
   mic = "off";
+  setSpeechLink();
   scope(0, true);
   status();
 }
@@ -691,7 +724,13 @@ function receive(event) {
       break;
     case "heartbeat": echo(m.id); break;
     case "inference": inference(m); break;
+    case "speech_link": recoverSpeech(m.state); break;
     case "state":
+      if (m.state === "hearing" && speechLink) {
+        // A fresh onset after readiness is the only way to re-arm speech.
+        if (speechLink !== "ready") return;
+        setSpeechLink();
+      }
       phase = m.state;
       if (phase === "hearing") {
         turnActive = mic === "active" && !micTransitions.length;
@@ -705,8 +744,10 @@ function receive(event) {
       break;
     case "transcript":
       // A response to an older request can arrive after a newer submission.
-      // Only the echo of the current typed draft can re-arm a keyboard turn.
-      if (latestDraft && m.text === latestDraft.text && m.final === latestDraft.final) turnActive = true;
+      // A spoken request repeated by typing can match exactly. Its mic-off
+      // acknowledgement precedes the real keyboard echo on this socket.
+      if (latestDraft && !micTransitions.length &&
+          m.text === latestDraft.text && m.final === latestDraft.final) turnActive = true;
       if (turnActive) message(m);
       break;
     case "reply": if (turnActive) message(m); break;

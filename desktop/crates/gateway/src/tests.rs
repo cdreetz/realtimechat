@@ -53,6 +53,99 @@ fn strict_handshake_and_segment_order() {
 }
 
 #[test]
+fn keepalive_cannot_extend_a_partial_or_shorten_the_final_budget() {
+    let opened = Instant::now();
+    let mut input = Input::default();
+    input
+        .receive_at(Message::Text(setup(24000).into()), opened)
+        .unwrap();
+    let first = opened + Duration::from_secs(60);
+    let ping = Message::Ping(vec![42].into());
+    let pong = Message::Pong(vec![42].into());
+    let frame = Message::Binary(vec![0; 960].into());
+    let commit = Message::Text(COMMIT.into());
+    input.receive_at(ping.clone(), first).unwrap();
+    assert!(input.fragment_deadline.is_none());
+    input.receive_at(frame.clone(), first).unwrap();
+    for second in 1..8 {
+        let when = first + Duration::from_secs(second);
+        input.receive_at(ping.clone(), when).unwrap();
+        input.receive_at(pong.clone(), when).unwrap();
+        assert_eq!(input.fragment_deadline, Some(first + FRAGMENT_IDLE));
+    }
+    let last = first + Duration::from_millis(7900);
+    input.receive_at(frame.clone(), last).unwrap();
+    assert_eq!(input.fragment_deadline, Some(last + FRAGMENT_IDLE));
+    let mut sealed = Input {
+        configured: true,
+        ..Input::default()
+    };
+    sealed.receive_at(frame.clone(), last).unwrap();
+    let end = last + Duration::from_secs(8);
+    for packet in [ping, pong.clone(), frame, commit.clone()] {
+        assert_eq!(input.receive_at(packet, end), Err(Fault::Invalid));
+    }
+    let accepted = end - Duration::from_millis(1);
+    sealed.receive_at(commit, accepted).unwrap();
+    sealed.receive_at(pong, end).unwrap();
+    assert!(sealed.fragment_deadline.is_none());
+    assert_eq!(sealed.commit_deadline, Some(accepted + MODEL_BUDGET));
+}
+
+#[cfg(feature = "asr-timing")]
+#[test]
+fn numeric_timing_separates_queue_decode_lag_and_send() {
+    let opened = Instant::now();
+    let at = |ms| opened + Duration::from_millis(ms);
+    let timing = Timing {
+        socket_id: 3,
+        opened,
+        eligible: at(600),
+        acquired: at(620),
+        queued: at(621),
+        started: at(625),
+        finished: at(1200),
+        joined: at(1202),
+        done: false,
+        blank: true,
+    };
+    let mut input = Input {
+        configured: true,
+        ..Input::default()
+    };
+    let pcm = |n: usize| Message::Binary(vec![1; n * 2].into());
+    input.receive_at(pcm(14400), at(20)).unwrap();
+    input.append_to(&mut Segment::default()).unwrap();
+    input.receive_at(pcm(12480), at(1190)).unwrap();
+    let row = timing.record(&input, false, at(1203));
+    assert_eq!(
+        row,
+        json!({
+            "socket":3,"segment":1,"first_pcm_ms":20.0,"eligible_ms":600.0,
+            "lock_ms":20.0,"spawn_ms":4.0,"decode_ms":575.0,"join_ms":2.0,
+            "send_ms":0.0,"end_ms":1203.0,"samples":14400,"pending_ms":520,
+            "stale":1,"superseded":0,"blank":1,"done":0,"sent":0
+        })
+    );
+    input
+        .receive_at(Message::Text(COMMIT.into()), at(1201))
+        .unwrap();
+    assert_eq!(timing.record(&input, false, at(1203))["superseded"], 1);
+    input.append_to(&mut Segment::default()).unwrap();
+    let final_timing = Timing {
+        done: true,
+        blank: false,
+        ..timing
+    };
+    let row = final_timing.record(&input, true, at(1209));
+    assert_eq!(row["send_ms"], 7.0);
+    assert_eq!(row["samples"], 26880);
+    assert_eq!(row["sent"], 1);
+    assert_eq!(row["superseded"], 0);
+    assert_eq!(row["done"], 1);
+}
+
+#[test]
 fn bound_both_backlog_and_total_duration_without_truncation() {
     let mut input = Input {
         configured: true,

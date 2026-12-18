@@ -1,0 +1,362 @@
+{
+  "date_utc": "2026-12-18",
+  "mac": {
+    "sha256": "8e5aecbeaff90ae44b6571e164d84ecb5f34b954693e240ec2326b6bba3b3ed3",
+    "architecture": "arm64",
+    "signing": "ad hoc",
+    "build": {
+      "elapsed_s": 18.01,
+      "cargo_jobs": 2,
+      "nice": 15,
+      "maximum_resident_set_bytes": 487751680,
+      "build_directory_mib": 299
+    },
+    "acceptance": {
+      "elapsed_s": 2.23,
+      "status": "preview_passed",
+      "smoke": "passed",
+      "restart": "passed",
+      "host": "unavailable",
+      "calculator": "not_requested",
+      "notarization": "not_requested",
+      "dependencies": 138,
+      "notice_files": 249
+    },
+    "loopback_recovery": "passed tests/speech_recovery.py with the packaged helper and synthetic peers"
+  },
+  "h200": {
+    "device": "Prime H200, 8 vCPUs, 20 GB RAM, CUDA 12.8, small.en, Qwen3-1.7B Q8_0, Piper LJSpeech",
+    "archive_sha256": "f149e900cea85c17096517a435599526631d6205f16c876fb4a20f779c67c3a5",
+    "transport": "Mac packaged preview helper over a private SSH tunnel. Loopback test relay cut the first ASR socket immediately after its first nonempty partial, then passed other traffic unchanged.",
+    "action_probe": "tests/remote_action.py. Times start at the first paced synthetic PCM frame of the new request. First run follows a cut and 40 quiet frames. The last two start on a new microphone grant.",
+    "actions": [
+      {
+        "recovery_first_partial_ms": 839.84,
+        "recovery_loss_ms": 0.01,
+        "recovery_reconnect_ms": 286.5,
+        "recovery_quiet_ms": 581.37,
+        "recovery_ready_ms": 867.87,
+        "first_partial_ms": 583.72,
+        "first_preview_done_ms": 1751.35,
+        "final_ms": 4292.99,
+        "before_final_ms": 2541.64,
+        "actions": 3
+      },
+      {
+        "first_partial_ms": 720.47,
+        "first_preview_done_ms": 1788.08,
+        "final_ms": 4026.77,
+        "before_final_ms": 2238.69,
+        "actions": 3
+      },
+      {
+        "first_partial_ms": 880.42,
+        "first_preview_done_ms": 1767.59,
+        "final_ms": 4143.73,
+        "before_final_ms": 2376.14,
+        "actions": 3
+      }
+    ],
+    "server_task": {
+      "running_after_exit": true,
+      "submit_to_ack_ms": 71.65,
+      "ack_to_done_ms": 1006.95,
+      "reattach_ms": 202.27
+    },
+    "voice_probe": "tests/remote_preview.py. Time to first reply PCM starts at the final transcript of a synthetic arithmetic question. The modeled tool action uses separate typed input after a 650 ms speculative interval. Each trial restored two local task results.",
+    "voice": [
+      {
+        "final_to_token_ms": 163.14,
+        "final_to_pcm_ms": 584.89,
+        "final_to_reply_ms": 192.14,
+        "model_to_action_ms": 0.08,
+        "preview_done_to_summary_ms": 0.08,
+        "launcher_ready_ms": 24.02
+      },
+      {
+        "final_to_token_ms": 0.11,
+        "final_to_pcm_ms": 308.73,
+        "final_to_reply_ms": 0.15,
+        "model_to_action_ms": 0.14,
+        "preview_done_to_summary_ms": 0.2,
+        "launcher_ready_ms": 31.85
+      },
+      {
+        "final_to_token_ms": 0.11,
+        "final_to_pcm_ms": 446.4,
+        "final_to_reply_ms": 0.14,
+        "model_to_action_ms": 0.15,
+        "preview_done_to_summary_ms": 0.13,
+        "launcher_ready_ms": 31.43
+      }
+    ],
+    "stop_probe": "tests/remote_stop.py with pinned synthetic clips on Mac. Times start at first audio frame and end at the controller's mic-off and clear-audio events.",
+    "stop": [
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": true,
+        "mic_off_ms": 1040.91,
+        "clear_ms": 1041
+      },
+      {
+        "phrase": "Stop.",
+        "matched": "stop",
+        "final": false,
+        "mic_off_ms": 739.43,
+        "clear_ms": 739.43
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "mic_off_ms": 1184.04,
+        "clear_ms": 1184.04
+      },
+      {
+        "phrase": "Stop now.",
+        "matched": "stop now",
+        "final": false,
+        "mic_off_ms": 1131.83,
+        "clear_ms": 1131.83
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "mic_off_ms": 734.4,
+        "clear_ms": 734.4
+      },
+      {
+        "phrase": "Cancel.",
+        "matched": "cancel",
+        "final": false,
+        "mic_off_ms": 733.43,
+        "clear_ms": 733.43
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "mic_off_ms": 732.44,
+        "clear_ms": 732.44
+      },
+      {
+        "phrase": "Never mind.",
+        "matched": "never mind",
+        "final": false,
+        "mic_off_ms": 732.62,
+        "clear_ms": 732.64
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "mic_off_ms": 1333.88,
+        "clear_ms": 1333.89
+      },
+      {
+        "phrase": "Stop everything.",
+        "matched": "stop everything",
+        "final": false,
+        "mic_off_ms": 1132.42,
+        "clear_ms": 1132.43
+      }
+    ],
+    "spoken_stop_clear_ms_median": 890.215
+  },
+  "hosted": {
+    "service": "Prime Inference, tests/hosted_preview.py in packaged Mac preview",
+    "note": "Same strict arithmetic checker on all trials. Error messages were separated after the first failure, without changing the accepted values. Only synthetic inputs.",
+    "trials": [
+      {
+        "model": "openai/gpt-oss-20b",
+        "status": "failed",
+        "stage": "arithmetic",
+        "reason": "The original combined check did not distinguish a missing streamed prefix from missing or unexpected digits."
+      },
+      {
+        "model": "qwen/qwen3-30b-a3b-instruct-2507",
+        "status": "passed",
+        "arithmetic_first_token_ms": 468.1,
+        "incremental_text": true,
+        "final_to_preview_done_ms": 240.67,
+        "worker_draft_review_ms": 976.57
+      },
+      {
+        "model": "openai/gpt-oss-20b",
+        "status": "passed",
+        "arithmetic_first_token_ms": 822.65,
+        "incremental_text": true,
+        "final_to_preview_done_ms": 46.55,
+        "worker_draft_review_ms": 1007.39
+      },
+      {
+        "model": "openai/gpt-oss-20b",
+        "status": "passed",
+        "arithmetic_first_token_ms": 669.44,
+        "incremental_text": false,
+        "final_to_preview_done_ms": 0.3,
+        "worker_draft_review_ms": 793.16
+      },
+      {
+        "model": "openai/gpt-oss-20b",
+        "status": "passed",
+        "arithmetic_first_token_ms": 501.4,
+        "incremental_text": false,
+        "final_to_preview_done_ms": 19.86,
+        "worker_draft_review_ms": 549.37
+      }
+    ]
+  },
+  "linux": {
+    "environment": "Prime 12 vCPU 16 GB Debian 12, simulated user input, Xvfb and test providers",
+    "release_rust_passed": 165,
+    "additional_xvfb": 2,
+    "additional_actual_whisper": 1,
+    "node_audio_passed": 23,
+    "interruption": {
+      "attempts": 500,
+      "stale_actions_or_approvals": 0,
+      "native_clear_median_ms": 0.147,
+      "native_clear_p95_ms": 0.201,
+      "native_receipt_median_ms": 0.167,
+      "native_receipt_p95_ms": 0.226,
+      "panel_clear_median_ms": 0.062,
+      "panel_clear_p95_ms": 0.076
+    },
+    "soak": "recovery-soak.json",
+    "real_stream_recognition": {
+      "model": "tiny.en",
+      "load_ms": 79,
+      "partials": 6,
+      "first_text_ms": 612,
+      "commit_to_final_ms": 49
+    },
+    "exits": {
+      "launcher_eof": 12,
+      "sigint": 12,
+      "duplicate_worker_calls": 0,
+      "median_eof_exit_ms": 17.677,
+      "median_sigint_exit_ms": 17.737
+    },
+    "paused_controller": {
+      "pause_seconds": 6.2,
+      "stale_socket_close_ms": 0.449,
+      "fresh_preview": "passed"
+    },
+    "validation_scope": "Per-component runs on Prime. The first two guest machines exited near the process signal tests. Their exact exit cause is unknown. The replacement used a persistent startup process and independent sessions for both signal harnesses.",
+    "combined_repeat": {
+      "release_rust_passed": 165,
+      "asr_timing_passed_including_repeated_tests": 7,
+      "interruptions": 500,
+      "stale_actions_or_approvals": 0,
+      "native_clear_median_ms": 0.155,
+      "native_clear_p95_ms": 0.240,
+      "native_receipt_median_ms": 0.178,
+      "native_receipt_p95_ms": 0.261,
+      "panel_clear_median_ms": 0.068,
+      "panel_clear_p95_ms": 0.085,
+      "clean_launcher_exits": 24,
+      "duplicate_worker_calls": 0,
+      "paused_controller_stale_socket_close_ms": 0.434,
+      "engine_bench_samples_per_case": 25000,
+      "dispatch_on_two_partials_median_ns": 801,
+      "dispatch_on_two_partials_p95_ns": 841,
+      "held_result_to_dispatch_median_ns": 1051,
+      "detector_20ms_frame_median_ns": 1061
+    }
+  },
+  "cpu_recovery": {
+    "model": "tiny.en in a separate 12-vCPU Debian Prime sandbox via private SSH. Synthetic preview with readiness and voice fixtures. No live desktop actions.",
+    "during_compilation": [
+      {
+        "recovery_first_partial_ms": 774.85,
+        "recovery_loss_ms": 0.02,
+        "recovery_reconnect_ms": 601.8,
+        "recovery_quiet_ms": 581.41,
+        "recovery_ready_ms": 1183.21,
+        "first_partial_ms": 770.2,
+        "first_preview_done_ms": 1784.82,
+        "final_ms": 3964.72,
+        "before_final_ms": 2179.9,
+        "actions": 3
+      },
+      {
+        "recovery_first_partial_ms": 751.88,
+        "recovery_loss_ms": 0,
+        "recovery_reconnect_ms": 396.45,
+        "recovery_quiet_ms": 581.59,
+        "recovery_ready_ms": 978.04,
+        "first_partial_ms": 553.51,
+        "first_preview_done_ms": 2192.47,
+        "final_ms": 4009.07,
+        "before_final_ms": 1816.61,
+        "actions": 3
+      }
+    ],
+    "skipped_partial": {
+      "socket": 4,
+      "samples": 28800,
+      "decode_ms": 580.571,
+      "pending_ms": 560,
+      "lock_ms": 0.003,
+      "stale": 1,
+      "sent": 0
+    },
+    "earlier_mac_build": {
+      "sha256": "8806a51e83bfe817fe9ac9671866546060f9da6830a4c640bc1a297c83a77adf",
+      "recovery_first_partial_ms": 3332.74,
+      "recovery_ready_ms": 1206.37,
+      "first_partial_ms": 1842.05,
+      "before_final_ms": 2101.57,
+      "actions": 3,
+      "note": "During compilation on a different host. Per-pass timings unavailable on this initial run."
+    },
+    "without_compile": [
+      {
+        "recovery_first_partial_ms": 826.1,
+        "recovery_loss_ms": 0.01,
+        "recovery_reconnect_ms": 403.49,
+        "recovery_quiet_ms": 581.8,
+        "recovery_ready_ms": 985.29,
+        "first_partial_ms": 573.09,
+        "first_preview_done_ms": 1791.3,
+        "final_ms": 4152.92,
+        "before_final_ms": 2361.62,
+        "actions": 3
+      },
+      {
+        "recovery_first_partial_ms": 773.49,
+        "recovery_loss_ms": 0.01,
+        "recovery_reconnect_ms": 400.44,
+        "recovery_quiet_ms": 580.7,
+        "recovery_ready_ms": 981.14,
+        "first_partial_ms": 553.37,
+        "first_preview_done_ms": 1978.86,
+        "final_ms": 4151.52,
+        "before_final_ms": 2172.66,
+        "actions": 3
+      },
+      {
+        "recovery_first_partial_ms": 771.38,
+        "recovery_loss_ms": 0.01,
+        "recovery_reconnect_ms": 621.13,
+        "recovery_quiet_ms": 580.66,
+        "recovery_ready_ms": 1201.8,
+        "first_partial_ms": 752.29,
+        "first_preview_done_ms": 1782.33,
+        "final_ms": 4186.46,
+        "before_final_ms": 2404.14,
+        "actions": 3
+      }
+    ],
+    "without_compile_diagnostics": {
+      "host": "Three repeats on a fresh 12-vCPU CPU sandbox without compilation. Chromium tests overlapped the beginning of the first run.",
+      "total_decodes": 57,
+      "stale_decodes": 0,
+      "longest_decode_ms": 146.876,
+      "max_model_lock_ms": 0.008
+    }
+  }
+}

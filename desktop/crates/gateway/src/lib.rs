@@ -23,6 +23,7 @@ const MAX_SEGMENT: usize = 25 * RATE;
 const MAX_PENDING: usize = 2 * RATE;
 const MAX_FRAME: usize = 32 * 1024;
 const MODEL_BUDGET: Duration = Duration::from_secs(7);
+const FRAGMENT_IDLE: Duration = Duration::from_secs(8);
 const SOCKET_LIMIT: usize = 8;
 
 type Decode = dyn FnMut(&mut Segment, bool, &AtomicBool) -> Result<String, String> + Send;
@@ -77,9 +78,15 @@ impl Asr {
     }
 
     async fn transcribe(&self, socket: &mut WebSocket) -> Result<(), Fault> {
+        let opened = Instant::now();
+        #[cfg(feature = "asr-timing")]
+        let socket_id = {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        };
         let mut input = Input::default();
         let mut segment = Segment::default();
-        let setup = Instant::now() + Duration::from_secs(8);
+        let setup = opened + Duration::from_secs(8);
         while !input.configured {
             timeout_at(setup, input.read(socket))
                 .await
@@ -87,42 +94,61 @@ impl Asr {
         }
         loop {
             while !segment.due(input.committed()) {
-                // A microphone may be enabled and quiet indefinitely. Once
-                // audio starts, abandon a stalled or uncommitted fragment.
-                if input.received == 0 {
-                    input.read(socket).await?;
-                } else {
-                    timeout(Duration::from_secs(8), input.read(socket))
-                        .await
-                        .map_err(|_| Fault::Invalid)??;
-                }
+                input.read(socket).await?;
                 input.append_to(&mut segment)?;
             }
 
             // Preserve FIFO position during incoming frames. Acquire before
             // spawning so cancelled waiters cannot fill the blocking pool.
+            #[cfg(feature = "asr-timing")]
+            let eligible = Instant::now();
             let deadline = input
                 .commit_deadline
                 .unwrap_or_else(|| Instant::now() + MODEL_BUDGET);
             let mut model = input
                 .drain(socket, self.model.clone().lock_owned(), deadline, None)
                 .await?;
+            #[cfg(feature = "asr-timing")]
+            let acquired = Instant::now();
             input.append_to(&mut segment)?;
             let done = input.committed();
             let cancel = Cancel::default();
             let flag = cancel.0.clone();
+            #[cfg(feature = "asr-timing")]
+            let queued = Instant::now();
             let task = tokio::task::spawn_blocking(move || {
+                #[cfg(feature = "asr-timing")]
+                let started = Instant::now();
                 let result = model(&mut segment, done, &flag);
+                #[cfg(feature = "asr-timing")]
+                let result = (result, started, Instant::now());
                 (segment, result)
             });
             let (next, result) = input
                 .drain(socket, task, deadline, (!done).then_some(&cancel))
                 .await?
                 .map_err(|_| Fault::Inference)?;
+            #[cfg(feature = "asr-timing")]
+            let (result, started, finished) = result;
             segment = next;
+            #[cfg(feature = "asr-timing")]
+            let timing = Timing {
+                socket_id,
+                opened,
+                eligible,
+                acquired,
+                queued,
+                started,
+                finished,
+                joined: Instant::now(),
+                done,
+                blank: result.as_ref().is_ok_and(|s| s.trim().is_empty()),
+            };
             // A pending commit supersedes any in-flight partial. Re-decode
             // with final semantics, including acoustic corrections.
             if !done && input.committed() {
+                #[cfg(feature = "asr-timing")]
+                timing.report(&input, false);
                 continue;
             }
             let text = result.map_err(|_| Fault::Inference)?;
@@ -131,9 +157,12 @@ impl Asr {
             }
             // Avoid giving the client an actionable but obsolete partial
             // when decoding has fallen more than half a second behind.
-            if done || input.pending.len() <= RATE / 2 {
+            let fresh = done || input.pending.len() <= RATE / 2;
+            if fresh {
                 send(socket, json!({"type":"transcript","segment":input.completed + 1,"text":text,"final":done})).await?;
             }
+            #[cfg(feature = "asr-timing")]
+            timing.report(&input, fresh);
             if done {
                 // Only a final resets state. The client waits for that final
                 // before sending audio from the next acoustic segment.
@@ -146,6 +175,56 @@ impl Asr {
                 input.append_to(&mut segment)?;
             }
         }
+    }
+}
+
+// Test builds only. Record completed passes, including discarded hypotheses.
+// Timestamps are relative to socket admission. No wall clock, addresses,
+// credentials, PCM, transcript content, or upstream diagnostics.
+#[cfg(feature = "asr-timing")]
+struct Timing {
+    socket_id: u64,
+    opened: Instant,
+    eligible: Instant,
+    acquired: Instant,
+    queued: Instant,
+    started: Instant,
+    finished: Instant,
+    joined: Instant,
+    done: bool,
+    blank: bool,
+}
+
+#[cfg(feature = "asr-timing")]
+impl Timing {
+    fn record(&self, input: &Input, sent: bool, end: Instant) -> Value {
+        let ms = |start: Instant, stop: Instant| (stop - start).as_micros() as f64 / 1000.;
+        let first = input.first_pcm.unwrap_or(self.opened);
+        json!({
+            "socket": self.socket_id,
+            "segment": input.completed + 1,
+            "first_pcm_ms": ms(self.opened, first),
+            "eligible_ms": ms(self.opened, self.eligible),
+            "lock_ms": ms(self.eligible, self.acquired),
+            "spawn_ms": ms(self.queued, self.started),
+            "decode_ms": ms(self.started, self.finished),
+            "join_ms": ms(self.finished, self.joined),
+            "send_ms": if sent { ms(self.joined, end) } else { 0. },
+            "end_ms": ms(self.opened, end),
+            "samples": input.received - input.pending.len(),
+            "pending_ms": input.pending.len() * 1000 / RATE,
+            "stale": u8::from(!self.done && input.pending.len() > RATE / 2),
+            "superseded": u8::from(!self.done && input.committed()),
+            "blank": u8::from(self.blank),
+            "done": u8::from(self.done),
+            "sent": u8::from(sent),
+        })
+    }
+
+    fn report(&self, input: &Input, sent: bool) {
+        use std::io::Write;
+        let row = self.record(input, sent, Instant::now());
+        let _ = writeln!(std::io::stderr().lock(), "{row}");
     }
 }
 
@@ -175,7 +254,10 @@ struct Input {
     completed: u64,
     received: usize,
     pending: Vec<i16>,
+    fragment_deadline: Option<Instant>,
     commit_deadline: Option<Instant>,
+    #[cfg(feature = "asr-timing")]
+    first_pcm: Option<Instant>,
 }
 
 impl Input {
@@ -184,15 +266,29 @@ impl Input {
     }
 
     async fn read(&mut self, socket: &mut WebSocket) -> Result<(), Fault> {
-        let msg = socket
-            .recv()
-            .await
-            .ok_or(Fault::Closed)?
-            .map_err(|_| Fault::Closed)?;
+        // Quiet before speech is unlimited. Once a fragment starts, only
+        // new PCM extends its deadline, even during model contention.
+        let packet = if let Some(end) = self.fragment_deadline {
+            timeout_at(end, socket.recv())
+                .await
+                .map_err(|_| Fault::Invalid)?
+        } else {
+            socket.recv().await
+        };
+        let msg = packet.ok_or(Fault::Closed)?.map_err(|_| Fault::Closed)?;
         self.receive(msg)
     }
 
     fn receive(&mut self, message: Message) -> Result<(), Fault> {
+        self.receive_at(message, Instant::now())
+    }
+
+    fn receive_at(&mut self, message: Message, now: Instant) -> Result<(), Fault> {
+        // timeout_at polls ready I/O first. A buffered Ping or late commit
+        // must not revive an expired grant for this fragment.
+        if self.fragment_deadline.is_some_and(|end| now >= end) {
+            return Err(Fault::Invalid);
+        }
         match message {
             Message::Close(_) => return Err(Fault::Closed),
             Message::Ping(_) | Message::Pong(_) => (),
@@ -216,7 +312,8 @@ impl Input {
                             && !self.committed()
                             && data["segment"].as_u64() == Some(self.completed + 1) =>
                     {
-                        self.commit_deadline = Some(Instant::now() + MODEL_BUDGET);
+                        self.fragment_deadline = None;
+                        self.commit_deadline = Some(now + MODEL_BUDGET);
                     }
                     _ => return Err(Fault::Invalid),
                 }
@@ -232,6 +329,9 @@ impl Input {
                 if self.pending.len() + count > MAX_PENDING {
                     return Err(Fault::Busy);
                 }
+                #[cfg(feature = "asr-timing")]
+                self.first_pcm.get_or_insert(now);
+                self.fragment_deadline = Some(now + FRAGMENT_IDLE);
                 self.received += count;
                 self.pending.extend(
                     bytes

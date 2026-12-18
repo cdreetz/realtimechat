@@ -97,6 +97,15 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
     }
 }
 
+/// Keep pointer and keyboard input out of the panel between the Stop receipt
+/// and AppKit's modal loop. Leave the toolbar and global Stop available.
+@MainActor
+private final class SetupShield: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) {}
+}
+
 @MainActor
 final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private let helperConfig = HelperConfiguration(
@@ -113,6 +122,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private lazy var workspace = test ? NotificationCenter() : NSWorkspace.shared.notificationCenter
     private var observers = [NSObjectProtocol]()
     private var cancelSettings: (() -> Void)?
+    private enum SetupAction { case diagnostics, settings, forgetKey }
+    private var pendingSetup: SetupAction?
+    private var shield: SetupShield?
     private var stopRequests: [UUID: URLSessionTask] = [:]
     private let area = NSView()
     private var window: NSWindow!
@@ -258,6 +270,53 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func diagnostics() {
+        if !test { requestSetup(.diagnostics) }
+    }
+
+    @objc private func settings() {
+        if !test { requestSetup(.settings) }
+    }
+
+    @objc private func forgetKey() {
+        if !test { requestSetup(.forgetKey) }
+    }
+
+    // These operations can open a modal dialog that blocks toolbar Stop.
+    // Wait for the authenticated controller to release capture and cancel
+    // foreground work before presenting it. Never resume an old request.
+    private func requestSetup(_ action: SetupAction) {
+        guard !exiting, !lifecycle.requiresPreview, cancelSettings == nil, pendingSetup == nil else { return }
+        guard session != nil else { return presentSetup(action) }
+        pendingSetup = action
+        let cover = SetupShield(frame: area.bounds)
+        cover.autoresizingMask = [.width, .height]
+        area.addSubview(cover)
+        shield = cover
+        window.makeFirstResponder(cover)
+        sendStop(forSetup: true)
+    }
+
+    private func clearSetupRequest() {
+        pendingSetup = nil
+        shield?.removeFromSuperview()
+        shield = nil
+    }
+
+    private func presentSetup(_ action: SetupAction) {
+        guard !exiting, !lifecycle.requiresPreview else { return }
+        if test {
+            guard case .stoppingFirst = smokePhase, action == .diagnostics,
+                  pendingSetup == nil, shield == nil, stopRequests.isEmpty else { return exitTest(false) }
+            return smokeStopped(true)
+        }
+        switch action {
+        case .diagnostics: showDiagnostics()
+        case .settings: showSettings()
+        case .forgetKey: removeKey()
+        }
+    }
+
+    private func showDiagnostics() {
         let permission: String
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: permission = "Allowed by macOS"
@@ -323,6 +382,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         dialog.addButton(withTitle: "Done")
         dialog.addButton(withTitle: "Accessibility…")
         dialog.addButton(withTitle: "Microphone…")
+        cancelSettings = { [weak dialog] in
+            if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
+        }
+        defer { cancelSettings = nil }
         switch dialog.runModal() {
         case .alertSecondButtonReturn: accessibilitySettings()
         case .alertThirdButtonReturn: microphoneSettings()
@@ -352,7 +415,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         if lifecycle.requiresPreview { cancelSettings?() }
     }
 
-    @objc private func forgetKey() {
+    private func removeKey() {
         let id = generation
         guard !test, !exiting, lifecycle.accepts(id) else { return }
         do {
@@ -365,11 +428,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         } catch { alert("Couldn’t remove the key", error.localizedDescription) }
     }
 
-    @objc private func settings() {
+    private func showSettings() {
         let id = generation
         func current() -> Bool { !exiting && lifecycle.accepts(id) }
         guard !test, current(), cancelSettings == nil else { return }
-        stop()
         let dialog = NSAlert()
         dialog.messageText = "Session settings"
         dialog.informativeText = "Applying restarts the session using the selected tab. Live control lets the agent open and move windows during speech. Some actions require review."
@@ -717,6 +779,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func stop() {
+        sendStop(forSetup: false)
+    }
+
+    private func sendStop(forSetup: Bool) {
         guard let link = session else { return }
         guard service?.isRunning == true else {
             failed("The desktop server is no longer running. Restart preview.")
@@ -741,9 +807,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             } == true
             DispatchQueue.main.async {
                 self.stopRequests.removeValue(forKey: requestID)
-                guard id == self.generation else { return }
-                if self.test { return self.smokeStopped(ok) }
-                if !ok { self.failed("Stop was not acknowledged. The server was closed.") }
+                guard self.lifecycle.accepts(id), !self.exiting else { return }
+                guard ok else { return self.failed("Stop was not acknowledged. The server was closed.") }
+                if forSetup {
+                    guard let action = self.pendingSetup else { return }
+                    self.clearSetupRequest()
+                    self.presentSetup(action)
+                } else if self.test { self.smokeStopped(true) }
             }
         }
         stopRequests[requestID] = task
@@ -757,6 +827,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func retireController() {
+        clearSetupRequest()
         let child = service
         let control = input
         let view = web
@@ -1005,7 +1076,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             guard let self, let webView, webView === self.web else { return }
             guard case .success(let ready) = result, ready as? Bool == true else { return self.exitTest(false) }
             self.smokePhase = .stoppingFirst
-            self.stop()
+            self.requestSetup(.diagnostics)
+            // A second command during the receipt must not replace the
+            // original dialog, enqueue a second stop or enter a modal loop.
+            self.requestSetup(.settings)
+            guard self.pendingSetup == .diagnostics, self.shield?.superview === self.area,
+                  self.stopRequests.count == 1 else { return self.exitTest(false) }
         }
     }
 

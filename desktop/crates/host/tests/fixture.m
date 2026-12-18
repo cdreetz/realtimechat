@@ -1,5 +1,5 @@
-// Disposable AppKit target. The only test-specific AX override is the
-// document URL. Text editing, selections, ownership and AXPress use AppKit.
+// Disposable AppKit target. The test controls the document URL and can
+// switch it during an AXEnabled read. Editing, ownership and AXPress use AppKit.
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
 #import <stdio.h>
@@ -8,10 +8,34 @@
 
 @interface DocumentWindow : NSWindow
 @property(copy) NSString *documentID;
+@property BOOL armAfterDocumentRead;
+@property BOOL switchOnButtonCheck;
 @end
 
 @implementation DocumentWindow
-- (NSString *)accessibilityDocument { return self.documentID; }
+- (NSString *)accessibilityDocument {
+    if (self.armAfterDocumentRead) {
+        self.armAfterDocumentRead = NO;
+        self.switchOnButtonCheck = YES;
+    }
+    return self.documentID;
+}
+@end
+
+// Model a toolbar button retained across documents. Change the document
+// only after AX has read the old one, during the subsequent button check.
+@interface ToolbarButton : NSButton
+@end
+
+@implementation ToolbarButton
+- (BOOL)isAccessibilityEnabled {
+    DocumentWindow *window = (DocumentWindow *)self.window;
+    if (window.switchOnButtonCheck) {
+        window.switchOnButtonCheck = NO;
+        window.documentID = @"file:///rt-ax-test/B";
+    }
+    return [super isAccessibilityEnabled];
+}
 @end
 
 @interface Fixture : NSObject <NSApplicationDelegate>
@@ -38,6 +62,8 @@
 
 - (void)command:(NSString *)op {
     if ([op isEqual:@"reset"]) {
+        self.window.armAfterDocumentRead = NO;
+        self.window.switchOnButtonCheck = NO;
         self.window.documentID = @"file:///rt-ax-test/A";
         [self.window makeFirstResponder:self.first];
         for (NSTextView *view in @[self.first, self.other]) {
@@ -46,6 +72,8 @@
         }
     } else if ([op isEqual:@"document"]) {
         self.window.documentID = @"file:///rt-ax-test/B";
+    } else if ([op isEqual:@"switch-on-check"]) {
+        self.window.armAfterDocumentRead = YES;
     } else if ([op isEqual:@"caret"]) {
         self.first.selectedRange = NSMakeRange(1, 0);
     } else if ([op isEqual:@"select"]) {
@@ -92,8 +120,10 @@
     self.window.title = @"Disposable AX test";
     self.first = [self editorAt:135];
     self.other = [self editorAt:75];
-    NSButton *button = [NSButton buttonWithTitle:@"Count press" target:self action:@selector(pressed:)];
-    button.frame = NSMakeRect(10, 15, 160, 32);
+    ToolbarButton *button = [[ToolbarButton alloc] initWithFrame:NSMakeRect(10, 15, 160, 32)];
+    button.title = @"Count press";
+    button.target = self;
+    button.action = @selector(pressed:);
     [self.window.contentView addSubview:button];
     [self.window center];
     // Leave both windows partly visible even when the cover is in front.

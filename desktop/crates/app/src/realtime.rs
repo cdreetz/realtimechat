@@ -8,16 +8,19 @@ use std::{sync::Arc, time::Duration};
 use tokio::{
     net::TcpStream,
     sync::mpsc::{Receiver, Sender},
-    time::timeout,
+    time::{timeout, timeout_at, Instant},
 };
 use tokio_tungstenite::{
-    tungstenite::{client::IntoClientRequest, Message},
+    tungstenite::{
+        client::IntoClientRequest, error::ProtocolError, handshake::client::Request,
+        protocol::frame::coding::CloseCode, Error as WsError, Message,
+    },
     MaybeTlsStream, WebSocketStream,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
+fn request(cfg: &Config, query: &str) -> Result<Request, String> {
     let url = format!("{}?{}", cfg.realtime_url, query);
     let mut request = url
         .into_client_request()
@@ -29,6 +32,10 @@ async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
             .parse()
             .map_err(|_| "Invalid API key format.")?,
     );
+    Ok(request)
+}
+
+async fn dial(request: Request) -> Result<Socket, WsError> {
     let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(4 * 1024 * 1024))
         .max_frame_size(Some(4 * 1024 * 1024));
@@ -37,10 +44,19 @@ async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
         tokio_tungstenite::connect_async_with_config(request, Some(limits), true),
     )
     .await
-    .map_err(|_| "Realtime connection timed out.")?
-    .map_err(|_| "Could not connect to Realtime. Check API key and model access.")?;
+    .map_err(|_| WsError::Io(std::io::ErrorKind::TimedOut.into()))??;
     Ok(ws)
 }
+
+async fn connect(cfg: &Config, query: &str) -> Result<Socket, String> {
+    dial(request(cfg, query)?).await.map_err(|err| match err {
+        WsError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            "Realtime connection timed out.".into()
+        }
+        _ => "Could not connect to Realtime. Check API key and model access.".into(),
+    })
+}
+
 async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {
     socket
         .send(Message::Text(event.to_string().into()))
@@ -48,35 +64,36 @@ async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {
         .map_err(|_| "Lost Realtime connection.".into())
 }
 
+fn decode_event(text: &str) -> Result<Value, String> {
+    let data: Value = serde_json::from_str(text).map_err(|_| "Invalid Realtime event.")?;
+    match data["type"].as_str() {
+        Some("error" | "conversation.item.input_audio_transcription.failed") => {
+            let code = data["error"]["code"]
+                .as_str()
+                .filter(|code| {
+                    matches!(
+                        *code,
+                        "speech_overloaded"
+                            | "invalid_speech_input"
+                            | "speech_failed"
+                            | "invalid_api_key"
+                            | "rate_limit_exceeded"
+                            | "model_not_found"
+                    )
+                })
+                .unwrap_or("unknown");
+            Err(format!(
+                "Realtime API error ({code}). Check model access and configuration."
+            ))
+        }
+        _ => Ok(data),
+    }
+}
+
 async fn receive(socket: &mut Socket) -> Result<Value, String> {
     loop {
         match socket.next().await {
-            Some(Ok(Message::Text(text))) => {
-                let data: Value =
-                    serde_json::from_str(&text).map_err(|_| "Invalid Realtime event.")?;
-                match data["type"].as_str() {
-                    Some("error" | "conversation.item.input_audio_transcription.failed") => {
-                        let code = data["error"]["code"]
-                            .as_str()
-                            .filter(|code| {
-                                matches!(
-                                    *code,
-                                    "speech_overloaded"
-                                        | "invalid_speech_input"
-                                        | "speech_failed"
-                                        | "invalid_api_key"
-                                        | "rate_limit_exceeded"
-                                        | "model_not_found"
-                                )
-                            })
-                            .unwrap_or("unknown");
-                        return Err(format!(
-                            "Realtime API error ({code}). Check model access and configuration."
-                        ));
-                    }
-                    _ => return Ok(data),
-                }
-            }
+            Some(Ok(Message::Text(text))) => return decode_event(&text),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
             _ => return Err("Realtime connection closed.".into()),
         }
@@ -143,6 +160,224 @@ fn ingest(
     }
 }
 
+fn transcription_session(cfg: &Config) -> Value {
+    json!({"type":"session.update","session":{"type":"transcription","audio":{"input":{
+        "format":{"type":"audio/pcm","rate":24000},"transcription":{"model":cfg.asr_model},"turn_detection":null
+    }}}})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemoteFailure {
+    Lost,
+    Fatal(String),
+}
+
+// Only a broken link is safe to retry. In particular rustls can report a
+// certificate failure as Io(InvalidData). Never echo a URL or response body.
+fn remote_failure(error: WsError) -> RemoteFailure {
+    use std::io::ErrorKind::*;
+    use RemoteFailure::{Fatal, Lost};
+    match error {
+        WsError::ConnectionClosed
+        | WsError::AlreadyClosed
+        | WsError::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake | ProtocolError::HandshakeIncomplete,
+        ) => Lost,
+        WsError::Io(e) => match e.kind() {
+            ConnectionRefused | ConnectionReset | ConnectionAborted | NotConnected | BrokenPipe
+            | TimedOut | UnexpectedEof | Interrupted | NetworkDown | NetworkUnreachable
+            | HostUnreachable => Lost,
+            _ => Fatal("Private speech connection failed. Check the endpoint and TLS.".into()),
+        },
+        WsError::Http(response) => match response.status().as_u16() {
+            502..=504 => Lost,
+            401 | 403 => {
+                Fatal("Private speech authorization failed. Check the gateway token.".into())
+            }
+            _ => Fatal("Private speech handshake rejected.".into()),
+        },
+        _ => Fatal("Invalid private speech connection or protocol.".into()),
+    }
+}
+
+struct Heartbeat {
+    next: Instant,
+    pending: Option<[u8; 8]>,
+}
+
+impl Heartbeat {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now + Duration::from_secs(1),
+            pending: None,
+        }
+    }
+
+    fn poll(&mut self, now: Instant) -> Result<Option<Message>, RemoteFailure> {
+        if now < self.next {
+            return Ok(None);
+        }
+        if self.pending.is_some() {
+            return Err(RemoteFailure::Lost);
+        }
+        let token = rand::random::<[u8; 8]>();
+        self.pending = Some(token);
+        self.next = now + Duration::from_secs(2);
+        Ok(Some(Message::Ping(token.to_vec().into())))
+    }
+
+    fn pong(&mut self, payload: &[u8], now: Instant) {
+        if now < self.next && self.pending.as_ref().is_some_and(|p| p == payload) {
+            *self = Self::new(now);
+        }
+    }
+}
+
+async fn remote_send(
+    ws: &mut Socket,
+    packet: Message,
+    deadline: Option<Instant>,
+) -> Result<(), RemoteFailure> {
+    let limit = Instant::now() + Duration::from_secs(1);
+    let until = deadline.map_or(limit, |d| d.min(limit));
+    timeout_at(until, ws.send(packet))
+        .await
+        .map_err(|_| RemoteFailure::Lost)?
+        .map_err(remote_failure)
+}
+
+struct RemoteSegment {
+    id: u64,
+    sent_pcm: bool,
+    committed: Option<(bool, Instant)>,
+    utterance: Utterance,
+}
+
+impl RemoteSegment {
+    fn new() -> Self {
+        Self {
+            id: 1,
+            sent_pcm: false,
+            committed: None,
+            utterance: Utterance::default(),
+        }
+    }
+
+    fn transcript(&mut self, text: &str) -> Result<Option<(String, bool)>, String> {
+        let data = decode_event(text)?;
+        if data["type"] != "transcript" {
+            return Err("Unexpected remote speech event.".into());
+        }
+        if data["segment"].as_u64() != Some(self.id) {
+            return Err("Mismatched remote speech segment.".into());
+        }
+        let done = data["final"].as_bool().ok_or("Missing speech boundary.")?;
+        let part = data["text"].as_str().ok_or("Missing transcript.")?;
+        if !self.sent_pcm {
+            return Err("Unexpected remote speech event.".into());
+        }
+        let boundary = if done {
+            let (endpoint, _) = self
+                .committed
+                .take()
+                .ok_or("Unexpected remote completion.")?;
+            self.id = self.id.checked_add(1).ok_or("Speech session exhausted.")?;
+            self.sent_pcm = false;
+            Some(endpoint)
+        } else {
+            None
+        };
+        // Each hypothesis replaces the previous one. A partial crossing our
+        // commit must be validated but must never authorize an early action.
+        let result = self.utterance.update(part.to_owned(), boundary)?;
+        Ok(self.committed.is_none().then_some(result))
+    }
+}
+
+pub async fn remote_transcribe(
+    cfg: Arc<Config>,
+    generation: u64,
+    mut frames: Receiver<Audio>,
+    tx: Sender<Event>,
+) -> Result<(), RemoteFailure> {
+    use RemoteFailure::{Fatal, Lost};
+    let req = request(&cfg, "intent=transcription").map_err(Fatal)?;
+    let mut ws = dial(req).await.map_err(remote_failure)?;
+    let update = Message::Text(transcription_session(&cfg).to_string().into());
+    remote_send(&mut ws, update, None).await?;
+    let mut heartbeat = Heartbeat::new(Instant::now());
+    let mut segment = RemoteSegment::new();
+    let publish = |event| {
+        tx.try_send(event)
+            .map_err(|_| Fatal("Speech recognition fell behind. Start the mic to retry.".into()))
+    };
+    publish(Event::MicReady { generation })?;
+    loop {
+        // Check elapsed time on every pass, even with both directions busy.
+        // Keep the select fair between input and output and service control
+        // frames while waiting for the server to finalize a committed chunk.
+        let now = Instant::now();
+        if let Some(ping) = heartbeat.poll(now)? {
+            remote_send(&mut ws, ping, Some(heartbeat.next)).await?;
+            continue;
+        }
+        let mut wake = heartbeat.next;
+        if let Some((_, deadline)) = segment.committed {
+            if now >= deadline {
+                return Err(Fatal(
+                    "Speech provider timed out completing a segment.".into(),
+                ));
+            }
+            wake = wake.min(deadline);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep_until(wake) => continue,
+            frame = frames.recv(), if segment.committed.is_none() => {
+                let deadline = heartbeat.pending.is_some().then_some(heartbeat.next);
+                match frame {
+                    Some(Audio::Pcm(samples)) if !samples.is_empty() => {
+                        let pcm: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+                        remote_send(&mut ws, Message::Binary(pcm.into()), deadline).await?;
+                        segment.sent_pcm = true;
+                    }
+                    Some(Audio::Pcm(_)) => continue,
+                    Some(boundary @ (Audio::Continue | Audio::Commit)) => {
+                        let commit = json!({"type":"input_audio_buffer.commit","segment":segment.id});
+                        remote_send(&mut ws, Message::Text(commit.to_string().into()), deadline).await?;
+                        let complete_by = Instant::now() + Duration::from_secs(8);
+                        segment.committed = Some((matches!(boundary, Audio::Commit), complete_by));
+                    }
+                    None => return Ok(()),
+                }
+            }
+            packet = ws.next() => {
+                let packet = packet.ok_or(Lost)?.map_err(remote_failure)?;
+                match packet {
+                    Message::Ping(_) => (), // tungstenite queues the matching pong
+                    Message::Pong(bytes) => heartbeat.pong(&bytes, Instant::now()),
+                    Message::Close(frame) => {
+                        return Err(match frame.map(|f| f.code) {
+                            None | Some(CloseCode::Normal | CloseCode::Away | CloseCode::Restart) => Lost,
+                            _ => Fatal("Private speech session rejected.".into()),
+                        });
+                    }
+                    Message::Text(text) => {
+                        // The deadline and socket can wake together. Never
+                        // publish text from an already expired link.
+                        if heartbeat.pending.is_some() && Instant::now() >= heartbeat.next {
+                            return Err(Lost);
+                        }
+                        if let Some((text, done)) = segment.transcript(&text).map_err(Fatal)? {
+                            publish(Event::Transcript { generation, text, done })?;
+                        }
+                    }
+                    _ => return Err(Fatal("Unexpected remote speech event.".into())),
+                }
+            }
+        }
+    }
+}
+
 pub async fn transcribe(
     cfg: Arc<Config>,
     generation: u64,
@@ -191,15 +426,12 @@ pub async fn transcribe(
         return Ok(());
     }
     let mut ws = connect(&cfg, "intent=transcription").await?;
-    send(&mut ws,json!({"type":"session.update","session":{"type":"transcription","audio":{"input":{
-        "format":{"type":"audio/pcm","rate":24000},"transcription":{"model":cfg.asr_model},"turn_detection":null
-    }}}})).await?;
+    send(&mut ws, transcription_session(&cfg)).await?;
     let mut text = String::new();
     let mut active: Option<String> = None;
     let mut committed = None;
     let mut deadline = tokio::time::Instant::now();
     let mut recent = std::collections::VecDeque::with_capacity(32);
-    let mut remote_segment = 1u64;
     let mut bytes = Vec::with_capacity(14400);
     loop {
         tokio::select! {
@@ -208,51 +440,19 @@ pub async fn transcribe(
             }
             frame = frames.recv(), if committed.is_none() => match frame {
                 Some(Audio::Pcm(samples)) => {
-                    if cfg.remote {
-                        let frame: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
-                        ws.send(Message::Binary(frame.into())).await.map_err(|_|"Speech link lost.")?;
-                        continue;
-                    }
                     bytes.clear();
                     bytes.extend(samples.iter().flat_map(|s|s.to_le_bytes()));
                     send(&mut ws,json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(&bytes)})).await?;
                 }
                 Some(boundary @ (Audio::Continue | Audio::Commit)) => {
                     committed = Some(matches!(boundary, Audio::Commit));
-                    let mut commit = json!({"type":"input_audio_buffer.commit"});
-                    if cfg.remote { commit["segment"] = json!(remote_segment); }
-                    send(&mut ws,commit).await?;
+                    send(&mut ws,json!({"type":"input_audio_buffer.commit"})).await?;
                     deadline = tokio::time::Instant::now()+Duration::from_secs(8);
                 }
                 None => return Ok(()),
             },
             data = receive(&mut ws) => {
                 let data = data?;
-                if cfg.remote {
-                    // Each private-server hypothesis replaces the previous one.
-                    // The server sends a single final only in response to a commit.
-                    if data["type"] != "transcript" {
-                        return Err("Unexpected remote speech event.".into());
-                    }
-                    if data["segment"].as_u64() != Some(remote_segment) {
-                        return Err("Mismatched remote speech segment.".into());
-                    }
-                    let done = data["final"].as_bool().ok_or("Missing speech boundary.")?;
-                    let boundary = if done {
-                        remote_segment = remote_segment.checked_add(1).ok_or("Speech session exhausted.")?;
-                        Some(committed.take().ok_or("Unexpected remote completion.")?)
-                    } else { None };
-                    let part = data["text"].as_str().ok_or("Missing transcript.")?;
-                    let (full, endpoint) = utterance.update(part.to_owned(), boundary)?;
-                    // A partial can cross our commit in flight. Validate it
-                    // above, but never use it to authorize an early action.
-                    // This applies to internal acoustic boundaries as well.
-                    if !done && committed.is_some() {
-                        continue;
-                    }
-                    tx.send(Event::Transcript{generation,text:full,done:endpoint}).await.map_err(|_|"Cancelled")?;
-                    continue;
-                }
                 let done = match data["type"].as_str() {
                     Some("conversation.item.input_audio_transcription.delta") => false,
                     Some("conversation.item.input_audio_transcription.completed") => true,
@@ -381,6 +581,101 @@ pub async fn synthesize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_on_time_matching_pong_rearms_the_watchdog() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut heartbeat = Heartbeat::new(start);
+        assert!(heartbeat.poll(at(999)).unwrap().is_none());
+        let Some(Message::Ping(first)) = heartbeat.poll(at(1000)).unwrap() else {
+            panic!("missing ping");
+        };
+        assert_eq!(first.len(), 8);
+        heartbeat.pong(&first, at(1150));
+        heartbeat.pong(&first, at(1800)); // duplicate cannot defer the next ping
+        assert!(heartbeat.poll(at(2149)).unwrap().is_none());
+        let Some(Message::Ping(second)) = heartbeat.poll(at(2150)).unwrap() else {
+            panic!("missing second ping");
+        };
+        heartbeat.pong(&second[..7], at(2300));
+        assert!(heartbeat.poll(at(4149)).unwrap().is_none());
+        heartbeat.pong(&second, at(4150));
+        assert_eq!(heartbeat.poll(at(4150)), Err(RemoteFailure::Lost));
+    }
+
+    #[test]
+    fn retry_transport_loss_only_and_redact_server_errors() {
+        use std::io::ErrorKind;
+        use tokio_tungstenite::tungstenite::http::Response;
+        use RemoteFailure::{Fatal, Lost};
+        let status = |code: u16| {
+            let response = Response::builder()
+                .status(code)
+                .body(Some(b"sensitive".to_vec()))
+                .unwrap();
+            remote_failure(WsError::Http(Box::new(response)))
+        };
+        for code in [502, 503, 504] {
+            assert_eq!(status(code), Lost);
+        }
+        for code in [400, 401, 403, 404, 429, 500] {
+            assert!(matches!(status(code), Fatal(s) if !s.contains("sensitive")));
+        }
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+        ] {
+            assert_eq!(remote_failure(WsError::Io(kind.into())), Lost);
+        }
+        for kind in [ErrorKind::InvalidData, ErrorKind::PermissionDenied] {
+            assert!(matches!(remote_failure(WsError::Io(kind.into())), Fatal(_)));
+        }
+        assert_eq!(
+            remote_failure(WsError::Protocol(
+                ProtocolError::ResetWithoutClosingHandshake
+            )),
+            Lost
+        );
+        assert!(matches!(
+            remote_failure(WsError::Protocol(ProtocolError::WrongHttpMethod)),
+            Fatal(_)
+        ));
+    }
+
+    #[test]
+    fn private_transcripts_require_pcm_for_each_segment_and_finals_require_commit() {
+        let mut segment = RemoteSegment::new();
+        let packet = |id: u64, done: bool, text: &str| {
+            json!({"type":"transcript","segment":id,"final":done,"text":text}).to_string()
+        };
+        let first = packet(1, false, "Open Notes");
+        assert!(segment.transcript(&first).is_err());
+        segment.sent_pcm = true;
+        assert!(segment.transcript(&packet(1, true, "Open Notes")).is_err());
+        segment.committed = Some((false, Instant::now()));
+        assert_eq!(segment.transcript(&first).unwrap(), None);
+        assert_eq!(
+            segment.transcript(&packet(1, true, "Do not")).unwrap(),
+            Some(("Do not".into(), false))
+        );
+        assert!(segment.transcript(&packet(2, false, "Open Notes")).is_err());
+        segment.sent_pcm = true;
+        assert!(segment.transcript(&first).is_err());
+        segment.committed = Some((true, Instant::now()));
+        assert_eq!(
+            segment.transcript(&packet(2, true, "open Notes")).unwrap(),
+            Some(("Do not open Notes".into(), true))
+        );
+        assert!(!segment.sent_pcm);
+        assert!(segment.transcript("malformed").is_err());
+        let err = segment
+            .transcript(r#"{"type":"error","error":{"code":"sensitive"}}"#)
+            .unwrap_err();
+        assert!(err.contains("unknown") && !err.contains("sensitive"));
+    }
 
     #[test]
     fn long_turn_is_cumulative_across_internal_boundaries() {

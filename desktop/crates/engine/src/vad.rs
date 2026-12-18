@@ -93,12 +93,7 @@ impl Vad {
                 && words.next().is_none());
     }
 
-    /// Supply exactly 20 ms of signed 16-bit PCM per call. Invalid frame
-    /// sizes are ignored. No allocation on the steady-state audio path.
-    pub fn push(&mut self, frame: &[i16]) -> Option<VadEvent> {
-        if frame.len() != FRAME_SAMPLES {
-            return None;
-        }
+    fn measure(&mut self, frame: &[i16]) -> (f32, bool) {
         let mut energy = 0.0;
         let mut difference = 0.0;
         for &sample in frame {
@@ -115,6 +110,24 @@ impl Vad {
         // For a tone, the ratio is 2 - 2*cos(2*pi*f/24000). Speech typically
         // has much more variation than a 50/60 Hz hum and less than white noise.
         let voiced_band = difference > 0.00065 * energy && difference < 1.35 * energy;
+        (rms, voiced_band)
+    }
+
+    /// Detect a fresh pause after a link failure without buffering audio,
+    /// emitting an onset or teaching the noise estimator to ignore speech.
+    /// Call reset before returning to ordinary capture.
+    pub fn quiet_frame(&mut self, frame: &[i16; FRAME_SAMPLES]) -> bool {
+        let (rms, voiced_band) = self.measure(frame);
+        !voiced_band || rms < (self.noise * 1.65).max(95.)
+    }
+
+    /// Supply exactly 20 ms of signed 16-bit PCM per call. Invalid frame
+    /// sizes are ignored. No allocation on the steady-state audio path.
+    pub fn push(&mut self, frame: &[i16]) -> Option<VadEvent> {
+        if frame.len() != FRAME_SAMPLES {
+            return None;
+        }
+        let (rms, voiced_band) = self.measure(frame);
         if self.speaking() {
             let threshold = (self.noise * 1.65).max(95.);
             // The filter can ring for a frame after an abrupt stop. Near

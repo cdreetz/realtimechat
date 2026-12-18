@@ -1,8 +1,46 @@
 # Desktop validation
 
-## Session recovery and single-app launches
+## Private speech recovery on Apple Silicon and H200
 
-The current Apple Silicon development ZIP has SHA-256 `8951aa0de1d42a5a02336c6069653e96d1219d6b13c75f025f42450a4db4403d`. The Mac tests used preview with synthetic input. The package is signed ad hoc. [Measurements from December 18 UTC](session-validation.json) include the earlier slow run and individual hosted requests.
+**Development preview, December 18 UTC.** The packaged Mac helper ran over an authenticated SSH tunnel to a dedicated Prime H200. A test relay cut the first recognizer connection immediately after forwarding one nonempty partial. The service used Whisper small.en, Qwen3 1.7B Q8 and Piper. All audio input was synthetic. No personal files, microphone, speakers or real Mac controls participated. See [individual trials](speech-recovery-validation.json).
+
+| Tested artifact | SHA-256 |
+| --- | --- |
+| `RealtimeDesktop-macOS.zip` | `8e5aecbeaff90ae44b6571e164d84ecb5f34b954693e240ec2326b6bba3b3ed3` |
+| `realtime-inference-linux-sm90.tar.gz` | `f149e900cea85c17096517a435599526631d6205f16c876fb4a20f779c67c3a5` |
+
+The two-job incremental Mac build took 18.01 s at nice 15. Its build directory used 299 MiB. The 2.23 s ZIP audit passed archive, ad hoc signature, entitlements, WebKit, silent audio, authenticated Stop and simulated suspension checks. It covered 138 dependencies and 249 notice files. The first WebKit Stop exercised the setup dialog gate with a duplicate request. The smoke test bypasses the actual modal. The second session exercised ordinary Stop.
+
+### What happened when speech dropped
+
+The same mic grant remained active. The connection reopened in 287 ms. The helper became ready 868 ms after detecting the loss. It required 30 consecutive quiet 20 ms frames. The harness sends the first at time zero, so the last arrived around 581 ms later. Only a new request triggered actions. No interrupted audio or foreground command replayed.
+
+The [paced action test](../tests/remote_action.py) ran once after recovery and twice on fresh sessions. The Mac grammar handled the three-action command. The [question test](../tests/remote_preview.py) separately exercised model planning, speech synthesis, an exact typed tool request and two background jobs per trial. Measurements start after authentication. A held model result can be released almost immediately when a final transcript matches. These are small samples.
+
+| Mac helper observation | Result |
+| --- | ---: |
+| Ordered preview actions | 9/9 |
+| Median first completed preview from start of fresh speech | 1,768 ms |
+| Median lead over final transcript, paired by request | 2,376 ms |
+| Median first reply PCM after final transcript | 446 ms |
+| First reply PCM range across three questions | 309–585 ms |
+| Spoken Stop to clear-audio, median from start of clip | 890 ms |
+| Stop trials with capture disabled and audio cleared | 10/10 |
+
+Nine spoken interruptions used a partial transcript. One needed the final. The slowest took 1,334 ms. The local toolbar shortcut does not wait for speech recognition. The Mac [server-task probe](../tests/remote_tasks_preview.py) observed a running job 72 ms after submission, killed the preview helper, then observed the job still running and eventually complete. Completion was observed 1,007 ms after acknowledgement. A fresh profile retrieved the identical result in 202 ms and verified its removal.
+
+### Reliability and open issues
+
+- On a separate 12-vCPU Prime host, 165 release Rust tests passed, plus two opt-in X11 tests and a real Whisper test. Chromium and all 23 Node audio tests passed. The [10,000-turn run](recovery-soak.json) used simulated providers and completed 6,000 requests, stopped 3,000 and disconnected during 1,000. The [interruption harness](../tests/interruptions.py) found zero stale operations in 500 trials. Native Stop to clear-audio was 0.147 ms median and 0.201 ms p95 on Linux loopback.
+- Two disposable guests exited near the process signal checks. The exit reason inside those guests is unknown. A replacement with an explicit startup process and separate process sessions passed 24 shutdown cycles with no worker replay. After a 6.2 s helper freeze the old connection closed in 0.449 ms and buffered commands were discarded.
+- The combined `tests/verify.sh` repeat passed with the process harnesses in separate sessions. It covered another 500 interruptions with zero stale actions, 24 clean exits, recovery from a 6.2 s suspension and all Chromium checks. The seven additional timing-feature test results overlap the standard release suite and are excluded from its count.
+- During a concurrent release build an earlier Mac trial took 3,333 ms to the first partial. A later diagnostic captured a 581 ms CPU decode, with 560 ms of newer speech pending. The freshness filter withheld that result. Three more trials without compilation delivered first partials in 771–826 ms. None of 57 decode passes was stale. Different hosts and absent per-pass data on the original outlier prevent a firm causal attribution.
+- Four of five [Prime Inference checks](../tests/hosted_preview.py) passed on this ZIP. The first GPT-OSS trial failed a combined streamed-prefix and arithmetic-format assertion. Three GPT-OSS repeats and one Qwen trial passed. Diagnostics now distinguish the failure types under the same acceptance rules. The original failure remains unexplained. The direct OpenAI route previously returned HTTP 401 and remains unverified.
+- The Mac Accessibility preflight reported unavailable. The native AX fixture compiled for syntax and the Rust host passed Apple Silicon cross-target Clippy. Real Mac actions, physical mic and playback, sleep and wake, sustained conversation quality, Developer ID signing and notarization remain release checks. See [Mac acceptance](../packaging/macos/README.md#test-the-exact-zip).
+
+## Earlier session recovery and single-app launches
+
+The preceding Apple Silicon development ZIP has SHA-256 `8951aa0de1d42a5a02336c6069653e96d1219d6b13c75f025f42450a4db4403d`. The Mac tests used preview with synthetic input. The package is signed ad hoc. [Measurements from December 18 UTC](session-validation.json) include the earlier slow run and individual hosted requests.
 
 ### Mac client and speech overlap
 
@@ -43,7 +81,7 @@ Accessibility was unavailable. A physical sleep cycle, real Mac controls, microp
 
 ## Apple Silicon and private Prime inference
 
-The following earlier Mac build and H200 server archive were checked together over SSH. The new client checks above used the CPU gateway. Keep the files on their intended platforms.
+The following earlier Mac build and H200 server archive were checked together over SSH. Keep the files on their intended platforms.
 
 | Artifact | SHA-256 |
 | --- | --- |

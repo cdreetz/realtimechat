@@ -285,7 +285,21 @@ fn document_and_caret() {
         assert_eq!(fixture.call("read"), changed);
         assert!(execute(&press).is_err());
     }
-    fixture.call("reset");
+    // AX initially returns the approved document. Reading AXEnabled on the
+    // same button switches the document without changing the label or field.
+    let before = fixture.call("reset");
+    let press = button();
+    assert_eq!(fixture.call("switch-on-check"), before);
+    let error = execute(&press).unwrap_err();
+    assert_eq!(error, "Document changed. Inspect again");
+    let mut changed = before.clone();
+    changed["document"] = json!("file:///rt-ax-test/B");
+    assert_eq!(fixture.call("read"), changed);
+    // Even after returning to the original document the handle is consumed.
+    assert_eq!(fixture.call("reset"), before);
+    assert!(execute(&press).is_err());
+    assert_eq!(fixture.call("read"), before);
+
     let press = button();
     execute(&press).unwrap();
     assert!(execute(&press).is_err());

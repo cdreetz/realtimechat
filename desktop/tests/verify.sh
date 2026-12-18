@@ -19,7 +19,7 @@ python3 tests/test_compare_continuous.py
 python3 tests/score_voice.py --self-test
 python3 tests/score_voice.py docs/acoustic-replay.jsonl
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo check --locked -p rt-host --target aarch64-apple-darwin
+cargo clippy --locked -p rt-host --target aarch64-apple-darwin --all-targets -- -D warnings
 cargo bench --locked -p rt-engine --bench dispatch
 cargo run --locked -p rt-engine --example vad_replay -- "$SPEECH_SAMPLE"
 sh crates/host/tests/xvfb.sh
@@ -27,6 +27,8 @@ if [ -n "$LOCAL_MODEL" ]; then
     cargo build --locked -p realtime-desktop --release --features local-asr
     cargo test --locked --release --workspace --exclude rt-gateway --all-features
     cargo test --locked --release -p rt-gateway --features asr
+    cargo test --locked --release -p rt-gateway --features asr-timing --lib
+    cargo clippy --locked --release -p rt-gateway --features asr-timing --all-targets -- -D warnings
     cargo build --locked --release -p rt-gateway --features asr
     python3 tests/supervisor.py --cpu-gateway target/release/rt-gateway
     python3 tests/gateway.py target/release/rt-gateway "$LOCAL_MODEL"
@@ -43,12 +45,15 @@ sh tests/desktop.sh
 sh tests/controls.sh
 sh tests/insert.sh
 python3 tests/interruptions.py
-python3 tests/launcher_exit.py
-python3 tests/controller_timeout.py
+# These tests interrupt and suspend their own helper processes. Give each
+# harness an independent session and propagate its actual exit status.
+setsid --wait python3 tests/launcher_exit.py
+setsid --wait python3 tests/controller_timeout.py
 python3 tests/launch_scope.py
 python3 tests/speech_burst.py
 python3 tests/recovery.py
 python3 tests/remote.py
+python3 tests/speech_recovery.py
 python3 tests/managed.py target/release/realtime-desktop
 python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs

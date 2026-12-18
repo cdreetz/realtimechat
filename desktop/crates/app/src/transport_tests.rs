@@ -179,11 +179,15 @@ async fn fixture() -> String {
 }
 
 pub(super) async fn fixture_config() -> Arc<Config> {
+    fixture_with_speech(false).await
+}
+
+pub(super) async fn fixture_with_speech(remote: bool) -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
         live: false,
-        remote: false,
+        remote,
         piper: None,
         tasks: None,
         stop: watch::channel(0).0,

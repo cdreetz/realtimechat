@@ -1,5 +1,12 @@
-"""Opt-in paced Stop and re-arm probe for a private Linux GPU service."""
+"""Paced Stop and re-arm probe for a private Linux GPU service.
+
+For a Mac preview, generate clips with --write-clips DIR on Debian 12
+with eSpeak NG and SoX. Copy that directory and use --clips DIR --binary
+HELPER on the Mac. Accept only the five pinned synthetic recordings.
+"""
+import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -10,7 +17,21 @@ import tempfile
 from time import monotonic
 import websockets
 
-from continuous_voice import Check, audio, local_env, report, require, SILENCE
+from continuous_voice import Check, audio, local_env, report, require, FRAME, SILENCE
+
+
+CLIPS = (
+    ("Stop.", "bf9c732fea58157457af00200e33f669c9ae4d5fb175a1a4fb9b03710e0bee53"),
+    ("Stop now.", "84a9beeefbbaad45df8b8176aa882d106c729d7695bb20839bf96a9c16edbdd4"),
+    ("Cancel.", "136f8d5869dcfe339e52280bc0390738696f1cba1aea57d83ac9f23ed5b38f39"),
+    ("Never mind.", "e9925268a1771df2c657c09dd00e51e65e3cff30f8abd9e24e8f4b9facfbdd67"),
+    ("Stop everything.", "31b6f66d59c166642748f3bf739804ca308a39d5d5ba4441fda62e7b17c2602e"),
+)
+
+
+def check_clip(raw, digest):
+    require(hashlib.sha256(raw).hexdigest() == digest, "unexpected Stop clip")
+    return [raw[n:n + FRAME] for n in range(0, len(raw), FRAME)]
 
 
 async def trial(ws, phrase, frames):
@@ -92,19 +113,40 @@ async def session(binary, phrase, frames):
                 raise Check("launcher did not shut down")
 
 
-async def main():
+async def main(binary, clips):
     os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
-    binary = Path("target/release/realtime-desktop").resolve(strict=True)
-    phrases = ("Stop.", "Stop now.", "Cancel.", "Never mind.", "Stop everything.")
-    results = [await session(binary, text, audio(text)) for text in phrases]
+    binary = binary.resolve(strict=True)
+    phrases = []
+    for i, (phrase, digest) in enumerate(CLIPS):
+        if clips is None:
+            frames = audio(phrase)
+        else:
+            path = clips / f"{i}.pcm"
+            require(path.is_file() and path.stat().st_size <= 6 * 48000, "invalid Stop clip")
+            frames = check_clip(path.read_bytes(), digest)
+        phrases.append((phrase, frames))
+    results = [await session(binary, text, frames) for text, frames in phrases]
     report(phrases=len(results), passed_twice=sum(results))
     require(all(results), "at least one spoken interruption missed")
 
 
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=Path("target/release/realtime-desktop"))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--clips", type=Path)
+    group.add_argument("--write-clips", type=Path)
+    args = parser.parse_args()
     try:
-        asyncio.run(main())
+        if args.write_clips:
+            data = [b"".join(check_clip(b"".join(audio(text)), digest)) for text, digest in CLIPS]
+            args.write_clips.mkdir(mode=0o700)
+            for i, raw in enumerate(data):
+                (args.write_clips / f"{i}.pcm").write_bytes(raw)
+            report(clips_written=len(data))
+            sys.exit(0)
+        asyncio.run(main(args.binary, args.clips))
     except Exception as error:
         report(status="failed", reason=str(error) if isinstance(error, Check) else type(error).__name__)
         sys.exit(1)

@@ -44,6 +44,8 @@ Each inspection supersedes the previous one. Handles expire after 45 seconds and
 
 Some toolbars and menus survive a tab switch. The host compares document context before and after inspection and again before activation. A change requires another inspection. The comparison uses a fresh keyed fingerprint per inspection. On X11 it includes both window captions, capped at 4 KiB each. On macOS it includes the Accessibility title and document identifier when available, capped at 4,096 UTF-16 units each. Editor and Notes also require a unique visible editable document object on Linux or a focused element in the target window on macOS. The comparison stays local and does not read document text. Only approved control labels, roles and opaque handles go to the planner.
 
+On macOS, validating a button requires several Accessibility calls. A retained toolbar can remain usable even if a tab changes during these calls. The host checks the process, window and document again after reading the button, then checks cancellation and expiry immediately before the press.
+
 An app that reuses the same objects and metadata can hide a content change. The native action and those checks cannot be atomic. Do not switch content or interact with the app between inspection and approval. An accepted action can finish after a stop and there is no automatic undo.
 
 Native requests check cancellation before side effects, with a three-second cooperative worker deadline. A blocked system call may outlast it. A cancelled task retains the session's host execution permit until the underlying worker actually exits.

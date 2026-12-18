@@ -7,6 +7,8 @@ publish = false
 [features]
 default = []
 asr = ["dep:rt-local-asr"]
+# Synthetic latency probes only. Emits numeric per-decode JSON on stderr.
+asr-timing = ["asr"]
 cuda = ["asr", "dep:whisper-rs"]
 
 [[bin]]

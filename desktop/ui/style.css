@@ -113,6 +113,13 @@ h1 { font-size: clamp(30px, 3.25vw, 44px); letter-spacing: -.045em; line-height:
 #stop:hover { background: #683d39; }
 kbd { font: 11px var(--mono); border: 1px solid #ffffff50; padding: 3px 4px; border-radius: 5px; color: #d8e8e3; }
 
+#speech-link:not(:empty) {
+  padding: 8px 6px 0;
+  color: var(--amber);
+  font-size: 13px;
+  font-weight: 550;
+}
+#speech-link[data-state="ready"] { color: var(--jade); }
 #inference {
   display: flex;
   flex-wrap: wrap;

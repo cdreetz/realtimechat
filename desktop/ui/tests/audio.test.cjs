@@ -9,8 +9,8 @@ const read = name => readFileSync(resolve(__dirname, "..", name), "utf8");
 function microphone(sampleRate, acknowledge = true) {
   let Worklet;
   const packets = [];
-  vm.runInNewContext(read("mic.js"), {
-    sampleRate, currentTime: 0,
+  const context = {
+    sampleRate, currentTime: 0, currentFrame: 0,
     registerProcessor(name, ctor) { Worklet = ctor; },
     AudioWorkletProcessor: class {
       port = { postMessage(event, transfer) {
@@ -18,11 +18,17 @@ function microphone(sampleRate, acknowledge = true) {
         if (acknowledge) this.onmessage({ data: event.seq });
       } };
     }
-  });
+  };
+  vm.runInNewContext(read("mic.js"), context);
   const processor = new Worklet();
-  return { packets, processor, feed(samples) {
+  function render(samples) {
+    assert.ok(processor.process([samples ? [samples] : []]));
+    context.currentFrame += samples?.length ?? 128;
+    context.currentTime = context.currentFrame / sampleRate;
+  }
+  return { packets, processor, render, feed(samples) {
     for (let i = 0; i < samples.length; i += 128) {
-      assert.ok(processor.process([[samples.subarray(i, i + 128)]]));
+      render(samples.subarray(i, i + 128));
     }
   } };
 }
@@ -42,6 +48,29 @@ test("worklet stops on teardown even if another device still feeds samples", () 
   const { processor } = microphone(48000);
   processor.port.onmessage({ data: "stop" });
   assert.equal(processor.process([[new Float32Array(128)]]), false);
+});
+
+test("a missing channel cannot splice a partial packet into the replacement input", () => {
+  const d = microphone(24000);
+  for (let i = 0; i < 100; i++) d.render(); // Empty startup, no clocked input yet.
+  assert.equal(d.packets.length, 0);
+  d.feed(new Float32Array(240).fill(-0.5));
+  for (let i = 0; i < 100; i++) d.render();
+  assert.deepEqual(d.packets, [{ gap: true }]);
+  d.feed(new Float32Array(240).fill(0.5));
+  assert.equal(d.packets.length, 1);
+  d.feed(new Float32Array(240).fill(0.5));
+  assert.equal(d.packets[1].seq, 1);
+  assert.equal(d.packets[1].rms, 0.5);
+  const pcm = new DataView(d.packets[1].pcm);
+  for (let i = 0; i < 960; i += 2) assert.equal(pcm.getInt16(i, true), 16384);
+});
+
+test("zero-valued samples are continuous input even on a 44.1 kHz device", () => {
+  const d = microphone(44100);
+  d.feed(new Float32Array(44100));
+  assert.equal(d.packets.length, 50);
+  assert.ok(d.packets.every((packet, i) => packet.seq === i + 1 && packet.rms === 0));
 });
 
 for (const rate of [24000, 44100, 48000, 96000]) {
@@ -252,8 +281,8 @@ function captureDevice({ muted = false, permission } = {}) {
       now += ms;
       if (fire) for (const check of [...checks]) check();
     },
-    packet() {
-      audio.capture.node.port.onmessage({ data: { rms: 0, pcm: new ArrayBuffer(960), seq: sent.length + 1, time: 1 } });
+    packet(time = 1) {
+      audio.capture.node.port.onmessage({ data: { rms: 0, pcm: new ArrayBuffer(960), seq: sent.length + 1, time } });
     }
   };
 }
@@ -305,6 +334,45 @@ test("normal silence stays live until packets stop without a device event", asyn
   assert.equal(d.tracks[0].readyState, "ended");
   assert.equal(d.errors.length, 1);
   assert.equal(d.checks.size, 0);
+});
+
+test("input gap is harmless during startup, fatal once live and scoped to one capture", async () => {
+  const d = captureDevice();
+  await d.audio.startMic();
+  const receive = d.audio.capture.node.port.onmessage;
+  d.advance(500);
+  receive({ data: { gap: true } });
+  d.advance(2499);
+  d.packet();
+  assert.equal(d.sent.length, 1);
+  receive({ data: { gap: true } });
+  assert.match(d.errors[0], /input interrupted/);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.equal(d.checks.size, 0);
+  await d.audio.startMic();
+  d.packet();
+  receive({ data: { gap: true } });
+  assert.equal(d.errors.length, 1);
+  assert.equal(d.tracks[1].readyState, "live");
+  d.audio.close();
+});
+
+test("a frozen render clock cannot disguise lost input, unlike delivery jitter", async () => {
+  const d = captureDevice();
+  await d.audio.startMic();
+  d.packet();
+  // 22 ms to the next render quantum, then 239 ms of delivery lag.
+  d.advance(261);
+  d.audio.context.currentTime = 1.261;
+  for (let i = 0; i < 12; i++) d.packet(1.022 + i * 0.020);
+  assert.equal(d.sent.length, 13);
+  // The render clock only advanced 20 ms during a half-second interruption.
+  d.advance(500);
+  d.audio.context.currentTime = 1.262;
+  d.packet(1.262);
+  assert.equal(d.sent.length, 13);
+  assert.equal(d.tracks[0].readyState, "ended");
+  assert.match(d.errors[0], /input interrupted/);
 });
 
 test("a late packet cannot revive a stalled stream before the next watchdog tick", async () => {

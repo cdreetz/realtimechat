@@ -11,6 +11,30 @@ fn tone(hz: f32, amplitude: f32, frame: usize) -> [i16; FRAME_SAMPLES] {
 }
 
 #[test]
+fn recovery_samples_cannot_enter_a_new_utterance() {
+    let mut vad = Vad::default();
+    for n in 0..100 {
+        assert!(!vad.quiet_frame(&tone(310., 8000., n)));
+        assert!(!vad.speaking());
+    }
+    // Allow the high-pass filter to settle after cutting a tone mid-cycle.
+    vad.quiet_frame(&SILENCE);
+    assert!(vad.quiet_frame(&SILENCE));
+    vad.reset();
+    let mut expected = vec![];
+    for n in 0..3 {
+        let frame = tone(520., 1500., n);
+        expected.extend(frame);
+        if let Some(VadEvent::Start { preroll }) = vad.push(&frame) {
+            assert_eq!(n, 2);
+            assert_eq!(preroll, expected);
+            return;
+        }
+    }
+    panic!("Expected a fresh speech onset");
+}
+
+#[test]
 fn thirty_ms_clicks_dc_mains_and_hiss_do_not_start_speech() {
     let mut vad = Vad::default();
     assert_eq!(vad.push(&[700; FRAME_SAMPLES - 1]), None);

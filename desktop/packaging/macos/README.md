@@ -185,6 +185,8 @@ The launcher reads the session URL on a private stdout pipe. It accepts only an 
 
 The launcher sends **Stop** directly to the authenticated Rust helper. The helper interrupts the foreground turn immediately. It ignores queued foreground commands until the panel acknowledges the latest Stop with its unique receipt. If the controller disconnects first or fails to acknowledge within 900 ms, the endpoint returns HTTP 503. On disconnect the helper rejects replacement controllers until the original deadline. A delayed login on a socket opened during that interval must discard queued input before acting. An acknowledgement from a different connection cannot complete the original request.
 
+Before opening **Check setup**, **Session settings** or the saved-key removal flow, the launcher stops the current foreground turn. If a helper session exists, it waits for an authenticated Stop receipt first. It ignores repeated requests for those dialogs while waiting. Canceling a dialog leaves the mic off. Independent tasks can continue.
+
 The launcher requires HTTP 204 from its own Stop endpoint and closes the helper and panel on failure. Restart and quit explicitly release WebKit capture and suspend playback. The launcher closes the helper’s input pipe and waits for exit off the UI thread before starting a replacement. It sends a termination signal after 1.5 seconds if necessary and forces exit after three seconds if the process is still running.
 
 ## Optional native Keychain check

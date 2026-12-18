@@ -11,6 +11,8 @@ class PCMInput extends AudioWorkletProcessor {
     this.sum = 0;
     this.sent = this.consumed = 0;
     this.stopped = false;
+    this.inputEnd = null;
+    this.gapFrames = Math.round(sampleRate * 0.24);
     this.port.onmessage = ({ data }) => {
       if (data === "stop") this.stopped = true;
       else if (Number.isInteger(data) && data > this.consumed && data <= this.sent) this.consumed = data;
@@ -20,7 +22,18 @@ class PCMInput extends AudioWorkletProcessor {
   process(inputs) {
     if (this.stopped) return false;
     const samples = inputs[0]?.[0];
-    if (!samples) return true;
+    // An absent channel during a device switch is not a block of silence.
+    // Never finish a pre-gap packet with samples from a replacement input.
+    if (this.inputEnd !== null && currentFrame - this.inputEnd >= this.gapFrames) {
+      this.inputEnd = null;
+      this.written = this.power = this.sum = 0;
+      this.remaining = sampleRate;
+      // Ordered before any fresh PCM. The owner knows whether startup
+      // is still waiting for the first unmuted packet.
+      this.port.postMessage({ gap: true });
+    }
+    if (!samples?.length) return true;
+    this.inputEnd = currentFrame + samples.length;
 
     for (let i = 0; i < samples.length; i++) {
       // Integer time units avoid drift. One input sample spans 24000

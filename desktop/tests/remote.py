@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 import websockets
-from websockets.frames import OP_BINARY, OP_CLOSE, OP_TEXT
+from websockets.frames import OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT
 from websockets.legacy.framing import Frame
 from websockets.utils import accept_key
 
@@ -39,6 +39,9 @@ class Peer:
         self.writer = writer
         self.inbox = asyncio.Queue()
         self.closed = asyncio.Event()
+        self.ping = asyncio.Event()
+        self.audio = asyncio.Event()
+        self.blackhole = False
 
     async def read(self, reader):
         try:
@@ -46,8 +49,17 @@ class Peer:
                 frame = await Frame.read(reader.readexactly, mask=True, max_size=32768)
                 if frame.opcode == OP_CLOSE:
                     return
+                if frame.opcode == OP_PING:
+                    assert frame.fin and len(frame.data) == 8
+                    if not self.blackhole:
+                        Frame(True, OP_PONG, frame.data).write(self.writer.write, mask=False)
+                        await self.writer.drain()
+                    self.ping.set()
+                    continue
                 assert frame.fin and frame.opcode in (OP_BINARY, OP_TEXT)
                 clean(frame.data)
+                if frame.opcode == OP_BINARY:
+                    self.audio.set()
                 self.inbox.put_nowait(frame.data if frame.opcode == OP_BINARY else json.loads(frame.data))
         finally:
             self.closed.set()
@@ -70,6 +82,7 @@ class Peer:
         assert frame == {"type": "input_audio_buffer.commit", "segment": segment}
         samples = b"".join(parts)
         assert TONE * 6 in samples and samples.endswith(QUIET * 20), "wrong PCM or early commit"
+        return samples
 
     async def transcript(self, text, final=False, segment=1):
         await self.send({"type": "transcript", "text": text, "final": final, "segment": segment})
@@ -80,6 +93,8 @@ class Gateway:
 
     def __init__(self):
         self.asr = asyncio.Queue()
+        self.asr_attempts = 0
+        self.deny_asr = False
         self.voice = asyncio.Queue()
         self.finish_stream = asyncio.Event()
         self.calls = Counter()
@@ -104,6 +119,12 @@ class Gateway:
                 assert method == "GET" and headers["Upgrade"].lower() == "websocket"
                 queue = {"/v1/realtime?intent=transcription": self.asr,
                          "/v1/realtime?model=voice": self.voice}[path]
+                if queue is self.asr:
+                    self.asr_attempts += 1
+                    if self.deny_asr:
+                        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                        await writer.drain()
+                        return
                 key = accept_key(headers["Sec-WebSocket-Key"])
                 writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                               "Connection: Upgrade\r\nSec-WebSocket-Accept: " + key + "\r\n\r\n").encode())
@@ -170,11 +191,14 @@ class Panel:
     async def send(self, **event):
         await self.ws.send(json.dumps(event))
 
+    async def receive(self):
+        raw = await asyncio.wait_for(self.ws.recv(), 4)
+        clean(raw if isinstance(raw, bytes) else raw.encode())
+        return {"type": "pcm", "data": raw} if isinstance(raw, bytes) else json.loads(raw)
+
     async def expect(self, kind, **fields):
         while True:
-            raw = await asyncio.wait_for(self.ws.recv(), 4)
-            clean(raw if isinstance(raw, bytes) else raw.encode())
-            event = {"type": "pcm", "data": raw} if isinstance(raw, bytes) else json.loads(raw)
+            event = await self.receive()
             if event["type"] == kind and fields.items() <= event.items():
                 return event
             if event["type"] == kind == "reply" and not event["final"] and fields.get("final"):
@@ -190,15 +214,19 @@ class Panel:
         await self.expect("mic", enabled=True)
         return await self.gateway.recognizer()
 
-    async def onset(self):
+    async def onset(self, peer):
+        peer.audio.clear()
         for _ in range(6):
             await self.ws.send(TONE)
         await self.expect("state", state="hearing")
+        # The controller can report hearing before its speech worker sends
+        # any PCM. A real ASR cannot produce a hypothesis before that packet.
+        await asyncio.wait_for(peer.audio.wait(), 2)
 
     async def commit(self, peer, segment=1):
         for _ in range(30):
             await self.ws.send(QUIET)
-        await peer.commit(segment)
+        return await peer.commit(segment)
 
     async def stop(self, *peers):
         await self.send(type="stop")
@@ -215,7 +243,7 @@ class Panel:
 async def streaming(ui, gateway):
     await ui.send(type="tts", enabled=True)
     asr = await ui.start()
-    await ui.onset()
+    await ui.onset(asr)
     # Two replacements, then an entirely different final. Concatenating
     # deltas would send a corrupted prompt to the planner.
     for partial in ("Who", "When"):
@@ -261,7 +289,7 @@ async def spoken_stop(ui):
     # shut down the microphone. Reuse one socket until that happens.
     peer = await ui.start()
     for segment, text in enumerate(("", "Work in the background on " + OBJECTIVE), 1):
-        await ui.onset()
+        await ui.onset(peer)
         await ui.commit(peer, segment)
         await peer.transcript(text, True, segment)
         await ui.expect("transcript", text=text, final=True)
@@ -274,7 +302,7 @@ async def spoken_stop(ui):
             break
         assert items[-1]["status"] in ("queued", "running")
 
-    await ui.onset()
+    await ui.onset(peer)
     await ui.commit(peer, 3)
     await peer.transcript("Stop!", True, 3)
     await ui.expect("transcript", text="Stop!", final=True)
@@ -283,7 +311,7 @@ async def spoken_stop(ui):
     # An earlier recognition of exactly the same phrase must still stop
     # before the VAD has committed, without waiting for any more audio.
     peer = await ui.start()
-    await ui.onset()
+    await ui.onset(peer)
     await peer.transcript("Stop!")
     await ui.expect("transcript", text="Stop!", final=False)
     await ui.stopped(peer)
@@ -291,7 +319,7 @@ async def spoken_stop(ui):
 
 async def replacements(ui, gateway):
     old = await ui.start()
-    await ui.onset()
+    await ui.onset(old)
     await ui.commit(old)
     # A new onset supersedes a final that has not arrived. The old response
     # must not be able to command the new turn, even after it committed.
@@ -308,7 +336,7 @@ async def replacements(ui, gateway):
     await asyncio.wait_for(old.closed.wait(), 2)
     for segment in (1, 2):
         if segment == 2:
-            await ui.onset()
+            await ui.onset(fresh)
             await fresh.transcript("Open notes", segment=segment)
             await ui.expect("transcript", text="Open notes", final=False)
             await ui.commit(fresh, segment)
@@ -324,7 +352,7 @@ async def replacements(ui, gateway):
 
     # A stale final arriving when another commit is outstanding would pass
     # a check that merely tests for the existence of a pending boundary.
-    await ui.onset()
+    await ui.onset(fresh)
     await ui.commit(fresh, 3)
     await fresh.transcript("Open calculator", True, 2)
     await ui.expect("mic", enabled=False)
@@ -343,7 +371,7 @@ async def replacements(ui, gateway):
         ({"type": "error", "error": {"code": TOKEN, "message": AMBIENT}}, "Realtime API error (unknown)"),
     ]:
         asr = await ui.start()
-        await ui.onset()
+        await ui.onset(asr)
         await asr.send(packet)
         await ui.expect("mic", enabled=False)
         assert hint in (await ui.expect("error"))["message"]
@@ -395,8 +423,15 @@ async def rejection_checks(binary, env):
         await reject(**{name: ""})
 
 
-async def run(binary, home):
-    gateway = Gateway()
+async def acceptance(ui, gateway):
+    await streaming(ui, gateway)
+    await spoken_stop(ui)
+    await replacements(ui, gateway)
+    assert gateway.calls == Counter({QUESTION: 1, SECOND: 1, "draft": 2, "review": 2})
+
+
+async def run(binary, home, exercise=acceptance, gateway=None):
+    gateway = gateway or Gateway()
     server = await asyncio.start_server(gateway.serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     env = dict(HOME=str(home), RT_STATE_DIR=str(home / "state"), OPENAI_API_KEY=AMBIENT,
@@ -417,10 +452,7 @@ async def run(binary, home):
             await ui.send(type="auth", token=secret)
             await ui.expect("ready", remote=True, live=False, agent=True, model=MODEL, tasks=True,
                             local_asr=False, voice=True, tts=True)
-            await streaming(ui, gateway)
-            await spoken_stop(ui)
-            await replacements(ui, gateway)
-            assert gateway.calls == Counter({QUESTION: 1, SECOND: 1, "draft": 2, "review": 2})
+            await exercise(ui, gateway)
             assert gateway.voice.empty() and gateway.asr.empty()
             assert all(peer.closed.is_set() for peer in gateway.peers)
         out, err = await asyncio.wait_for(app.communicate(b""), 4)
