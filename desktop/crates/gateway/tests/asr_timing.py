@@ -2,6 +2,8 @@
 
 From desktop/ run python3 crates/gateway/tests/asr_timing.py SERVER.jsonl CLIENT.jsonl
 Only the synthetic single-segment test is supported. No recorded text is needed.
+Append --report-unpaired to count trials where the client observed fewer
+partials than the gateway sent. Such trials never contribute interval values.
 """
 import json
 import math
@@ -68,7 +70,7 @@ def interval(rows, times, start, stop):
                 max_input_gap_ms=max((r["max_gap_ms"] for r in window), default=0))
 
 
-def pair(trial, rows, client):
+def pair(trial, rows, client, *, report_unpaired=False):
     times = client["partial_ms"]
     check(isinstance(times, list) and times and all(number(t) for t in times)
           and times == sorted(times) and times[0] == client["first_partial_ms"]
@@ -84,7 +86,7 @@ def pair(trial, rows, client):
         if row["partial"]:
             visible.append(index)
     check(rows and rows[-1]["sent"] and not rows[-1]["blank"], "Missing successful final.")
-    check(len(visible) == len(times),
+    check(len(visible) == len(times) or (report_unpaired and len(times) < len(visible)),
           f"Nonempty partial count mismatch, server {len(visible)}, client {len(times)}. "
           "Check suppression after local endpoint. No alignment inferred.")
 
@@ -93,7 +95,8 @@ def pair(trial, rows, client):
         if n is None:
             check(client[key + "_ms"] is None, "Inconsistent absent marker.")
             return None
-        check(type(n) is int and 1 <= n <= len(times) and times[n - 1] == client[key + "_ms"],
+        check(type(n) is int and 1 <= n <= min(len(times), len(visible))
+              and times[n - 1] == client[key + "_ms"],
               "Invalid client marker ordinal or timestamp.")
         return visible[n - 1]
 
@@ -109,12 +112,15 @@ def pair(trial, rows, client):
     conjunction = marker("first_calculator_and")
     check(conjunction is None or target is not None and target <= conjunction,
           "Conjunction precedes its target.")
+    if report_unpaired and len(times) < len(visible):
+        return dict(trial=trial, status="unpaired", server_partials=len(visible),
+                    client_partials=len(times))
     return dict(trial=trial, partials=len(times), first=point(visible[0]), target=point(target),
                 conjunction=point(conjunction), target_to_conjunction=None if conjunction is None
                 else interval(rows, times, target, conjunction))
 
 
-def compare(server, clients):
+def compare(server, clients, *, report_unpaired=False):
     results = []
     rows = []
     for row in server:
@@ -123,7 +129,7 @@ def compare(server, clients):
             i = len(results)
             check(i < len(clients), "More gateway trials than client trials.")
             try:
-                results.append(pair(i + 1, rows, clients[i]))
+                results.append(pair(i + 1, rows, clients[i], report_unpaired=report_unpaired))
             except Invalid as error:
                 raise Invalid(f"Trial {i + 1}. {error}") from None
             rows = []
@@ -140,10 +146,11 @@ def load(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    report = sys.argv[3:] == ["--report-unpaired"]
+    if len(sys.argv) != 3 and not report:
         sys.exit(__doc__)
     try:
-        for result in compare(load(sys.argv[1]), load(sys.argv[2])):
+        for result in compare(load(sys.argv[1]), load(sys.argv[2]), report_unpaired=report):
             print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     except Invalid as exc:
         sys.exit(str(exc))

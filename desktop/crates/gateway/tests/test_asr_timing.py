@@ -59,6 +59,18 @@ class Pairing(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "marker"):
             compare(self.rows, [dict(self.client, first_calculator_and_partial=1)])
 
+    def test_unpaired_rows_preserve_counts_but_never_propose_an_alignment(self):
+        client = dict(self.client, partial_ms=[780], partials=1,
+                      first_calculator_and_partial=None, first_calculator_and_ms=None)
+        result, = compare(self.rows, [client], report_unpaired=True)
+        self.assertEqual(result, dict(trial=1, status="unpaired",
+                                      server_partials=2, client_partials=1))
+        with self.assertRaises(Invalid):
+            compare(self.rows[:-1], [client], report_unpaired=True)
+        with self.assertRaisesRegex(Invalid, "count mismatch"):
+            compare(self.rows, [dict(self.client, partial_ms=[780, 1360, 1450], partials=3)],
+                    report_unpaired=True)
+
 
 if __name__ == "__main__":
     unittest.main()
