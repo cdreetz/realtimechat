@@ -1,5 +1,15 @@
 # Desktop validation
 
+## Current managed Linux build
+
+The packaged x86-64-v3 executable has SHA-256 `3ab5aef085ce95b9edc00b6fb39b024dd19e89422c030ceb1cfd4dc839d96129`. Longer studies below identify earlier builds and distinct workloads. The tests ran on disposable 12-vCPU Prime hosts with synthetic audio. They exclude physical device input, output latency and native Mac behavior.
+
+* The [paced session](managed-dist.jsonl) passed 18 arithmetic questions, six numeric follow-ups, six interrupted generations and six background jobs. Three interruptions had audio left to play by estimate. Over 24 replies, median final transcript to first PCM was 268 ms and p95 was 989 ms. The median clear event during recovery was 40 ms after speech onset. Combined service and Piper RSS grew 29.45 MiB. Both local model servers were ready 23.13 s after launch, including 4.86 s in the planner warm-up phase.
+* A [subsequent launch on an isolated X11 desktop](managed-x11.jsonl) authenticated after 86 ms and the model servers reached readiness in 11.11 s. Whisper tiny.en, Qwen3 and Piper answered a spoken question. A typed tool request provided an identical partial 800 ms ahead of its final text. Dispatch occurred 222 ms after the final. The test verified the Calculator window through X11, checked two worker results and restored them after restart.
+* The [accelerated controller run](managed-10k.txt) used simulated providers and 10,000 turns after 100 warm-ups. It completed 6,000, stopped 3,000 and abandoned 1,000 on disconnect, with 1,000 worker jobs in 8.29 s. A separate [500-interruption check](managed-stops.txt) saw no stale action or approval. The native Stop endpoint acknowledged the controller's clear receipt at p95 0.270 ms. These timings exclude real inference, devices and window creation.
+* Release-mode workspace tests passed 99 cases. Two isolated X11 tests skipped in the ordinary workspace suite ran in the separate Xvfb step. Chromium exercised the shipped controller including mute retention across reconnect. All 19 Node audio cases passed. The approval test replaced the application process while displaying an identical document and menu. The old approval and its replay both failed and a new inspection succeeded.
+* The broader [two-voice regression](acoustic.md#questions-and-spoken-corrections) still fails on short conversational follow-ups. The numeric session uses a small repeating vocabulary. Its successes do not establish general conversation quality. The [memory experiment](continuous.md#managed-session) retains the earlier failure and repeats.
+
 ## What happens when the app owns the model servers?
 
 The [two managed trials](managed-tools.jsonl) ran on a 12-vCPU Prime Linux VM with Whisper tiny.en, two private Qwen3 1.7B servers and Piper. Each launch created new processes. Both trials delivered spoken arithmetic answers and verified an actual X11 Calculator window, completion of two background jobs, restoration and deletion of both results after restart. The tool request was typed. Only the first trial provided a matching partial 800 ms before final input.

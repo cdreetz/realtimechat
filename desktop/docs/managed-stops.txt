@@ -1,0 +1,4 @@
+native stop to clear_audio ms n 250 median 0.155 p95 0.252 max 0.733
+panel stop to clear_audio ms n 250 median 0.068 p95 0.085 max 0.125
+native stop through clear_audio and HTTP 204 ms n 250 median 0.179 p95 0.27 max 0.771
+No stale model or approval actions observed across 500 interruptions
