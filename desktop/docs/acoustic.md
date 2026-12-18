@@ -24,6 +24,12 @@ python3 tests/heldout_voice.py --voice espeak --show-synthetic-answers
 python3 tests/heldout_voice.py --voice piper --show-synthetic-answers
 ```
 
+### Separate recognition errors from model responses
+
+`python3 tests/context_probe.py --port 8087 --binary target/dist-v3/release/realtime-desktop` sends the reference text, recorded eSpeak transcripts and recorded Piper transcripts to three independent preview sessions. Use the isolated loopback foreground server with alias `qwen`. Each session creates its own answer history. The two interrupted partials stay uncommitted. The probe rejects any attempted action and retains the original grading rule.
+
+In the [text replay](context-probe.jsonl) each condition got six initial answers right. The clean reference scored 3/6 on follow-ups. Each of the three misses named both the target and the previous answer, so the strict grader flagged it for review. The eSpeak transcripts scored 0/6. Three follow-ups that passed on clean input failed with eSpeak and had changed words. Piper scored 5/6. There were no desktop requests. The sessions shared a server and ran in a fixed order. Sampling and history can change how answers are phrased, so this replay cannot allocate each error to one cause.
+
 ### Offline decoder experiment
 
 The [padding comparison](asr-sweep.jsonl) uses the same local decoder and voice activity code in a temporary Cargo build. It approximates pre-roll and excludes live feedback into endpointing. Each voice supplies 19 full utterances plus five related prefixes. Model indices 1 and 2 denote base.en and tiny.en. Each of the 48 clips ran with five right margins on both models. The experiment scores the first 600 ms and the final decode separately. It also projects the effect of changing only final segments up to 2.6 seconds.
