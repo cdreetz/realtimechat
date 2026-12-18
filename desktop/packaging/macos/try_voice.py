@@ -27,7 +27,7 @@ import provision
 DIST = Path(__file__).resolve().parents[2] / "dist"
 BUNDLE = DIST / "realtime-inference-linux-sm90.tar.gz"
 # This development launcher uses the tested non-instrumented release archive.
-EXPECTED = "fe531cda12df90f3f3f62423fa9fc88b374d9266efbe108e415eab5e784718cf"
+EXPECTED = "5ddace367e2685c76951c956c994a996f3767f8f57a9ef97d19448812add3a88"
 LIFETIME = 45
 INVALID_APP = "Rebuild the signed Realtime Desktop app and its helper together in desktop/dist."
 DUPLICATE = "Realtime Desktop is already running. Quit the other copy before reconnecting."
