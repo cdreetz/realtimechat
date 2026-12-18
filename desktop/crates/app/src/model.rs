@@ -46,6 +46,7 @@ enum Delivery<'a> {
     Reply { id: u64, tx: &'a Sender<Event> },
     Selection(&'a mut String),
     Visual(&'a mut String),
+    Point(&'a mut String),
 }
 
 fn selection(text: &str, count: usize) -> Result<u8, String> {
@@ -353,6 +354,33 @@ impl Planner {
         !matches!(self.images, ImageRoute::TextOnly)
     }
 
+    pub(super) fn can_point(&self) -> bool {
+        matches!(self.images, ImageRoute::PrivateGpu)
+    }
+
+    /// A proposed point on the reviewed frame, never permission to click.
+    /// Keep both partial output and provider diagnostics off the event bus.
+    pub(super) async fn point(
+        &self,
+        question: String,
+        jpeg: String,
+    ) -> Result<(u16, u16, String), String> {
+        if !self.can_point() {
+            return Err("Button location requires the private vision gateway.".into());
+        }
+        let color = rt_engine::point_color(&question);
+        let (messages, data) = crate::vision::point_messages(question, jpeg)?;
+        let mut answer = String::new();
+        self.stream(messages, Access::Conversation, Delivery::Point(&mut answer))
+            .await
+            .map_err(|_| "Private button location failed. Nothing was clicked.")?;
+        let (x, y, label) = crate::vision::parse_point(&answer)?;
+        if let Some(color) = color {
+            crate::vision::check_color(data, color, x, y).await?;
+        }
+        Ok((x, y, label))
+    }
+
     pub(super) async fn look(&self, question: String, jpeg: String) -> Result<String, String> {
         if !self.accepts_images() || question.trim().is_empty() || question.len() > 1024 {
             return Err("Use a short screen question with an image-capable planner.".into());
@@ -386,8 +414,10 @@ impl Planner {
             "model": self.model, "stream": true, "messages": messages,
             "max_completion_tokens":768
         });
-        if matches!(delivery, Delivery::Visual(_)) && matches!(self.images, ImageRoute::PrivateGpu)
-        {
+        if matches!(delivery, Delivery::Point(_)) {
+            body["max_completion_tokens"] = json!(128);
+        }
+        if matches!(delivery, Delivery::Visual(_) | Delivery::Point(_)) && self.can_point() {
             // A replaced gateway must reject this request if it no longer
             // runs the private image role advertised during review.
             body["rt_private_vision"] = json!(true);
@@ -436,6 +466,11 @@ impl Planner {
                     }
                     let chunk: Value =
                         serde_json::from_str(payload).map_err(|_| "Invalid planner event.")?;
+                    if matches!(delivery, Delivery::Point(_))
+                        && !chunk["choices"][0]["delta"]["refusal"].is_null()
+                    {
+                        return Err("Button location declined.".into());
+                    }
                     if let Some(text) = decoder.push(&chunk)? {
                         match &mut delivery {
                             Delivery::Reply { id, tx } => {
@@ -446,6 +481,12 @@ impl Planner {
                             Delivery::Visual(answer) => {
                                 if answer.len() + text.len() > 4096 {
                                     return Err("The screen answer was too long.".into());
+                                }
+                                answer.push_str(&text);
+                            }
+                            Delivery::Point(answer) => {
+                                if answer.len() + text.len() > crate::vision::MAX_POINT {
+                                    return Err("Unexpected button location.".into());
                                 }
                                 answer.push_str(&text);
                             }
@@ -1095,9 +1136,11 @@ mod tests {
             let stock =
                 Planner::via_gateway(&server, Some(&format!("prime-{size}-en-v1"))).unwrap();
             assert!(!stock.accepts_images());
+            assert!(!stock.can_point());
             let profile = format!("prime-vision-{size}-en-v1");
             let private = Planner::via_gateway(&server, Some(&profile)).unwrap();
             assert!(private.accepts_images());
+            assert!(private.can_point());
             assert_eq!(private.endpoint, stock.endpoint);
             assert_eq!(private.model, "qwen");
             assert!(private.key.as_ref() == Some(&server.key));
@@ -1108,20 +1151,106 @@ mod tests {
             server.model = "google/gemma-4-26b-a4b-it".into();
             let mismatch = Planner::via_gateway(&server, Some(&profile)).unwrap();
             assert!(!mismatch.accepts_images());
+            assert!(!mismatch.can_point());
             let hosted =
                 Planner::via_gateway(&server, Some(&format!("prime-hosted-{size}-en-v1"))).unwrap();
             assert!(hosted.accepts_images());
+            assert!(!hosted.can_point());
             let review = hosted.image_destination();
             for label in ["Prime Inference", &server.model, "127.0.0.1"] {
                 assert!(review.contains(label));
             }
             assert!(!review.contains(&server.key));
             let unknown = Planner::via_gateway(&server, None).unwrap();
+            assert!(!unknown.can_point());
             assert_eq!(unknown.endpoint, hosted.endpoint);
             assert!(unknown.image_destination().contains("may forward"));
             let newer = Planner::via_gateway(&server, Some("prime-vision-small-en-v2")).unwrap();
+            assert!(!newer.can_point());
             assert_eq!(newer.image_destination(), unknown.image_destination());
         }
+    }
+
+    #[tokio::test]
+    async fn pointing_is_private_one_frame_and_waits_for_a_complete_answer() {
+        use axum::{routing::post, Json, Router};
+
+        let (tx, mut requests) = tokio::sync::mpsc::channel(8);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    let question = body["messages"][1]["content"][0]["text"].clone();
+                    tx.send(body).await.unwrap();
+                    let first = json!({"choices":[{"delta":{"content":r#"{"point_2d":[123,"#}}]});
+                    let last = json!({"choices":[{"delta":{"content":r#"456],"label":"Pause"}"#},"finish_reason":"stop"}]});
+                    let mut stream = format!("data: {first}\n\ndata: {last}\n\n");
+                    if question == "Click stop" {
+                        stream.push_str("data: {\"error\":\"private diagnostic\"}\n\n");
+                    }
+                    if question == "Click next" {
+                        stream.insert_str(0, "data: {\"choices\":[{\"delta\":{\"refusal\":\"private diagnostic\"}}]}\n\n");
+                    }
+                    if question != "Click play" {
+                        stream.push_str("data: [DONE]\n\n");
+                    }
+                    stream
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let gateway = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = crate::remote::Server::parse(
+            &base,
+            "fixture-token-123456".into(),
+            "qwen".into(),
+            false,
+        )
+        .unwrap();
+        let private = Planner::via_gateway(&server, Some("prime-vision-small-en-v1")).unwrap();
+        let jpeg = crate::vision::capture().await.unwrap();
+        let ask = "Click pause";
+        for planner in [
+            Planner::fixture(private.endpoint.clone()),
+            Planner::via_gateway(&server, Some("prime-hosted-small-en-v1")).unwrap(),
+            Planner::via_gateway(&server, None).unwrap(),
+        ] {
+            assert!(!planner.can_point());
+            assert!(planner.point(ask.into(), jpeg.clone()).await.is_err());
+        }
+        for bad in ["", "Click\npause", &"X".repeat(1025)] {
+            assert!(private.point(bad.into(), jpeg.clone()).await.is_err());
+        }
+        assert!(private
+            .point(ask.into(), "https://example.com".into())
+            .await
+            .is_err());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            private.point(ask.into(), jpeg.clone()).await.unwrap(),
+            (123, 456, "Pause".into())
+        );
+        let body = requests.try_recv().unwrap();
+        assert_eq!(body["rt_private_vision"], true);
+        assert_eq!(body["model"], "qwen");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_completion_tokens"], 128);
+        assert!(body.get("tools").is_none());
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        let parts = messages[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], ask);
+        assert!(parts[1]["image_url"]["url"] == jpeg);
+        for bad in ["Click play", "Click stop", "Click next"] {
+            let err = private.point(bad.into(), jpeg.clone()).await.unwrap_err();
+            assert_eq!(err, "Private button location failed. Nothing was clicked.");
+        }
+        gateway.abort();
     }
 
     #[test]

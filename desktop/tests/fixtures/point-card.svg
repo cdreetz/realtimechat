@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
+  <rect width="1200" height="800" fill="#e7ecef"/>
+  <rect x="70" y="55" width="1060" height="690" rx="22" fill="#ffffff"/>
+  <path d="M70 110h1060" stroke="#e0e5ea" stroke-width="2"/>
+  <circle cx="103" cy="83" r="7" fill="#db686c"/>
+  <circle cx="128" cy="83" r="7" fill="#eabb60"/>
+  <circle cx="153" cy="83" r="7" fill="#57b274"/>
+  <g font-family="DejaVu Sans" fill="#182433">
+    <text x="600" y="90" font-size="19" text-anchor="middle">Workshop clock</text>
+    <text x="168" y="196" font-size="34" font-weight="bold">Reading session</text>
+    <text x="168" y="234" font-size="23" fill="#586774">25 minutes · Ready</text>
+    <rect x="780" y="156" width="240" height="88" rx="15" fill="#1261d6"/>
+    <text x="900" y="210" text-anchor="middle" fill="white" font-size="29" font-weight="bold">Start timer</text>
+    <rect x="161" y="291" width="870" height="235" rx="21" fill="#f1f3f5"/>
+    <text x="600" y="452" text-anchor="middle" font-size="128">25:00</text>
+    <rect x="170" y="580" width="240" height="88" rx="15" fill="#f2d583"/>
+    <text x="290" y="634" text-anchor="middle" font-size="28">Reset</text>
+    <rect x="780" y="580" width="240" height="88" rx="15" fill="#bce6cb"/>
+    <text x="900" y="634" text-anchor="middle" font-size="28">Edit timer</text>
+  </g>
+</svg>
