@@ -1,4 +1,4 @@
-"""Hold a real XCalc launch while the packaged assistant answers a question.
+"""Hold a real XCalc launch during a combined request and across two turns.
 
 From desktop/ on Linux run python3 tests/overlap.py [target/release/realtime-desktop].
 Requires python3-websockets, xvfb-run, xauth, dbus-run-session, openbox, xprop,
@@ -28,6 +28,7 @@ from desktop_awareness import DESCRIBE, Panel
 
 
 COMMAND = "Open Calculator and explain gravity"
+NEXT_QUESTION = "What is gravity?"
 MODEL = "overlap-fixture"
 FIRST = "Gravity"
 REST = " pulls masses together."
@@ -42,7 +43,7 @@ def delta(text, final=False):
 
 
 @asynccontextmanager
-async def question(connections):
+async def question(connections, expected):
     reader, writer = await asyncio.wait_for(connections.get(), 3)
     try:
         assert await reader.readline() == b"POST /v1/chat/completions HTTP/1.1\r\n"
@@ -56,7 +57,7 @@ async def question(connections):
         system, user = request["messages"]
         assert set(system) == {"role", "content"} and system["role"] == "system"
         assert "no tools" in system["content"] and "calculator" not in json.dumps(request).lower()
-        assert user == {"role": "user", "content": "explain gravity"}
+        assert user == {"role": "user", "content": expected}
         yield reader, writer
     finally:
         writer.close()
@@ -71,7 +72,9 @@ def stopped(wm):
     return Path(f"/proc/{wm.pid}/stat").read_text().rsplit(") ", 1)[1].startswith("T ")
 
 
-async def exercise(ui, connections, env, wm, stop):
+async def exercise(ui, connections, env, wm, scenario):
+    stop = scenario == "stop"
+    separate = scenario == "next_turn"
     assert not visible(env, "XCalc")
     # Only signal the Openbox child on this disposable display. Its absence
     # from the event loop prevents focus verification, not X client creation.
@@ -84,21 +87,35 @@ async def exercise(ui, connections, env, wm, stop):
         def mark(label):
             timings[label] = round(1000 * (perf_counter() - start), 2)
 
-        await ui.transcript(COMMAND, True)
-        running = await ui.expect("action", action=OPEN, status="running", early=False)
-        ident = running["id"]
-        assert type(ident) is int and ident > 0
-        ui.ids.add(ident)
-        mark("running_ms")
-        await ui.expect("metric", label="Model start")
-        async with question(connections) as (reader, writer):
-            mark("request_ms")
+        async def unmapped():
             # Require an actual pending OS launch, not just the running event.
             # Search unmapped windows too. Openbox has not handled MapRequest.
             ids = await wait_for(lambda: query(env, "xdotool", "search", "--class", "^XCalc$"),
                                  "No XCalc client during the held launch")
             assert not visible(env, "XCalc") and stopped(wm)
             mark("unmapped_ms")
+            return ids
+
+        await ui.transcript("Open Calculator" if separate else COMMAND, True)
+        running = await ui.expect("action", action=OPEN, status="running", early=False)
+        ident = running["id"]
+        assert type(ident) is int and ident > 0
+        ui.ids.add(ident)
+        mark("running_ms")
+        if separate:
+            # This second final enters the helper's normal SpeechStart/reset
+            # path. Only the explicit launch may survive it. No planner request
+            # or local completion is allowed for the first turn at this point.
+            ids = await unmapped()
+            await ui.barrier()
+            assert connections.empty()
+            mark("question_sent_ms")
+            await ui.transcript(NEXT_QUESTION, True)
+        await ui.expect("metric", label="Model start")
+        async with question(connections, NEXT_QUESTION if separate else "explain gravity") as (reader, writer):
+            mark("request_ms")
+            if not separate:
+                ids = await unmapped()
             writer.write(HTTP + delta(FIRST))
             await writer.drain()
             await ui.expect("reply", text=FIRST, final=False)
@@ -122,6 +139,9 @@ async def exercise(ui, connections, env, wm, stop):
                     answer = await ui.expect("reply", text=FIRST + REST, final=True)
                 assert not answer.get("interrupted")
                 mark("final_reply_ms")
+                if separate:
+                    for key in ("request_ms", "first_reply_ms", "final_reply_ms"):
+                        timings["question_to_" + key] = round(timings[key] - timings["question_sent_ms"], 2)
             # Panel rejects any extra model start, action or reply before the
             # heartbeat echo. The host cannot have verified activation yet.
             await ui.barrier()
@@ -145,7 +165,7 @@ async def exercise(ui, connections, env, wm, stop):
     return timings
 
 
-async def trial(binary, stop):
+async def trial(binary, scenario):
     connections = asyncio.Queue()
     server = await asyncio.start_server(lambda r, w: connections.put_nowait((r, w)), "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
@@ -163,19 +183,19 @@ async def trial(binary, stop):
                     await ui.send(type="auth", token=token)
                     await ui.expect("ready", live=True, limited=False, model=MODEL, agent=True,
                                     remote=False, voice=False, tts=False)
-                    timings = await exercise(ui, connections, env, wm, stop)
+                    timings = await exercise(ui, connections, env, wm, scenario)
                 helper.stdin.close()
                 assert await asyncio.wait_for(helper.wait(), 5) == 0
             assert connections.empty(), "Unexpected additional planner request"
-    print(json.dumps({"trial": "stop" if stop else "finish", **timings}), flush=True)
+    print(json.dumps({"trial": scenario, **timings}), flush=True)
 
 
 async def main(binary):
     assert Path("/usr/bin/xcalc").is_file() and not Path("/usr/bin/gnome-calculator").exists(), \
         "Use a disposable XCalc-only test image"
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
-    for stop in (False, True):
-        await asyncio.wait_for(trial(binary, stop), 25)
+    for scenario in ("finish", "stop", "next_turn"):
+        await asyncio.wait_for(trial(binary, scenario), 25)
 
 
 if __name__ == "__main__":
