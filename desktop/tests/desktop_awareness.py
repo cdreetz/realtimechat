@@ -25,8 +25,9 @@ STALE = "No. Stale answer from a different question."
 
 
 class Panel:
-    def __init__(self, ws):
+    def __init__(self, ws, *, mac_bundle=False):
         self.ws = ws
+        self.mac_bundle = mac_bundle
         self.ids = set()
         self.serial = 0
         self.allowed_preview = []
@@ -80,7 +81,12 @@ class Panel:
         while True:
             reply = await self.expect("reply")
             if reply["final"]:
-                assert reply["text"] == PREVIEW
+                moved = any(action["kind"] in ("snap_window", "place_window") for action in expected)
+                if moved and self.mac_bundle:
+                    assert reply["text"] == ("Preview only. No window moved. Open Check setup for Accessibility. "
+                                             "Then choose Live control in Session settings and click Apply and restart.")
+                else:
+                    assert reply["text"] == PREVIEW
                 break
         await self.barrier()
 
@@ -119,6 +125,12 @@ class Panel:
         if kind == "help":
             assert "Preview" in answer and "Calculator" in answer
             assert "list my windows" in answer.lower()
+            if self.mac_bundle:
+                assert "Launch only in Session settings" in answer
+        elif kind == "desktop" and self.mac_bundle:
+            assert answer == ("Preview is on. I haven’t read your desktop. Choose Launch only in Session settings, "
+                              "then ask “List my windows” to see app names. Reading screen contents requires "
+                              "a separate screenshot review.")
         elif kind == "desktop":
             assert answer == ("Preview is on. I haven’t read your desktop. In live control I can "
                               "list visible windows and check focus. I can’t see screen contents.")
@@ -144,7 +156,9 @@ async def preview(binary, *, api=False, **config):
             origin, token = (part.decode() for part in match.groups())
             async with websockets.connect("ws" + origin[4:] + "/ws", origin=origin,
                                           open_timeout=3, close_timeout=1) as ws:
-                panel = Panel(ws)
+                mac_bundle = sys.platform == "darwin" and Path(binary).resolve().parts[-3:] == (
+                    "Contents", "Helpers", "realtime-desktop")
+                panel = Panel(ws, mac_bundle=mac_bundle)
                 await panel.send(type="auth", token=token)
                 ready = await panel.expect("ready", live=False, remote=False, agent=True,
                                            voice=api, tts=api, tasks=True)
