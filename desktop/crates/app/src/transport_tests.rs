@@ -65,6 +65,10 @@ async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
     let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
     if last.is_array() || last == "explain gravity" || last == "Why is Earth round?" {
         assert!(body.get("tools").is_none());
+        if last == "explain gravity" {
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            assert!(!body.to_string().contains("fixture host receipt"));
+        }
         let mut finish = "stop";
         let mut end = "data: [DONE]\n\n";
         let delta = if last.is_array() {

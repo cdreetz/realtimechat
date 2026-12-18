@@ -1,6 +1,7 @@
 //! The single writer to the inference engine. No provider or desktop I/O
 //! runs on this path. All workers are bounded and tied to the socket lifetime.
 mod local;
+mod overlap;
 mod point;
 use crate::{
     model,
@@ -303,6 +304,8 @@ struct Operation {
     file: Option<Box<rt_host::DesktopFile>>,
     frame: Option<String>,
     point: point::Stage,
+    // Only a successful, explicitly requested launch can unlock one placement.
+    placement: Option<(rt_protocol::App, rt_protocol::Layout)>,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -362,6 +365,7 @@ struct Turn {
     chrome_lead: Option<crate::parallel::ChromeLead>,
     early_chrome: Option<EarlyChrome>,
     question_only: bool,
+    withhold_speculation: bool,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
 }
@@ -1046,8 +1050,17 @@ impl Session {
                 if let Some(early) = self.turn.early_chrome.as_mut().filter(|c| c.id == id) {
                     early.result = Some(result.clone());
                 }
+                let next = op.placement.filter(|(app, _)| {
+                    result.is_ok()
+                        && !op.cancelled.load(Ordering::Acquire)
+                        && op.action == (Action::OpenApp { app: *app })
+                });
                 let status = if result.is_ok() { "done" } else { "failed" };
                 self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
+                drop(op);
+                if let Some((app, layout)) = next {
+                    self.place_after_launch(app, layout);
+                }
             }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
@@ -1064,6 +1077,7 @@ impl Session {
             self.metric("First transcript")
         }
         self.turn.input.clone_from(&text);
+        self.turn.withhold_speculation = false;
         self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
         // A visual button request can contain words like "weather", or
@@ -1109,21 +1123,12 @@ impl Session {
             }
             return;
         }
-        // Run only the independent question through the model. The local
-        // launch owns its receipt and never contributes tools or history.
-        let text = if done && !visual && self.cfg.chat.is_some() && !self.stop_pending() {
-            if let Some((action, question)) = crate::parallel::split(&text) {
-                self.start_parallel(action);
-                self.turn.input.clone_from(&question);
-                self.turn.question_only = true;
-                self.turn.results.clear();
-                question
-            } else {
-                text
+        if !self.stop_pending() && self.route_overlap(&text, done, visual) {
+            if done {
+                self.turn.voice = false;
             }
-        } else {
-            text
-        };
+            return;
+        }
         self.drive(Input::Transcript {
             text,
             is_final: done,
@@ -1463,6 +1468,19 @@ impl Session {
             }
             return;
         }
+        self.spawn_parallel(action, early, None, true);
+    }
+
+    fn spawn_parallel(
+        &mut self,
+        action: Action,
+        early: bool,
+        placement: Option<(rt_protocol::App, rt_protocol::Layout)>,
+        count_start: bool,
+    ) {
+        if !self.controller_live() || self.stop_pending() {
+            return;
+        }
         let Some(cancelled) = self.cfg.begin_operation() else {
             return;
         };
@@ -1485,20 +1503,21 @@ impl Session {
             file: None,
             frame: None,
             point: point::Stage::default(),
+            placement,
         };
-        if self.cfg.limited && !launch_only(&op.action) {
+        if self.cfg.limited && (!launch_only(&op.action) || op.placement.is_some()) {
             self.emit(op.update(
                 "failed",
                 "Launch only. Enable live desktop control with Accessibility to use this command.",
             ));
-        } else if self.parallel.is_some() {
+        } else if self.parallel.is_some() || self.active.is_some() {
             self.emit(op.update(
                 "failed",
                 "A launch is still in progress. Try again after it finishes.",
             ));
         } else {
             self.active = Some(op);
-            self.dispatch();
+            self.dispatch_with_metrics(count_start);
             self.parallel = self.active.take();
         }
     }
@@ -1532,7 +1551,9 @@ impl Session {
     }
 
     fn drive(&mut self, input: Input) {
-        if !self.controller_live() {
+        if !self.controller_live()
+            || (self.turn.withhold_speculation && matches!(input, Input::Tick))
+        {
             return;
         }
         let now = self.clock.elapsed().as_millis() as u64;
@@ -1549,6 +1570,7 @@ impl Session {
             match effect {
                 Effect::LocalQuestion { id } => self.local_question(id),
                 Effect::Reset { .. } => {
+                    self.adopt_placement();
                     // Keep a final, directly requested launch independent of
                     // the next question. Never detach an approval or a tool.
                     // An early dispatch can have since been confirmed by
@@ -1624,6 +1646,10 @@ impl Session {
                     }
                     let messages = if access != model::Access::Conversation {
                         model::messages(&self.history, &text, &self.turn.results, self.cfg.live)
+                    } else if self.turn.question_only {
+                        // This topic was checked to stand on its own. Prior
+                        // desktop results and prompts stay on this device.
+                        model::conversation(&[], &text)
                     } else {
                         model::conversation(&self.history, &text)
                     };
@@ -1716,6 +1742,7 @@ impl Session {
                         file: None,
                         frame: None,
                         point: point::Stage::default(),
+                        placement: None,
                     };
                     let reserve = matches!(
                         op.action,
@@ -2075,6 +2102,10 @@ impl Session {
     }
 
     fn dispatch(&mut self) {
+        self.dispatch_with_metrics(true)
+    }
+
+    fn dispatch_with_metrics(&mut self, count_start: bool) {
         if !self.controller_live() {
             return;
         }
@@ -2092,7 +2123,7 @@ impl Session {
         let early = op.early;
         let running = op.update("running", "");
         self.emit(running);
-        if !self.turn.first_action {
+        if count_start && !self.turn.first_action {
             self.turn.first_action = true;
             self.metric("First action");
         }
@@ -3162,6 +3193,213 @@ mod tests {
             drop(guard);
         }
     }
+    #[tokio::test]
+    async fn only_a_confirmed_launch_releases_the_exact_followup() {
+        for scenario in ["ok", "failure", "stop", "stop_after", "limited"] {
+            let (mut s, mut rx, _out) = live_fixture(scenario == "limited").await;
+            let gate = s.cfg.lifetime.host.clone();
+            let _guard = gate.clone().acquire_owned().await.unwrap();
+            // No live API can run even when the test unwinds.
+            gate.close();
+            ask(
+                &mut s,
+                "Open Calculator and move it left and explain gravity",
+            );
+            assert!(s.turn.question_only);
+            assert_eq!(s.turn.input, "explain gravity");
+            if scenario == "limited" {
+                assert!(s.parallel.is_none() && s.active.is_none());
+                continue;
+            }
+            let launch = s.parallel.as_ref().unwrap();
+            let flag = launch.cancelled.clone();
+            let id = launch.id;
+            assert_eq!(
+                launch.action,
+                Action::OpenApp {
+                    app: App::Calculator
+                }
+            );
+            let receipt = |id| Event::Host {
+                id,
+                result: Ok("local only".into()),
+            };
+            s.handle(receipt(1));
+            assert_eq!(s.parallel.as_ref().unwrap().id, id);
+            if scenario == "stop" {
+                s.client(Client::Stop);
+                assert!(flag.load(Ordering::Acquire));
+                s.handle(receipt(id));
+                assert!(s.parallel.is_none() && s.plan.is_none());
+                continue;
+            }
+            if scenario == "failure" {
+                s.handle(Event::Host {
+                    id,
+                    result: Err("unconfirmed".into()),
+                });
+                assert!(s.parallel.is_none());
+            } else {
+                s.handle(receipt(id));
+                let next = s.parallel.as_ref().unwrap();
+                assert_eq!(
+                    next.action,
+                    Action::SnapWindow {
+                        app: App::Calculator,
+                        layout: rt_protocol::Layout::Left
+                    }
+                );
+                let next_id = next.id;
+                let flag = next.cancelled.clone();
+                assert_ne!(id, next_id);
+                s.handle(receipt(id));
+                assert_eq!(s.parallel.as_ref().unwrap().id, next_id);
+                if scenario == "stop_after" {
+                    s.client(Client::Stop);
+                    assert!(flag.load(Ordering::Acquire));
+                }
+                s.handle(receipt(next_id));
+                assert!(s.parallel.is_none());
+                if scenario == "stop_after" {
+                    assert!(s.plan.is_none());
+                    continue;
+                }
+            }
+            for _ in 0..4 {
+                if s.history.len() == 2 {
+                    break;
+                }
+                pump(&mut s, &mut rx).await;
+            }
+            assert_eq!(s.turn.output, "Gravity pulls masses together.");
+            assert_eq!(s.history.len(), 2);
+            for private in ["Calculator", "local only", "unconfirmed"] {
+                assert!(!json!(&s.history).to_string().contains(private));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn feedback_does_not_speculate_before_it_has_a_topic() {
+        let (mut s, _out) = session().await;
+        s.drive(Input::SpeechStart);
+        s.transcript("Open Notes and answer me".into(), false);
+        s.clock -= Duration::from_secs(2);
+        s.drive(Input::Tick);
+        assert!(s.plan.is_none() && s.active.is_none());
+        s.transcript("Open Notes and answer me about my password".into(), true);
+        assert!(s.plan.is_none() && s.active.is_none() && s.parallel.is_none());
+    }
+
+    #[tokio::test]
+    async fn chrome_correction_never_replays_a_completed_builtin_launch() {
+        for ok in [true, false] {
+            let (mut s, _out) = session().await;
+            let (_, flag) = spoken_chrome(&mut s);
+            s.transcript("Open Calculator".into(), false);
+            s.transcript("Open Calculator and".into(), false);
+            assert!(flag.load(Ordering::Acquire));
+            let id = s.active.as_ref().unwrap().id;
+            s.handle(Event::Host {
+                id,
+                result: if ok {
+                    Ok("done".into())
+                } else {
+                    Err("failed".into())
+                },
+            });
+            s.transcript("Open Calculator and explain gravity".into(), true);
+            assert!(s.turn.question_only && s.plan.is_some());
+            assert!(s.active.is_none() && s.parallel.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_question_omits_prior_turn_on_the_wire() {
+        let (mut s, mut rx, _out) = live_fixture(false).await;
+        s.cfg.lifetime.host.close();
+        s.history
+            .push(json!({"role":"user","content":"Open Notes"}));
+        s.history
+            .push(json!({"role":"assistant","content":"fixture host receipt"}));
+        ask(
+            &mut s,
+            "Open Calculator and move it left and explain gravity",
+        );
+        for _ in 0..4 {
+            if s.history.len() == 4 {
+                break;
+            }
+            pump(&mut s, &mut rx).await;
+        }
+        assert_eq!(s.turn.output, "Gravity pulls masses together.");
+        assert_eq!(s.history.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn punctuation_cannot_hide_a_withdrawal_inside_a_mixed_partial() {
+        for suffix in [
+            "actually, launch Calculator",
+            "scratch that.",
+            "I mean, stop",
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            s.cfg.lifetime.host.close();
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript("Open Notes".into(), false);
+            s.transcript("Open Notes and".into(), false);
+            let flag = s.active.as_ref().unwrap().cancelled.clone();
+            s.transcript(format!("Open Notes and explain gravity, {suffix}"), false);
+            assert!(flag.load(Ordering::Acquire), "{suffix}");
+            assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn preserve_but_never_replay_an_early_launch_during_a_question() {
+        for scenario in ["pending", "done", "failed", "withdrawn"] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            s.cfg.lifetime.host.close();
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript("Open Calculator".into(), false);
+            s.transcript("Open Calculator and".into(), false);
+            let id = s.active.as_ref().unwrap().id;
+            if scenario == "withdrawn" {
+                s.transcript("Open Calc".into(), false);
+            } else if scenario != "pending" {
+                let result = if scenario == "done" {
+                    Ok("local success".into())
+                } else {
+                    Err("local failure".into())
+                };
+                s.handle(Event::Host { id, result });
+            }
+            s.transcript("Open Calculator and move it left and expl".into(), false);
+            assert!(s.plan.is_none() && s.parallel.is_none());
+            s.transcript(
+                "Open Calculator and move it left and explain gravity".into(),
+                true,
+            );
+            assert!(s.turn.question_only && s.plan.is_some());
+            assert!(s.active.is_none() && s.turn.results.is_empty());
+            match scenario {
+                "pending" => assert_eq!(s.parallel.as_ref().unwrap().id, id),
+                "done" => assert!(matches!(
+                    s.parallel.as_ref().unwrap().action,
+                    Action::SnapWindow {
+                        app: App::Calculator,
+                        layout: rt_protocol::Layout::Left
+                    }
+                )),
+                _ => assert!(s.parallel.is_none()),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn guidance_describes_the_mode_that_is_actually_running() {
         let (mut s, _rx, _out) = live_fixture(true).await;

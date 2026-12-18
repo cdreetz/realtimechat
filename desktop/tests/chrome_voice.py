@@ -183,7 +183,7 @@ async def measure(ws, pcm, row, tts, live=False):
     require(row["on_topic"], "Missing independent explanation of blue-light scattering.")
 
 
-async def session(app, pcm, row, tts, live=False):
+async def session(app, pcm, row, tts, live=False, trial=measure):
     line = await asyncio.wait_for(app.stdout.readline(), 6)
     link = re.fullmatch(rb"(http://127\.0\.0\.1:[1-9][0-9]{0,4})/#token=([A-Za-z0-9]{32,128})\n", line)
     require(link, "Missing preview helper link.")
@@ -205,7 +205,7 @@ async def session(app, pcm, row, tts, live=False):
         require(mic["type"] == "mic" and mic["enabled"] is True
                 and state["type"] == "state" and state["state"] == "listening",
                 "Recognizer did not start.")
-        await measure(ws, pcm, row, tts, live)
+        await trial(ws, pcm, row, tts, live)
 
 
 async def run(args, row):

@@ -2,7 +2,7 @@
 
 From desktop/ on Linux run python3 tests/overlap.py [target/release/realtime-desktop].
 Requires python3-websockets, xvfb-run, xauth, dbus-run-session, openbox, xprop,
-xdotool and xcalc (without gnome-calculator). Each trial owns its X server, bus,
+xwininfo, xdotool and xcalc (without gnome-calculator). Each trial owns its X server, bus,
 home, window manager and unauthenticated loopback SSE fixture. No real desktop,
 provider, credentials, microphone or model are used.
 """
@@ -22,13 +22,16 @@ from time import perf_counter
 import websockets
 
 from awareness_live import (
-    OPEN, active, child, completed, managed_desktop, query, receipt, visible, wait_for,
+    LEFT, OPEN, active, child, completed, frame, managed_desktop, query, receipt, visible, wait_for,
 )
 from desktop_awareness import DESCRIBE, Panel
 
 
 COMMAND = "Open Calculator and explain gravity"
+PLACE = "Open Calculator and move it left"
+LEFT_FRAME = (0, 0, 720, 900)
 NEXT_QUESTION = "What is gravity?"
+FRESH_QUESTION = "What is a comet?"
 MODEL = "overlap-fixture"
 FIRST = "Gravity"
 REST = " pulls masses together."
@@ -73,12 +76,20 @@ def stopped(wm):
 
 
 async def exercise(ui, connections, env, wm, scenario):
-    stop = scenario == "stop"
-    early = scenario in ("early_next_turn", "early_same_turn")
-    separate = scenario in ("next_turn", "early_next_turn")
+    place = scenario.startswith("place_")
+    variant = scenario.removeprefix("place_")
+    stop = variant in ("stop", "stop_followup")
+    failure = variant == "failure"
+    early = variant in ("early_next_turn", "early_same_turn")
+    separate = variant in ("next_turn", "early_next_turn")
+    if place:
+        command = PLACE if separate else PLACE + " and explain gravity"
+    else:
+        command = "Open Calculator" if separate else COMMAND
     assert not visible(env, "XCalc")
     # Only signal the Openbox child on this disposable display. Its absence
     # from the event loop prevents focus verification, not X client creation.
+    resumed = False
     wm.send_signal(signal.SIGSTOP)
     try:
         await wait_for(lambda: stopped(wm), "Openbox did not pause")
@@ -94,6 +105,8 @@ async def exercise(ui, connections, env, wm, scenario):
             ids = await wait_for(lambda: query(env, "xdotool", "search", "--class", "^XCalc$"),
                                  "No XCalc client during the held launch")
             assert not visible(env, "XCalc") and stopped(wm)
+            if place:
+                assert ids.isdecimal(), "Expected one pending XCalc window"
             mark("unmapped_ms")
             return ids
 
@@ -102,22 +115,22 @@ async def exercise(ui, connections, env, wm, scenario):
             await ui.transcript("Open Calculator", False)
             await ui.transcript("Open Calculator and", False)
         else:
-            await ui.transcript("Open Calculator" if separate else COMMAND, True)
+            await ui.transcript(command, True)
         running = await ui.expect("action", action=OPEN, status="running", early=early)
         ident = running["id"]
         assert type(ident) is int and ident > 0
         ui.ids.add(ident)
         mark("running_ms")
         if early or separate:
-            # This second final enters the helper's normal SpeechStart/reset
-            # path. Only the explicit launch may survive it. No planner request
-            # or local completion is allowed for the first turn at this point.
+            # No planner request or local completion is allowed until the
+            # final question. The separate-turn variant will exercise the
+            # ordinary SpeechStart/reset path with the launch still pending.
             ids = await unmapped()
             await ui.barrier()
             assert connections.empty()
         if early:
             mark("command_final_ms")
-            await ui.transcript("Open Calculator" if separate else COMMAND, True)
+            await ui.transcript(command, True)
         if separate:
             mark("question_sent_ms")
             await ui.transcript(NEXT_QUESTION, True)
@@ -160,22 +173,79 @@ async def exercise(ui, connections, env, wm, scenario):
                 await asyncio.sleep(0.45)
             await ui.barrier()
             assert stopped(wm) and not visible(env, "XCalc")
+        if failure:
+            # Wait for the real host verification deadline, not a presumed
+            # delay. A failed launch consumes the placement permanently.
+            await ui.expect("action", id=ident, action=OPEN, status="failed", early=False,
+                            detail="Calculator launch requested, no active window verified yet")
+            mark("failure_ms")
+            await ui.barrier()
+            assert stopped(wm) and not visible(env, "XCalc")
+        if variant == "stop_followup":
+            # The cancelled provider has already disconnected. Its partial
+            # answer and launch must be absent from the new model request.
+            await ui.transcript(FRESH_QUESTION, True)
+            await ui.expect("metric", label="Model start")
+            async with question(connections, FRESH_QUESTION) as (_, fresh):
+                prefix, suffix = "A comet", " is an icy body orbiting the Sun."
+                fresh.write(HTTP + delta(prefix))
+                await fresh.drain()
+                await ui.expect("reply", text=prefix, final=False)
+                mark("fresh_first_ms")
+                await ui.barrier()
+                assert stopped(wm) and not visible(env, "XCalc")
+                wm.send_signal(signal.SIGCONT)
+                resumed = True
+                mark("released_ms")
+                # Keep this answer in flight until X11 has processed the
+                # old launch. No late receipt may complete or cancel it.
+                assert await active(env, "XCalc") == ids
+                mark("late_window_ms")
+                await ui.barrier()
+                fresh.write(delta(suffix, final=True))
+                await fresh.drain()
+                answer = await ui.expect("reply", text=prefix + suffix)
+                if not answer["final"]:
+                    answer = await ui.expect("reply", text=prefix + suffix, final=True)
+                assert not answer.get("interrupted")
+                mark("fresh_final_ms")
     finally:
-        wm.send_signal(signal.SIGCONT)
-    mark("released_ms")
-    if not stop:
+        if not resumed:
+            wm.send_signal(signal.SIGCONT)
+    if not resumed:
+        mark("released_ms")
+    if not stop and not failure:
         await ui.expect("action", id=ident, action=OPEN, status="done", early=early,
                         detail="Opened Calculator")
         mark("receipt_ms")
+        assert timings["final_reply_ms"] <= timings["released_ms"] <= timings["receipt_ms"]
+        if place:
+            # receipt requires a new ID, running before done, no early flag
+            # and no unsolicited intermediate event, including another Open.
+            action, detail = LEFT
+            assert await receipt(ui, action) == detail
+            mark("placement_ms")
     # Stop cannot undo a MapRequest that has reached X11. A late window
     # must not cause another receipt, an answer or a second launch.
-    assert await active(env, "XCalc") in ids.splitlines()
+    original = await active(env, "XCalc")
+    assert original in ids.splitlines()
+    if place or stop:
+        before = frame(env, original)
+        timings["frame"] = before
+    if place:
+        aligned = all(abs(a - b) <= 24 for a, b in zip(before, LEFT_FRAME))
+        assert aligned == (not stop and not failure), (scenario, before)
     await ui.barrier()
     await ui.transcript("What's open?", True)
     detail = await receipt(ui, DESCRIBE)  # Cross the serialized host lane.
     assert detail == "Supported windows [Calculator]. Foreground Calculator."
     await completed(ui, detail)
-    assert await active(env, "XCalc") in ids.splitlines()
+    assert await active(env, "XCalc") == original
+    if place:
+        # Cross the serialized host lane before checking for a late snap,
+        # unreported extra launch or replacement of the original X11 client.
+        assert query(env, "xdotool", "search", "--class", "^XCalc$") == original
+        assert frame(env, original) == before
     return timings
 
 
@@ -202,14 +272,25 @@ async def trial(binary, scenario):
                 assert await asyncio.wait_for(helper.wait(), 5) == 0
             assert connections.empty(), "Unexpected additional planner request"
     print(json.dumps({"trial": scenario, **timings}), flush=True)
+    return timings
 
 
 async def main(binary):
     assert Path("/usr/bin/xcalc").is_file() and not Path("/usr/bin/gnome-calculator").exists(), \
         "Use a disposable XCalc-only test image"
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
-    for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn", "slow_launch"):
-        await asyncio.wait_for(trial(binary, scenario), 25)
+    untouched = None
+    for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn", "slow_launch",
+                     "place_finish", "place_early_same_turn", "place_next_turn",
+                     "place_early_next_turn", "place_stop", "place_stop_followup", "place_failure"):
+        timings = await asyncio.wait_for(trial(binary, scenario), 25)
+        if scenario == "stop":
+            # Identical Openbox and Xvfb setup, with no positioning request.
+            untouched = timings["frame"]
+        elif scenario in ("place_stop", "place_stop_followup", "place_failure"):
+            assert untouched is not None
+            assert all(abs(a - b) <= 24 for a, b in zip(timings["frame"], untouched)), \
+                "Cancelled or failed placement changed the natural launch geometry"
 
 
 if __name__ == "__main__":

@@ -34,6 +34,10 @@ Each approval expires after at most 45 seconds. A press requests one native acti
 
 ## Try the overlap
 
+In Build 29, try “Open Calculator and move it left and explain gravity.” Use **Live control** to move a real window or **Preview** to see the steps without changing your desktop. A question can finish while the launch is pending. Moving the window requires a successful launch in the same sequence. A failure or Stop prevents a pending move. An action already sent to macOS can still finish.
+
+The independent question goes to the planner without prior chat, tool definitions, desktop commands or host results. The speech recognizer still receives the full utterance. A syntactically complete launch and movement can begin during speech when successive transcripts agree. A question cannot supply the app name or position. For a different app or a second movement, issue a separate request.
+
 With a planner configured, “Open Calculator and explain gravity” runs an independent question while the host is busy. The action log can still show **Running** after the answer. The planner receives the question without action tools. The status of the launch appears in the action log. Stop cancels the launch and the answer together. Use **Launch only** on an unlocked Mac to test this without movement or typing.
 
 Build 23 accepts an explicit second request in either order. Try “Explain gravity and also open Calculator” or “Open a new Chrome window and while you’re at it, check the weather in Austin tomorrow.” New windows require **Live control**. A bare “and” inside a question cannot authorize a launch. Both parts must match in full before the app runs them together.

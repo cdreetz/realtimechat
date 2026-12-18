@@ -15,6 +15,8 @@ pub(super) enum Query {
     },
     RefuseMail,
     RefuseMixed,
+    ClarifyDesktop,
+    OfflineQuestion,
 }
 
 fn split(text: &str) -> Option<(&str, Request)> {
@@ -29,7 +31,7 @@ fn split(text: &str) -> Option<(&str, Request)> {
     None
 }
 
-fn route(text: &str) -> Option<(Option<Action>, Query)> {
+fn route(text: &str) -> Option<(Option<Vec<Action>>, Query)> {
     if let Some(q) = weather_intent::parse(text) {
         return Some((None, Query::Weather(q)));
     }
@@ -53,7 +55,7 @@ fn route(text: &str) -> Option<(Option<Action>, Query)> {
                     },
                 ));
             }
-            if let Some(action) = parallel::launch(prefix) {
+            if let Some(action) = parallel::desktop(prefix) {
                 return Some((Some(action), Query::Weather(forecast)));
             }
         }
@@ -75,7 +77,7 @@ fn route(text: &str) -> Option<(Option<Action>, Query)> {
                     ));
                 }
                 let command = pair.second.strip_suffix(['.', '!']).unwrap_or(pair.second);
-                if let Some(action) = parallel::launch(command) {
+                if let Some(action) = parallel::desktop(command) {
                     return Some((Some(action), Query::Weather(forecast)));
                 }
             }
@@ -234,6 +236,7 @@ impl Session {
             // speculation without sharing the revised command with chat.
             // Preserve only an already-running, identical launch before a
             // recognizable question. Never initiate a new one here.
+            self.turn.withhold_speculation = true;
             let retained = self
                 .active
                 .as_ref()
@@ -253,7 +256,10 @@ impl Session {
                             let (prefix, req) = split(&completed)?;
                             Some((text.trim_start().get(..prefix.len())?, req))
                         })
-                        .filter(|(prefix, _)| parallel::launch(prefix).as_ref() == Some(&op.action))
+                        .filter(|(prefix, _)| {
+                            parallel::desktop(prefix)
+                                .is_some_and(|steps| steps.contains(&op.action))
+                        })
                 })
                 .map(|(prefix, _)| prefix)
                 .unwrap_or_default();
@@ -271,7 +277,7 @@ impl Session {
             return false;
         };
         if let Some(action) = launch {
-            self.start_parallel(action);
+            self.start_sequence(action);
         }
         self.turn.results.clear();
         self.turn.local = Some(query);
@@ -299,6 +305,8 @@ impl Session {
             }
             Query::RefuseMail => "I can prepare a Gmail sender search in Chrome. Ask me to find the latest email from a name or address. I can’t read or send mail.",
             Query::RefuseMixed => "I couldn’t separate that forecast request. Try “Check the weather in Austin this weekend.”",
+            Query::ClarifyDesktop => "Please ask for the window action and the question separately. I couldn't verify both parts.",
+            Query::OfflineQuestion => "Check Desktop actions for the window request. Connect a conversation model to answer the question.",
         };
         self.drive(Input::LocalAnswer {
             id,

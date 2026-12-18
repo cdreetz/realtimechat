@@ -1,4 +1,4 @@
-//! Split an explicit launch and an independent question. Only a plain
+//! Split a complete local desktop plan and an independent question. Only a plain
 //! Chrome activation can qualify here before the final voice transcript.
 //! Only the independently validated question is a conversation prompt. The caller must enforce
 //! Access::Conversation even if the provider returns a tool call.
@@ -98,7 +98,9 @@ fn dependent(word: &str) -> bool {
         screen screenshot display desktop view looking see visible computer mac app apps application
         applications window windows workspace workspaces spaces foreground active focused running button
         menu mouse keyboard control controls chrome browser safari chromium terminal editor textedit
-        calculator notes note notepad finder";
+        calculator notes note notepad finder calc xedit monitor keypad dock toolbar icon
+        inbox gmail mailbox label labels credential credentials path directory
+        session macos username notification notifications";
     const INSTRUCTION: &str = "
         and also then first next meanwhile again now instead please open opened
         launch launched start started create close quit exit go bring show use tool tools call get find
@@ -106,7 +108,8 @@ fn dependent(word: &str) -> bool {
         click press activate select choose type write insert enter paste copy delete clear save send run
         execute install check inspect describe read look search tell ask explain change correct wrong
         undo retract scratch skip ignore forget disregard repeat command instruction result worked succeed
-        succeeded success failed happened";
+        succeeded success failed happened while simultaneously position positioned moved
+        maximized split reveal fetch access navigate browse";
     PRIVATE
         .split_ascii_whitespace()
         .chain(INSTRUCTION.split_ascii_whitespace())
@@ -168,8 +171,156 @@ pub(super) fn clauses(input: &str) -> impl Iterator<Item = Clauses<'_>> {
     })
 }
 
-pub(crate) fn split(input: &str) -> Option<(Action, String)> {
-    if input.len() > 384 || input.contains(char::is_control) {
+pub(crate) fn feedback(input: &str) -> bool {
+    // A bare request for feedback about the launch belongs to the
+    // ordinary action conversation. It has no independent topic.
+    input
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase()
+        .strip_suffix(" and answer me")
+        .is_some_and(|prefix| launch(prefix).is_some())
+}
+
+/// Withholding only. Never infer an action or split a prompt using these
+/// tokens. A malformed or partial request with a recognizable app and
+/// question must not reach either the ordinary planner or prefix dispatch.
+pub(crate) fn mixed(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    // A sentence boundary can separate two requests even in the absence
+    // of an explicit connector. Treat it as a reason to withhold only.
+    let words: Vec<_> = lower
+        .trim_end_matches([' ', '.', ',', '?', '!', ';', ':'])
+        .split(['.', ',', '?', '!', ';', ':', '\n'])
+        .enumerate()
+        .flat_map(|(index, clause)| {
+            let terms = clause
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty());
+            (index > 0).then_some("|").into_iter().chain(terms)
+        })
+        .collect();
+    const TARGETS: &[&str] = &[
+        "chrome",
+        "calculator",
+        "calc",
+        "editor",
+        "textedit",
+        "xedit",
+        "edit",
+        "notes",
+        "note",
+        "notepad",
+        "browser",
+        "safari",
+        "chromium",
+        "files",
+        "finder",
+        "manager",
+        "terminal",
+        "app",
+        "application",
+        "window",
+        "windows",
+    ];
+    const ASK: &[&str] = &[
+        "what",
+        "why",
+        "where",
+        "when",
+        "who",
+        "which",
+        "how",
+        "explain",
+        "tell",
+        "describe",
+        "define",
+        "compare",
+        "summarize",
+        "answer",
+    ];
+    let mut desktop = false;
+    let mut question = false;
+    let mut join = false;
+    for (i, &word) in words.iter().enumerate() {
+        let tail = &words[i + 1..];
+        join |= matches!(word, "|" | "and" | "also" | "then" | "while" | "meanwhile")
+            || (word == "at" && tail.starts_with(&["the", "same", "time"]));
+        if matches!(
+            word,
+            "open"
+                | "launch"
+                | "start"
+                | "move"
+                | "snap"
+                | "put"
+                | "focus"
+                | "maximize"
+                | "maximise"
+                | "arrange"
+                | "tile"
+                | "switch"
+        ) && (!question || join)
+        {
+            // Require a desktop object. “Explain gravity and start with a
+            // simple example” and “How do I open Calculator?” are ordinary
+            // questions, as are uses of "open" unrelated to an application.
+            desktop |= tail.iter().take(12).any(|name| TARGETS.contains(name))
+                || (question
+                    && join
+                    && matches!(word, "open" | "launch" | "start")
+                    && tail.len() <= 3
+                    && tail.last().is_none_or(|last| {
+                        matches!(
+                            *last,
+                            "the" | "a" | "an" | "new" | "two" | "2" | "google" | "text" | "web"
+                        ) || TARGETS.iter().any(|name| name.starts_with(*last))
+                    }));
+        }
+        let clipped = tail.is_empty()
+            && (matches!(word, "also" | "meanwhile" | "while")
+                || ASK.iter().any(|ask| ask.starts_with(word)));
+        let concurrent = word == "while" && tail.starts_with(&["you"]);
+        question |= ASK.contains(&word)
+            || (desktop
+                && join
+                && (clipped || concurrent || matches!(word, "can" | "could" | "would" | "will")));
+        if desktop && question {
+            return true;
+        }
+    }
+    false
+}
+
+// One exact launch (including the native Chrome pair operation), or one
+// launch followed by a placement of that same app. Never parse a prefix
+// of the desktop clause or let the question bind the placement target.
+pub(super) fn desktop(prefix: &str) -> Option<Vec<Action>> {
+    if prefix.len() > 384 || prefix.contains(char::is_control) {
+        return None;
+    }
+    if let Some(action) = launch(prefix) {
+        return Some(vec![action]);
+    }
+    if prefix.ends_with(['?', '!', '.', ',']) {
+        return None;
+    }
+    let (app, layout) = rt_engine::launch_placement(prefix)?;
+    Some(vec![
+        Action::OpenApp { app },
+        Action::SnapWindow { app, layout },
+    ])
+}
+
+/// Final only. The caller must admit the whole plan in the current mode
+/// before starting it, and wait for launch success before any placement.
+/// Only the returned question is eligible for a tool-free model request.
+pub(crate) fn plan(input: &str) -> Option<(Vec<Action>, String)> {
+    if input.len() > 384
+        || input.contains(char::is_control)
+        || crate::mail_intent::sensitive(input)
+        || crate::weather_intent::sensitive(input)
+    {
         return None;
     }
     for Clauses {
@@ -179,8 +330,8 @@ pub(crate) fn split(input: &str) -> Option<(Action, String)> {
     } in clauses(input)
     {
         if independent(second) {
-            if let Some(action) = launch(first) {
-                return Some((action, second.to_owned()));
+            if let Some(actions) = desktop(first) {
+                return Some((actions, second.to_owned()));
             }
         }
         // "Explain how to X and also open Chrome" can ask for instructions
@@ -192,8 +343,8 @@ pub(crate) fn split(input: &str) -> Option<(Action, String)> {
                 .any(|word| word.eq_ignore_ascii_case("to"))
         {
             let command = second.strip_suffix(['.', '!']).unwrap_or(second);
-            if let Some(action) = launch(command) {
-                return Some((action, first.to_owned()));
+            if let Some(actions) = desktop(command) {
+                return Some((actions, first.to_owned()));
             }
         }
     }
@@ -294,10 +445,11 @@ mod tests {
             let input = format!("{command}{join}{question}");
             let action = Action::Chrome { mode };
             assert_eq!(
-                split(&input),
-                Some((action.clone(), question.into())),
+                plan(&input),
+                Some((vec![action.clone()], question.into())),
                 "{input}"
             );
+            assert!(mixed(&input), "{input}");
             assert!(committed(&action));
         }
         let action = Action::OpenApp {
@@ -305,8 +457,8 @@ mod tests {
         };
         assert!(committed(&action));
         assert_eq!(
-            split("Could you please launch Calculator and tell me about Japan?"),
-            Some((action, "tell me about Japan?".into()))
+            plan("Could you please launch Calculator and tell me about Japan?"),
+            Some((vec![action], "tell me about Japan?".into()))
         );
     }
 
@@ -330,11 +482,134 @@ mod tests {
                 format!("{question}{connector}{command}."),
             ] {
                 assert_eq!(
-                    split(&text),
-                    Some((action.clone(), question.into())),
+                    plan(&text),
+                    Some((vec![action.clone()], question.into())),
                     "{text}"
                 );
+                assert!(mixed(&text), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn an_ordered_desktop_plan_never_enters_the_question() {
+        let question = "explain why leaves turn yellow";
+        for (command, app, layout) in [
+            ("Open Calculator on the left", App::Calculator, Layout::Left),
+            (
+                "Open the Calculator and move it to the top right",
+                App::Calculator,
+                Layout::TopRight,
+            ),
+            (
+                "Could you please launch the text editor, and then snap that window to the right side",
+                App::Editor,
+                Layout::Right,
+            ),
+            (
+                "Open Notes, move Notes to the bottom-left corner",
+                App::Notes,
+                Layout::BottomLeft,
+            ),
+            (
+                "Open the web browser then maximize it",
+                App::Browser,
+                Layout::Maximize,
+            ),
+        ] {
+            let actions = vec![Action::OpenApp { app }, Action::SnapWindow { app, layout }];
+            assert_eq!(desktop(command), Some(actions.clone()), "{command}");
+            assert!(launch(command).is_none());
+            assert!(!mixed(command));
+            for (input, isolated) in [
+                (format!("{command} and {question}?"), format!("{question}?")),
+                (format!("{command}, and while you’re at it, {question}"), question.to_owned()),
+                (format!("{question}. Also {command}."), question.to_owned()),
+            ] {
+                assert!(mixed(&input), "{input}");
+                assert_eq!(model::access(&isolated), Access::Conversation);
+                assert_eq!(plan(&input), Some((actions.clone(), isolated)), "{input}");
+                assert!(chrome_lead(&input, true).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn chrome_pair_remains_one_native_operation_even_with_screen_placement() {
+        for command in [
+            "Open two new windows in Google Chrome and then put one on either side of my screen",
+            "Open two Chrome windows side by side on my screen",
+        ] {
+            let action = Action::Chrome {
+                mode: ChromeMode::Pair,
+            };
+            assert_eq!(desktop(command), Some(vec![action.clone()]));
+            assert!(!mixed(command));
+            let input = format!("{command} and explain gravity");
+            assert!(mixed(&input));
+            assert!(chrome_lead(&input, true).is_none());
+            assert_eq!(plan(&input), Some((vec![action], "explain gravity".into())));
+        }
+    }
+
+    #[test]
+    fn mixed_is_a_withholding_signal_only() {
+        for bad in [
+            "Open Calculator and move it left and expl",
+            "Open Calculator and answer me about the active window",
+            "Open Calculator and move it left and can you",
+            "Open Calculator on the left, also",
+            "Open Calculator on the left, while you’re at it",
+            "Open Notes on the right and explain",
+            "Open Calculator in the middle and tell me about Mars",
+            "Open Calculator then move it sideways and what is gravity?",
+            "Open Calculator and move Terminal left and explain gravity",
+            "Open Calculator on the left then move it right and explain gravity",
+            "Open Calculator and snap it right then move it left and explain gravity",
+            "Open Calculator and move it left, actually right and tell me a joke",
+            "Don't open Calculator and move it left and tell me about whales",
+            "She said open Calculator and move it left and explain gravity",
+            "“Open Calculator and move it left and explain gravity”",
+            "Open Calculator and move it left and tell me about the active window",
+            "Open Calculator and move it left and explain what’s on my screen",
+            "Open Notes and move it left and what is the passcode?",
+            "Open Notes and move it left and explain the text in XEdit",
+            "Open Notes and move it left and explain the weather",
+            "Open Terminal on the left and tell me what happened",
+            "Open Calculator and move it left and explain gravity and open Notes",
+            "Open Calculator on the left and explain gravity. Click Save.",
+            "Open Calculator on the left and explain gravity\nOpen Notes",
+            "Explain gravity and open Calculator on the left",
+            "Explain gravity. Open Calculator on the left.",
+            "What is gravity? Move Notes left",
+            "Explain gravity, launch Calculator then move it left",
+            "Explain gravity and also open",
+            "Explain gravity and also open the Cal",
+            "Explain gravity and also open 2",
+            "Explain how to play and also open Calculator on the left",
+            "Explain gravity and also open Calculator and move it left if possible",
+        ] {
+            assert!(mixed(bad), "{bad}");
+            assert!(plan(bad).is_none(), "{bad}");
+            assert!(chrome_lead(bad, true).is_none());
+        }
+        for other in [
+            "Open Calculator",
+            "Open Calculator and",
+            "Open Chrome, please.",
+            "Open Calculator and open the editor on the left.",
+            "Open Calculator and move it to the top right",
+            "Open two Chrome windows, one on the left and one on the right",
+            "How do I open Calculator?",
+            "How do I move a window to the left?",
+            "Can you explain gravity and start with a simple example?",
+            "Tell me a story about an open window.",
+            "What apps are open?",
+            "What is open source software and how does it work?",
+            "Open the curtains and tell me about sunlight",
+        ] {
+            assert!(!mixed(other), "{other}");
+            assert!(plan(other).is_none(), "{other}");
         }
     }
 
@@ -383,7 +658,7 @@ mod tests {
             "Type in Notes open Chrome and tell me a joke",
             "“Open Chrome and explain gravity”",
         ] {
-            assert_eq!(split(input), None, "{input}");
+            assert_eq!(plan(input), None, "{input}");
         }
         for action in [
             Action::FocusApp { app: App::Notes },
