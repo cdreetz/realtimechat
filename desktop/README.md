@@ -16,7 +16,9 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 ## How the agent finds windows
 
-The Mac helper reads app names, window identity, bounds and focus from macOS. It can move an existing window without a screenshot. **It cannot read arbitrary screen contents.** The six [launch targets](docs/host.md) have their own commands. Other visible apps can be focused or moved without giving a model the ability to start a new program.
+The Mac helper reads app names, window identity, bounds and focus from macOS. It can move an existing window without a screenshot. For a question about the pixels, say “What am I looking at?” on macOS 14 or later with a vision-capable planner. Review the main display image before deciding whether to share it.
+
+Use **Session settings → Launch only** to try “Open Calculator” or “Open Chrome” without Accessibility. For movement, inspecting buttons or opening a file by its Finder icon, select **Enable live desktop control for this session** instead. Both modes require an unlocked Mac.
 
 In **Live control**, ask “Can you see my desktop?” or “List my windows.” Choose a number in **Desktop actions**, then say “Move window two to the top right.” The number lasts 30 seconds. After a successful move, “Move it left” refers to that same window. These commands work with typed input and no API key. [Targeting rules and limits](docs/host.md#other-visible-windows)
 
@@ -26,7 +28,7 @@ Choose **Inspect** beside a window for a local list of supported native buttons.
 
 ## Current release status
 
-**Build 6 is a development build.** The Mac package passed preview. The live window and button tests ran on disposable Linux desktops. See [what was verified](docs/validation.md#build-6-on-apple-silicon) before relying on an action.
+**Build 16 is a development build.** The packaged helper verified Calculator and Chrome activation on Apple Silicon while starting a separate hosted answer. A question can also interrupt speech without cancelling a confirmed launch. Placement, fresh Chrome windows, Finder icon selection and screen capture still need native validation. See [the test record](docs/validation.md#build-16-on-apple-silicon).
 
 The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and simulated suspend and restart. On the private Prime H200 route, eight synthetic speech trials completed 24 preview actions in order. The first completed a median 2.21 seconds before the final transcript and about 1.45 seconds before the estimated end of speech in the recording. All 40 intentional spoken Stops cleared audio, with a median of 792 ms from the first input frame. A separate [hosted planner option](crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) passed a Mac preview with speech, a tool call and background work. The default remains private.
 
@@ -102,9 +104,12 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 - The [Realtime audio output](https://developers.openai.com/api/docs/guides/realtime-conversations) connection uses `RT_VOICE_MODEL=gpt-realtime-2.1-mini`. It receives committed phrases, never speculative replies. This generative voice can deviate from the visible text. Disable **AI voice** for silent operation.
 - Background objectives and model replies are stored as plain JSON in a private directory. The [worker guide](docs/workers.md) describes paths, retention and deletion. A custom worker endpoint receives only the submitted objective and that task's draft. Optional Piper runs on the host.
 - When you approve an inspection, the planner can receive the app's visible button and menu labels, roles and short-lived handles. These observations are restricted to the current turn. Keep private content out of view before approving.
+- **Capture once** requests one local screenshot. **Share once** sends the reviewed JPEG and question to the configured planner. If voice is enabled, the answer may go to a separate speech provider. The panel shows the answer. The app does not save the image in task storage or pass the image or answer to later planner turns.
 - Live control can expose private windows on screen and insert text into applications that autosave or sync. Desktop summaries exclude titles, URLs, screenshots and document contents. The connection checks the loopback Host, browser Origin and a per-launch random token. Keep the printed link private.
 
 ## How overlap works
+
+With a planner connected, try “Open Calculator and explain gravity.” On the final transcript the app can launch the named app and send just the independent question to the planner. The reply can finish before the launch. A follow-up question can also overlap an already committed launch. **Stop** cancels both. The app serializes desktop changes and recognizes a limited set of independent question forms. It cannot yet switch Spaces, minimize an entire desktop, search an inbox or fetch a live forecast.
 
 The previous [speech server](../server/main.py) started recognition at a pause and gated speculative responses until a turn decision. [RetroVoice OS](../demos/retro-os/README.md) registered browser-side tools. This implementation moves the action boundary into a typed Rust host and starts work on cumulative speech hypotheses.
 

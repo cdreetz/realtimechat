@@ -1,5 +1,39 @@
 # Desktop validation
 
+## Build 16 on Apple Silicon
+
+**The packaged helper opened Calculator and activated Chrome on macOS 27.2.1. Full desktop control still needs a native test.** The [Mac measurements](build16-mac.json) cover the ad hoc arm64 ZIP with SHA-256 `9b5eb05d891d07164eacb473689d334506578fca6f8cc140cbdcd7db41353d99`. The two-job build took 29 seconds. Fresh extraction, Launch Services, deployment target 13.0, signatures, silent WebKit preview, Stop and simulated restart passed.
+
+### What ran on the Mac
+
+- The [launch-only check](../tests/launch_only.py) verified Calculator in 68 ms and Chrome in 113 ms. Seven restricted commands were rejected. This measures bringing apps forward. It does not require a cold launch.
+- Accessibility was denied. Window placement, new Chrome windows, tiling, Finder file approval and control presses remain unverified on this Mac. The prior Chrome command-line method exposed only existing window IDs during testing and could leave an unverified blank tab or window. Build 16 uses a verified native menu command for an already running browser.
+- Earlier Mac release-mode session tests used two separate approvals and a [synthetic image](../tests/fixtures/olive-card.jpg) compiled into the test binary. Direct Prime Inference with `google/gemma-4-26b-a4b-it` returned the correct code three times, in 382, 278 and 251 ms from sharing to answer. The app did not capture an actual screen. A known text-only gateway refused before capture. Hosted image delivery through the GPU gateway still needs a positive test.
+- The production release still needs native microphone, speakers, physical sleep, global Stop, Accessibility, Screen Recording, Developer ID signing and notarization checks. The tests below used typed transcripts, synthetic audio or fixtures.
+
+### Launch and answer in one turn
+
+The packaged Mac helper received “Open Calculator and what is two plus two?” followed by the same question with Chrome. Each pair used a fresh helper. In the first series two pairs succeeded. The third stopped after starting the model, before recording an action receipt. The exact cause is unknown. The test now accepts a delayed empty worker snapshot and records the assertion line on failure. Five subsequent pairs all succeeded with the real Prime model. These are medians across that second series.
+
+| App and order | Model start | Verified activation | First text | Final answer |
+| --- | ---: | ---: | ---: | ---: |
+| Calculator, first | under 1 ms | 51 ms | 797 ms | 839 ms |
+| Chrome, second | under 1 ms | 150 ms | 181 ms | 206 ms |
+
+Model start marks scheduling in the helper. The other times start at panel submission. In every successful turn planning started before the action receipt. First text ranged from 171 to 2,134 ms. A later direct HTTPS check with four new connections and four reused requests returned first text in 135–179 ms. The 22–26 ms connection times in that check do not explain the earlier outliers. App order was fixed, so this comparison cannot isolate the cause.
+
+On Prime Linux, [50 trials](launch-overlap.jsonl) used [XCalc, a suspended Openbox and a local streaming fixture](../tests/overlap.py). All ten trials per case passed. The cases covered one combined request, Stop, a second question, a launch from a partial transcript and a second question after final confirmation of an early launch. An initial regression cancelled that last launch on the next turn. The fix separates the original dispatch time from final confirmation. The follow-up question took a median 0.71 ms to finish against the fixture in that case, while the launch remained pending.
+
+One isolated Linux dictation run missed the 350 ms launch deadline. A rerun passed. Cold launch verification now polls immediately for up to 1.5 seconds. Ten further isolated runs passed. With the window manager held for an extra 450 ms, the answer finished at 63 ms and activation verified at 525 ms. With focus withheld through the deadline, the helper refused after 1,502 ms and required a fresh, explicit window target.
+
+### Release suite on Prime Linux
+
+The [full suite](../tests/verify.sh) finished in 220.166 seconds. It passed 290 release Rust tests, nine more under the ASR timing configuration, 23 Node audio tests and Chromium checks. The 200-turn soak deliberately completed 120 turns, stopped 60 and abandoned 20. Across 500 interruptions there were zero stale model or approval actions. From native Stop to the audio-clear event the median was 0.150 ms and p95 was 0.402 ms. Panel Stop measured 0.065 and 0.102 ms. These measure event delivery in a local fixture. Spoken Stop and physical speaker latency are separate.
+
+### Private speech and inference
+
+On a fresh Prime H200, [11 synthetic voice round trips](vision-gateway-h200.json) passed using the Linux archive beginning `9ea3f20b`. Both the private planner and worker rejected all 11 image requests per route. After the first trial, median first text was 4.01 ms, private worker completion 13.17 ms, first Piper audio 147.94 ms and Whisper small.en commit to final 156.74 ms. These are separate server measurements with short prompts. The [test](../tests/gateway_vision.py) feeds synthetic PCM back into recognition. It excludes laptop transport, human speech, microphone capture and speaker delay.
+
 ## Build 6 on Apple Silicon
 
 **The signed development package passed Mac preview. The real placement tests ran on Linux.** macOS 27.2.1 reported Accessibility unavailable to this helper. Check setup in the packaged app reported the same restriction. The panel showed two preview receipts for opening Calculator and moving it to the top right.

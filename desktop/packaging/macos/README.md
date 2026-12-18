@@ -6,15 +6,27 @@ Use the Mac app with a private Linux inference server running on NVIDIA GPUs. Th
 
 1. Use a trusted build for your Mac’s architecture on macOS 13 or later. For distribution, use the Developer ID signed and notarized ZIP. Verify its SHA-256 checksum, extract **Realtime Desktop.app** and move it to `~/Applications`. Ad hoc builds are for development. See [build and install](#build-verify-and-install) for the source workflow.
 2. Open **Realtime Desktop**. A fresh launch with no provider settings starts in **Preview only** with keyboard commands. Type “Open Calculator” and check that the action appears in the panel while your windows stay unchanged. This works without an inference server, provider token, microphone or Accessibility access.
-3. Keep **Enable live desktop control for this session** unchecked while testing speech. **Preview only** simulates desktop actions. It still sends requests to a configured provider and can run real background jobs.
+3. Leave both control checkboxes unchecked while testing speech. **Preview only** simulates desktop actions. It still sends requests to a configured provider and can run real background jobs.
 
 Choose **Details** beside the planner name to see the configured transcription, planning, speech and background models. The Mac’s Rust engine handles supported commands directly. The planner can request additional tools. A gateway can report a bundled configuration during its authenticated check. A generic gateway alias alone cannot identify its models, so those entries can be unknown. This display does not test provider access.
 
-“What can you help me with?” explains the current mode. “Can you see my desktop?” requests a fresh numbered window list in live control. Preview never reads your desktop. Neither mode sends a screenshot. After a successful “Open the calculator.” try “Move it to the top right.” Calculator should keep its size and move against the usable top and right edges of the primary display.
+### Try an app launch
+
+On an unlocked Mac, open **Session settings**, select **Launch only**, leave full live control off and choose **Apply and restart**. Try “Open Calculator” and “Open Chrome” by typing. These use the local helper. No API key is needed. With a planner connected, try “Open Calculator and explain gravity.” The action receipt and answer arrive independently.
+
+For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. Real movement on this Mac still needs validation.
+
+“Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command. The new window workflow awaits a live Accessibility test.
+
+### Ask about the screen
+
+The private Qwen profile handles text. A recognized text-only profile stops the operation before capture. For the [hosted Prime setup](../../crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers), use **Check server** and verify the model name before sharing. The review identifies a known Prime Inference destination. A custom gateway can forward an image even when the panel shows a local tunnel address.
+
+“Can you see my desktop?” requests a new numbered window list. For visual content, select a vision-capable planner and use either live mode on macOS 14 or later. Screen Recording access is required for the app. Ask “What am I looking at?” Choose **Capture once** for a local preview of the main display. Review it at full size. Use **Decline** if private information is visible. **Share once** submits that one image and the question. Turn off AI voice before sharing if the spoken answer might expose information. Preview mode never captures your desktop.
 
 **Check setup** identifies the build, mode and Accessibility status. To isolate desktop control from speech and planning, use typed commands with live control enabled. Try “List my windows” and pick a number, for example “Move window two to the left.” Numbers expire after 30 seconds. If the app cannot confirm focus, the receipt distinguishes a missing app window from an app that is still behind another window. [Window identification and limits](../../docs/host.md#other-visible-windows)
 
-In Build 6 the first example fills in “Open Calculator and move it to the top right.” Press Enter to submit. If macOS can’t confirm the launch, use **List my windows**. If Calculator appears, use its number or say “Move Calculator to the top right.” This makes a fresh request for an existing window. Unconfirmed launches do not authorize a move by pronoun.
+In preview and full live control the first example fills in “Open Calculator and move it to the top right.” Press Enter to submit. If macOS can’t confirm the launch, use **List my windows**. If Calculator appears, use its number or say “Move Calculator to the top right.” This makes a fresh request for an existing window. Unconfirmed launches do not authorize a move by pronoun.
 
 With the mic off, **List my windows → Inspect** checks for supported buttons in that window. Inspecting a window by number stays local. Check the control before choosing **Review → Press once**. For optional planner assistance, see [numbered buttons](../../docs/host.md#numbered-buttons). The live macOS Accessibility checks still need a test account.
 

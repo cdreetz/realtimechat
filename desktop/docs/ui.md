@@ -6,6 +6,8 @@ Use the session link printed by the Rust app. The token is in the URL fragment a
 
 ## Try the overlap
 
+With a planner configured, “Open Calculator and explain gravity” runs an independent question while the host is busy. The action log can still show **Running** after the answer. The planner receives the question without action tools. The status of the launch appears in the action log. Stop cancels the launch and the answer together. Use **Launch only** on an unlocked Mac to test this without movement or typing.
+
 1. In preview mode, turn on **Stream while typing**. This switch starts off. Selecting an example only fills the input.
 2. Type “Open the editor on the left”. Then continue with “ and open Calculator”. Keep the input open. A step marked **Early** has been dispatched before the final transcript. Press Enter to finish.
 3. Turn off streaming. Send “Type in editor Hello from Realtime”. Check the exact text and target in the review strip. Choose **Decline** or **Allow once**.

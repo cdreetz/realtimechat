@@ -6,6 +6,8 @@ The [Mac connection guide](../../packaging/macos/README.md#connect-to-a-private-
 
 ## Start from the H200 archive
 
+**Screen questions need a vision-capable hosted planner.** The [tested H200 archive](../../docs/vision-gateway-h200.json) has SHA-256 `9ea3f20bf673358db3fad61537c1b418620d6a812112d3f2fd096a9c08739724`. It permits one user question and one inline JPEG up to 360 KiB after a system message. Only a streaming request without tools to a configured HTTPS foreground planner with a key is eligible. Background workers, history, external image URLs and the managed text-only runtime cannot receive this request. The total request limit remains 512 KiB.
+
 The private `realtime-inference-linux-sm90.tar.gz` bundle contains the compiled Linux services, runtime scripts, checksums and dependency notices. It excludes tokens, weights and Python packages. Use the matching SHA-256 from a trusted source. The Mac app itself is in a separate ZIP.
 
 Choose a new, dedicated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. A tested shape had 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. The sandbox needs root access and outbound downloads for packages and model weights.
@@ -76,6 +78,10 @@ python3 packaging/macos/connect.py "$SANDBOX_ID" --model openai/gpt-oss-20b --se
 ```
 
 A successful health check confirms model discovery and worker availability. Test an actual question as well. Changing to private planning requires restarting the gateway without `RT_PRIME_CHAT_MODEL`, `RT_PRIME_API_KEY_FILE` and `RT_PRIME_TEAM_ID`, then selecting `qwen` on the client.
+
+For a screen question, replace the text model above with `google/gemma-4-26b-a4b-it` in the server configuration and both `--model` arguments. This changes all foreground planning. Use the manual bootstrap path for hosted planning. The one-command deployment defaults to private Qwen. The Mac Rust session read the synthetic review card through direct Prime Inference. End-to-end hosted image forwarding through a deployed gateway remains unverified.
+
+From a source checkout on that private gateway, `python3 -I -B tests/hosted_vision.py --hosted` checks the exact profile, worker rejection of images, a private text task and one billable question about the bundled synthetic card. Use `--self-test` for an offline response parser check. The [private GPU test](../../tests/gateway_vision.py) instead expects both routes to reject images.
 
 ## Prepare a Prime GPU sandbox from source
 

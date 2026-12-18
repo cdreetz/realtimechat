@@ -11,6 +11,14 @@
 | Files | Finder | Thunar, then Nautilus |
 | Terminal | Terminal | xterm, then GNOME Terminal |
 
+### Mac launch and file commands
+
+- **Launch only** (`--launch-only`) permits app launches, window lists, desktop summaries and reviewed screen questions. The helper rejects movement, typing, inspection, button presses and desktop-file access before dispatch. A locked or inactive Mac rejects both live modes.
+- “Open Chrome” uses signed Google Chrome in Applications and can reuse a running browser. “Open a new Chrome window” requires full live control and Accessibility. For a running browser, the helper verifies the English **File → New Window** command and its shortcut before pressing it once. A disabled, localized or ambiguous menu can prevent creation. A cold start uses Launch Services.
+- Creation requires a new WindowServer ID and a new focused Accessibility window. The helper keeps the original offscreen identities and checks again after activating the browser, immediately before pressing the menu command. A restored window cannot qualify merely by becoming visible. A failed request can leave a window open. Check Chrome before repeating it.
+- “Open two new Chrome windows side by side” requires full live control. It checks two new identities before changing their frames. An interrupted or failed placement can leave one or both windows open. The app cannot change Spaces or minimize all windows. It declines that combined instruction before launching Chrome.
+- “Open the file on the top right of my desktop” resolves the nearest Finder icon on the main display using its position and file URL. Other corners also work in the parser. Review the exact name and choose **Open once**. The helper checks position and file identity again. Only supported, direct, non-executable Desktop files can open in TextEdit or Preview. Ties, missing URLs, aliases, links, folders and changed targets are refused. This path needs Accessibility and may need Desktop Folder access. The file contents stay out of the model request.
+
 Opening an app reuses an existing recognized window when possible. Focus and snap require an existing target. Left and right request halves, corners request quarters and maximize requests the full area. On macOS the target area is the primary display’s usable frame. Calculator and other fixed-size windows keep their dimensions and move to the requested edge. The host reads the resulting frame before reporting success.
 
 Try “Open the calculator.” followed by “Move it to the top right.” The second command waits for the final transcript. A successful command for a single app can supply that name for the next turn for up to 30 seconds. An unrelated turn, cancellation, failed action or ambiguous target prevents reuse. The app asks which window to move if it lacks a safe target. Multiple windows of one app resolve to the top matching client on X11 or the focused or main window of its application on macOS. The reference identifies an app. Dictation separately binds one native text field before approval.
@@ -59,7 +67,7 @@ When the approval panel takes keyboard focus, macOS may stop reporting a focused
 
 Use an EWMH window manager with a local X11 display. Native Wayland sessions are unsupported. The backend matches exact WM_CLASS values and launches fixed binaries in `/usr/bin`. Distribution-specific names and sandboxed packages can require additional mappings. Window lists may include minimized clients and windows on other workspaces. The layout uses the window manager's current work area, which may span displays.
 
-The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting focus or geometry. It waits up to 350 ms for an active, viewable client after launch. A slow launch or a window manager policy preventing focus can report an unverified action even if the app opens later. Inspect the desktop before repeating the request.
+The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting focus or geometry. A newly launched client has up to 1.5 seconds to become active and viewable. Changes to an existing window have 350 ms. Verification begins immediately in both cases. A slow launch or a window manager policy preventing focus can report an unverified action even if the app opens later. Inspect the desktop before repeating the request.
 
 ## Inspecting and activating controls
 
