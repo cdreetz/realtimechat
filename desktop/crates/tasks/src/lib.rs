@@ -10,7 +10,10 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -345,12 +348,15 @@ pub struct Attempt {
     id: u64,
     cancels: PendingCancels,
     live: std::sync::Weak<()>,
+    revoked: Arc<AtomicBool>,
 }
 
 impl Attempt {
     pub fn cancelled(&self) -> bool {
         let pending = self.cancels.lock().unwrap();
-        pending.contains(&self.id) || self.live.strong_count() == 0
+        self.revoked.load(Ordering::Acquire)
+            || pending.contains(&self.id)
+            || self.live.strong_count() == 0
     }
 }
 
@@ -364,6 +370,7 @@ struct Inbox {
     commands: mpsc::Receiver<Command>,
     cancels: PendingCancels,
     updates: watch::Sender<Vec<Item>>,
+    revoked: Arc<AtomicBool>,
 }
 
 impl Tasks {
@@ -376,6 +383,22 @@ impl Tasks {
     where
         F: std::future::Future<Output = Result<String, String>> + Send + 'static,
     {
+        let (tasks, runner) = Self::prepare(path, route, Arc::default(), work)?;
+        tokio::spawn(runner);
+        Ok(tasks)
+    }
+
+    /// For a process-owned queue, run this future under the owner's lifetime.
+    /// Set the terminal latch before dropping the future or its provider.
+    pub fn prepare<F>(
+        path: PathBuf,
+        route: Option<(&str, &str)>,
+        revoked: Arc<AtomicBool>,
+        work: impl Fn(String, Attempt) -> F + Send + 'static,
+    ) -> Result<(Self, impl std::future::Future<Output = ()> + Send + 'static), String>
+    where
+        F: std::future::Future<Output = Result<String, String>> + Send + 'static,
+    {
         let (store, mut state) = Store::open(path)?;
         if let Some((endpoint, model)) = route {
             state.bind_route(endpoint, model);
@@ -385,17 +408,12 @@ impl Tasks {
         store
             .save(&state)
             .map_err(|_| "Cannot persist task recovery.")?;
-        let (tasks, inbox) = Self::channel(&state);
-        tokio::spawn(run(
-            state,
-            inbox,
-            move |snapshot| store.save(snapshot),
-            work,
-        ));
-        Ok(tasks)
+        let (tasks, inbox) = Self::channel(&state, revoked);
+        let runner = run(state, inbox, move |snapshot| store.save(snapshot), work);
+        Ok((tasks, runner))
     }
 
-    fn channel(state: &State) -> (Self, Inbox) {
+    fn channel(state: &State, revoked: Arc<AtomicBool>) -> (Self, Inbox) {
         let (commands, rx) = mpsc::channel(16);
         let (updates, snapshots) = watch::channel(state.items.clone());
         let cancels = PendingCancels::default();
@@ -403,6 +421,7 @@ impl Tasks {
             commands: rx,
             cancels: cancels.clone(),
             updates,
+            revoked,
         };
         (
             Self {
@@ -444,6 +463,11 @@ async fn run<F>(
     let store = Arc::new(save);
     let mut ack: Option<oneshot::Sender<Outcome>> = None;
     loop {
+        // A worker may finish or be aborted during process teardown. Leave
+        // its durable Running marker for recovery, even if its join won.
+        if inbox.revoked.load(Ordering::Acquire) {
+            return;
+        }
         // Commit Running before issuing any billable call. A crash cannot
         // silently repeat one. The same transaction records cancellation.
         let mut start = vec![];
@@ -484,6 +508,9 @@ async fn run<F>(
             // or it may have arrived during fsync. Leave the committed Running
             // record for that command to cancel in FIFO order, without billing.
             let pending = inbox.cancels.lock().unwrap();
+            if inbox.revoked.load(Ordering::Acquire) {
+                return;
+            }
             if pending.contains(&id) {
                 continue;
             }
@@ -492,6 +519,7 @@ async fn run<F>(
                 id,
                 cancels: inbox.cancels.clone(),
                 live: Arc::downgrade(&live),
+                revoked: inbox.revoked.clone(),
             };
             let handle = jobs.spawn(work(objective, attempt));
             active.insert(handle.id(), (id, handle, live));
@@ -925,7 +953,7 @@ mod tests {
             for objective in ["first", "second", "queued", "saving"] {
                 state.apply(submit(objective)).unwrap();
             }
-            let (tasks, inbox) = Tasks::channel(&state);
+            let (tasks, inbox) = Tasks::channel(&state, Arc::default());
             let (pause, paused) = oneshot::channel();
             let (release, wait) = std::sync::mpsc::channel();
             let gate = Mutex::new(Some((pause, wait)));
@@ -1001,6 +1029,15 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_during_draft_blocks_review_even_if_actor_is_saving() {
+        interrupt_during_draft(false).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_draft_blocks_review_and_preserves_running() {
+        interrupt_during_draft(true).await;
+    }
+
+    async fn interrupt_during_draft(shutdown: bool) {
         timeout(Duration::from_secs(5), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let planner = format!("http://{}/work", listener.local_addr().unwrap());
@@ -1026,7 +1063,8 @@ mod tests {
             state.apply(submit("go")).unwrap();
             state.apply(submit("old")).unwrap();
             state.items[1].update(Status::Done, "old".into());
-            let (mut tasks, inbox) = Tasks::channel(&state);
+            let revoked = Arc::new(AtomicBool::new(false));
+            let (mut tasks, inbox) = Tasks::channel(&state, revoked.clone());
             let (pause, paused) = oneshot::channel();
             let (resume, wait) = std::sync::mpsc::channel();
             let gate = Mutex::new(Some((pause, wait)));
@@ -1057,7 +1095,12 @@ mod tests {
             assert_eq!(pass, 2);
             let forget = tasks.request(Request::Forget { id: 2 }).unwrap();
             paused.await.unwrap();
-            let cancel = tasks.request(Request::Cancel { id: 1 }).unwrap();
+            let cancel = if shutdown {
+                revoked.store(true, Ordering::Release);
+                None
+            } else {
+                Some(tasks.request(Request::Cancel { id: 1 }).unwrap())
+            };
             draft.send(()).unwrap();
             // The actor cannot dequeue Cancel yet. The worker must decline
             // review on its own, with no network request or timer heuristic.
@@ -1071,6 +1114,18 @@ mod tests {
             };
             resume.send(()).unwrap();
             forget.await.unwrap().unwrap();
+            let Some(cancel) = cancel else {
+                // Force the actor to observe the worker's late error without
+                // relying on the owner to abort it first.
+                runner.await.unwrap();
+                let raw = fs::read(dir.0.join("tasks.json")).unwrap();
+                let saved: State = serde_json::from_slice(&raw).unwrap();
+                assert_eq!(saved.items[0].status, Status::Running);
+                let (_, recovered) = Store::open(dir.0.clone()).unwrap();
+                assert_eq!(recovered.items[0].status, Status::Interrupted);
+                server.abort();
+                return;
+            };
             cancel.await.unwrap().unwrap();
             assert_eq!(tasks.snapshots.borrow()[0].status, Status::Cancelled);
             request(&tasks, Request::Retry { id: 1 }).await;

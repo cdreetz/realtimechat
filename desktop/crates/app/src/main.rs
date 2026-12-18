@@ -44,7 +44,7 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(900);
 // The process lifetime is terminal. A controller receipt can resume normal
 // Stop, but it can never restore authority after the launcher disappears.
 struct Lifetime {
-    revoked: AtomicBool,
+    revoked: Arc<AtomicBool>,
     wake: watch::Sender<()>,
     host: Arc<Semaphore>,
     active: Mutex<Weak<AtomicBool>>,
@@ -53,7 +53,7 @@ struct Lifetime {
 impl Lifetime {
     fn new() -> Self {
         Self {
-            revoked: AtomicBool::new(false),
+            revoked: Arc::default(),
             wake: watch::channel(()).0,
             host: Arc::new(Semaphore::new(1)),
             active: Mutex::default(),
@@ -299,7 +299,9 @@ impl Config {
                         .ok_or("Server tasks require remote inference.")?,
                 )?))
             } else {
-                worker.map(tasks::Tasks::start).transpose()?
+                worker
+                    .map(|planner| tasks::Tasks::start(planner, &lifetime))
+                    .transpose()?
             },
             stop: watch::channel(0).0,
             chat,

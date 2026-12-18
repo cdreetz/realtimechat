@@ -42,7 +42,9 @@ Changes require a current list revision. **If a receipt is missing, check the re
 | Done, failed, cancelled or interrupted | Restored without another model request. |
 | Forgotten | Absent. Its ID stays retired. |
 
-The owner saves a running marker before dispatch. Cancellation suppresses pending passes and late results, but a provider can still finish or bill an in-flight request. Retry repeats both passes and can repeat charges.
+The owner saves a running marker before dispatch. When the desktop helper shuts down, its local queue stops admitting new model requests. A draft returned after shutdown begins cannot start a review. On restart, an unfinished local job appears as **Interrupted**. A job accepted by the private gateway keeps running there.
+
+Cancellation suppresses pending passes and late results, but a provider can still finish or bill an in-flight request. Retry repeats both passes and can repeat charges.
 
 ## Worker routing and storage
 
@@ -65,6 +67,7 @@ cargo test --locked -p realtime-desktop remote_tasks
 cargo build --locked --release -p realtime-desktop
 cargo build --locked --release -p rt-gateway --features asr
 python3 tests/recovery.py
+setsid --wait python3 tests/launcher_exit.py
 python3 tests/server_tasks.py target/release/rt-gateway "$LOCAL_MODEL"
 node tests/ui-server-tasks.cjs
 ```
