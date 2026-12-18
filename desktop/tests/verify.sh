@@ -31,6 +31,7 @@ python3 tests/test_asr_fresh.py
 python3 tests/test_remote_stop_timing.py
 python3 tests/test_action_timing.py
 python3 tests/test_stop_evidence.py
+python3 tests/test_stop_confidence.py
 python3 crates/gateway/tests/test_asr_timing.py
 python3 tests/test_private_prompt_ab.py
 python3 tests/test_isolated_voice.py
