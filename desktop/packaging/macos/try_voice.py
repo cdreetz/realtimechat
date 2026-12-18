@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -20,11 +21,10 @@ import provision
 DIST = Path(__file__).resolve().parents[2] / "dist"
 BUNDLE = DIST / "realtime-inference-linux-sm90.tar.gz"
 # This development launcher uses the tested non-instrumented release archive.
-EXPECTED = "a828ce8508653d0caf03e08323632d7287311f2003d9dca0deb694bfa977c7f5"
+EXPECTED = "d949e703a5b577c1a5ff75b8226dffad7c462003b68fe3e188fcb49c84892ad1"
 LIFETIME = 45
 INVALID_APP = "Rebuild the signed Realtime Desktop app and its helper together in desktop/dist."
-DUPLICATE = ("Realtime Desktop is already running. Quit the other copy so voice and Global Stop "
-             "work in the same window.")
+DUPLICATE = "Realtime Desktop is already running. Quit the other copy before reconnecting."
 BAD_HINT = "The saved preview server hint is invalid or unsafe."
 NO_BILLING = "No new GPU requested."
 SANDBOX = re.compile(r"[a-z0-9]{24}")
@@ -57,11 +57,11 @@ exit 1
 """
 
 
-def local_tool(args):
+def local_tool(args, *, timeout=10):
     """Run a system tool with no provider environment or raw diagnostics."""
     return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"},
-                          timeout=10)
+                          timeout=timeout)
 
 
 def selected_build():
@@ -124,7 +124,104 @@ def app_identity():
         raise provision.Failure(INVALID_APP) from None
 
 
-def preflight(check_only=False):
+def process_record(pid):
+    """Read only a same-user executable path and launch time, never argv or environment."""
+    if sys.platform != "darwin" or not 1 < pid < 2**31:
+        return None
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    # Darwin sys/proc_info.h, PROC_PIDTBSDINFO (3). Reject an unexpected
+    # layout. Check PID and effective UID before requesting the executable.
+    layout = struct.Struct("=12I48s6I2Q")
+    info = ctypes.create_string_buffer(layout.size)
+    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 ctypes.c_void_p, ctypes.c_int]
+    if lib.proc_pidinfo(pid, 3, 0, info, layout.size) != layout.size:
+        return None
+    fields = layout.unpack(info.raw)
+    if fields[3] != pid or fields[5] != os.geteuid():
+        return None
+    path = ctypes.create_string_buffer(4096)
+    lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    if not 0 < lib.proc_pidpath(pid, path, len(path)) < len(path):
+        return None
+    return path.value, (fields[-2] * 1_000_000 + fields[-1]) * 1000
+
+
+def running_build(pid):
+    """Best-effort labels for a duplicate. Uncertain identities remain blocked."""
+    try:
+        record = process_record(pid)
+        if not record:
+            return None
+        path, started = record
+        match = re.fullmatch(re.escape(os.fsencode(DIST)) +
+                             rb"/(?:Mac Build ([1-9][0-9]{0,11})/)?Realtime Desktop\.app/Contents/MacOS/RealtimeDesktop",
+                             path)
+        if not match:
+            return None
+        app = Path(os.fsdecode(path))
+        info = app.parents[1] / "Info.plist"
+        if app.resolve(strict=True) != app or not os.access(app, os.X_OK):
+            return None
+        with os.fdopen(os.open(info, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            for item in (app.stat(), os.fstat(stream.fileno())):
+                if (not stat.S_ISREG(item.st_mode) or item.st_uid != os.geteuid()
+                        or item.st_mode & 0o022 or item.st_ctime_ns > started):
+                    return None
+            raw = stream.read(65537)
+        if not raw or len(raw) > 65536:
+            return None
+        meta = plistlib.loads(raw)
+        number = meta.get("CFBundleVersion")
+        if (meta.get("CFBundleIdentifier") != "com.cdreetz.RealtimeDesktop"
+                or meta.get("CFBundleExecutable") != app.name or meta.get("CFBundlePackageType") != "APPL"
+                or not re.fullmatch("[1-9][0-9]{0,11}", number)
+                or (match[1] and match[1] != number.encode("ascii"))
+                or process_record(pid) != record):
+            return None
+        return number, app == connect.APP
+    except Exception:
+        # A process may exit or be replaced. Never expose system diagnostics.
+        return None
+
+
+def check_duplicate(build):
+    try:
+        result = local_tool(["/usr/bin/pgrep", "-x", "-u", str(os.geteuid()), connect.APP.name])
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result and result.returncode == 1:
+        return
+    if not result or result.returncode != 0:
+        raise provision.Failure("Cannot check for other Realtime Desktop copies. Check macOS process access.")
+    lines = [DUPLICATE]
+    if build:
+        lines.append(f"This shortcut opens Build {build}.")
+    raw = result.stdout or b""
+    if re.fullmatch(rb"[1-9][0-9]{0,9}(?:\n[1-9][0-9]{0,9}){0,7}\n?", raw):
+        known, unknown = [], []
+        for pid in raw.decode("ascii").splitlines():
+            if not 1 < int(pid) < 2**31:
+                continue
+            copy = running_build(int(pid))
+            if copy:
+                number, selected = copy
+                known.append(f"Build {number} (PID {pid}" + (", selected copy)" if selected else ")"))
+            else:
+                unknown.append(pid)
+        if unknown:
+            known.append("unverified build (PID " + ", ".join(unknown) + ")")
+        if known:
+            lines.append("Running " + ", ".join(known) + ".")
+    lines.append("Save work and press Command-Q in each copy. If there’s no window, match "
+                 "RealtimeDesktop and its PID in Activity Monitor and choose Stop → Quit.")
+    lines.append("Reopen this shortcut. Verify app and helper in Check setup. "
+                 "Different builds can have different permissions.")
+    raise provision.Failure("\n".join(lines))
+
+
+def preflight(check_only=False, *, diagnose=False):
     if not shutil.which("prime") or not shutil.which("ssh") or not hasattr(connect.select, "kqueue"):
         raise provision.Failure("Check the Prime CLI, OpenSSH and macOS Python installation.")
     identity = app_identity()
@@ -132,27 +229,32 @@ def preflight(check_only=False):
     if selected is not None and (
             identity[0] != selected or connect.APP.parents[3] != DIST / f"Mac Build {selected}"):
         raise provision.Failure("Selected Mac build changed or does not match. " + NO_BILLING)
+    if diagnose and not check_only:
+        # These nonactivating probes run only on a signed, version-checked
+        # copy. A missing grant should never prevent a preview session.
+        import setup_access
+        bundle = connect.APP.parents[2]
+        bridge = connect.bridge_for(connect.APP)
+        if bridge is None:
+            for line in setup_access.voice_summary(bundle, identity[0], False):
+                print(line, flush=True)
     if not check_only:
-        # Match by executable name for this user only. Never inspect argv or
-        # send a signal. pgrep exit 1 means no match, any other error is unsafe.
-        try:
-            result = local_tool(["/usr/bin/pgrep", "-x", "-u", str(os.geteuid()), connect.APP.name])
-        except (OSError, subprocess.SubprocessError):
-            result = None
-        if result and result.returncode == 0:
-            # Process names are identical across development builds. Show
-            # only validated numeric IDs to help find a windowless copy.
-            raw = result.stdout or b""
-            ids = ""
-            if re.fullmatch(rb"[1-9][0-9]{0,9}(?:\n[1-9][0-9]{0,9}){0,7}\n?", raw):
-                ids = " (PID " + ", ".join(raw.decode("ascii").splitlines()) + ")"
-            raise provision.Failure(
-                f"{DUPLICATE} This shortcut opens Build {identity[0]}.\n"
-                "Save your work and press Command-Q in each open copy. If a copy has no window, "
-                f"open Activity Monitor, search for RealtimeDesktop{ids}, select that process "
-                "and choose Stop → Quit. Then reopen this shortcut.")
-        if not result or result.returncode != 1:
-            raise provision.Failure("Cannot check for other Realtime Desktop copies. Check macOS process access.")
+        check_duplicate(identity[0])
+    if diagnose and not check_only:
+        if bridge is not None:
+            # Fail before allocating a GPU if Launch Services cannot start
+            # this exact app. The probe has no token, UI or controller.
+            try:
+                passed = local_tool([str(bridge), "--probe", str(bundle)], timeout=15).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                passed = False
+            if not passed:
+                raise provision.Failure("Mac launch check failed. Quit other copies and verify this "
+                                        "app in Finder. " + NO_BILLING)
+            for line in setup_access.voice_summary(bundle, identity[0], True):
+                print(line, flush=True)
+        if selected_build() != selected or app_identity() != identity:
+            raise provision.Failure("The Mac app changed during the permission check. " + NO_BILLING)
     return identity
 
 
@@ -323,7 +425,7 @@ def choose_server():
 
 
 def offline():
-    identity = preflight()
+    identity = preflight(diagnose=True)
     try:
         saved = warm_server()
     except HintError as error:
@@ -365,9 +467,11 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                if not check_only:
+                    check_duplicate(selected)
                 print("A voice preview is already running. Check the other Terminal window.")
                 return 1
-            identity = preflight(check_only)
+            identity = preflight(check_only, diagnose=not check_only)
             print(f"Checked Realtime Desktop · Build {identity[0]}.", flush=True)
             existing = choose_server()
             from prime_sandboxes import APIClient, SandboxClient

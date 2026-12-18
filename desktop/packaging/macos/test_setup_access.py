@@ -68,6 +68,36 @@ class SetupTests(TestCase):
             setup.guide(False)
         setup.voice.local_tool.assert_not_called()
 
+    def test_voice_summary_uses_only_supported_queries_and_distinguishes_launch_routes(self):
+        self.answers()
+        diagnostic = "\n".join(setup.voice_summary(self.bundle, "28", False))
+        for word in ("Device Control and Data Access", "Screen & System Audio Recording",
+                     "Terminal", str(self.bundle), "Preview works"):
+            self.assertIn(word, diagnostic)
+        self.answers(True, True, True)
+        ready = "\n".join(setup.voice_summary(self.bundle, "28", True))
+        self.assertIn("Window control ready", ready)
+        self.assertNotIn("Terminal", ready)
+        self.assertNotIn(str(self.bundle), ready)
+        setup.probe.reset_mock()
+        self.assertIn("Check setup", setup.voice_summary(self.bundle, "27", False)[0])
+        setup.probe.assert_not_called()
+        setup.platform.mac_ver.return_value = ("13.5",)
+        self.answers(True, False, False)
+        older = "\n".join(setup.voice_summary(self.bundle, "28", True))
+        setup.probe.assert_called_once_with(self.bundle, "--check-access")
+        self.assertIn("macOS 14", older)
+        self.assertIn("helper failed", older)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_voice_summary_unknown_on_timeouts_or_wrong_receipt_never_leaks_diagnostics(self):
+        for result in [b"private", setup.subprocess.TimeoutExpired("private", 10), OSError("private")]:
+            setup.probe.side_effect = [result]
+            text = "\n".join(setup.voice_summary(self.bundle, "28", False))
+            self.assertIn("unknown", text)
+            self.assertNotIn("private", text)
+            self.assertNotIn("ready", text)
+
     def test_old_or_missing_marker_never_probes_an_unsupported_app(self):
         for value in ["27", None]:
             with patch.object(setup.voice, "selected_build", return_value=value):

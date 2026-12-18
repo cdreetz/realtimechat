@@ -1,4 +1,5 @@
 """Offline voice shortcut tests. No real apps, keyboard events, SDK or sandboxes."""
+import ctypes
 import os
 from pathlib import Path
 import plistlib
@@ -150,6 +151,37 @@ class Trial(unittest.TestCase):
             stage.assert_not_called()
 
 
+class ProcessMetadata(unittest.TestCase):
+    def test_pid_and_same_effective_user_required_before_path_lookup(self):
+        pid = 512
+        user = os.geteuid()
+        with patch.object(voice.sys, "platform", "darwin"), patch.object(ctypes, "CDLL") as library:
+            api = library.return_value
+
+            def info(requested, flavor, _, buf, size):
+                self.assertEqual((requested, flavor, size), (pid, 3, 136))
+                # Independent offsets from the public Darwin proc_bsdinfo layout.
+                data = bytearray(size)
+                for offset, value in ((12, returned_pid), (20, returned_uid), (120, 42), (128, 12)):
+                    data[offset:offset + 4] = value.to_bytes(4, "little")
+                buf.raw = bytes(data)
+                return size
+
+            def path(requested, buf, _):
+                self.assertEqual(requested, pid)
+                buf.value = b"/fixture/RealtimeDesktop"
+                return len(buf.value)
+
+            api.proc_pidinfo.side_effect = info
+            api.proc_pidpath.side_effect = path
+            for returned_pid, returned_uid in ((pid + 1, user), (pid, user + 1)):
+                self.assertIsNone(voice.process_record(pid))
+            api.proc_pidpath.assert_not_called()
+            returned_pid, returned_uid = pid, user
+            self.assertEqual(voice.process_record(pid), (b"/fixture/RealtimeDesktop", 42_000_012_000))
+            api.proc_pidpath.assert_called_once()
+
+
 class Bundle(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -168,10 +200,14 @@ class Bundle(unittest.TestCase):
                              CFBundlePackageType="APPL", CFBundleIdentifier="com.cdreetz.RealtimeDesktop",
                              NSMicrophoneUsageDescription="For speech.")
         self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.plist.chmod(0o600)
         self.entitled = True
         self.signed = True
         self.pgrep = 1
         self.pids = b"123\n456\n"
+        record = patch.object(voice, "process_record", return_value=None)
+        self.record = record.start()
+        self.addCleanup(record.stop)
         signed = patch.object(voice.connect.signing, "verify", return_value=True)
         self.verify = signed.start()
         self.addCleanup(signed.stop)
@@ -197,6 +233,47 @@ class Bundle(unittest.TestCase):
         self.bridge.write_bytes(b"synthetic")
         self.bridge.chmod(0o700)
 
+    def test_diagnostic_preflight_before_gpu_and_unchanged_bundle(self):
+        self.enable_bridge()
+        calls = []
+        def tool(args, **kwargs):
+            if args[0] != str(self.bridge):
+                return self.tool(args)
+            self.assertEqual(args, [str(self.bridge), "--probe", str(self.app.parents[2])])
+            self.assertEqual(kwargs, {"timeout": 15})
+            calls.append("probe")
+            return subprocess.CompletedProcess(args, 0)
+        def summary(bundle, build, modern):
+            self.assertEqual((bundle, build, modern), (self.app.parents[2], "32", True))
+            calls.append("check")
+            return ["missing optional permissions"]
+        with (patch.object(voice, "local_tool", side_effect=tool),
+              patch("setup_access.voice_summary", side_effect=summary) as check,
+              patch.object(voice, "print", create=True)):
+            self.assertEqual(voice.preflight(diagnose=True)[0], "32")
+            self.assertEqual(calls, ["probe", "check"])
+            voice.preflight(check_only=True, diagnose=True)
+            voice.preflight()
+            self.assertEqual(calls, ["probe", "check"])
+            check.side_effect = lambda *_: (self.bridge.write_bytes(b"replaced"), [])
+            with self.assertRaisesRegex(voice.provision.Failure, "changed"):
+                voice.preflight(diagnose=True)
+
+    def test_failed_local_bridge_blocks_before_cold_allocation(self):
+        self.enable_bridge()
+        def tool(args, **kwargs):
+            if args[0] == str(self.bridge):
+                raise subprocess.TimeoutExpired("private", 15)
+            return self.tool(args)
+        with (patch.object(voice, "local_tool", side_effect=tool),
+              patch("setup_access.voice_summary") as check,
+              patch.object(voice, "create") as create):
+            with self.assertRaisesRegex(voice.provision.Failure, "No new GPU") as error:
+                voice.offline()
+            self.assertNotIn("private", str(error.exception))
+            check.assert_not_called()
+            create.assert_not_called()
+
     def test_legacy_only_when_both_marker_and_executable_are_absent(self):
         self.assertIsNone(voice.connect.bridge_for(self.app))
         self.assertEqual(len(voice.preflight()[1]), 3)
@@ -213,6 +290,19 @@ class Bundle(unittest.TestCase):
         self.plist.write_bytes(plistlib.dumps({**self.metadata, "RTLaunchBridge": True}))
         with self.assertRaises(voice.provision.Failure):
             voice.preflight()
+
+    def test_signed_panel_requires_versioned_boolean_marker(self):
+        self.enable_bridge()
+        self.metadata["CFBundleVersion"] = "33"
+        for flag in (None, False, "true", 1):
+            if flag is not None:
+                self.metadata["RTBridgePanelReady"] = flag
+            self.plist.write_bytes(plistlib.dumps(self.metadata))
+            with self.assertRaises(voice.provision.Failure):
+                voice.preflight()
+        self.metadata["RTBridgePanelReady"] = True
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.assertEqual(voice.preflight()[0], "33")
 
     def test_signed_bridge_identity_and_build_boundary(self):
         self.enable_bridge()
@@ -306,6 +396,79 @@ class Bundle(unittest.TestCase):
         self.pgrep = 2
         with self.assertRaisesRegex(voice.provision.Failure, "Cannot check"):
             voice.preflight()
+
+    def numbered_copy(self):
+        app = voice.DIST / "Mac Build 28" / self.app.relative_to(voice.DIST)
+        app.parent.mkdir(parents=True)
+        app.write_bytes(b"stub")
+        app.chmod(0o700)
+        info = app.parents[1] / "Info.plist"
+        info.write_bytes(plistlib.dumps({**self.metadata, "CFBundleVersion": "28"}))
+        info.chmod(0o600)
+        return app, info
+
+    def test_duplicate_names_only_confirmed_local_builds_and_identifies_selected_copy(self):
+        app, _ = self.numbered_copy()
+        self.pgrep = 0
+        self.pids = b"123\n456\n789\n"
+        paths = {123: os.fsencode(app), 456: os.fsencode(self.app),
+                 789: b"/private/secret/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"}
+        self.record.side_effect = lambda pid: (paths[pid], 2**63)
+        with self.assertRaises(voice.provision.Failure) as blocked:
+            voice.preflight()
+        message = str(blocked.exception)
+        for label in ("This shortcut opens Build 23", "Build 28 (PID 123)",
+                      "Build 23 (PID 456, selected copy)", "unverified build (PID 789)",
+                      "Check setup", "different permissions"):
+            self.assertIn(label, message)
+        for value in (str(voice.DIST), "secret", "Mac Build 28/", "Contents/MacOS"):
+            self.assertNotIn(value, message)
+        self.assertEqual(voice.connect.APP, self.app)
+
+    def test_duplicate_ambiguous_or_replaced_build_has_no_guessed_version(self):
+        app, info = self.numbered_copy()
+        path = os.fsencode(app)
+        self.pgrep, self.pids = 0, b"123\n"
+
+        def unknown():
+            with self.assertRaises(voice.provision.Failure) as blocked:
+                voice.preflight()
+            self.assertIn("unverified build (PID 123)", str(blocked.exception))
+            self.assertNotIn("Build 28", str(blocked.exception))
+            self.assertNotIn("secret", str(blocked.exception))
+
+        self.record.side_effect = [(path, 2**63), (path, 2**63 + 1)]
+        unknown()  # PID reused
+        self.record.side_effect = OSError("secret")
+        unknown()
+        self.record.side_effect = None
+        for invalid in ((path, 1), (path + b" --token secret", 2**63),
+                        (path.replace(b"/Mac Build", b"/secret/../Mac Build"), 2**63)):
+            self.record.return_value = invalid
+            unknown()
+        self.record.return_value = (path, 2**63)
+        for value in ("29", "28\nsecret", "028"):
+            info.write_bytes(plistlib.dumps({**self.metadata, "CFBundleVersion": value}))
+            unknown()
+        info.write_bytes(plistlib.dumps({**self.metadata, "CFBundleVersion": "28"}))
+        info.symlink_to(info.rename(info.with_name("secret")))
+        unknown()
+        info.unlink()
+        info.with_name("secret").rename(info)
+        app.unlink()
+        app.symlink_to(self.app)
+        unknown()
+
+    def test_contested_lock_gives_duplicate_help_without_a_second_session(self):
+        app, _ = self.numbered_copy()
+        self.pgrep, self.pids = 0, b"123\n"
+        self.record.return_value = (os.fsencode(app), 2**63)
+        with patch.object(voice.sys, "platform", "darwin"), patch.object(voice.sys, "argv", ["voice"]), \
+                patch.object(voice.signal, "signal"), patch.object(voice.fcntl, "flock", side_effect=BlockingIOError), \
+                patch.object(voice, "choose_server") as choose, patch.object(voice, "print", create=True) as output:
+            self.assertEqual(voice.main(), 1)
+            self.assertIn("Build 28 (PID 123)", str(output.call_args.args[0]))
+            choose.assert_not_called()
 
     def test_local_build_number_must_match_the_signed_target_and_folder(self):
         path = voice.DIST / ".voice-build"

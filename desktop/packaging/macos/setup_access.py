@@ -38,7 +38,7 @@ def probe(bundle, flag):
         return out.read(200)
 
 
-def status(bundle, build):
+def status(bundle, build, *, screen_supported=True):
     if not build.isdecimal() or int(build) < 28:
         # Older launchers do not recognize the screen probe and can open a
         # regular session instead of immediately returning a status line.
@@ -46,11 +46,48 @@ def status(bundle, build):
     prefix = b"Build " + build.encode("ascii") + rb" \| "
     app = re.fullmatch(prefix + rb"Accessibility (allowed|needed) \| Helper (passed|unavailable)\n",
                        probe(bundle, "--check-access"))
+    if not app:
+        raise FAIL(UNKNOWN)
+    if not screen_supported:
+        return app[1] == b"allowed", app[2] == b"passed", None
     screen = re.fullmatch(prefix + rb"Screen Recording (allowed|needed)\n",
                           probe(bundle, "--check-screen-access"))
-    if not app or not screen:
+    if not screen:
         raise FAIL(UNKNOWN)
     return app[1] == b"allowed", app[2] == b"passed", screen[1] == b"allowed"
+
+
+def voice_summary(bundle, build, via_bridge):
+    """Read Finder permissions once without switching focus or requesting access."""
+    if not build.isdecimal() or int(build) < 28:
+        return [f"Build {build} · Check permissions in the app using Check setup."]
+    try:
+        major = int(platform.mac_ver()[0].split(".")[0])
+        app, helper, screen = status(bundle, build, screen_supported=major >= 14)
+    except (FAIL, OSError, ValueError, subprocess.SubprocessError):
+        return [f"Build {build} · Finder permissions unknown. Use Check setup in the app."]
+    states = ["Window control " + ("ready" if app and helper else "unavailable")]
+    if screen is None:
+        states.append("Visual controls require macOS 14 or newer")
+    else:
+        states.append("Screen Recording " + ("allowed" if screen else "needed"))
+    lines = [f"Build {build} · Finder · " + " · ".join(states)]
+    missing = []
+    if not app:
+        missing.append("Device Control and Data Access" if major >= 27 else "Accessibility")
+    elif not helper:
+        lines.append("The desktop helper failed its check. Reopen the app and use Check setup.")
+    if screen is False:
+        missing.append("Screen & System Audio Recording")
+    if missing:
+        lines.append("Preview works without these grants. For full control, add this app in "
+                     "Privacy & Security under " + " and ".join(f"“{item}”" for item in missing) + ".")
+        lines.append(str(bundle))
+        if major >= 14 and bundle.parent.name == f"Mac Build {build}":
+            lines.append("Set Up Realtime Desktop.command selects this copy in Finder.")
+    if not via_bridge:
+        lines.append("This older build starts directly from Terminal. Verify access again in Check setup.")
+    return lines
 
 
 def guide(check_only):
@@ -71,6 +108,8 @@ def guide(check_only):
     print(f"Screen Recording · {'Allowed' if screen else 'Needed'}")
     if app and helper and screen:
         print("Finder access passed for this copy. Quit older copies, then open Try Realtime Voice.command.")
+        if int(build) < 32:
+            print("This build starts directly from Terminal, which can have different permissions.")
         print("In that session, click Check setup to confirm the app, helper and screen access.")
         return 0
     if check_only:
