@@ -223,6 +223,7 @@ h2 > span, #model {
   overflow-wrap: anywhere;
 }
 #pipeline:focus-visible { outline-offset: -3px; }
+#pipeline:has(#model-vision) { max-height: 268px; }
 #pipeline dl {
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
@@ -454,6 +455,7 @@ dd { text-align: right; font: 12px var(--mono); }
   min-height: 280px;
 }
 #approval.screen > div, #screen-review { grid-column: 1 / -1; }
+#approval.screen p { line-height: 1.4; max-height: 8.4em; }
 #approval.screen button[aria-controls] { justify-self: start; }
 #approval.screen pre { margin-bottom: 0; }
 #screen-review {

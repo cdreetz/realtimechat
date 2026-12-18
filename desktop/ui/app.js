@@ -130,6 +130,9 @@ $("model-toggle").onclick = () => {
 };
 
 const pipelineFields = ["transcription", "planner", "voice", "background"];
+const visionLabel = element("dt", "Vision");
+const visionModel = element("dd");
+visionModel.id = "model-vision";
 
 function showPipeline() {
   const config = capabilities?.pipeline;
@@ -142,13 +145,21 @@ function showPipeline() {
     const state = field === "voice" && name ? (tts ? " · On" : " · Off") : "";
     $("model-" + field).textContent = name ? name + state : "Not configured";
   }
+  const vision = typeof config.vision === "string" ? config.vision.trim() : "";
+  if (vision && !visionModel.isConnected) {
+    visionModel.textContent = vision;
+    $("model-planner").after(visionLabel, visionModel);
+  }
+  const recipient = vision ? "the vision model" : "your planner";
+  const screenRequirements = vision
+    ? " Screen questions are off. They require macOS 14 and Screen Recording."
+    : " Screen questions need macOS 14, Screen Recording and a vision planner.";
   $("local-tools").textContent = (capabilities.limited
     ? "Launch only. Open apps or list windows."
     : "Local window commands can start as you speak.") +
     (capabilities.gmail_search ? " Gmail searches require approval." : "") +
-    (capabilities.screen_review ? " Review a screenshot before sharing it with your planner." :
-      capabilities.live && capabilities.platform === "macos"
-        ? " Screen questions need macOS 14, Screen Recording and a vision planner." : "") +
+    (capabilities.screen_review ? " Review a screenshot before sharing it with " + recipient + "." :
+      capabilities.live && capabilities.platform === "macos" ? screenRequirements : "") +
     (capabilities.forecasts ? " Forecast requests send city coordinates to the National Weather Service." :
       " Online forecasts are off.");
   $("planner-tools").hidden = !config.planner || !!capabilities.limited;
@@ -157,6 +168,9 @@ function showPipeline() {
 function clearModelStatus() {
   expandPipeline(false);
   $("model-toggle").hidden = true;
+  visionLabel.remove();
+  visionModel.remove();
+  visionModel.textContent = "";
   for (const field of pipelineFields) $("model-" + field).textContent = "";
   for (const id of ["foreground", "background", "command-hint", "model", "platform"]) {
     $(id).textContent = "";
@@ -704,7 +718,9 @@ function showApproval() {
   if (!panel.isConnected || panel.hidden) return;
   // Render the exact payload, including whitespace, without injecting HTML.
   if (look) {
-    body.append(element("p", pending.detail));
+    const destination = element("p", pending.detail);
+    if (review) destination.tabIndex = 0;
+    body.append(destination);
     const question = element("pre", action.question);
     question.tabIndex = 0;
     body.append(question);

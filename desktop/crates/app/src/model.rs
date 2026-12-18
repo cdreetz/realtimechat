@@ -10,6 +10,15 @@ use std::{collections::BTreeMap, env, time::Duration};
 use tokio::sync::mpsc::Sender;
 
 pub(super) const PLANNER_TIMEOUT: Duration = Duration::from_secs(25);
+pub(super) const PRIVATE_VISION_MODEL: &str = "Qwen3-VL-4B-Instruct Q4_K_M";
+
+pub(super) fn private_vision_asr(profile: Option<&str>) -> Option<&'static str> {
+    match profile {
+        Some("prime-vision-small-en-v1") => Some("small.en"),
+        Some("prime-vision-base-en-v1") => Some("base.en"),
+        _ => None,
+    }
+}
 
 // Metadata from Check server can rule out an unsupported request. It never
 // changes the endpoint, credentials or grants permission to send an image.
@@ -19,6 +28,7 @@ enum ImageRoute {
     TextOnly,
     Gateway,
     Hosted,
+    PrivateGpu,
 }
 
 #[derive(Clone)]
@@ -111,6 +121,13 @@ impl Planner {
             images: match profile {
                 Some("prime-small-en-v1" | "prime-base-en-v1") => ImageRoute::TextOnly,
                 Some("prime-hosted-small-en-v1" | "prime-hosted-base-en-v1") => ImageRoute::Hosted,
+                _ if private_vision_asr(profile).is_some() => {
+                    if server.model == "qwen" {
+                        ImageRoute::PrivateGpu
+                    } else {
+                        ImageRoute::TextOnly
+                    }
+                }
                 _ => ImageRoute::Gateway,
             },
             gate: None,
@@ -318,6 +335,9 @@ impl Planner {
         let model = crate::pipeline::identifier(&self.model);
         match self.images {
             ImageRoute::Hosted => format!("Prime Inference · {model} via the gateway at {host}"),
+            ImageRoute::PrivateGpu => {
+                format!("{PRIVATE_VISION_MODEL} on a private Prime GPU via the gateway at {host}")
+            }
             ImageRoute::Gateway => {
                 format!("the gateway at {host} · {model} (may forward to another provider)")
             }
@@ -1069,7 +1089,19 @@ mod tests {
             let stock =
                 Planner::via_gateway(&server, Some(&format!("prime-{size}-en-v1"))).unwrap();
             assert!(!stock.accepts_images());
+            let profile = format!("prime-vision-{size}-en-v1");
+            let private = Planner::via_gateway(&server, Some(&profile)).unwrap();
+            assert!(private.accepts_images());
+            assert_eq!(private.endpoint, stock.endpoint);
+            assert_eq!(private.model, "qwen");
+            assert!(private.key.as_ref() == Some(&server.key));
+            assert_eq!(
+                private.image_destination(),
+                "Qwen3-VL-4B-Instruct Q4_K_M on a private Prime GPU via the gateway at 127.0.0.1"
+            );
             server.model = "google/gemma-4-26b-a4b-it".into();
+            let mismatch = Planner::via_gateway(&server, Some(&profile)).unwrap();
+            assert!(!mismatch.accepts_images());
             let hosted =
                 Planner::via_gateway(&server, Some(&format!("prime-hosted-{size}-en-v1"))).unwrap();
             assert!(hosted.accepts_images());
@@ -1081,6 +1113,8 @@ mod tests {
             let unknown = Planner::via_gateway(&server, None).unwrap();
             assert_eq!(unknown.endpoint, hosted.endpoint);
             assert!(unknown.image_destination().contains("may forward"));
+            let newer = Planner::via_gateway(&server, Some("prime-vision-small-en-v2")).unwrap();
+            assert_eq!(newer.image_destination(), unknown.image_destination());
         }
     }
 

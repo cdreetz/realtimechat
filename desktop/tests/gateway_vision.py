@@ -2,14 +2,18 @@
 
 From desktop/ on its Linux host, use a Python 3.10+ venv with websockets>=15:
     python -I -B tests/gateway_vision.py
+    python -I -B tests/gateway_vision.py --private-vision
 
-Waits up to four minutes for bootstrap. No environment credentials, external
+Waits up to four minutes for bootstrap (seven with private vision).
+The private run requires the vision profile, reads a pinned synthetic card
+alongside both text requests and speech, and refuses images on the worker.
+No environment credentials, external
 URLs, personal data, audio devices, real screenshots or persisted jobs.
 With --diagnose-asr, replay a mismatch on fresh sockets at two offsets. A
 match on replay never changes the outcome of the measured first attempt.
 """
+import argparse
 from array import array
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
@@ -28,6 +32,8 @@ from websockets.sync.client import connect
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "packaging/prime"))
 from supervisor import ConfigurationError, read_token
+sys.path.insert(0, str(HERE))
+from hosted_vision import card, read_answer
 
 HOST, PORT = "127.0.0.1", 9041
 QUESTION = "What is the capital of France?"
@@ -54,12 +60,13 @@ def request(auth, body=None):
         conn.close()
 
 
-def ready():
+def ready(private=False):
     path = Path.home() / "rt/gateway.token"
     # Reuse the launcher's owner, permissions, regular file and O_NOFOLLOW
     # checks. Only the path goes into this process's environment.
     os.environ["RT_GATEWAY_TOKEN_FILE"] = str(path)
-    deadline = monotonic() + 240
+    deadline = monotonic() + (420 if private else 240)
+    prefix = "prime-vision-" if private else "prime-"
     while monotonic() < deadline:
         try:
             auth = {"Authorization": "Bearer " + read_token()}
@@ -68,7 +75,7 @@ def ready():
                     health = json.loads(response.read(4096))
                     # Both managed local profiles require distinct local
                     # chat and worker endpoints, CUDA, Whisper and Piper.
-                    assert health["profile"] in ("prime-small-en-v1", "prime-base-en-v1")
+                    assert health["profile"] in (prefix + "small-en-v1", prefix + "base-en-v1")
                     assert health["status"] == "ready" and health["model"] == "qwen"
                     assert health["server_tasks"] is True
                     return auth
@@ -82,23 +89,20 @@ def ready():
     raise TimeoutError
 
 
-def images(auth, metrics):
-    jpeg = (HERE / "fixtures/olive-card.jpg").read_bytes()
-    assert jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9") and len(jpeg) <= 360 * 1024
-    data = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-    messages = [
-        {"role": "system", "content": "Answer only the user's question about this single screenshot."},
-        {"role": "user", "content": [
-            {"type": "text", "text": "What color is this card?"},
-            {"type": "image_url", "image_url": {"url": data}},
-        ]},
-    ]
-    for stream, role in ((True, "chat"), (False, "worker")):
+def images(auth, metrics, private=False):
+    messages = card()
+    for stream, role in ((False, "worker"), (True, "chat")):
         body = dict(model="qwen", stream=stream, messages=messages, max_completion_tokens=768)
+        start = monotonic()
         with request(auth, body) as response:
+            metrics[f"{role}_image_status"] = response.status
+            if private and stream:
+                assert response.status == 200
+                assert response.headers.get_content_type() == "text/event-stream"
+                metrics["vision"] = read_answer(response, start, expected_model="qwen-vision")
+                continue
             # A gateway validation refusal is an empty 400. Forwarded
             # upstream errors become 502 or 429 and must fail the check.
-            metrics[f"{role}_image_status"] = response.status
             assert response.status == 400 and not response.read(1)
 
 
@@ -213,8 +217,10 @@ def transcribe(auth, pcm, metrics, *, lead=6):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--diagnose-asr"]):
-        sys.exit("Run gateway_vision.py [--diagnose-asr].")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--private-vision", action="store_true")
+    parser.add_argument("--diagnose-asr", action="store_true")
+    args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     metrics = {}
     stage = "health"
@@ -222,24 +228,26 @@ def main():
         if not __debug__ or sys.platform != "linux":
             raise RuntimeError
         start = monotonic()
-        auth = ready()
+        auth = ready(args.private_vision)
         metrics["health_wait_ms"] = ms(start)
-        stage = "images"
-        images(auth, metrics)
-        stage = "chat"
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(4) as pool:
+            stage = "images"
+            image = pool.submit(images, auth, metrics, args.private_vision)
             chat = pool.submit(text, auth, True)
             worker = pool.submit(text, auth, False)
+            spoken = pool.submit(voice, auth, metrics)
+            image.result()
+            stage = "chat"
             metrics.update(chat.result())
             stage = "worker"
             metrics.update(worker.result())
-        stage = "voice"
-        pcm = voice(auth, metrics)
+            stage = "voice"
+            pcm = spoken.result()
         stage = "asr"
         try:
             transcribe(auth, pcm, metrics)
         except AssertionError:
-            if sys.argv[1:] and metrics.get("asr_match") is False:
+            if args.diagnose_asr and metrics.get("asr_match") is False:
                 metrics["replays"] = []
                 for lead in (6, 6, 12):
                     replay = {"lead_ms": 20 * lead}

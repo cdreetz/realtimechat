@@ -118,7 +118,7 @@ def check_delta(event, stopped):
     return text or "", choice.get("finish_reason") == "stop"
 
 
-def read_answer(response, start):
+def read_answer(response, start, *, expected_model=None):
     first, answer, stopped = None, "", False
     remaining = 4 * 1024 * 1024
     for _ in range(4096):
@@ -132,7 +132,10 @@ def read_answer(response, start):
             assert stopped and first is not None
             assert re.search(r"\bolive\s+748\b", answer, re.I)
             return {"first_text_ms": first, "complete_ms": ms(start), "card_match": True}
-        text, stopped = check_delta(json.loads(data), stopped)
+        event = json.loads(data)
+        if expected_model is not None:
+            assert event.get("model") == expected_model
+        text, stopped = check_delta(event, stopped)
         if first is None and text.strip():
             first = ms(start)
         answer += text
@@ -153,6 +156,17 @@ def self_test():
         raise AssertionError
     sample = (FIXTURES / "vision-answer.sse").read_bytes()
     read_answer(BytesIO(sample), monotonic())
+    private = b"\n".join(
+        b"data: " + json.dumps(dict(json.loads(line[5:]), model="qwen-vision")).encode()
+        if line.startswith(b"data: {") else line for line in sample.split(b"\n"))
+    read_answer(BytesIO(private), monotonic(), expected_model="qwen-vision")
+    try:
+        read_answer(BytesIO(private.replace(b"qwen-vision", b"qwen", 1)),
+                    monotonic(), expected_model="qwen-vision")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError
     stop = b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}'
     assert sample.count(stop) == 1
     read_answer(BytesIO(sample.replace(stop, stop + b"\n\n" + stop)), monotonic())

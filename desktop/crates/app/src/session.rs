@@ -2309,6 +2309,25 @@ mod tests {
             Ok("google/gemma-4-26b-a4b-it")
         );
         let planner = model::Planner::from_env(None).unwrap().unwrap();
+        reviewed_card(planner).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires a private vision gateway over a local SSH tunnel"]
+    async fn private_gpu_reviewed_card() {
+        let server = crate::remote::Server::from_env(false).unwrap().unwrap();
+        assert!(server.base.starts_with("http://127.0.0.1:"));
+        assert_eq!(server.model, "qwen");
+        assert!(matches!(
+            std::env::var("RT_REMOTE_PROFILE").as_deref(),
+            Ok("prime-vision-small-en-v1" | "prime-vision-base-en-v1")
+        ));
+        let planner = model::Planner::remote(&server).unwrap();
+        assert!(planner.image_destination().contains("Qwen3-VL"));
+        reviewed_card(planner).await;
+    }
+
+    async fn reviewed_card(planner: model::Planner) {
         let cfg =
             crate::transport_tests::fixture_with_planner(false, false, true, true, Some(planner))
                 .await;

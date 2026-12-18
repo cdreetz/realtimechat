@@ -1,6 +1,6 @@
 //! Display-only model configuration. Never send provider paths, endpoints,
 //! headers, model files, raw profile strings, or credentials to the panel.
-use crate::Config;
+use crate::{model::PRIVATE_VISION_MODEL, Config};
 use serde_json::{json, Value};
 
 pub(super) fn identifier(name: &str) -> &str {
@@ -21,11 +21,13 @@ pub(super) fn identifier(name: &str) -> &str {
 fn gateway(alias: &str, profile: Option<&str>) -> Value {
     // An arbitrary gateway can call any model "qwen". Never infer its
     // transcription, synthesis or worker models from that name alone.
-    let (speech, hosted) = match profile {
-        Some("prime-small-en-v1") if alias == "qwen" => ("small.en", false),
-        Some("prime-base-en-v1") if alias == "qwen" => ("base.en", false),
-        Some("prime-hosted-small-en-v1") => ("small.en", true),
-        Some("prime-hosted-base-en-v1") => ("base.en", true),
+    let vision = crate::model::private_vision_asr(profile);
+    let (speech, hosted) = match (profile, vision) {
+        (_, Some(speech)) if alias == "qwen" => (speech, false),
+        (Some("prime-small-en-v1"), _) if alias == "qwen" => ("small.en", false),
+        (Some("prime-base-en-v1"), _) if alias == "qwen" => ("base.en", false),
+        (Some("prime-hosted-small-en-v1"), _) => ("small.en", true),
+        (Some("prime-hosted-base-en-v1"), _) => ("base.en", true),
         _ => {
             return json!({
                 "transcription": "Gateway · model unknown",
@@ -41,12 +43,16 @@ fn gateway(alias: &str, profile: Option<&str>) -> Value {
     } else {
         worker.to_owned()
     };
-    json!({
+    let mut stages = json!({
         "transcription": format!("Prime GPU · Whisper {speech}"),
         "planner": planner,
         "voice": "Prime GPU · Piper LJSpeech medium",
         "background": worker,
-    })
+    });
+    if vision.is_some() {
+        stages["vision"] = json!(format!("Private Prime GPU · {PRIVATE_VISION_MODEL}"));
+    }
+    stages
 }
 
 impl Config {
@@ -100,7 +106,18 @@ mod tests {
             let stock = gateway("qwen", Some(&format!("prime-{size}-en-v1")));
             assert!(stock["planner"].as_str().unwrap().contains("Qwen3-1.7B"));
             assert_eq!(stock["background"], stock["planner"]);
+            assert!(stock.get("vision").is_none());
+            let profile = format!("prime-vision-{size}-en-v1");
+            let mut vision = gateway("qwen", Some(&profile));
+            assert_eq!(
+                vision["vision"],
+                "Private Prime GPU · Qwen3-VL-4B-Instruct Q4_K_M"
+            );
+            vision.as_object_mut().unwrap().remove("vision");
+            assert_eq!(vision, stock);
+            assert_eq!(gateway("other", Some(&profile)), gateway("other", None));
             let hosted = gateway("org/chat", Some(&format!("prime-hosted-{size}-en-v1")));
+            assert!(hosted.get("vision").is_none());
             assert_eq!(hosted["background"], stock["background"]);
             assert_eq!(hosted["planner"], "Prime Inference · org/chat");
             assert_eq!(

@@ -140,6 +140,8 @@ async function testInference(browser, url) {
     assert.equal(await badge.getAttribute("aria-expanded"), "false");
     assert.equal(await details.isVisible(), false);
     assert.deepEqual(await details.locator("dd[id]").allTextContents(), ["", "", "", ""]);
+    assert.equal(await details.locator("#model-vision").count(), 0);
+    assert.equal(await details.getByText("Vision", { exact: true }).count(), 0);
     model = nextModel;
     settings = nextSettings;
     await page.locator("#reconnect").click();
@@ -411,6 +413,37 @@ async function testInference(browser, url) {
     assert.equal(await page.locator("#steps .cancelled").getByText(mailTitle, { exact: true }).count(), 2);
     assert.deepEqual(decisions, expectedMail);
 
+    const vision = "Qwen3-VL-4B-Instruct Q4_K_M";
+    const privatePipeline = {
+      transcription: "Prime GPU · Whisper small.en", planner: "Prime GPU · Qwen3-1.7B Q8_0",
+      vision: "Private Prime GPU · " + vision, voice: "Prime GPU · Piper LJSpeech medium",
+      background: "Prime GPU · Qwen3-1.7B Q8_0"
+    };
+    await reconnect("qwen", { platform: "macos", live: true, remote: true,
+      screen_review: true, pipeline: privatePipeline });
+    await page.locator("#dismiss").click();
+    for (const viewport of [{ width: 1080, height: 780 }, { width: 375, height: 667 }]) {
+      await page.setViewportSize(viewport);
+      await badge.click();
+      assert.deepEqual(await details.locator("dt").allTextContents(),
+        ["Transcription", "Planner", "Vision", "Desktop actions", "Voice replies", "Background tasks"]);
+      assert.deepEqual(await details.locator("dd").allTextContents(), [
+        privatePipeline.transcription, privatePipeline.planner, privatePipeline.vision,
+        "Local Rust rules and intent classifier", privatePipeline.voice + " · Off", privatePipeline.background
+      ]);
+      assert.match(await details.innerText(), /sharing it with the vision model/);
+      assert.equal(await details.evaluate(panel => {
+        const box = panel.getBoundingClientRect();
+        if (panel.scrollWidth > panel.clientWidth || document.documentElement.scrollWidth > innerWidth) return false;
+        return [...panel.querySelectorAll("dt, dd")].every(row => {
+          panel.scrollTop += row.getBoundingClientRect().top - box.top;
+          const r = row.getBoundingClientRect();
+          return r.height > 0 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+        });
+      }), true, "Every model and role should fit the scrollable details region");
+      await badge.click();
+    }
+
     // Entirely synthetic. The reviewed image never enters a screenshot, log,
     // network request or assertion message, even when the test fails.
     const frame = await page.evaluate(() => {
@@ -421,9 +454,9 @@ async function testInference(browser, url) {
     });
     const approved = decisions.slice();
     let sequence = 30;
-    async function ask() {
+    async function ask(detail = "Send once to Test Vision. AI voice may use the speech provider.") {
       capture = { type: "action", id: sequence++, status: "approval", action: look, detail: "Local capture only." };
-      review = { ...capture, id: sequence++, frame, detail: "Send once to Test Vision. AI voice may use the speech provider." };
+      review = { ...capture, id: sequence++, frame, detail };
       await submit(look.question);
       await approval.getByText("Capture once").waitFor();
       assert.match(await approval.innerText(), /primary display locally/);
@@ -435,12 +468,12 @@ async function testInference(browser, url) {
       await approval.getByText("Capture once").click();
       approved.push({ type: "approve", id: capture.id, allow: true });
     }
-    async function openReview() {
-      await ask();
+    async function openReview(detail) {
+      await ask(detail);
       await captureOnce();
       await approval.locator("button:enabled").filter({ hasText: "Share once" }).waitFor();
       assert.deepEqual(decisions, approved);
-      assert.match(await approval.innerText(), /Test Vision.*speech provider/);
+      assert.equal(await approval.locator("p").textContent(), review.detail);
       assert.equal(await approval.locator("pre").textContent(), look.question);
       assert.equal(await page.evaluate(() => {
         const image = document.querySelector("#approval img");
@@ -465,7 +498,14 @@ async function testInference(browser, url) {
     approved.push({ type: "approve", id: capture.id, allow: false });
     await page.locator("#steps .cancelled").filter({ hasText: "Capture primary display locally" }).waitFor();
     await cleared();
-    await openReview();
+    await openReview("Share this image and your question once with " + vision +
+      " on a private Prime GPU via the gateway at 127.0.0.1? If AI voice is on, the answer may also go to the speech provider.");
+    assert.equal(await approval.locator("p").evaluate(p => p.scrollHeight <= p.clientHeight + 1 &&
+      p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll("#stop, #approval button, #screen-review")].every(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })), true, "Stop, image and review controls should remain visible on the narrow panel");
     await approval.getByText("Expand preview").click();
     assert.equal(await approval.locator("figure").evaluate(el => el.scrollWidth > el.clientWidth &&
       document.documentElement.scrollWidth <= innerWidth), true);
