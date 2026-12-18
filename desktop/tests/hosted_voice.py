@@ -3,8 +3,8 @@
 From desktop/ export RT_CHAT_BASE_URL=https://api.pinference.ai/api/v1,
 RT_CHAT_API_KEY, RT_WHISPER_MODEL, RT_PIPER_PYTHON and RT_PIPER_MODEL in a
 private environment. Optional RT_PRIME_TEAM_ID needs a team-aware gateway.
-Use the CUDA rt-gateway binary directly. The packaged supervisor starts its
-own local planner. Run sequentially in a detached shell.
+Use the CUDA rt-gateway binary directly. The packaged supervisor defaults
+to a local planner. Run sequentially in a detached shell.
 
     umask 077
     RT_CHAT_MODEL=openai/gpt-oss-20b python3 tests/hosted_voice.py --hosted > a.jsonl
@@ -16,8 +16,16 @@ Use --voice piper on BOTH commands for the second input condition. Synthetic
 transcripts, including tentative hypotheses, reach the hosted planner. No
 real desktop, physical mic or playback is enabled. Use the same helper, ASR
 and voice files.
+
+For a same-planner timing comparison, keep RT_CHAT_MODEL fixed and run
+the baseline and candidate separately. The same helper must support both.
+
+    python3 tests/hosted_voice.py --hosted > baseline.jsonl
+    python3 tests/hosted_voice.py --hosted --voice-quiet-gate > gated.jsonl
+    python3 tests/compare_quiet.py baseline.jsonl gated.jsonl
 """
 import argparse
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -59,14 +67,27 @@ def environments(home, source):
     return gateway, client
 
 
+def fingerprint(path):
+    digest = sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def run(args):
     output = cv.report
     with tempfile.TemporaryDirectory() as home:
         gateway, client = environments(home, os.environ)
+        metadata = dict(planner=client["RT_REMOTE_MODEL"], voice_quiet_gate_ms=100 if args.voice_quiet_gate else 0,
+                        helper_sha256=fingerprint(args.binary), gateway_sha256=fingerprint(args.gateway),
+                        asr_sha256=fingerprint(gateway["RT_WHISPER_MODEL"]),
+                        piper_sha256=fingerprint(gateway["RT_PIPER_MODEL"]),
+                        piper_config_sha256=fingerprint(gateway["RT_PIPER_MODEL"] + ".json"))
 
         def report(**row):
             if "profile" in row:
-                row["planner"] = client["RT_REMOTE_MODEL"]
+                row.update(metadata)
             output(**row)
 
         with subprocess.Popen([str(args.gateway.resolve(strict=True))], start_new_session=True,
@@ -101,6 +122,8 @@ if __name__ == "__main__":
     parser.add_argument("--gateway", type=Path, default=Path("target/release/rt-gateway"))
     parser.add_argument("--binary", default="target/release/realtime-desktop")
     parser.add_argument("--voice", choices=("espeak", "piper"), default="espeak")
+    parser.add_argument("--voice-quiet-gate", action="store_true",
+                        help="require 100 ms of VAD quiet for the second speculative attempt")
     parser.set_defaults(remote=True, check=False, show_answers=False)
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)

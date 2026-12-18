@@ -136,6 +136,8 @@ def compare(a, b):
     ha, ra, da, ai = a
     hb, rb, db, bi = b
     check(ai["planner"] != bi["planner"], "same planner")
+    check(ha.get("voice_quiet_gate_ms", 0) == hb.get("voice_quiet_gate_ms", 0),
+          "different speech scheduling")
     check(ha["voice"] == hb["voice"] and digest(ha) == digest(hb)
           and all(da[i] == db[i] for i in da.keys() & db.keys()), "different PCM")
     complete = all(run["state"] in ("passed", "failed") for run in (ai, bi))

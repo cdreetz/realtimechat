@@ -463,13 +463,22 @@ def summarize(rows, counts, remote=False):
     require(not failures, "held-out quality miss")
 
 
-async def run(binary, fixtures, show_answers=False, remote=False):
+def check_quiet_gate(ready, enabled):
+    # Older baseline binaries omit this field. A candidate must positively
+    # confirm the experiment before any synthetic microphone input is sent.
+    value = ready.get("voice_quiet_gate_ms", 0)
+    require(type(value) is int and value == (100 if enabled else 0), "unexpected voice quiet gate")
+
+
+async def run(binary, fixtures, show_answers=False, remote=False, *, voice_quiet_gate=False):
     with tempfile.TemporaryDirectory() as home:
         # The remote allowlist passes only the private route and fresh store.
         # Even an offline Piper fixture must not select on-client inference.
         env = cv.local_env(home, workers=False, remote=remote)
+        require(remote or not voice_quiet_gate, "quiet comparison needs remote preview")
+        flags = ["--voice-quiet-gate"] if voice_quiet_gate else []
         app = await asyncio.create_subprocess_exec(
-            str(Path(binary).resolve()), "--launcher", env=env, stdin=asyncio.subprocess.PIPE,
+            str(Path(binary).resolve()), "--launcher", *flags, env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             url = (await asyncio.wait_for(app.stdout.readline(), 20)).decode().strip()
@@ -486,6 +495,7 @@ async def run(binary, fixtures, show_answers=False, remote=False):
                         and all(ready.get(k) is True for k in ("voice", "agent", "tts"))
                         and (not remote or ready.get("model") == env["RT_REMOTE_MODEL"]),
                         "missing private gateway preview capabilities" if remote else "missing local preview capabilities")
+                check_quiet_gate(ready, voice_quiet_gate)
                 try:
                     await asyncio.wait_for(probe.run(fixtures, len(CASES)), 210)
                 except Exception:

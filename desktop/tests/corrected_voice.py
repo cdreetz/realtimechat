@@ -106,7 +106,8 @@ def run(args):
         cv.report(profile="corrected", fixtures=len(CASES), voice=args.voice,
                   pcm_sha256=digest, remote=args.remote)
         if not args.check:
-            asyncio.run(held.run(args.binary, fixtures, args.show_answers, remote=args.remote))
+            asyncio.run(held.run(args.binary, fixtures, args.show_answers, remote=args.remote,
+                                  voice_quiet_gate=getattr(args, "voice_quiet_gate", False)))
             cv.require(len(results.rows) == len(CASES) and all(r["strict_hit"] for r in results.rows),
                        "corrected conversation quality miss")
 
