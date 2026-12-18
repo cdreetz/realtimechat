@@ -32,7 +32,6 @@ assets=(
     '6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22 rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx'
     '141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860 rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json'
 )
-batch=()
 case ${RT_PRIVATE_VISION-0} in
     0) ;;
     1)
@@ -43,15 +42,13 @@ case ${RT_PRIVATE_VISION-0} in
                 exit 2
             fi
         done
+        # The three large GGUF transfers go first.
         vision=Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266
         assets=(
             "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a $vision/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
             "256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331 $vision/mmproj-Qwen3VL-4B-Instruct-F16.gguf"
             "${assets[@]}"
         )
-        # Start the three large GGUF transfers together. One curl owns
-        # every transfer so failure and signal cleanup remain bounded.
-        batch=(--parallel --parallel-max 3)
         ;;
     *) echo 'Set RT_PRIVATE_VISION to 0 or 1.' >&2; exit 2 ;;
 esac
@@ -90,24 +87,97 @@ if (( ${#missing[@]} )); then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    downloads=()
-    for asset in "${missing[@]}"; do
-        read -r expected source <<< "$asset"
-        name=${source##*/}
-        echo "Downloading $name" >&2
-        downloads+=(--output "$stage/$name.part" --url "https://huggingface.co/$source?download=true")
-    done
-    curl --disable --fail --fail-early --location --silent --show-error \
-        --proto '=https' --proto-redir '=https' --connect-timeout 20 \
-        --max-time 600 --retry 3 --retry-connrefused "${batch[@]}" "${downloads[@]}"
-    for asset in "${missing[@]}"; do
-        read -r expected source <<< "$asset"
-        name=${source##*/}
-        verified "$stage/$name.part" "$expected" || {
-            echo "SHA-256 mismatch for $name" >&2
-            exit 1
-        }
-    done
+    # One curl owns the transfers. Its line-buffered completion notices
+    # allow independent SHA-256 checks to overlap the remaining transfers.
+    # stdout belongs exclusively to the verified shell exports below.
+    /usr/bin/python3 -I -B - "$stage" "${missing[@]}" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import hashlib, os, stat, subprocess, sys, threading, time
+
+stage, *assets = sys.argv[1:]
+if not os.access("/usr/bin/stdbuf", os.X_OK):
+    sys.exit("Install GNU coreutils before downloading weights.")
+command = ["/usr/bin/stdbuf", "-oL", "curl", "--disable", "--fail", "--fail-early",
+           "--location", "--silent", "--show-error", "--proto", "=https",
+           "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "600",
+           "--retry", "3", "--retry-connrefused", "--parallel", "--parallel-max", "3",
+           "--no-buffer", "--write-out", "%{filename_effective}\n"]
+pins = {}
+for asset in assets:
+    expected, source = asset.split()
+    name = source.rsplit("/", 1)[1]
+    target = f"{stage}/{name}.part"
+    pins[target] = (name, expected)
+    print(f"Downloading {name}", file=sys.stderr)
+    command.extend(["--output", target, "--url", f"https://huggingface.co/{source}?download=true"])
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+cancel = threading.Event()
+def verify(path):
+    name, expected = pins[path]
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SystemExit(f"Invalid staged weight {name}")
+        while block := source.read(1024 * 1024):
+            if cancel.is_set():
+                return None
+            digest.update(block)
+        if digest.hexdigest() != expected:
+            raise SystemExit(f"SHA-256 mismatch for {name}")
+        return identity(info), time.monotonic()
+
+def failed(check):
+    # Wake a reader blocked on a slow peer as soon as any digest fails.
+    if check.exception() is not None:
+        cancel.set()
+        curl.kill()
+
+checks = {}
+def submit(path):
+    if path not in pins or path in checks:
+        raise SystemExit("Unexpected model transfer completion.")
+    checks[path] = pool.submit(verify, path)
+    checks[path].add_done_callback(failed)
+
+start = time.monotonic()
+with ThreadPoolExecutor(max_workers=3) as pool, subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as curl:
+    try:
+        for line in curl.stdout:
+            submit(os.fsdecode(line.removesuffix(b"\n")))
+        status = curl.wait()
+        transferred = time.monotonic()
+        if status:
+            cancel.set()
+        else:
+            # Even an older curl that omits a completion notice must have
+            # every expected file verified before publication.
+            for path in pins.keys() - checks.keys():
+                submit(path)
+        results = {path: job.result() for path, job in checks.items()}
+        if status or cancel.is_set():
+            raise SystemExit("Model transfer failed.")
+        # A completed check can precede the slowest download by seconds.
+        # Refuse a changed or replaced file, including any new symlink.
+        for path, (fingerprint, _) in results.items():
+            if identity(os.lstat(path)) != fingerprint:
+                raise SystemExit("Staged model changed after verification.")
+        overlap = sum(finished < transferred for _, finished in results.values())
+        print(f"Model transfers {transferred-start:.2f}s, verification tail "
+              f"{time.monotonic()-transferred:.2f}s, {overlap}/{len(pins)} checked before curl exit.",
+              file=sys.stderr)
+    except OSError:
+        raise SystemExit("Could not verify a staged model.") from None
+    finally:
+        cancel.set()
+        if curl.poll() is None:
+            curl.kill()
+PY
     # Publish only after every download passed. A same-filesystem hard link
     # creates each name atomically and cannot clobber a racing writer.
     for asset in "${missing[@]}"; do

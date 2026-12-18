@@ -36,11 +36,15 @@ RT_PRIVATE_VISION=1 nohup packaging/prime/bootstrap.sh \
 echo $! >"$HOME/rt-start.pid"
 ```
 
-The [model installer](models.sh) starts up to three concurrent transfers for this mode, verifies every requested file before publishing new files and refuses to replace a bad cache entry. The extra Qwen3-VL model and F16 projector stay in `$HOME/rt/models`. Omit the environment variable on the next launch to return to text-only mode. Cached model files remain on disk. The `RT_WHISPER_VARIANT` setting independently selects `small.en` (default) or `base.en`.
+The extra Qwen3-VL model and F16 projector stay in `$HOME/rt/models`. Omit the environment variable on the next launch to return to text-only mode. Cached model files remain on disk. The `RT_WHISPER_VARIANT` setting independently selects `small.en` (default) or `base.en`.
 
 ## Check readiness and recovery
 
 On a fresh host, [bootstrap](bootstrap.sh) installs the CUDA voice runtime while it downloads and verifies the requested weights. Both operations run in separate process groups. A failure or cancellation stops the other group. The installer rolls back only its newly reserved, unverified voice directory. A verified cache remains available on retry. The launcher keeps the runtime lock through installation and the switch to the supervisor.
+
+The [model installer](models.sh) checks existing files against the pinned SHA-256 digests before downloading anything. For either profile, one curl process runs up to three transfers at once. GNU coreutils `stdbuf` delivers completion notices so up to three Python workers can hash completed files while other downloads finish. A digest mismatch stops outstanding transfers. Before publishing any new file, the installer requires curl success, verifies every digest and checks that the staged files have not changed. It refuses to overwrite a bad cache entry.
+
+For a cold installation, the private log reports transfer time, the number of checks completed before curl exited and the time remaining for verification after curl exited. Missing notices defer those checks to the end. These intervals exclude cache checks and publication. Compare the same model profile, pinned bundle and host type across runs. Download rates can vary. To exercise overlap, cancellation and cache safety without a GPU or network, run `python3 -IB tests/test_bootstrap.py` from `desktop/` on Linux.
 
 The private startup log reports the completion time of each operation from their common start. The slower operation determines when the supervisor can start. These times exclude assigning the GPU, uploading the archive, installing system packages and starting the models. Use the authenticated health check to measure readiness. [H200 measurements](../../docs/validation.md#build-33-mac-launch-and-private-inference)
 

@@ -47,11 +47,43 @@ def rendezvous(role, peer):
         sys.exit(99)
 
 if Path(sys.argv[0]).name == "curl":
-    assert "--fail-early" in args and "--proto-redir" in args
-    for i, arg in enumerate(args):
-        if arg == "--output":
-            Path(args[i+1]).write_bytes(b"bad" if mode == "corrupt" else b"weights")
+    assert args[0] == "--disable" and "--fail-early" in args and "--no-buffer" in args
+    assert args[args.index("--proto-redir")+1] == "=https"
+    assert "--parallel" in args and args[args.index("--parallel-max")+1] == "3"
+    assert args[args.index("--write-out")+1] == "%{filename_effective}\n"
+    paths = [Path(args[i+1]) for i, arg in enumerate(args) if arg == "--output"]
+    for path in paths:
+        path.write_bytes(b"bad" if mode == "corrupt" else b"weights")
     rendezvous("models", "voice")
+    if mode == "legacy":
+        sys.exit(0)  # no transfer notices
+    first = paths[0]
+    if mode in ("overlap", "replace"):
+        # Require a complete read of the first closed file while curl
+        # still owns the rest. No assumptions about relative CPU speeds.
+        import ctypes, select
+        libc = ctypes.CDLL(None)
+        events = libc.inotify_init1(os.O_CLOEXEC)
+        assert events >= 0
+        assert libc.inotify_add_watch(events, os.fsencode(first), 0x10) >= 0  # IN_CLOSE_NOWRITE
+    print(first, flush=True)
+    if mode in ("overlap", "replace"):
+        assert select.select([events], [], [], 4)[0], "hashing waited for curl to finish"
+        os.close(events)
+        if mode == "replace":
+            other = first.with_suffix(".swap")
+            other.write_bytes(b"unverified")
+            other.replace(first)
+    if mode == "corrupt":
+        # The SHA failure must kill this transfer immediately.
+        time.sleep(8)
+        sys.exit(99)
+    if mode == "transfer-fail":
+        sys.exit(12)
+    if mode == "duplicate":
+        print(first, flush=True)
+    for path in paths[1:]:
+        print(path, flush=True)
 elif args[:3] == ["-I", "-m", "venv"]:
     assert Path(args[3]) == home
     (home / "bin").mkdir()
@@ -155,7 +187,8 @@ class Bootstrap(unittest.TestCase):
         return err
 
     def test_overlap_then_reuse_verified_cache_and_token(self):
-        self.finish(self.start(RT_PRIVATE_VISION="1"), success=True)
+        report = self.finish(self.start("overlap", RT_PRIVATE_VISION="1"), success=True)
+        self.assertRegex(report, rb"verification tail [0-9.]+s, [1-6]/6 checked before curl exit")
         self.assertEqual(len(list((self.state / "models").iterdir())), 6)
         key = (self.state / "gateway.token").read_bytes()
         self.assertRegex(key, rb"^[0-9a-f]{64}\n$")
@@ -165,6 +198,19 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse(list(self.state.glob("*.pid")))
         self.assertEqual((self.state / "validated").read_text(), "vv")
         self.assertEqual((self.state / "gateway.token").read_bytes(), key)
+
+    def test_transfer_errors_or_replacement_prevent_batch_publication(self):
+        for mode, message in (("replace", b"changed after verification"),
+                              ("transfer-fail", b"Model transfer failed"),
+                              ("duplicate", b"Unexpected model transfer completion")):
+            err = self.finish(self.start(mode), success=False)
+            self.assertIn(message, err)
+            self.assertFalse(list((self.state / "models").iterdir()))
+
+    def test_missing_transfer_notices_still_require_every_digest(self):
+        err = self.finish(self.start("legacy"), success=True)
+        self.assertIn(b"0/4 checked before curl exit", err)
+        self.assertEqual(len(list((self.state / "models").iterdir())), 4)
 
     def test_unverified_model_cancels_install_then_retry_succeeds(self):
         err = self.finish(self.start("corrupt"), success=False)
