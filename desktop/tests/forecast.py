@@ -8,7 +8,8 @@ The same weekend forecast is repeated directly to exercise the helper cache.
 Missing cities may be fetched again. A complete weather outage fails the test.
 Optional --allow-calculator and --allow-chrome each open or focus the named
 app during a further forecast request and leave it open. Neither is enabled
-by default. Timings measure UI messages, not audio playback.
+by default. --question-first reverses that request using an explicit "also".
+Timings measure UI messages, not audio playback.
 """
 import argparse
 import asyncio
@@ -161,14 +162,19 @@ async def forecast(ui, report, *, mixed):
     return text
 
 
-async def launch_forecast(ui, app, reference, report):
+async def launch_forecast(ui, app, reference, report, *, question_first=False):
     text, action, verified = LAUNCHES[app]
     start = monotonic()
 
     def elapsed():
         return round(1000 * (monotonic() - start), 2)
 
-    await ui.transcript(text.rstrip(".") + " and check the weather in Texas this weekend.", True)
+    request = ("Check the weather in Texas this weekend and also " + text
+               if question_first else text.rstrip(".") + " and check the weather in Texas this weekend.")
+    if question_first:
+        await ui.transcript(request, False)
+        await ui.barrier()
+    await ui.transcript(request, True)
     report["transcript_ms"] = elapsed()
     # Both starts must precede either receipt. A serialized launch followed
     # by a forecast would otherwise pass when the lookup hits the cache.
@@ -236,7 +242,8 @@ async def exercise(ui, report, apps=()):
     report["same_forecast"] = first == repeated
     for app in apps:
         report[app] = {}
-        await launch_forecast(ui, app, repeated, report[app])
+        await launch_forecast(ui, app, repeated, report[app],
+                              question_first=report.get("question_first", False))
 
 
 async def check(helper, report, apps=()):
@@ -279,13 +286,19 @@ def main():
                         help="Open or focus Calculator during a forecast and leave it open.")
     parser.add_argument("--allow-chrome", action="store_true",
                         help="Open or focus Chrome during a forecast and leave it open.")
+    parser.add_argument("--question-first", action="store_true",
+                        help="Put the forecast before each selected app launch.")
     args = parser.parse_args()
     apps = [app for app in ("calculator", "chrome") if getattr(args, "allow_" + app)]
+    if args.question_first and not apps:
+        parser.error("--question-first requires a selected app")
     if not __debug__ or sys.platform != "darwin" or os.getuid() == 0:
         parser.error("Use a signed-in Mac account with Python assertions enabled.")
     if not args.helper.is_absolute() or not args.helper.is_file() or not os.access(args.helper, os.X_OK):
         parser.error("--helper must be an absolute path to the executable.")
     report = {"mixed_cold": {}, "direct_repeat": {}, "stopped": False}
+    if args.question_first:
+        report["question_first"] = True
     try:
         asyncio.run(asyncio.wait_for(check(args.helper.resolve(strict=True), report, apps),
                                      38 + 10 * len(apps)))
