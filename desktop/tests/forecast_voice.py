@@ -20,11 +20,13 @@ and local transit. Commit to final includes gateway queueing and transport.
 The visible forecast always includes city detail. Six daytime highs require
 the shorter spoken ranges. Any missing day, missing city or low requires full speech.
 --mixed replaces the first request with one spoken mail-and-weather command.
---extended uses a longer request with Chrome, a sender and a weekend forecast.
+--extended also requires one plain Chrome activation in preview. Its dispatch
+may be early, and its receipt may arrive independently of the weather answer.
 Mail must produce a redacted preview receipt. No approval is ever sent.
 """
 import argparse
 import asyncio
+from functools import partial
 from hashlib import sha256
 import json
 import logging
@@ -46,8 +48,9 @@ from websockets.utils import accept_key
 import heldout_voice as held
 from continuous_voice import Check, SILENCE, require
 from forecast import ANSWER, FORECAST, check_weather
+from launch_only import LAUNCHES
 from pace_context_relay import ASR, headers
-from remote_action import feed
+from remote_action import PREVIEW as CHROME_PREVIEW, feed
 
 
 VOICE = "/v1/realtime?model=voice"
@@ -58,6 +61,8 @@ LONG = ("Hey can you open Chrome and go to my email|"
         "also can you check on the weather in Texas this weekend?")
 MAIL = {"kind": "gmail_search"}
 PREVIEW = "Preview only. This would ask before opening a Gmail sender search in Chrome."
+_, CHROME, VERIFIED = LAUNCHES["chrome"]
+ACTION_FIELDS = {"type", "id", "action", "early", "status", "detail", "ms"}
 
 
 def expected_speech(text):
@@ -309,7 +314,67 @@ async def send(ws, **item):
     await ws.send(json.dumps(item))
 
 
-async def receive(ws, row):
+class ChromeTrace:
+    """Check one independent activation without changing mail or forecast order."""
+    def __init__(self, timing, row, live):
+        self.start, self.row, self.live = timing.start, row, live
+        self.ident = None
+        self.previous = None
+        self.growth = False
+        self.done = False
+
+    def observe(self, text):
+        # Independent check on the public words audible in this specific
+        # fixture. The same search followed by a name adds no evidence.
+        words = " ".join(re.findall("[a-z]+", text.lower()))
+        before, marker, _ = (words + " ").partition(" from ")
+        key = before.rstrip() + (" from" if marker else "")
+        intro = re.match(
+            r"(?:(?:hey|hi|ok|okay) )?(?:(?:can|could|would|will) you )?"
+            r"open (?:google )?chrome and go to my (?:email|mail|gmail)\b", key)
+        tail = key[intro.end():].strip() if intro else ""
+        valid = intro and (not tail or any(f"and find the last {noun} from ".startswith(tail + " ")
+                                           for noun in ("email", "e mail", "mail", "message")))
+        self.growth = bool(valid and "last" in tail.split() and self.previous
+                           and key.startswith(self.previous + " "))
+        self.previous = key if valid else None
+
+    def consume(self, item):
+        # No unreviewed fields, reused IDs or sender names in other receipts.
+        ident = item["id"]
+        require(set(item) == ACTION_FIELDS and type(ident) is int and 0 < ident < 2**53
+                and type(item["ms"]) is int and item["ms"] >= 0
+                and "jeff" not in item["detail"].lower(), "Invalid extended action receipt.")
+        if item["action"] != CHROME:
+            require(self.ident is not None and ident != self.ident and "final_ms" in self.row,
+                    "Missing Chrome activation, premature action or reused ID.")
+            return False
+        at = ms(self.start)
+        if item["status"] == "running":
+            early = "final_ms" not in self.row
+            require(self.ident is None and item["early"] is early and item["detail"] == ""
+                    and (not early or self.growth), "Unexpected Chrome dispatch.")
+            self.ident = ident
+            self.row.update(chrome_running_ms=at, chrome_early=early)
+        else:
+            require(not self.done and ident == self.ident and item["status"] == "done"
+                    and item["early"] is self.row["chrome_early"]
+                    and (item["detail"] in VERIFIED if self.live else item["detail"] == CHROME_PREVIEW),
+                    "Unverified or duplicate Chrome activation.")
+            self.done = True
+            self.row.update(chrome_done_ms=at, chrome_preview=not self.live)
+        return True
+
+    def finish(self):
+        require(self.done, "Missing Chrome receipt.")
+        row = self.row
+        row.update(chrome_before_final_ms=round(row["final_ms"] - row["chrome_running_ms"], 2),
+                   chrome_done_before_final_ms=round(row["final_ms"] - row["chrome_done_ms"], 2),
+                   chrome_before_input_end_ms=round(row["timing"]["last_input_sent_ms"]
+                                                    - row["chrome_running_ms"], 2))
+
+
+async def receive(ws, row, chrome=None):
     while True:
         raw = await ws.recv()
         if isinstance(raw, bytes):
@@ -327,24 +392,31 @@ async def receive(ws, row):
                 raise Check("Unexpected planner start.")
         else:
             if kind == "action":
-                assert item["early"] is False
+                if chrome and chrome.consume(item):
+                    continue
+                require(item["early"] is False, "Unexpected early action in forecast request.")
                 if item["action"] != FORECAST:
-                    require(row.get("mixed") and item["action"] == MAIL and item["status"] == "done"
-                            and item["detail"] == PREVIEW and "jeff" not in raw.lower()
-                            and set(item) == {"type", "id", "action", "early", "status", "detail", "ms"},
-                            "Unexpected action or unredacted mail receipt.")
+                    if chrome and chrome.live:
+                        require(item["action"] == dict(MAIL, text="From: Jeff") and item["status"] == "approval"
+                                and all(word in item["detail"] for word in
+                                        ("mail.google.com", "Chrome", "history", "No message")),
+                                "Missing explicit Gmail review.")
+                    else:
+                        require(row.get("mixed") and item["action"] == MAIL and item["status"] == "done"
+                                and item["detail"] == PREVIEW and "jeff" not in raw.lower()
+                                and set(item) == ACTION_FIELDS, "Unexpected action or unredacted mail receipt.")
             require(kind not in ("error", "speech_link"), "Speech or gateway failure.")
             return item
 
 
-async def expect(ws, row, kind, **fields):
-    event = await receive(ws, row)
+async def expect(ws, row, kind, *, chrome=None, **fields):
+    event = await receive(ws, row, chrome)
     require(isinstance(event, dict) and event["type"] == kind and fields.items() <= event.items(),
             "Unexpected event while waiting for " + kind + ".")
     return event
 
 
-async def hear(ws, row, pcm, timing):
+async def hear(ws, row, pcm, timing, *, chrome=None):
     start = timing.start
     sender = asyncio.create_task(feed(timing, pcm + SILENCE * 60, start))
     try:
@@ -352,7 +424,7 @@ async def hear(ws, row, pcm, timing):
         await expect(ws, row, "state", state="hearing")
         row["hearing_ms"] = ms(start)
         while True:
-            item = await expect(ws, row, "transcript")
+            item = await expect(ws, row, "transcript", chrome=chrome)
             if item["final"]:
                 final = monotonic()
                 row["final_ms"] = ms(start)
@@ -374,6 +446,8 @@ async def hear(ws, row, pcm, timing):
                 return final
             if item["text"].strip():
                 row.setdefault("partial_ms", ms(start))
+            if chrome:
+                chrome.observe(item["text"])
     finally:
         sender.cancel()
         outcome, = await asyncio.gather(sender, return_exceptions=True)
@@ -381,38 +455,49 @@ async def hear(ws, row, pcm, timing):
             raise outcome
 
 
-async def spoken_forecast(ws, relay, row, pcm, index):
+async def spoken_forecast(ws, relay, row, pcm, index, *, live=False):
+    """Only a separate launch-only caller may request a still-pending review ID."""
+    require(type(live) is bool and (not live or row.get("extended") is True)
+            and (not row.get("extended") or (row.get("mixed") is True and index == 0)),
+            "Unexpected forecast test mode.")
     row.update(input_sha256=sha256(pcm).hexdigest(), input_ms=len(pcm) // 48)
     relay.timing = timing = Timing(ws, row, pcm)
-    final = await hear(ws, row, pcm, timing)
-    await expect(ws, row, "state", state="thinking")
+    chrome = ChromeTrace(timing, row, live) if row.get("extended") else None
+    packet = partial(expect, ws, row, chrome=chrome)
+    final = await hear(ws, row, pcm, timing, chrome=chrome)
+    await packet("state", state="thinking")
     if row.get("mixed"):
-        preview = await expect(ws, row, "action", action=MAIL, status="done", detail=PREVIEW)
-        assert type(preview["id"]) is int and preview["id"] > 0
-        row.update(mail_preview=True, final_to_mail_ms=ms(final))
-    started = await expect(ws, row, "action", action=FORECAST, status="running")
+        if live:
+            mail = await packet("action", action=dict(MAIL, text="From: Jeff"), status="approval")
+            row["mail_approval"] = True
+        else:
+            mail = await packet("action", action=MAIL, status="done", detail=PREVIEW)
+            row["mail_preview"] = True
+        assert type(mail["id"]) is int and mail["id"] > 0
+        row["final_to_mail_ms"] = ms(final)
+    started = await packet("action", action=FORECAST, status="running")
     if row.get("mixed"):
-        assert started["id"] != preview["id"]
+        assert started["id"] != mail["id"]
     row["final_to_running_ms"] = ms(final)
-    result = await expect(ws, row, "action", action=FORECAST, id=started["id"])
+    result = await packet("action", action=FORECAST, id=started["id"])
     assert type(result["ms"]) is int and result["ms"] >= 0
     row["lookup_ms"] = result["ms"]
     require(result["status"] == "done" and "National Weather Service" in result["detail"],
             "No verified weather data.")
-    reply = await expect(ws, row, "reply", final=False)
+    reply = await packet("reply", final=False)
     timing.mark("helper_text")
     row["final_to_text_ms"] = ms(final)
     text = reply["text"]
     row.update(check_weather(text))
     spoken = expected_speech(text)
     row["summary"] = spoken != text
-    answer = await expect(ws, row, "reply", final=True, text=text)
+    answer = await packet("reply", final=True, text=text)
     assert not answer.get("interrupted")
-    await expect(ws, row, "state", state="listening")
+    await packet("state", state="listening")
     received, digest, audible = 0, sha256(), False
     while True:
         try:
-            chunk = await asyncio.wait_for(receive(ws, row), 0.1)
+            chunk = await asyncio.wait_for(receive(ws, row, chrome), 0.1)
         except asyncio.TimeoutError:
             if not received:
                 continue
@@ -445,10 +530,13 @@ async def spoken_forecast(ws, relay, row, pcm, index):
                 row.pop("final_to_last_pcm_ms")
                 return
             continue
-        if voice.done == len(voice.parts) and phrases == spoken and voice.size == received:
+        if (voice.done == len(voice.parts) and phrases == spoken and voice.size == received
+                and (not chrome or chrome.done)):
             assert digest.digest() == voice.digest.digest() and received >= 48000 and audible
             row["complete_phrases"] = voice.done
-            return
+            if chrome:
+                chrome.finish()
+            return mail["id"] if live else None
 
 
 async def interrupt(ws, row, pcm, relay):

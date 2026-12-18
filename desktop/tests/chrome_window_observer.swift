@@ -178,6 +178,24 @@ private final class Trial {
         try noInput()
     }
 
+    // Plain activation only. Restore the prior front app immediately after
+    // the Chrome receipt while the speaker continues the forecast request.
+    // No close, navigation, click or window movement is valid on this path.
+    func activated() throws {
+        guard pinned == nil else { throw Failure.command }
+        let now = try unchanged()
+        guard now.windows.count == originals.count, now.surfaces.chrome == before.chrome,
+              !now.surfaces.visible.isEmpty,
+              now.surfaces.visible.count == before.visible.count else { throw Failure.changed }
+        try requireFront(chrome)
+        try noInput()
+        if prior != chrome {
+            guard prior.activate(options: []) else { throw Failure.focus }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        }
+        try preflight()
+    }
+
     func check(right: Bool) throws {
         let now = try unchanged()
         let fresh = now.windows.filter { candidate in
@@ -269,6 +287,9 @@ private func run() throws {
     while let line = readLine() {
         switch (next, line) {
         case ("left", "preflight"): try trial.preflight()
+        case ("left", "activated"):
+            try trial.activated()
+            next = "done"
         case ("left", "left"):
             try trial.check(right: false)
             next = "right"
