@@ -105,7 +105,7 @@ async def dispatch(ws, action, previous=None):
     return ident
 
 
-async def hear(ws, pcm, row, start):
+async def hear(ws, pcm, row, start, *, filtered=False):
     sender = asyncio.create_task(feed(ws, pcm + SILENCE * 60, start))
     try:
         await expect(ws, "clear_audio")
@@ -119,8 +119,10 @@ async def hear(ws, pcm, row, start):
                 row.update(final_ms=at, transcript=masked(text), recognized=words == WORDS)
                 require(at >= row["input_ms"] - 20, "Premature speech boundary.")
                 require(row["recognized"], "ASR missed the exact command or question.")
-                require(row["partials"], "No partial speech evidence.")
+                if not filtered:
+                    require(row["partials"], "No partial speech evidence.")
                 return
+            require(not filtered, "Unexpected preliminary transcript from the final-only relay.")
             if text.strip():
                 row["partials"].append([at, masked(text)])
                 row.setdefault("first_partial_ms", at)
@@ -130,7 +132,7 @@ async def hear(ws, pcm, row, start):
         require(not isinstance(result, Exception), "Paced PCM feed failed.")
 
 
-async def answer(ws, row, start, tts):
+async def answer(ws, row, start, tts, *, receipt=PREVIEW):
     await expect(ws, "state", state="thinking")
     ident = await dispatch(ws, NEW)
     row["dispatch_ms"] = ms(start)
@@ -149,7 +151,7 @@ async def answer(ws, row, start, tts):
                 row.setdefault("audible_pcm_ms", at)
         elif item["type"] == "action":
             require("done_ms" not in row and item["status"] == "done" and item["id"] == ident
-                    and item["early"] is False and item["action"] == NEW and item["detail"] == PREVIEW,
+                    and item["early"] is False and item["action"] == NEW and item["detail"] == receipt,
                     "Unexpected or unverified Chrome operation.")
             row["done_ms"] = at
         elif item["type"] == "reply":
@@ -177,7 +179,10 @@ async def trial(ws, pcm, row, tts, live):
     start = monotonic()
     await hear(ws, pcm, row, start)
     ident = await answer(ws, row, start, tts)
+    await follow(ws, row, tts, ident)
 
+
+async def follow(ws, row, tts, ident, *, receipt=PREVIEW):
     # Match the panel's completed-voice handoff. Stop would erase the pin.
     await send(ws, type="tts", enabled=False)
     await send(ws, type="mic", enabled=False)
@@ -195,10 +200,10 @@ async def trial(ws, pcm, row, tts, live):
     await expect(ws, "state", state="thinking")
     second = await dispatch(ws, RIGHT, ident)
     row["followup_ms"] = ms(start)
-    await expect(ws, "action", id=second, action=RIGHT, early=False, status="done", detail=PREVIEW)
+    await expect(ws, "action", id=second, action=RIGHT, early=False, status="done", detail=receipt)
     row["followup_done_ms"] = ms(start)
     for final in (False, True):
-        reply = await expect(ws, "reply", text=PREVIEW, final=final)
+        reply = await expect(ws, "reply", text=receipt, final=final)
         require(not reply.get("interrupted"), "Interrupted follow-up.")
     await expect(ws, "state", state="idle")
     await send(ws, type="heartbeat", id=1)

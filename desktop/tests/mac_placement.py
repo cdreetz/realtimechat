@@ -179,7 +179,8 @@ class Observer:
                 "Could not confirm restoration.")
 
 
-async def listen(proc, pcm, row, observer, interrupt):
+@asynccontextmanager
+async def audio_panel(proc, *, live):
     line = await asyncio.wait_for(proc.stdout.readline(), 5)
     link = re.fullmatch(rb"(http://127\.0\.0\.1:[1-9][0-9]{0,4})/#token=([A-Za-z0-9]{40})\n", line)
     require(link, "Missing helper link.")
@@ -192,7 +193,7 @@ async def listen(proc, pcm, row, observer, interrupt):
         await send(type="auth", token=key)
         ready = await event(ws)
         require(ready["type"] == "ready" and ready["platform"] == "macos"
-                and ready["live"] is (observer is not None) and ready["limited"] is False
+                and ready["live"] is live and ready["limited"] is False
                 and ready["remote"] and ready["model"] == "qwen" and ready["agent"]
                 and ready["voice"] and ready["tts"] and not ready["server_tasks"]
                 and not ready["local_asr"], "Unexpected helper settings.")
@@ -201,6 +202,11 @@ async def listen(proc, pcm, row, observer, interrupt):
         mic, state = await event(ws), await event(ws)
         require(mic["type"] == "mic" and mic["enabled"] and state["type"] == "state"
                 and state["state"] == "listening", "Recognizer was not ready.")
+        yield ws
+
+
+async def listen(proc, pcm, row, observer, interrupt):
+    async with audio_panel(proc, live=observer is not None) as ws:
         row["stage"] = "recognition_and_actions"
         await measure(ws, pcm, row, verify=observer.verify if observer else None,
                       interrupt=interrupt, followup=row["follow_up"])

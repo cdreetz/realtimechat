@@ -96,15 +96,16 @@ private struct Surfaces {
                   ids.insert(id).inserted else { throw Failure.identity }
             guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
                   (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { continue }
-            // Include Chrome's minimized windows and other Spaces in the
-            // identity check. Unrelated applications may have transient UI.
+            guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  frame.width > 0, frame.height > 0 else { throw Failure.bounds }
+            let shown = row[kCGWindowIsOnscreen as String] as? Bool == true
+            // A single new Chrome window also creates two hidden 1x1
+            // surfaces. Keep their IDs in the freshness check above. They
+            // cannot count as additional browser windows, or become a target.
+            if !shown && frame.size == CGSize(width: 1, height: 1) { continue }
             chrome.insert(id)
-            if row[kCGWindowIsOnscreen as String] as? Bool == true {
-                guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                      let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                      frame.width > 0, frame.height > 0 else { throw Failure.bounds }
-                visible[id] = frame
-            }
+            if shown { visible[id] = frame }
         }
         guard !visible.isEmpty else { throw Failure.chrome }
     }
