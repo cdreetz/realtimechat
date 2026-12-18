@@ -74,7 +74,8 @@ def stopped(wm):
 
 async def exercise(ui, connections, env, wm, scenario):
     stop = scenario == "stop"
-    separate = scenario == "next_turn"
+    early = scenario in ("early_next_turn", "early_same_turn")
+    separate = scenario in ("next_turn", "early_next_turn")
     assert not visible(env, "XCalc")
     # Only signal the Openbox child on this disposable display. Its absence
     # from the event loop prevents focus verification, not X client creation.
@@ -96,25 +97,34 @@ async def exercise(ui, connections, env, wm, scenario):
             mark("unmapped_ms")
             return ids
 
-        await ui.transcript("Open Calculator" if separate else COMMAND, True)
-        running = await ui.expect("action", action=OPEN, status="running", early=False)
+        if early:
+            ui.allowed_preview = [OPEN]
+            await ui.transcript("Open Calculator", False)
+            await ui.transcript("Open Calculator and", False)
+        else:
+            await ui.transcript("Open Calculator" if separate else COMMAND, True)
+        running = await ui.expect("action", action=OPEN, status="running", early=early)
         ident = running["id"]
         assert type(ident) is int and ident > 0
         ui.ids.add(ident)
         mark("running_ms")
-        if separate:
+        if early or separate:
             # This second final enters the helper's normal SpeechStart/reset
             # path. Only the explicit launch may survive it. No planner request
             # or local completion is allowed for the first turn at this point.
             ids = await unmapped()
             await ui.barrier()
             assert connections.empty()
+        if early:
+            mark("command_final_ms")
+            await ui.transcript("Open Calculator" if separate else COMMAND, True)
+        if separate:
             mark("question_sent_ms")
             await ui.transcript(NEXT_QUESTION, True)
         await ui.expect("metric", label="Model start")
         async with question(connections, NEXT_QUESTION if separate else "explain gravity") as (reader, writer):
             mark("request_ms")
-            if not separate:
+            if not separate and not early:
                 ids = await unmapped()
             writer.write(HTTP + delta(FIRST))
             await writer.drain()
@@ -150,7 +160,7 @@ async def exercise(ui, connections, env, wm, scenario):
         wm.send_signal(signal.SIGCONT)
     mark("released_ms")
     if not stop:
-        await ui.expect("action", id=ident, action=OPEN, status="done", early=False,
+        await ui.expect("action", id=ident, action=OPEN, status="done", early=early,
                         detail="Opened Calculator")
         mark("receipt_ms")
     # Stop cannot undo a MapRequest that has reached X11. A late window
@@ -194,7 +204,7 @@ async def main(binary):
     assert Path("/usr/bin/xcalc").is_file() and not Path("/usr/bin/gnome-calculator").exists(), \
         "Use a disposable XCalc-only test image"
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
-    for scenario in ("finish", "stop", "next_turn"):
+    for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn"):
         await asyncio.wait_for(trial(binary, scenario), 25)
 
 

@@ -328,6 +328,7 @@ struct Turn {
     results: Vec<Value>,
     typed: bool,
     voice: bool,
+    finalized: bool,
     waiting: Option<Instant>,
     first_audio: bool,
     speech_failed: bool,
@@ -999,6 +1000,7 @@ impl Session {
             self.metric("First transcript")
         }
         self.turn.input.clone_from(&text);
+        self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
         let background = tasks::background(&text);
         if done {
@@ -1390,10 +1392,14 @@ impl Session {
                 Effect::Reset { .. } => {
                     // Keep a final, directly requested launch independent of
                     // the next question. Never detach an approval or a tool.
-                    if self.parallel.is_none()
+                    // An early dispatch can have since been confirmed by
+                    // the final transcript. Keep its original receipt ID and
+                    // early timestamp. A partial alone can never detach.
+                    if self.turn.finalized
+                        && self.parallel.is_none()
                         && self.active.as_ref().is_some_and(|op| {
                             op.work.is_some()
-                                && !op.early
+                                && !op.cancelled.load(Ordering::Acquire)
                                 && match op.action {
                                     Action::Chrome { mode } => {
                                         rt_engine::chrome_request(&self.turn.input) == Some(mode)
@@ -2331,6 +2337,44 @@ mod tests {
         let (tx, _) = mpsc::channel(1);
         let (outbound, output) = mpsc::channel(64);
         (Session::new(cfg, tx, outbound), output)
+    }
+
+    #[tokio::test]
+    async fn only_confirmed_early_launch_survives_the_next_question() {
+        for confirmed in [true, false] {
+            let (mut s, _output) = session().await;
+            // All assertions run before any yield, with preview operations.
+            for text in ["Open Calculator", "Open Calculator and"] {
+                s.client(Client::Text {
+                    text: text.into(),
+                    done: false,
+                });
+            }
+            let early = s.active.as_ref().unwrap();
+            assert!(early.early);
+            let id = early.wire_id;
+            let flag = early.cancelled.clone();
+            if confirmed {
+                ask(&mut s, "Open Calculator");
+            } else {
+                // A newer partial that happens to match a standalone launch
+                // must remain revocable until the transcript is final.
+                s.client(Client::Text {
+                    text: "Open Calculator".into(),
+                    done: false,
+                });
+            }
+            assert_eq!(s.active.as_ref().unwrap().wire_id, id);
+            s.drive(Input::SpeechStart);
+            assert_eq!(
+                s.parallel.as_ref().map(|op| op.wire_id),
+                confirmed.then_some(id)
+            );
+            assert_eq!(flag.load(Ordering::Acquire), !confirmed);
+            s.client(Client::Stop);
+            assert!(flag.load(Ordering::Acquire));
+            assert!(s.parallel.is_none());
+        }
     }
 
     #[tokio::test]
