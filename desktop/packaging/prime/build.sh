@@ -68,6 +68,10 @@ changes=$("${clean[@]}" git -C "$src" status --porcelain --ignored --untracked-f
 # Run sequentially so two independent build systems cannot each use the
 # entire memory budget for large CUDA translation units.
 "${clean[@]}" cmake --build "$build" --target llama-server --parallel "$jobs"
+# notices.py resolves all workspace members offline, including dependencies
+# that Cargo skips when compiling only the gateway on a fresh build host.
+host=$("${clean[@]}" rustc -vV | awk '/^host: / {print $2}')
+"${clean[@]}" cargo fetch --locked --target "$host"
 "${clean[@]}" cargo build --locked --release -p rt-gateway --features cuda
 [[ -x $build/bin/llama-server && -x $rust/release/rt-gateway ]] || fail 'Missing build output.'
 cp "$rust/release/rt-gateway" "$stage/rt-gateway"

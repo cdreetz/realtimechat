@@ -51,7 +51,8 @@ def run(binary, speech, home):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             route = self.path.split("/")[1]
             requests.append((route, self.headers.get("Authorization"), self.path))
-            if data["model"] != route or self.headers.get("X-Private") is not None:
+            if (data["model"] != route or self.headers.get("X-Private") is not None
+                    or self.headers.get("X-Prime-Team-ID") is not None):
                 return self.reply(b"invalid upstream", 400)
             if data["messages"][0]["content"] == "redirect":
                 self.send_response(307)
@@ -118,7 +119,8 @@ def run(binary, speech, home):
         call(chat, 502, auth, {**body, "messages": [dict(role="user", content="redirect")]})
         conn = HTTPConnection("127.0.0.1", port, timeout=4)
         try:
-            headers = {**auth, "Content-Type": "application/json", "X-Private": "never forward"}
+            headers = {**auth, "Content-Type": "application/json", "X-Private": "never forward",
+                       "X-Prime-Team-ID": "never_forward"}
             conn.request("POST", "/v1/" + chat, json.dumps(body), headers)
             response = conn.getresponse()
             assert response.status == 200 and response.readline() == b'data: {"first":true}\n'

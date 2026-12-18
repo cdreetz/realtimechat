@@ -25,11 +25,14 @@ def setting(name, default="", executable=False):
     return str(path)
 
 
-def read_token():
+def read_token(name="RT_GATEWAY_TOKEN_FILE"):
     # Inspect the same file descriptor we read. Never follow a symlink or
     # block indefinitely opening a FIFO in place of the private token.
     try:
-        fd = os.open(os.environ["RT_GATEWAY_TOKEN_FILE"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        path = os.environ[name]
+        if not os.path.isabs(path):
+            raise ConfigurationError(f"Set {name} to an absolute path.")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as file:
             info = os.fstat(file.fileno())
             if (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
@@ -39,7 +42,37 @@ def read_token():
                     return token.decode("ascii")
     except (KeyError, OSError):
         pass
-    raise ConfigurationError("Set RT_GATEWAY_TOKEN_FILE to a private, owner-only token file.")
+    raise ConfigurationError(f"Set {name} to a private, owner-only token file.")
+
+
+def hosted_planner(token):
+    """Enable external foreground requests only via an explicit model and key file."""
+    if any(name in os.environ for name in ("RT_CHAT_BASE_URL", "RT_CHAT_API_KEY",
+                                           "RT_WORKER_BASE_URL", "RT_WORKER_API_KEY",
+                                           "RT_WORKER_MODEL")):
+        raise ConfigurationError("Remove upstream overrides before using the managed service.")
+    model = os.environ.get("RT_PRIME_CHAT_MODEL")
+    if model is None:
+        if "RT_PRIME_API_KEY_FILE" in os.environ or "RT_PRIME_TEAM_ID" in os.environ:
+            raise ConfigurationError("Set RT_PRIME_CHAT_MODEL or remove Prime planner settings.")
+        return {}
+    if "RT_CHAT_MODEL" in os.environ:
+        raise ConfigurationError("Use RT_PRIME_CHAT_MODEL alone for the hosted planner.")
+    if not re.fullmatch(r"[a-zA-Z0-9._/:-]{1,128}", model):
+        raise ConfigurationError("Invalid RT_PRIME_CHAT_MODEL.")
+    key = read_token("RT_PRIME_API_KEY_FILE")
+    if secrets.compare_digest(key, token):
+        raise ConfigurationError("Use a different credential for Prime Inference.")
+    config = {
+        "RT_CHAT_MODEL": model, "RT_CHAT_API_KEY": key,
+        "RT_CHAT_BASE_URL": "https://api.pinference.ai/api/v1",
+    }
+    if "RT_PRIME_TEAM_ID" in os.environ:
+        team = os.environ["RT_PRIME_TEAM_ID"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", team):
+            raise ConfigurationError("Invalid RT_PRIME_TEAM_ID.")
+        config["RT_PRIME_TEAM_ID"] = team
+    return config
 
 
 def reaped(children, timeout):
@@ -97,6 +130,7 @@ def run():
     if not config.is_file() or not config.stat().st_size:
         raise ConfigurationError("Missing adjacent Piper .json configuration.")
     token = read_token()
+    hosted = hosted_planner(token)
     alias = os.environ.get("RT_CHAT_MODEL", "qwen")
     if not re.fullmatch(r"[\w./:-]{1,128}", alias, re.ASCII):
         raise ConfigurationError("Invalid RT_CHAT_MODEL.")
@@ -106,6 +140,7 @@ def run():
         "RT_WHISPER_MODEL": setting("RT_WHISPER_MODEL"),
         "RT_PIPER_PYTHON": setting("RT_PIPER_PYTHON", executable=True),
         "RT_PIPER_MODEL": voice,
+        **hosted,
     }
     if "RT_GATEWAY_STATE_DIR" in os.environ:
         directory = os.environ["RT_GATEWAY_STATE_DIR"]
@@ -139,6 +174,10 @@ def run():
             ):
                 if stopping:
                     return stopping
+                # Keep the durable worker's endpoint, alias and model private
+                # even when foreground completions use Prime Inference.
+                if hosted and role == "chat":
+                    continue
                 key = secrets.token_hex(32)
                 keyfile = Path(state) / (role + ".key")
                 keyfile.write_text(key + "\n", encoding="ascii")

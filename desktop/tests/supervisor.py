@@ -35,9 +35,22 @@ if role == "gateway":
     assert env["RT_GATEWAY_STATE_DIR"] == str(root / "persistent")
     credential = env["RT_GATEWAY_TOKEN"]
     assert credential == (root / "token").read_text().strip()
-    for name in ("chat", "worker"):
+    hosted = (root / "provider").exists()
+    for name in (("worker",) if hosted else ("chat", "worker")):
         assert env["RT_" + name.upper() + "_API_KEY"] == (home.parent / (name + ".key")).read_text().strip()
     assert env["RT_CHAT_API_KEY"] != env["RT_WORKER_API_KEY"]
+    if hosted:
+        assert env["RT_CHAT_BASE_URL"] == "https://api.pinference.ai/api/v1"
+        assert env["RT_CHAT_MODEL"] == "example/foreground"
+        assert env["RT_CHAT_API_KEY"] == (root / "provider").read_text().strip()
+        assert env["RT_PRIME_TEAM_ID"] == "test_team-1"
+        assert "RT_PRIME_API_KEY_FILE" not in env
+        assert env["RT_WORKER_BASE_URL"] == "http://127.0.0.1:8088/v1"
+        assert env["RT_WORKER_MODEL"] == "qwen"
+        assert not (home.parent / "chat.key").exists()
+        print("private diagnostic", env["RT_CHAT_API_KEY"], flush=True)
+    else:
+        assert "RT_PRIME_TEAM_ID" not in env
 else:
     assert role in ("chat", "worker")
     assert not any(name.startswith("RT_") for name in env)
@@ -66,6 +79,7 @@ time.sleep(30)
 
 def exercise(root, event):
     token = secrets.token_hex(32)
+    provider_key = secrets.token_hex(32)
     for name in ("llama", "gateway", "python"):
         exe = root / name
         exe.write_text(FAKE)
@@ -83,6 +97,28 @@ def exercise(root, event):
                RT_WHISPER_MODEL=str(root / "speech.bin"), RT_PIPER_PYTHON=str(root / "python"),
                RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token)
     roles = ["chat", "worker", "gateway"]
+    invalid = event in ("symlink", "ambiguous", "same-key", "missing-model",
+                        "invalid-team", "insecure", "link", "override", "missing-key")
+    if isinstance(event, str) and event not in ("symlink", "crash"):
+        roles.remove("chat")
+        provider = root / "provider"
+        provider.write_text((token if event == "same-key" else provider_key) + "\n")
+        provider.chmod(0o644 if event == "insecure" else 0o600)
+        env.update(RT_PRIME_CHAT_MODEL="example/foreground", RT_PRIME_TEAM_ID="test_team-1",
+                   RT_PRIME_API_KEY_FILE=str(provider))
+        if event == "link":
+            provider.rename(root / "actual")
+            provider.symlink_to(root / "actual")
+        elif event == "ambiguous":
+            env["RT_CHAT_MODEL"] = "private"
+        elif event == "override":
+            env["RT_CHAT_BASE_URL"] = "https://example.invalid/v1"
+        elif event == "invalid-team":
+            env["RT_PRIME_TEAM_ID"] = "invalid team"
+        elif event == "missing-model":
+            del env["RT_PRIME_CHAT_MODEL"]
+        elif event == "missing-key":
+            del env["RT_PRIME_API_KEY_FILE"]
     if event == "crash":
         (root / "stubborn").touch()
         roles.append("piper")
@@ -100,7 +136,7 @@ def exercise(root, event):
         signal.signal(signal.SIGHUP, previous)
     pids = {}
     try:
-        if event != "symlink":
+        if not invalid:
             deadline = time.monotonic() + 6
             while len(pids) < len(roles):
                 assert service.poll() is None, "supervisor terminated before all roles started"
@@ -113,15 +149,18 @@ def exercise(root, event):
             if event == "crash":
                 os.kill(pids["gateway"], signal.SIGKILL)
             else:
-                service.send_signal(event)
+                service.send_signal(signal.SIGTERM if event == "hosted" else event)
         out, err = service.communicate(timeout=8)
         assert token.encode() not in out + err and b"private diagnostic" not in out + err
-        if event == "symlink":
+        assert provider_key.encode() not in out + err
+        if invalid:
             assert service.returncode and not list(root.glob("*.pid"))
         elif event == "crash":
             assert service.returncode == 1 and b"gateway exited with status -9" in err
         else:
-            assert service.returncode == 128 + event
+            assert service.returncode == 128 + (signal.SIGTERM if event == "hosted" else event)
+            if event == "hosted":
+                assert not (root / "chat.pid").exists()
         assert not any(Path(f"/proc/{pid}").exists() for pid in pids.values()), "surviving worker"
         assert not any(state.iterdir()), "private state or cache left behind"
         assert (root / "sentinel").read_text() == "fixture"
@@ -151,7 +190,9 @@ if __name__ == "__main__":
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
         assert result.returncode and b"RT_REQUIRE_CUDA requires a CUDA gateway build" in result.stderr
         print("CPU gateway rejected before model loading.")
-    for scenario in ("symlink", signal.SIGHUP, signal.SIGTERM, signal.SIGINT, "crash"):
+    for scenario in ("symlink", signal.SIGHUP, signal.SIGTERM, signal.SIGINT, "crash",
+                     "hosted", "ambiguous", "same-key", "missing-model", "invalid-team",
+                     "insecure", "link", "override", "missing-key"):
         with tempfile.TemporaryDirectory(prefix="supervisor test ") as work:
             exercise(Path(work), scenario)
     print("Supervisor credential isolation, redaction, group shutdown and cleanup passed.")

@@ -39,6 +39,25 @@ The bootstrap script creates a private gateway token, provisions the CUDA voice 
 
 On an existing host with an intact installation, start only `packaging/prime/bootstrap.sh` under a supervisor from the extracted directory. Keep the installation at the original absolute path. The installer refuses to overwrite an incomplete voice environment or a mismatched model. Check the failure and preserve any needed files before rebuilding in a fresh directory.
 
+### Optional hosted planning with private speech and workers
+
+The packaged gateway uses private Qwen by default. For a hosted foreground planner, configure the following on Linux **before** starting the same bootstrap command. Start with a dedicated Prime Inference key in an owner-only regular file (0400 or 0600). Use an absolute path and a credential separate from the gateway token. Keep the key out of commands, saved images, logs and the Mac app.
+
+```sh
+export RT_PRIME_CHAT_MODEL=openai/gpt-oss-20b
+export RT_PRIME_API_KEY_FILE=/run/secrets/prime-inference
+# If the account needs team routing, also set RT_PRIME_TEAM_ID.
+```
+
+Unset `RT_CHAT_MODEL` and direct upstream overrides before using this mode. The supervisor starts the private Qwen worker, skips the local foreground model and fixes the foreground URL to Prime Inference. Recognition and synthesis stay on the GPU host. Partial and committed transcripts, relevant conversation and tool results can go to Prime Inference, including speculative calls later cancelled. Requests may incur charges. The private worker receives background objectives. Configure the Mac with the exact foreground model name.
+
+```sh
+python3 packaging/macos/connect.py "$SANDBOX_ID" --model openai/gpt-oss-20b --server-tasks --check-only
+python3 packaging/macos/connect.py "$SANDBOX_ID" --model openai/gpt-oss-20b --server-tasks
+```
+
+A successful health check confirms model discovery and worker availability. Test an actual question as well. Changing to private planning requires restarting the gateway without `RT_PRIME_CHAT_MODEL`, `RT_PRIME_API_KEY_FILE` and `RT_PRIME_TEAM_ID`, then selecting `qwen` on the client.
+
 ## Prepare a Prime GPU sandbox from source
 
 Run these commands on a private Linux GPU host from the repository's `desktop/` directory. The verification host was x86-64 Ubuntu 22.04 with an H200, a CUDA 12.8 development image, 8 vCPUs, 20 GiB RAM and 40 GiB disk. Use persistent storage for the build and weights when reusing the same GPU architecture. Keep secrets off build hosts and out of saved images.

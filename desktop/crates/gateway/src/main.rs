@@ -13,7 +13,7 @@ use axum::{
     serve::ListenerExt,
     Json, Router,
 };
-use reqwest::{Client, Url};
+use reqwest::{header::HeaderValue, Client, Url};
 use rt_gateway::Asr;
 use serde_json::{json, Value};
 use std::{env, sync::Arc, time::Duration};
@@ -82,6 +82,7 @@ impl Capacity {
 struct Provider {
     base: String,
     key: Option<String>,
+    team: Option<HeaderValue>,
     model: String,
     client: Client,
 }
@@ -103,9 +104,17 @@ fn base_url(raw: &str) -> Result<String, String> {
 
 impl Provider {
     fn load(prefix: &str, fallback: Option<&str>) -> Result<Self, String> {
-        let base = base_url(
-            &env::var(format!("{prefix}_BASE_URL")).map_err(|_| "Missing model base URL.")?,
-        )?;
+        let raw = env::var(format!("{prefix}_BASE_URL")).map_err(|_| "Missing model base URL.")?;
+        let key = env::var_os(format!("{prefix}_API_KEY"))
+            .map(|v| v.into_string().map_err(|_| "Invalid provider key."))
+            .transpose()?;
+        let team = if prefix == "RT_CHAT" {
+            env::var_os("RT_PRIME_TEAM_ID")
+                .map(|v| v.into_string().map_err(|_| "Invalid RT_PRIME_TEAM_ID."))
+                .transpose()?
+        } else {
+            None
+        };
         let model = env::var(format!("{prefix}_MODEL"))
             .ok()
             .or_else(|| fallback.map(String::from))
@@ -117,7 +126,17 @@ impl Provider {
         {
             return Err("Invalid chat model alias.".into());
         }
-        let key = env::var(format!("{prefix}_API_KEY")).ok();
+        Self::new(&raw, key, model, team.as_deref())
+    }
+
+    fn new(
+        raw: &str,
+        key: Option<String>,
+        model: String,
+        team: Option<&str>,
+    ) -> Result<Self, String> {
+        let team = rt_tasks::provider::prime_header(Some(raw), key.as_deref(), team)?;
+        let base = base_url(raw)?;
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -130,11 +149,16 @@ impl Provider {
             base,
             model,
             key,
+            team,
             client,
         })
     }
 
     fn authenticated(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let request = match &self.team {
+            Some(team) => request.header("x-prime-team-id", team.clone()),
+            None => request,
+        };
         match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,
@@ -399,6 +423,38 @@ async fn main() -> Result<(), String> {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[test]
+    fn prime_team_is_scoped_to_the_configured_planner_for_models_and_chat() {
+        let prime = "https://api.pinference.ai/api/v1";
+        let provider =
+            |url, team| Provider::new(url, Some("fixture-key".into()), "fixture".into(), team);
+        let planner = provider(prime, Some("Team_A-42")).unwrap();
+        let worker = provider(prime, None).unwrap();
+        for path in ["models", "chat/completions"] {
+            let request = |p: &Provider| {
+                p.authenticated(p.client.get(format!("{}/{path}", p.base)))
+                    .build()
+                    .unwrap()
+            };
+            let req = request(&planner);
+            let header = &req.headers()["x-prime-team-id"];
+            assert_eq!(header, "Team_A-42");
+            assert!(header.is_sensitive());
+            assert_eq!(req.headers()["authorization"], "Bearer fixture-key");
+            assert!(!request(&worker).headers().contains_key("x-prime-team-id"));
+        }
+        for bad in [
+            "https://api.pinference.ai:443/api/v1",
+            "https://api.pinference.ai/api/../api/v1",
+            "https://api.pinference.ai.example.test/api/v1",
+            "http://127.0.0.1:8087/v1",
+        ] {
+            assert!(provider(bad, Some("Team_A-42")).is_err());
+        }
+        assert!(provider(prime, Some("bad team")).is_err());
+        assert!(Provider::new(prime, None, "fixture".into(), Some("Team_A-42")).is_err());
+    }
 
     #[tokio::test]
     async fn desktop_review_can_wait_behind_server_jobs_without_blocking_chat() {

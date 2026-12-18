@@ -1,6 +1,8 @@
 //! A process-owned queue. No filesystem access or background inference runs
 //! on the realtime session loop. Workers receive the objective alone.
 
+pub mod provider;
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
