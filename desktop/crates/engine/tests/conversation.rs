@@ -840,6 +840,78 @@ fn one_turn_calculator_launch_and_position_wait_for_host_success() {
 }
 
 #[test]
+fn spoken_calculator_revisions_do_not_speculate_on_an_unfinished_move() {
+    // Replay the captured cumulative ASR hypotheses, including the empty
+    // revision that clears agreement with the earlier launch preview.
+    let mut e = listening(true);
+    e.mark_voice();
+    for (at, text) in [
+        (1039, "Open count."),
+        (1124, "open calculator."),
+        (1301, "Open calculator."),
+        (1802, ""),
+        (1963, "open calculator and move it."),
+    ] {
+        assert!(e.push(Input::Tick, at - 1).is_empty());
+        no_effects_except_preview(&e.push(partial(text), at));
+    }
+    assert!(e.push(Input::Tick, 2177).is_empty());
+    let opening = e.push(partial("open Calculator and move it"), 2199);
+    let id = dispatch(&opening, CALCULATOR, true);
+    assert!(e.push(result(id), 2250).is_empty());
+    no_effects_except_preview(&e.push(partial("Open calculator and move it left."), 2343));
+    assert!(e.push(Input::Tick, 3154).is_empty());
+    let id = dispatch(
+        &e.push(commit("open calculator and move it left."), 3155),
+        position(App::Calculator, Layout::Left),
+        false,
+    );
+    assert!(e.push(result(id), 3156).contains(&Effect::Done));
+    assert_eq!((e.stats().actions, e.stats().early_actions), (2, 1));
+    assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+}
+
+#[test]
+fn spoken_local_suffix_hold_ends_on_a_question_or_interruption() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Open Calculator."), 1301);
+    let id = dispatch(
+        &e.push(partial("Open Calculator and Move."), 1729),
+        CALCULATOR,
+        true,
+    );
+    assert!(e.push(result(id), 1800).is_empty());
+    assert!(e.push(Input::Tick, 2015).is_empty());
+    // Longer than the maximum adaptive planner delay, independent of
+    // any recognition cadence before the recorded fragment.
+    assert!(e.push(Input::Tick, 2134).is_empty());
+    for (at, text) in [
+        (2135, "Open Calculator and move it."),
+        (3000, "Open Calculator, then snap that window to the top."),
+        (4000, "Open Calculator and please, put it on the bottom."),
+        (5000, "Open Calculator and focus."),
+        (6000, "Open Calculator and move it left."),
+    ] {
+        no_effects_except_preview(&e.push(partial(text), at));
+        assert!(e.push(Input::Tick, at + 800).is_empty(), "{text}");
+    }
+    assert_eq!((e.stats().actions, e.stats().speculations), (1, 0));
+
+    let question = "Open Calculator and move it left and tell me a joke.";
+    let moved = e.push(partial(question), 7000);
+    let id = dispatch(&moved, position(App::Calculator, Layout::Left), true);
+    assert!(e.push(result(id), 7100).is_empty());
+    let id = plan(&e.push(Input::Tick, 7800), true);
+    let revision = e.push(partial("Open Calculator and move it left and open."), 7900);
+    assert!(revision.contains(&Effect::CancelPlan { id }));
+    assert!(e.push(token(id, "stale"), 7950).is_empty());
+    assert!(e.push(Input::Tick, 8700).is_empty());
+    assert_eq!(e.push(Input::Interrupt, 8800), [Effect::Interrupted]);
+    assert_eq!((e.stats().actions, e.stats().speculations), (2, 1));
+}
+
+#[test]
 fn failed_calculator_is_only_a_hint_without_any_followup_authority() {
     for request in ["Open the calculator.", "Open calculator and move it left."] {
         let mut e = listening(true);

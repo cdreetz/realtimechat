@@ -176,6 +176,10 @@ pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<Wind
 }
 
 fn control_prefix(text: &str, voice: bool) -> bool {
+    control_tokens(text.split(|c: char| !c.is_alphanumeric()), voice)
+}
+
+fn control_tokens<'a>(tokens: impl Iterator<Item = &'a str>, voice: bool) -> bool {
     let one_of = |word: &str, choices: &[&str]| {
         choices
             .iter()
@@ -183,8 +187,9 @@ fn control_prefix(text: &str, voice: bool) -> bool {
     };
     // Scan from the start only. Ordinary questions containing a later
     // reference to a click should still be eligible for speculation.
-    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| {
+    let mut words = tokens.filter(|word| {
         !word.is_empty()
+            && *word != "|"
             && !one_of(
                 word,
                 &[
@@ -1188,6 +1193,13 @@ fn clauses(
             words = rest;
         }
         let while_clause = words.first() == Some(&"while");
+        if voice && !is_final {
+            // A settled launch can coexist with an unfinished local clause
+            // ("and move it"). Hold only planner speculation. Recompute at
+            // every boundary so a later question can still start in parallel.
+            let suffix = words.strip_prefix(&["while"]).unwrap_or(words);
+            result.complete = suffix.is_empty() || control_tokens(suffix.iter().copied(), true);
+        }
         confirm_previous = false;
         if voice && !connector && !while_clause {
             confirm_previous = true;
