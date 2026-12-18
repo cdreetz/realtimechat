@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 module.exports = async function testSpeech(browser, url) {
   const page = await browser.newPage();
   page.setDefaultTimeout(7000);
-  const errors = [], decisions = [];
+  const errors = [], decisions = [], voiceSettings = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.addInitScript(() => {
     // Measure the graph immediately upstream of the device. A UI label or a
@@ -41,12 +41,15 @@ module.exports = async function testSpeech(browser, url) {
     action: { kind: "activate_control", app: "calculator" }, detail: "Press the Divide button" });
   await page.routeWebSocket("**/ws", route => {
     wire = route;
+    const settings = [];
+    voiceSettings.push(settings);
     route.onMessage(raw => {
       if (typeof raw !== "string") { firstPacket(raw.length); return; }
       const m = JSON.parse(raw);
       if (m.type === "auth") send({ type: "ready", live: false, platform: "linux", model: "fixture",
         tasks: true, agent: true, voice: true, local_asr: true, tts: true });
       if (m.type === "approve") decisions.push(m);
+      if (m.type === "tts") settings.push(m.enabled);
       if (m.type === "mic") send(m);
       if (m.type === "text") {
         if (m.text === "Pending first") return;
@@ -156,8 +159,29 @@ module.exports = async function testSpeech(browser, url) {
     await page.waitForFunction(() => window.meters.every(m => m.context.state === "closed"));
     assert.equal(await page.locator("#approval").isVisible(), false);
     assert.equal(await page.locator("#stream").isChecked(), false);
+
+    // The next transcript proves the fixture processed the preceding settings.
+    // Even a transient enable could send a private answer to cloud speech.
+    await page.locator("#reconnect").click();
+    await page.locator('#speaker[aria-pressed="true"]').waitFor();
+    await page.locator("#speaker").click();
+    await begin("Muted before disconnect");
+    assert.deepEqual(voiceSettings.at(-1), [true, false]);
+    await wire.close();
+    await page.locator("#reconnect").click();
+    await page.locator("#connection.online").waitFor();
+    await begin("Muted after reconnect");
+    assert.deepEqual(voiceSettings.at(-1), [false]);
+    assert.equal(await page.locator("#speaker").getAttribute("aria-pressed"), "false");
+
+    // A reload creates a new page and should still use the previous default.
+    await page.reload();
+    await page.locator("#connection.online").waitFor();
+    await begin("Fresh page");
+    assert.deepEqual(voiceSettings.at(-1), [true]);
+    assert.equal(await page.locator("#speaker").getAttribute("aria-pressed"), "true");
     assert.deepEqual(errors, []);
-    console.log("Chromium Web Audio output stopped on Stop, barge-in, overflow and disconnect. Stale approval and partial revision checks passed.");
+    console.log("Chromium Web Audio interruption, reconnect mute, fresh voice default, stale approval and partial revision checks passed.");
   } finally {
     await page.close();
   }

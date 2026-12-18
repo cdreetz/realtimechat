@@ -18,6 +18,9 @@ try {
 } catch { /* A fresh URL still works with storage disabled. */ }
 
 let socket, capabilities, mic = "off", phase = "idle", micRequest = 0;
+// Remember an explicit mute across reconnects on this page. A fresh page
+// uses the normal default, and a missing provider never changes the choice.
+let preferVoice = true;
 let tts = false, playing = false, acceptAudio = false;
 let typedPartial = false, timer, lastPartial = 0;
 let previousConnection = false;
@@ -192,7 +195,8 @@ function unlockVoice() {
 }
 
 $("speaker").onclick = () => {
-  setVoice(!tts);
+  preferVoice = !tts;
+  setVoice(preferVoice);
   unlockVoice();
 };
 
@@ -582,7 +586,7 @@ function receive(event) {
       previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
       $("platform").textContent = m.platform;
-      setVoice(!!m.tts);
+      setVoice(!!m.tts && preferVoice);
       break;
     case "inference": inference(m); break;
     case "state":
