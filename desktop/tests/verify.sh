@@ -36,6 +36,7 @@ python3 -IB tests/test_placement_relay.py
 python3 -IB tests/test_chrome_layout_relay.py
 python3 -IB tests/test_early_chrome_voice.py
 python3 -IB tests/test_early_chrome_relay.py
+python3 -IB tests/test_asr_cancel_compare.py
 python3 -IB tests/test_chrome_conversation.py
 python3 -IB tests/test_two_turn_relay.py
 python3 -IB tests/test_forecast_voice.py
