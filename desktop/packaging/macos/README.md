@@ -20,6 +20,8 @@ For a second test, ask “Find the latest email from Jeff and check the weather 
 
 “Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command.
 
+In [Build 39](../../docs/validation.md#build-39-on-macos) or later, try “Open a new Chrome window on the left and explain gravity.” After the placement receipt, try “Move it right.” Use the same Chrome window or return to the control panel between requests. Selecting another Chrome window invalidates the original reference. If the first placement fails, check Chrome before asking for another new window.
+
 ### Ask about the screen
 
 “Can you see my desktop?” lists visible app names in either live mode. For screen contents, Build 27 can send a single reviewed screenshot to **Qwen3-VL-4B-Instruct Q4_K_M** on the private H200. The smaller Qwen3-1.7B Q8_0 model still handles conversation and background tasks. **Preview only** never captures the desktop.
@@ -65,6 +67,8 @@ The setup shortcut requires a numbered build from 28 onward. It prints the selec
 - Run `./"Set Up Realtime Desktop.command" --check-only` to check permissions through Launch Services without opening Finder or Settings. A nonzero result indicates missing access or a failed check.
 
 - Run `./"Set Up Realtime Desktop.command" --compare-running` if you already enabled the app but setup still says access is needed. Compare **Selected for Try Realtime Voice** with **Running copy**. Two apps named Realtime Desktop can have different paths and grants, even with the same build number. Keep any working grant and use `--reveal` to locate the exact selected app.
+
+If the comparison identifies a different app with access, leave it enabled. Use the **selected** app for the next step it prints. Window control comes first. Screen recording is only needed for visual features. When the app has access and its helper fails, use **Check setup** in that build and reopen the app.
 
 The comparison checks fresh launches of the selected app and verified running copies from this checkout. It can check window access starting with Build 22 and screen access starting with Build 28. A successful comparison means the checks ran. Read each row for the actual grants. All three commands leave the voice selection and permissions unchanged. None takes a screenshot or starts a model.
 

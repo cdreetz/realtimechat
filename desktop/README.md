@@ -4,6 +4,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+**[Build 39](docs/validation.md#build-39-on-macos) can open a new Chrome window on the left and move that same window right.** Try “Open a new Chrome window on the left and explain gravity.” After the placement succeeds, say “Move it right.” This requires full Mac control. The voice shortcut continues to open its selected build. A development ZIP in `dist` does not change that selection.
+
 The [Build 38 results](docs/validation.md#builds-37-and-38-on-macos) cover same-window follow-ups, startup animation, changed documents and separate preview and vision tests. If the app still says it needs access after you enabled it, use the [setup comparison](packaging/macos/README.md#try-voice-on-this-development-mac) to check the exact copies that are running and the one selected for voice.
 
 The [Build 36 test record](docs/validation.md#build-36-decoder-progress) covers the audio behind each private speech update, early motion of an existing Calculator window, a spoken answer, a typed follow-up and Stop. Eight of nine recorded trials moved the window before the final transcript. The record includes a late move and recognition errors. These are development builds. The [setup shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) checks the copy selected for voice. Several builds can share the name **Realtime Desktop** and have different permissions.

@@ -1,5 +1,51 @@
 # Desktop validation
 
+## Build 39 on macOS
+
+**The packaged helper created one new Chrome window, placed it on the left and moved it right on request.** The [test record](build39-chrome.json) separates native actions, inference and Finder access. This arm64 archive is ad hoc signed. The development voice shortcut still selects Build 28. A test launcher can have different access from the app started in Finder.
+
+### Two typed trials
+
+The test sent “Open a new Chrome window on the left.” and then “Move it right.” The original Chrome window stayed in place. An independent process matched the new window through macOS Accessibility and WindowServer after each command.
+
+| Trial | Create and place | Move right | Cleanup |
+| --- | ---: | ---: | --- |
+| First | 471 ms | 32 ms | Observer refused a profile suffix. The verified blank was closed separately. Original focus unknown. |
+| Repeat | 214 ms | 35 ms | The observer verified the blank, closed it and confirmed the original windows and focus. |
+
+The test checks the new-tab URL, window identity, close button, position, focus and absence of user input. It does not close a window on a failed check. The development archive itself never auto-closes Chrome after placement.
+
+### Private voice and inference
+
+Three Mac preview runs used a 3,580 ms Piper recording of “Open a new Chrome window on the left and explain gravity.” Whisper returned the correct final each time. Some partials repeated words or changed the request. This command waits for the final transcript. Median first partial arrived at 782 ms, final at 4,245 ms and the first answer 175 ms after the final. The first nonsilent audio arrived 575 ms after the final. The preview did not move any windows.
+
+On a Prime H200 the first authenticated check succeeded 121 seconds after requesting the sandbox. Six concurrent trials located the synthetic button and transcribed the speech. Median first chat output took 12.9 ms, first vision output 274.5 ms and first synthesized audio 180.3 ms on the server. Three background jobs continued across client exit, with a median 313 ms to reconnect.
+
+### Recorded speech controlling real Chrome
+
+After observer fixes, **three consecutive trials** verified the actual Chrome window on both sides. The native test closed only its own blank, restored the original windows and focus and verified Stop in each trial. No microphone, personal screen image or speaker output was used. The voice input came from a checksummed Piper recording. The follow-up was typed.
+
+| Measured event | Median time | Measured from |
+| --- | ---: | --- |
+| Final transcript | 4,298 ms | Start of the 3,580 ms recording |
+| First answer text | 157 ms | Final transcript |
+| Left placement receipt | 184 ms | Final transcript |
+| First nonsilent reply audio | 540 ms | Final transcript |
+| Right placement receipt | 30 ms | Typed follow-up |
+| Clear audio | 0.38 ms | Stop after the follow-up |
+
+The first answer text arrived before the placement receipt in all three trials. The first audio arrived later. The speech test forwarded only the verified final, withholding 15 partials on each run. It interrupted synthesis after the first nonsilent audio. This does not establish action during speech, full playback or microphone latency.
+
+The first preview rejected Stop in the test sender. A repeat with the panel’s Stop frame passed. In the first live trial Chrome created two hidden 1 × 1 surfaces along with the new window. The observer refused the count. After verifying the new blank separately, we closed it. The revised observer retains all IDs to rule out a restored window and excludes only those hidden 1 × 1 surfaces from the count.
+
+For a controlled rerun, see [the Mac test](../tests/mac_chrome_voice.py) and [the single-request relay](../tests/chrome_layout_relay.py). The test requires a trusted archive digest, the fixed clip and a private gateway. Use preview before choosing the live test on an idle Mac. If the observer cannot verify the window, check Chrome before proceeding.
+
+### Other checks
+
+The Prime Linux suite finished in 307 seconds. It passed 442 release tests, 11 timing checks and 23 panel tests. No stale action ran in 500 interruption trials. Median Stop to audio clear was 0.119 ms from the native channel and 0.044 ms from the panel. These measure local control messages. Voice interruption took 40.7 ms in the separate synthetic trial.
+
+The additional Python suite passed 103 tests, including seven checks of the fixed speech request and 58 setup and launcher tests. The setup comparison found a copy with working control and a different selected build without control. Permission checks never grant access.
+
 ## Builds 37 and 38 on macOS
 
 **The window identity test passed five consecutive times after a startup fix.** The [test record](build38-identity.json) separates the two development archives and their checks. Neither archive has a notarization result or full Finder access. The existing voice selection was left in place.
