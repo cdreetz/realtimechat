@@ -63,6 +63,8 @@ target="$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET"
 swift=(xcrun --sdk macosx swiftc -target "$target" -swift-version 5 -O)
 "${swift[@]}" "$src/Session.swift" "$src/SessionTests.swift" -o "$temp/session-tests"
 "$temp/session-tests"
+"${swift[@]}" -parse-as-library "$src/Session.swift" "$src/AccessGuide.swift" "$src/AccessGuideTests.swift" -framework AppKit -o "$temp/guide-tests"
+"$temp/guide-tests"
 "${swift[@]}" -parse-as-library -D RT_MAIL_TESTS "$src/Session.swift" "$src/Mail.swift" \
     "$src/MailTests.swift" -framework Security -framework AppKit -o "$temp/mail-tests"
 "$temp/mail-tests"
@@ -74,7 +76,7 @@ xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotK
     -o "$contents/Helpers/LaunchBridge"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/VoicePreview.swift" "$src/Mail.swift" "$temp/HotKey.o" \
-    "$src/BridgePeer.swift" "$src/BridgeWire.swift" \
+    "$src/AccessGuide.swift" "$src/BridgePeer.swift" "$src/BridgeWire.swift" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"

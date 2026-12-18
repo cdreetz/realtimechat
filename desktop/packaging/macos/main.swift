@@ -338,15 +338,23 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private let stopConflict = NSTextField(labelWithString: "")
     private lazy var setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
     private var offeredSetup: PreviewSetup?
+    private lazy var accessButton = NSButton(title: "Set up window access…", target: self,
+                                             action: #selector(accessibilitySettings))
+    private var accessGuide: AccessGuide?
     private lazy var launchButton = NSButton(title: "", target: self, action: #selector(setupFromPreview))
     private let launchNote = NSTextField(labelWithString: "")
     private lazy var launchHint: NSStackView = {
         launchButton.controlSize = .small
+        accessButton.controlSize = .small
+        let help = "Stop the current turn and show exactly which app to allow in System Settings."
+        accessButton.toolTip = help
+        accessButton.setAccessibilityHelp(help)
         launchNote.font = .systemFont(ofSize: 12)
         launchNote.lineBreakMode = .byTruncatingTail
         launchNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let hint = NSStackView(views: [launchButton, launchNote])
+        let hint = NSStackView(views: [launchButton, accessButton, launchNote])
         hint.orientation = .horizontal
+        hint.detachesHiddenViews = true
         hint.spacing = 8
         hint.isHidden = true
         return hint
@@ -609,8 +617,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             return false
         }
         accessReview.openedSettings(in: lifecycle)
+        let guide = AccessGuide(build: build, pane: controlPane, app: app, valid: { [weak self] in
+            guard let self, !self.exiting, self.lifecycle.accepts(id) else { return false }
+            return verifiedAccessApp(app)
+        }, check: { [weak self] in
+            guard let self, !self.exiting, self.lifecycle.accepts(id), self.accessProbe == nil else { return }
+            self.accessReview.openedSettings(in: self.lifecycle)
+            self.checkAccess(diagnostics: false)
+        })
+        accessGuide = guide
         NSWorkspace.shared.activateFileViewerSelecting([app])
         guard !exiting, lifecycle.accepts(id) else { return false }
+        guide.present(beside: window)
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
         if !NSWorkspace.shared.open(url) {
             alert("Open System Settings", "Choose Privacy & Security → \(controlPane). Then return here and choose Check setup.")
@@ -731,6 +749,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func cancelAccessReview() {
+        accessGuide?.close()
+        accessGuide = nil
         accessReview = ControlReview()
         if let check = accessProbe {
             accessProbe = nil
@@ -745,6 +765,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let check = desktopProbe(helper)
         accessProbe = check
         helperTrusted = nil
+        accessGuide?.checking()
         if diagnostics {
             state.stringValue = "Checking this app and its helper…"
             state.toolTip = state.stringValue
@@ -774,6 +795,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         helperTrusted = result
         if ticket.diagnostics { retryGlobalStop() }
         let access = controls
+        accessGuide?.update(access)
         let current = session?.panel
         updateLaunchHint(access)
         if current?.live == true, current?.launchOnly == false, !access.application {
@@ -786,7 +808,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         } else if current?.launchOnly == true {
             state.stringValue = "Launch only active · Window control off"
         } else if !access.application {
-            state.stringValue = "Window control needs Accessibility"
+            state.stringValue = "Window access needed · Build \(build)"
         } else if !access.passed {
             state.stringValue = "Helper not verified · Check setup"
         } else {
@@ -1329,14 +1351,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func updateLaunchHint(_ access: ControlAccess) {
-        let offer = session?.panel.previewSetup(connection: connection, access: access, testing: test)
-        guard let offer, !exiting, !lifecycle.requiresPreview else { return hideLaunchHint() }
+        guard let panel = session?.panel, !exiting, !lifecycle.requiresPreview else { return hideLaunchHint() }
+        let offer = panel.previewSetup(connection: connection, access: access, testing: test)
+        let guide = panel.offerWindowAccess(connection: connection, access: access, testing: test)
+        guard offer != nil || guide else { return hideLaunchHint() }
         offeredSetup = offer
-        launchButton.title = offer.title
-        let help = offer.note + " Review Session settings before choosing Apply and restart."
-        launchButton.toolTip = help
-        launchButton.setAccessibilityHelp(help)
-        launchNote.stringValue = offer.note
+        launchButton.isHidden = offer == nil
+        accessButton.isHidden = !guide
+        if let offer {
+            launchButton.title = offer.title
+            let help = offer.note + " Review Session settings before choosing Apply and restart."
+            launchButton.toolTip = help
+            launchButton.setAccessibilityHelp(help)
+        }
+        launchNote.stringValue = offer?.note ?? "Launch only is on. To move windows, allow this copy of the app."
         launchHint.isHidden = false
     }
 

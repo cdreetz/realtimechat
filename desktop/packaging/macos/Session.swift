@@ -652,9 +652,7 @@ struct ControlAccess {
 
         To open apps without this permission, choose Session settings → Launch only → Apply and restart.
 
-        To move windows, add the app selected in Finder to System Settings → Privacy & Security → \(pane) and turn it on.
-
-        If this exact copy is already on but still denied, remove only the stale Realtime Desktop entry for this path and add it again.
+        To move windows, drag the app icon from the Window access guide or the Finder selection into System Settings → Privacy & Security → \(pane). Turn on its switch. Leave other copies enabled.
 
         Return here to recheck. If macOS asks, quit and reopen this copy. Once verified, choose Session settings → Live control → Apply and restart.
         """
@@ -769,6 +767,10 @@ struct Panel {
     func previewSetup(connection: Connection, access: ControlAccess, testing: Bool) -> PreviewSetup? {
         guard connection == .ready, !live, !testing else { return nil }
         return access.application && access.helper != false ? .choose : .launchOnly
+    }
+
+    func offerWindowAccess(connection: Connection, access: ControlAccess, testing: Bool) -> Bool {
+        connection == .ready && !testing && (!live || launchOnly) && !access.application
     }
 
     func connection(after prior: Connection, controls: [String]?) -> Connection {

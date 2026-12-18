@@ -212,12 +212,26 @@ import FoundationNetworking
         }
         let denied = ControlAccess(application: false, helper: true)
         let guide = denied.recovery(pane: current)
-        for instruction in [current, "Finder", "another build", "remove only the stale Realtime Desktop entry",
+        for instruction in [current, "Finder", "another build", "drag the app icon", "Leave other copies enabled",
                             "quit and reopen this copy", "Session settings → Launch only → Apply and restart",
                             "Session settings → Live control → Apply and restart"] {
             precondition(guide.contains(instruction))
         }
         precondition(!guide.contains("turn off Launch only"))
+        for mode in DesktopMode.allCases {
+            let panel = Panel(live: mode.live, voice: true, remote: true, launchOnly: mode == .launchOnly)
+            for connection: Panel.Connection in [.starting, .ready, .disconnected, .invalid] {
+                for test in [true, false] {
+                    for app in [true, false] {
+                        for helper: Bool? in [true, false, nil] {
+                            let access = ControlAccess(application: app, helper: helper)
+                            let offer = panel.offerWindowAccess(connection: connection, access: access, testing: test)
+                            precondition(offer == (connection == .ready && !test && mode != .control && !app))
+                        }
+                    }
+                }
+            }
+        }
 
         var lifecycle = SessionLifecycle()
         var review = ControlReview()
