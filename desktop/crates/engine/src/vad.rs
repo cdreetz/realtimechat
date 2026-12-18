@@ -42,6 +42,7 @@ pub struct Vad {
     quiet: usize,
     high_band_frames: usize,
     active_frames: usize,
+    voiced_frames: usize,
     unfinished: bool,
 }
 
@@ -56,6 +57,7 @@ impl Default for Vad {
             quiet: 0,
             high_band_frames: 0,
             active_frames: 0,
+            voiced_frames: 0,
             unfinished: false,
         }
     }
@@ -69,6 +71,12 @@ impl Vad {
     // Duration in received PCM, never elapsed wall time while input stalls.
     pub(super) fn quiet_ms(&self) -> usize {
         self.quiet * FRAME_MS
+    }
+
+    // Only frames that passed the speech detector in this chunk count.
+    // Buffered silence and elapsed wall time cannot advance this clock.
+    pub(super) fn voiced_ms(&self) -> usize {
+        self.voiced_frames * FRAME_MS
     }
 
     /// Discard all buffered microphone data and start fresh.
@@ -161,8 +169,10 @@ impl Vad {
                 self.quiet = 0;
                 if split {
                     self.active_frames = 1;
+                    self.voiced_frames = 1;
                     return Some(VadEvent::Continue);
                 }
+                self.voiced_frames += 1;
             } else {
                 self.quiet += 1;
             }
@@ -190,6 +200,7 @@ impl Vad {
                 self.onset += 1;
                 if self.onset == ATTACK {
                     self.active_frames = self.history.len() / FRAME_SAMPLES;
+                    self.voiced_frames = ATTACK;
                     self.onset = 0;
                     return Some(VadEvent::Start {
                         preroll: self.history.drain(..).collect(),

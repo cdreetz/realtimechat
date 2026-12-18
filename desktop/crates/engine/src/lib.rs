@@ -106,6 +106,7 @@ pub enum Effect {
 
 mod classifier;
 mod intent;
+mod placement;
 #[cfg(test)]
 mod recorded;
 mod speculation;
@@ -246,6 +247,8 @@ struct Turn {
     voice: bool,
     text: String,
     intent: Intent,
+    placement: Option<placement::Observation>,
+    placement_revised: bool,
     timing: speculation::Timing,
     speculations: usize,
     speculative_failure: bool,
@@ -678,6 +681,13 @@ impl Engine {
     }
 
     fn transcript(&mut self, text: String, is_final: bool, now_ms: u64, out: &mut Vec<Effect>) {
+        // Only a fresh controller observation may carry evidence across
+        // hypotheses. Typed, synthetic and routed prefixes break continuity.
+        if self.turn.placement.take().is_some() && self.turn.text != text {
+            // A conflicting or shortened command may be a correction.
+            // Never rearm repeated-speech placement within this turn.
+            self.turn.placement_revised = true;
+        }
         if text.len() > MAX_INPUT_BYTES {
             self.interrupt(out);
             out.push(Effect::Error {
@@ -855,14 +865,18 @@ impl Engine {
                 self.stats.deduplicated += 1;
                 continue;
             }
-            if matches!(action, Action::OpenApp { .. })
-                && self.turn.withdrawn.as_ref() == Some(&action)
+            if self.turn.withdrawn.as_ref() == Some(&action)
+                && matches!(action, Action::OpenApp { .. } | Action::SnapWindow { .. })
             {
-                // The old process may still be starting. A second launch
-                // can create a duplicate window before the first is visible.
+                // Cancellation retires the receipt, not a write already
+                // accepted by the OS. A revised final must not replay it.
+                let message = if matches!(action, Action::SnapWindow { .. }) {
+                    "Placement interrupted. Check the window position before retrying."
+                } else {
+                    "Launch interrupted. Check whether the app opened before retrying."
+                };
                 out.push(Effect::Error {
-                    message: "Launch interrupted. Check whether the app opened before retrying."
-                        .into(),
+                    message: message.into(),
                 });
                 self.finish(out);
                 return;

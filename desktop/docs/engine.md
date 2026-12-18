@@ -15,7 +15,18 @@ For “Open the editor on the left and open Calculator”, the host can open and
 | `Open the editor on the left and open Calculator` | Preview the full sequence. Any queued work reflects the newest hypothesis. |
 | Matching final transcript | Dispatch remaining actions once, in order. Report the host result. |
 
-The local grammar starts at the beginning of the request. A command must match across two distinct successive hypotheses and reach a boundary such as “and”, “then”, punctuation followed by another clause, or “while”. A repeated identical partial adds no evidence. A single final can immediately dispatch an unambiguous local command. Streaming is still useful when ASR sends only one partial, but the first action may then wait for the final.
+The local grammar starts at the beginning of the request. Normally an early command must match across two distinct successive hypotheses and reach a boundary such as “and”, “then”, punctuation followed by another clause, or “while”. A single final can immediately dispatch an unambiguous local command.
+
+### A stable move after a verified launch
+
+In private speech mode a recognizer can repeat a complete instruction while speech continues. For example, “Open Calculator and move it left.” can appear several times before the recognizer hears the following question. [The scheduler](../crates/engine/src/placement.rs) can dispatch that placement while waiting for the next words. This rule can only move the app whose launch already succeeded during this utterance.
+
+- The controller must still be receiving microphone audio for this turn. A typed request, a reconstructed command prefix, a reconnect or a partial arriving after commit cannot provide evidence.
+- Three consecutive observations must agree on the complete launch and explicit placement, ending in a single period. There must be at least 320 ms and at most 660 ms between first and last, with each gap between 120 and 360 ms. The launch receipt must be less than or equal to four seconds old.
+- The local detector must see at least 40 ms of new voiced audio in each gap and at least 160 ms total. A pause of 140 ms at an observation breaks continuity. A timer, repeated packets during silence and a backlog delivered in a burst cannot trigger the move.
+- Changes discard the pending evidence. A later verbal correction can still change a completed placement. Stop cancels outstanding work. Once macOS accepts an action it may finish.
+
+These thresholds are specific to the current recognizer cadence. [The onset sweep](../tests/placement_onsets.py) measures the hypotheses the GPU actually sends using one pinned recording and five leading silence lengths. It exercises speech recognition only. Verify real actions separately with the [Mac panel test](../packaging/macos/README.md#check-a-real-window-through-the-conversation-panel).
 
 The parser understands open, launch, focus, switch to, snap, move, maximize and placement requests for the six supported apps. For example, try “Open an editor on the left, put a notepad on the right”, “Move Notes to the left”, “What's open?” and “Type into editor: Hello”. The last two wait for final text. The driver requires one-time approval for each typing request. Dictation payloads are never parsed as more commands.
 

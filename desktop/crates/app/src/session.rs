@@ -1563,10 +1563,27 @@ impl Session {
         }
         let now = self.clock.elapsed().as_millis() as u64;
         let mut failed = false;
-        let effects = if self.cfg.voice_quiet_gate && matches!(input, Input::Tick) {
-            self.engine.tick_with_quiet_gate(now, &self.vad)
-        } else {
-            self.engine.push(input, now)
+        let effects = match input {
+            Input::Tick if self.cfg.voice_quiet_gate => {
+                self.engine.tick_with_quiet_gate(now, &self.vad)
+            }
+            Input::Transcript {
+                text,
+                is_final: false,
+            } if self.cfg.remote
+                && self.turn.voice
+                && !self.turn.finalized
+                && !self.turn.withhold_speculation
+                && self.turn.input == text
+                && self.mic.is_some()
+                && self.turn.waiting.is_none()
+                && self.recovery.link == SpeechLink::Active
+                && self.parallel.is_none()
+                && !self.stop_pending() =>
+            {
+                self.engine.private_speech_partial(text, now, &self.vad)
+            }
+            other => self.engine.push(other, now),
         };
         for effect in effects {
             if !self.controller_live() {
@@ -3401,6 +3418,107 @@ mod tests {
                 assert!(s.turn.output.contains("Which app should I move?"));
                 assert_eq!(s.turn.output.contains("Calculator"), order == "failure");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stable_spoken_placement_requires_an_active_private_stream() {
+        const REQUEST: &str = "Open Calculator and move it left.";
+        let frame: Vec<u8> = (0..FRAME_SAMPLES)
+            .flat_map(|i| if i % 48 < 24 { 3000i16 } else { -3000i16 }.to_le_bytes())
+            .collect();
+        for scenario in [
+            "early",
+            "stopped",
+            "lost",
+            "waiting",
+            "stale",
+            "other_asr",
+            "no_frames",
+        ] {
+            let cfg = crate::transport_tests::fixture_with_mode(
+                scenario != "other_asr",
+                false,
+                true,
+                false,
+            )
+            .await;
+            cfg.lifetime.host.close();
+            let (tx, _events) = mpsc::channel(64);
+            let (out, _output) = mpsc::channel(128);
+            let mut s = Session::new(cfg, tx, out);
+            let (sender, _frames) = mpsc::channel(128);
+            s.mic = Some(Worker {
+                sender,
+                task: tokio::spawn(std::future::pending()),
+            });
+            let generation = s.asr_generation;
+            let receive = |text: &str| Event::Transcript {
+                generation,
+                text: text.into(),
+                done: false,
+            };
+            for _ in 0..12 {
+                s.frame(&frame);
+            }
+            assert!(s.turn.voice);
+            s.handle(receive("Open Calculator."));
+            s.handle(receive("Open Calculator and"));
+            let id = s.active.as_ref().unwrap().id;
+            s.handle(Event::Host {
+                id,
+                result: Ok("Verified".into()),
+            });
+            let observe = |s: &mut Session| {
+                if scenario != "no_frames" {
+                    for _ in 0..10 {
+                        s.frame(&frame);
+                    }
+                }
+                s.clock -= Duration::from_millis(200);
+                s.handle(receive(REQUEST));
+            };
+            observe(&mut s);
+            observe(&mut s);
+            assert!(s.active.is_none());
+            match scenario {
+                "stopped" => s.client(Client::Stop),
+                "lost" => s.handle(Event::MicLost { generation }),
+                "waiting" => s.turn.waiting = Some(Instant::now()),
+                "stale" => s.asr_generation += 1,
+                _ => (),
+            }
+            observe(&mut s);
+            if scenario != "early" {
+                assert!(s.active.is_none() && s.plan.is_none(), "{scenario}");
+                assert_eq!(s.engine.stats().actions, 1, "{scenario}");
+                continue;
+            }
+            let op = s.active.as_ref().unwrap();
+            assert!(
+                op.early
+                    && matches!(
+                        op.action,
+                        Action::SnapWindow {
+                            app: App::Calculator,
+                            layout: rt_protocol::Layout::Left
+                        }
+                    )
+            );
+            let id = op.id;
+            s.handle(Event::Host {
+                id,
+                result: Ok("Verified.".into()),
+            });
+            s.handle(receive("Open Calculator and move it left and..."));
+            s.handle(Event::Transcript {
+                generation,
+                text: "Open Calculator and move it left and explain gravity.".into(),
+                done: true,
+            });
+            assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_some());
+            assert_eq!(s.engine.stats().actions, 2);
+            assert_eq!(s.turn.input, "explain gravity.");
         }
     }
 
