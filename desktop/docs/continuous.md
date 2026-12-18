@@ -145,3 +145,41 @@ python3 tests/compare_continuous.py --order AB,AB \
   docs/latency-b-solo.jsonl docs/latency-b64-solo.jsonl \
   docs/latency-b-workers.jsonl docs/latency-b64-workers.jsonl
 ```
+
+## Does waiting for more speech help the second model request?
+
+We tested a change to the **last** of two allowed speculative requests on local speech. Once the normal timer permitted that request, the candidate also required 200 ms of quiet or another 220 ms of stable text. It skipped a new second attempt after the detector ended the utterance. First attempts, final input, typed text, API recognition and host actions kept their existing rules.
+
+Both hosts ran the same three-slot configuration as the reference above. Each 30-turn session started fresh model servers and a preview warm-up. The first host ran the reference first with six worker jobs. The other ran the candidate first without workers. The service binaries came from revision `221f728`, with the scheduling change applied only to the candidate. Timing starts at the final transcript and ends at the first PCM packet at the client.
+
+| Paired sessions | Reference median / p95 | Candidate median / p95 | Median paired change for identical transcripts |
+| --- | ---: | ---: | ---: |
+| [Workers, reference first](gate-workers-pair.jsonl) | 294.29 / 1,008.93 ms | 272.66 / 1,029.85 ms | −7.85 ms on 23 replies |
+| [Solo, candidate first](gate-solo-pair.jsonl) | 306.88 / 1,123.92 ms | 288.83 / 1,076.05 ms | +4.46 ms on 24 replies |
+
+Each run passed 18 arithmetic answers, six follow-ups and six interruptions. With workers, reuse fell from eight ordinary replies to six. The service made 70 total planner requests in both runs. Without workers, both runs reused seven ordinary replies and total requests fell from 71 to 68. The slower eleventh turn still took over 1.16 seconds in both candidate runs. The solo run had a lower overall median while the median of paired differences was slightly worse. With only 24 ordinary replies, p95 is the second slowest observation. These results do not justify changing the default.
+
+```sh
+python3 tests/compare_continuous.py --order AB,BA \
+  docs/gate-workers-base.jsonl docs/gate-workers-gate.jsonl \
+  docs/gate-solo-base.jsonl docs/gate-solo-gate.jsonl
+```
+
+### Longer wait and voice memory
+
+A second candidate waited for 320 ms of quiet or 420 ms beyond the normal timer. Both sessions reused the earlier reference recordings. In each pair the later candidate took 54 total planner requests, including the six interrupted stories. The tradeoff was consistent across hosts. Slow replies got faster while a typical reply took longer.
+
+| Scenario | Reference median / p95 | Longer wait median / p95 | Total planner requests |
+| --- | ---: | ---: | ---: |
+| [Workers](gate-workers-later-pair.jsonl) | 294.29 / 1,008.93 ms | 357.52 / 517.62 ms | 70 → 54 |
+| [Solo repeat](gate-solo-later-pair.jsonl) | 306.88 / 1,123.92 ms | 348.87 / 551.76 ms | 71 → 54 |
+
+The [first solo attempt](gate-solo-later-rss-failure.jsonl) failed the 96 MiB growth limit after completing the response checks. Combined service and Piper RSS grew 100.99 MiB, of which Piper accounted for 100.63 MiB. The largest jumps occurred at turns ten and twenty, after the longer story replies. The comparison tool rejects this recording. The [repeat](gate-solo-later.jsonl) used the same executable and limit. It passed with 60.28 MiB growth. This variability remains a release concern.
+
+On the other host a [solo control with the ONNX CPU arena disabled](gate-solo-noarena.jsonl) passed at 60.59 MiB growth and 341.75 / 492.97 ms median / p95. The host changed, and the control and repeat had similar memory growth. These short samples cannot establish a fix. The [1,024-phrase memory test](piper.md#memory-over-1024-phrases) provides a longer comparison. Neither timing experiment changed the shipped scheduler.
+
+```sh
+python3 tests/compare_continuous.py --order AB,AB \
+  docs/gate-workers-base.jsonl docs/gate-workers-later.jsonl \
+  docs/gate-solo-base.jsonl docs/gate-solo-later.jsonl
+```
