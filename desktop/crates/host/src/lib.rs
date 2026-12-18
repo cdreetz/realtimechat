@@ -183,9 +183,16 @@ pub const WINDOW_CHANGED_MESSAGE: &str =
 /// Native identity kept only by the local controller. Neither the planner
 /// nor a client can mint, inspect or duplicate these single-use receipts.
 pub struct WindowPin {
-    app: App,
     issued: Instant,
-    target: Box<platform::WindowPin>,
+    target: NativeTarget,
+}
+
+// Chrome is a separate signed capability. In particular a Browser receipt
+// on macOS belongs to Safari and can never authorize a Chrome follow-up.
+enum NativeTarget {
+    Named(App, Box<platform::WindowPin>),
+    #[cfg(target_os = "macos")]
+    Chrome(Box<platform::ChromePin>),
 }
 
 impl WindowPin {
@@ -202,34 +209,60 @@ pub fn execute_tracked(
     prior: Option<WindowPin>,
     cancelled: &AtomicBool,
 ) -> Result<(String, Option<WindowPin>), String> {
-    let guard = Guard {
-        cancelled,
-        deadline: Instant::now() + Duration::from_secs(3),
-    };
+    let guard = action_guard(action, cancelled);
     guard.check()?;
+    if prior.as_ref().is_some_and(WindowPin::expired) {
+        return Err(WINDOW_CHANGED_MESSAGE.into());
+    }
+    if let Action::Chrome { mode } = *action {
+        if matches!(mode, rt_protocol::ChromeMode::Follow(_)) != prior.is_some() {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        #[cfg(not(target_os = "macos"))]
+        return Err("Google Chrome window control requires the Mac app.".into());
+        #[cfg(target_os = "macos")]
+        {
+            let previous = match prior.map(|p| p.target) {
+                Some(NativeTarget::Chrome(target)) => Some(*target),
+                Some(_) => return Err(WINDOW_CHANGED_MESSAGE.into()),
+                None => None,
+            };
+            clear_controls();
+            let (detail, pin) = platform::tracked_chrome(mode, previous, &guard)?;
+            guard.check()?;
+            return Ok((
+                detail,
+                pin.map(|target| WindowPin {
+                    issued: Instant::now(),
+                    target: NativeTarget::Chrome(Box::new(target)),
+                }),
+            ));
+        }
+    }
     let app = match *action {
         Action::OpenApp { app } | Action::FocusApp { app } if prior.is_none() => app,
         Action::SnapWindow { app, .. } => app,
         _ => return Err(WINDOW_CHANGED_MESSAGE.into()),
     };
     clear_controls();
-    if prior.as_ref().is_some_and(|p| p.app != app || p.expired()) {
-        return Err(WINDOW_CHANGED_MESSAGE.into());
-    }
-    let (detail, next) = platform::execute_tracked(action, prior.map(|p| *p.target), &guard)?;
+    let previous = match prior.map(|p| p.target) {
+        Some(NativeTarget::Named(named, target)) if named == app => Some(*target),
+        Some(_) => return Err(WINDOW_CHANGED_MESSAGE.into()),
+        None => None,
+    };
+    let (detail, next) = platform::execute_tracked(action, previous, &guard)?;
     guard.check()?;
     Ok((
         detail,
         next.map(|target| WindowPin {
-            app,
             issued: Instant::now(),
-            target: Box::new(target),
+            target: NativeTarget::Named(app, Box::new(target)),
         }),
     ))
 }
 
-pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<String, String> {
-    let guard = Guard {
+fn action_guard<'a>(action: &Action, cancelled: &'a AtomicBool) -> Guard<'a> {
+    Guard {
         cancelled,
         deadline: Instant::now()
             + Duration::from_secs(if matches!(action, Action::Chrome { .. }) {
@@ -237,7 +270,11 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
             } else {
                 3
             }),
-    };
+    }
+}
+
+pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<String, String> {
+    let guard = action_guard(action, cancelled);
     guard.check()?;
     match action {
         Action::Look { .. }

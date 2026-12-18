@@ -39,6 +39,7 @@ mod ax_fixture;
 
 #[path = "macos/chrome.rs"]
 mod chrome;
+pub(super) use chrome::{tracked as tracked_chrome, ChromePin};
 
 #[path = "macos/tracked.rs"]
 mod tracked;

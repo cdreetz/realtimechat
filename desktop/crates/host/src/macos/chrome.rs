@@ -1,6 +1,7 @@
 //! The only launch target and arguments are fixed here. No Apple Events,
 //! global shortcuts, user URLs, tab inspection or window titles.
 use super::*;
+use crate::WINDOW_CHANGED_MESSAGE;
 use rt_protocol::ChromeMode;
 use std::path::Path;
 
@@ -186,15 +187,15 @@ fn launch(new: bool, guard: &Guard) -> Result<()> {
     }
 }
 
-fn in_front(expected: Option<i32>, guard: &Guard) -> Result<bool> {
+fn in_front(expected: Option<i32>, guard: &Guard) -> Result<Option<i32>> {
     guard.check()?;
     let Some(pid) = foreground_pid() else {
-        return Ok(false);
+        return Ok(None);
     };
     if expected.is_some_and(|expected| expected != pid) || !is_chrome(pid) {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(!snapshot(guard, Some(pid as u32))?.is_empty())
+    Ok((!snapshot(guard, Some(pid as u32))?.is_empty()).then_some(pid))
 }
 
 fn ax_windows(app: &Element) -> Result<Vec<CFType>> {
@@ -303,7 +304,7 @@ fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Elemen
 fn request_window(
     pid: i32,
     before: &mut Before,
-    first: Option<&Fresh>,
+    first: Option<&ChromePin>,
     guard: &Guard,
 ) -> Result<()> {
     guard.check()?;
@@ -361,7 +362,7 @@ impl Before {
         Ok(Self { pid, ids, windows })
     }
 
-    fn observe(&mut self, owner: &Element, first: Option<&Fresh>, guard: &Guard) -> Result<()> {
+    fn observe(&mut self, owner: &Element, first: Option<&ChromePin>, guard: &Guard) -> Result<()> {
         guard.check()?;
         if !ax_policy::extend_chrome_snapshot(
             &mut self.windows,
@@ -377,7 +378,7 @@ impl Before {
         Ok(())
     }
 
-    fn fresh(&self, guard: &Guard) -> Result<Option<Fresh>> {
+    fn fresh(&self, guard: &Guard) -> Result<Option<ChromePin>> {
         guard.check()?;
         let Some(pid) = foreground_pid() else {
             return Ok(None);
@@ -414,7 +415,7 @@ impl Before {
             return Ok(None);
         }
         guard.check()?;
-        Ok(Some(Fresh {
+        Ok(Some(ChromePin {
             window,
             pid,
             id: row.window.id,
@@ -422,13 +423,62 @@ impl Before {
     }
 }
 
-struct Fresh {
+pub(crate) struct ChromePin {
     window: Element,
     pid: i32,
     id: u32,
 }
 
-impl Fresh {
+// SAFETY: only an owned AXUIElement and scalar IDs cross threads. The
+// controller transfers ownership to one serialized native worker at a time.
+unsafe impl Send for ChromePin {}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Opened,
+    Named,
+    Follow,
+}
+
+impl Selection {
+    fn permits(self, pid: i32, front: i32, controller: impl FnOnce() -> Option<i32>) -> bool {
+        pid > 1
+            && front > 1
+            && (pid == front
+                || match self {
+                    Self::Opened => false,
+                    // An explicit named move does not raise a background window.
+                    Self::Named => true,
+                    Self::Follow => controller() == Some(front),
+                })
+    }
+}
+
+impl ChromePin {
+    /// Existing windows have no creation evidence. Require a unique match
+    /// in both directions before retaining the selected AX object and ID.
+    fn existing(pid: i32, selection: Selection, guard: &Guard) -> Result<Self> {
+        guard.check()?;
+        if !is_chrome(pid) {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        let owner = Element::app(pid)?;
+        let window = owner.standard_window(pid)?;
+        let entries = snapshot(guard, Some(pid as u32))?;
+        let id =
+            matching_number(&entries, pid as u32, window.frame()?).ok_or(WINDOW_CHANGED_MESSAGE)?;
+        let target = entries
+            .iter()
+            .find(|e| e.window.id == id)
+            .ok_or(WINDOW_CHANGED_MESSAGE)?;
+        if resolve_in_snapshot(&owner, &target.window, guard, &entries)?.0 != window.0 {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        let pin = Self { window, pid, id };
+        pin.selected(selection, guard, None)?;
+        Ok(pin)
+    }
+
     /// Once both identities are pinned, an older window can occupy the
     /// exact same rectangle. Never resolve a new target by frame or focus.
     fn check(&self, guard: &Guard, expected: Option<Frame>) -> Result<Frame> {
@@ -439,6 +489,9 @@ impl Fresh {
                 return Err(CHANGED.into());
             }
             self.window.require_standard(self.pid)?;
+            if self.window.optional_flag("AXModal")? || self.window.optional_flag("AXFullScreen")? {
+                return Err(CHANGED.into());
+            }
             let frame = self.window.frame()?;
             if expected.is_some_and(|goal| !goal.agrees(frame)) {
                 return Err(CHANGED.into());
@@ -465,9 +518,58 @@ impl Fresh {
         })?;
         Ok(())
     }
+
+    fn selected(&self, selection: Selection, guard: &Guard, expected: Option<Frame>) -> Result<()> {
+        if self.verify_selection(selection, guard, expected).is_err() {
+            guard.check()?;
+            preflight()?;
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        Ok(())
+    }
+
+    fn verify_selection(
+        &self,
+        selection: Selection,
+        guard: &Guard,
+        expected: Option<Frame>,
+    ) -> Result<()> {
+        self.check(guard, expected)?;
+        let owner = Element::app(self.pid)?;
+        let windows = ax_windows(&owner)?;
+        let focused = owner.optional_attribute("AXFocusedWindow")?;
+        let fallback = focused.is_none();
+        if owner.pid()? != self.pid
+            || windows.iter().filter(|w| **w == self.window.0).count() != 1
+            || !ax_policy::selected_object(&self.window.0, focused, windows.len() == 1, || {
+                owner.attribute("AXMainWindow")
+            })?
+        {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        // Check the frontmost app after the AX reads. Only an inactive,
+        // single-window browser can rely on its main-window fallback.
+        let front = foreground_pid().ok_or(WINDOW_CHANGED_MESSAGE)?;
+        if (fallback && front == self.pid)
+            || !selection.permits(self.pid, front, || visual::controller().ok())
+        {
+            return Err(WINDOW_CHANGED_MESSAGE.into());
+        }
+        guard.check()
+    }
+
+    fn place(&self, layout: Layout, selection: Selection, guard: &Guard) -> Result<String> {
+        let verify = |expected| self.selected(selection, guard, expected);
+        // Reject a stale follow-up before even querying resize support.
+        // Recheck immediately before both writes and after readback.
+        if matches!(selection, Selection::Follow) {
+            verify(None)?;
+        }
+        place_checked(&self.window, layout, guard, false, "Google Chrome", &verify)
+    }
 }
 
-fn create(before: &mut Before, first: Option<&Fresh>, guard: &Guard) -> Result<Fresh> {
+fn create(before: &mut Before, first: Option<&ChromePin>, guard: &Guard) -> Result<ChromePin> {
     match before.pid {
         Some(pid) => request_window(pid, before, first, guard)?,
         None => launch(true, guard)?,
@@ -484,7 +586,7 @@ fn create(before: &mut Before, first: Option<&Fresh>, guard: &Guard) -> Result<F
     }
 }
 
-pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
+fn installation(guard: &Guard) -> Result<()> {
     guard.check()?;
     #[cfg(test)]
     if ax_fixture::TARGET.lock().unwrap().is_some() {
@@ -494,34 +596,27 @@ pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
     if !path.is_file() || !path.canonicalize().is_ok_and(|resolved| resolved == path) {
         return Err(INSTALL.into());
     }
-    let pid = running()?;
-    let pair = match mode {
-        ChromeMode::Open => {
-            if in_front(pid, guard)? {
-                return Ok("Google Chrome is already in front.".into());
-            }
-            launch(false, guard)?;
-            let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
-            while !in_front(pid, guard)? {
-                if Instant::now() >= cutoff {
-                    return Err(
-                        "Could not verify Chrome in front. Check Chrome before retrying.".into(),
-                    );
-                }
-                thread::sleep(Duration::from_millis(15));
-            }
-            return Ok("Google Chrome is in front.".into());
-        }
-        ChromeMode::NewWindow => false,
-        ChromeMode::Pair => true,
-    };
-    preflight()?;
-    let mut before = Before::capture(pid, guard)?;
-    let left = create(&mut before, None, guard)?;
-    left.check(guard, None)?;
-    if !pair {
-        return Ok("Opened a new Google Chrome window.".into());
+    guard.check()
+}
+
+fn open_chrome(pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
+    if let Some(front) = in_front(pid, guard)? {
+        return Ok(("Google Chrome is already in front.".into(), front));
     }
+    launch(false, guard)?;
+    let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
+    loop {
+        if let Some(front) = in_front(pid, guard)? {
+            return Ok(("Google Chrome is in front.".into(), front));
+        }
+        if Instant::now() >= cutoff {
+            return Err("Could not verify Chrome in front. Check Chrome before retrying.".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn pair(mut before: Before, left: ChromePin, guard: &Guard) -> Result<String> {
     before.pid = Some(left.pid);
     before.observe(&Element::app(left.pid)?, Some(&left), guard)?;
     let right = create(&mut before, Some(&left), guard)?;
@@ -544,4 +639,100 @@ pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
     }
     guard.check()?;
     Ok("Opened two new Google Chrome windows, one on each side.".into())
+}
+
+pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
+    if mode == ChromeMode::Open {
+        // Launch-only sessions never request a window binding or require AX.
+        installation(guard)?;
+        return open_chrome(running()?, guard).map(|(message, _)| message);
+    }
+    tracked(mode, None, guard).map(|(message, _)| message)
+}
+
+pub(crate) fn tracked(
+    mode: ChromeMode,
+    prior: Option<ChromePin>,
+    guard: &Guard,
+) -> Result<(String, Option<ChromePin>)> {
+    guard.check()?;
+    if matches!(mode, ChromeMode::Follow(_)) != prior.is_some() {
+        return Err(WINDOW_CHANGED_MESSAGE.into());
+    }
+    installation(guard)?;
+    if mode != ChromeMode::Open {
+        preflight()?;
+    }
+    let result = dispatch(mode, prior, guard);
+    guard.check()?;
+    result
+}
+
+fn dispatch(
+    mode: ChromeMode,
+    prior: Option<ChromePin>,
+    guard: &Guard,
+) -> Result<(String, Option<ChromePin>)> {
+    match mode {
+        ChromeMode::Follow(layout) => {
+            // Do not search by app, AX focus or rectangle to replace a
+            // missing target. Only the original object can receive writes.
+            let pin = prior.ok_or(WINDOW_CHANGED_MESSAGE)?;
+            let message = pin.place(layout, Selection::Follow, guard)?;
+            Ok((message, Some(pin)))
+        }
+        ChromeMode::Place(layout) => {
+            let pid = running()?.ok_or("No visible Google Chrome window on this Space.")?;
+            let pin = ChromePin::existing(pid, Selection::Named, guard)?;
+            let message = pin.place(layout, Selection::Named, guard)?;
+            Ok((message, Some(pin)))
+        }
+        ChromeMode::Open | ChromeMode::OpenAt(_) => {
+            let (message, pid) = open_chrome(running()?, guard)?;
+            let current = ChromePin::existing(pid, Selection::Opened, guard);
+            if let ChromeMode::OpenAt(layout) = mode {
+                let pin = current?;
+                let placed = pin.place(layout, Selection::Opened, guard)?;
+                Ok((format!("{message} {placed}"), Some(pin)))
+            } else {
+                // A verified app launch remains valid if no precise window
+                // can be selected. It cannot authorize a follow-up.
+                Ok((message, current.ok()))
+            }
+        }
+        ChromeMode::NewWindow | ChromeMode::NewWindowAt(_) | ChromeMode::Pair => {
+            let mut before = Before::capture(running()?, guard)?;
+            let new = create(&mut before, None, guard)?;
+            new.check(guard, None)?;
+            if mode == ChromeMode::Pair {
+                return pair(before, new, guard).map(|message| (message, None));
+            }
+            let message = "Opened a new Google Chrome window.";
+            if let ChromeMode::NewWindowAt(layout) = mode {
+                let placed = new.place(layout, Selection::Opened, guard)?;
+                Ok((format!("{message} {placed}"), Some(new)))
+            } else {
+                let focused = new.selected(Selection::Opened, guard, None).is_ok();
+                Ok((message.into(), focused.then_some(new)))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chrome_follow_accepts_only_chrome_or_its_verified_controller_in_front() {
+        fn send<T: Send>() {}
+        send::<ChromePin>();
+        assert!(Selection::Follow.permits(42, 42, || panic!()));
+        assert!(Selection::Follow.permits(42, 43, || Some(43)));
+        assert!(!Selection::Follow.permits(42, 43, || Some(44)));
+        assert!(!Selection::Follow.permits(42, 43, || None));
+        assert!(!Selection::Follow.permits(42, 0, || Some(0)));
+        assert!(!Selection::Opened.permits(42, 43, || Some(43)));
+        assert!(Selection::Named.permits(42, 43, || panic!()));
+    }
 }
