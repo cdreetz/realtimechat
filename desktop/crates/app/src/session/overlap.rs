@@ -110,6 +110,19 @@ impl Session {
             self.engine.bind_parallel_window(&steps, None);
             return;
         }
+        if matches!(
+            steps.as_slice(),
+            [Action::Chrome {
+                mode: rt_protocol::ChromeMode::Open
+            }]
+        ) {
+            if let Some(early) = &self.turn.early_chrome {
+                // The verified launch might have returned during speech.
+                // Never dispatch it again or bind an unrelated launch.
+                self.engine.bind_parallel_window(&steps, Some(early.wire));
+                return;
+            }
+        }
         // Only adopt a host operation from this turn. A launch detached by
         // an earlier turn may be for the same app and must never qualify.
         let previous = self.parallel.as_ref().map(|op| op.wire_id);

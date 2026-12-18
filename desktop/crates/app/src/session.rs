@@ -356,7 +356,11 @@ impl Operation {
 
 struct EarlyChrome {
     id: u64,
-    result: Option<Result<String, String>>,
+    wire: u64,
+    // The final may drop the question before the native call returns.
+    // Keep the foreground operation pending until the real receipt.
+    foreground: Option<u64>,
+    result: Option<(Result<String, String>, u64)>,
 }
 
 #[derive(Default)]
@@ -1081,9 +1085,6 @@ impl Session {
                 if self.parallel.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
             {
                 let op = self.parallel.take().unwrap();
-                if let Some(early) = self.turn.early_chrome.as_mut().filter(|c| c.id == id) {
-                    early.result = Some(result.clone());
-                }
                 let next = op.placement.filter(|(app, _)| {
                     result.is_ok()
                         && !op.cancelled.load(Ordering::Acquire)
@@ -1093,8 +1094,27 @@ impl Session {
                 let wire = op.wire_id;
                 let verified = result.is_ok() && !op.cancelled.load(Ordering::Acquire);
                 let at = self.clock.elapsed().as_millis() as u64;
+                let mut foreground = None;
+                if let Some(early) = self
+                    .turn
+                    .early_chrome
+                    .as_mut()
+                    .filter(|c| c.id == id && c.wire == wire)
+                {
+                    let receipt = if !verified && result.is_ok() {
+                        Err("The Chrome launch was interrupted.".into())
+                    } else {
+                        result.clone()
+                    };
+                    early.result = Some((receipt, at));
+                    foreground = early.foreground.take();
+                }
                 self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
                 drop(op);
+                if let Some(id) = foreground {
+                    self.finish_early_chrome(id);
+                    return;
+                }
                 if let Some((app, layout)) = next {
                     self.place_after_launch(app, layout, wire);
                 }
@@ -1458,6 +1478,8 @@ impl Session {
                 if let Some(op) = &self.parallel {
                     self.turn.early_chrome = Some(EarlyChrome {
                         id: op.id,
+                        wire: op.wire_id,
+                        foreground: None,
                         result: None,
                     });
                 }
@@ -1472,7 +1494,7 @@ impl Session {
         };
         if let Some(op) = self.parallel.take_if(|op| op.id == early.id) {
             let detail = "Request changed. Chrome may already have opened.";
-            early.result = Some(Err(detail.into()));
+            early.result = Some((Err(detail.into()), self.clock.elapsed().as_millis() as u64));
             let update = op.update("cancelled", detail);
             drop(op);
             self.emit(update);
@@ -1596,12 +1618,45 @@ impl Session {
     }
 
     fn drive(&mut self, input: Input) {
+        self.drive_at(input, self.clock.elapsed().as_millis() as u64);
+    }
+
+    fn finish_early_chrome(&mut self, id: u64) {
+        if self.stop_pending() || !self.controller_live() {
+            return;
+        }
+        let Some(early) = self.turn.early_chrome.as_mut() else {
+            return;
+        };
+        let Some((result, at)) = early.result.take() else {
+            early.foreground = Some(id);
+            return;
+        };
+        if result.is_ok() {
+            self.pins.promote_chrome(early.wire, id);
+        }
+        // Preserve the host timestamp, even if dictation took another
+        // several seconds to commit after the early launch completed.
+        self.drive_at(
+            Input::ActionResult {
+                id,
+                ok: result.is_ok(),
+                detail: result.unwrap_or_else(|error| error),
+            },
+            at,
+        );
+    }
+
+    fn drive_at(&mut self, input: Input, now: u64) {
         if !self.controller_live()
             || (self.turn.withhold_speculation && matches!(input, Input::Tick))
         {
             return;
         }
-        let now = self.clock.elapsed().as_millis() as u64;
+        let committing_question = matches!(
+            input,
+            Input::IndependentQuestion { .. } | Input::LocalQuestion
+        );
         let mut failed = false;
         let effects = match input {
             Input::Tick if self.cfg.voice_quiet_gate => {
@@ -1636,6 +1691,17 @@ impl Session {
             }
             other => self.engine.push(other, now),
         };
+        if committing_question {
+            // bind_parallel_window only accepts the wire selected by the
+            // final split. A preview that finished before the split still
+            // has its original receipt, including its original timestamp.
+            if let Some(early) = &self.turn.early_chrome {
+                if let Some((result, at)) = &early.result {
+                    self.engine
+                        .parallel_result(early.wire, result.is_ok(), None, *at);
+                }
+            }
+        }
         for effect in effects {
             if !self.controller_live() {
                 return;
@@ -1757,22 +1823,10 @@ impl Session {
                         Action::Chrome {
                             mode: rt_protocol::ChromeMode::Open
                         }
-                    ) {
-                        if let Some(previous) = &self.turn.early_chrome {
-                            if self.stop_pending() {
-                                return;
-                            }
-                            let result = previous
-                                .result
-                                .clone()
-                                .unwrap_or_else(|| Ok("Chrome launch is in progress.".into()));
-                            self.drive(Input::ActionResult {
-                                id,
-                                ok: result.is_ok(),
-                                detail: result.unwrap_or_else(|error| error),
-                            });
-                            continue;
-                        }
+                    ) && self.turn.early_chrome.is_some()
+                    {
+                        self.finish_early_chrome(id);
+                        continue;
                     }
                     // A model result or transcript can win select! just before
                     // /stop publishes its watch update on another thread.
@@ -2811,11 +2865,11 @@ mod tests {
                 } else if text.contains("Texas") {
                     assert!(s.turn.forecast.is_some() && s.plan.is_none());
                 } else {
-                    assert!(s.turn.output.contains(if finished {
-                        "Opened once"
+                    if finished {
+                        assert!(s.turn.output.contains("Opened once"));
                     } else {
-                        "in progress"
-                    }));
+                        assert!(s.turn.output.is_empty());
+                    }
                 }
                 assert!(s.active.is_none() && s.turn.results.is_empty());
                 let mut running = 0;
@@ -2835,6 +2889,75 @@ mod tests {
                 assert_eq!(s.parallel.is_some(), !finished);
                 s.client(Client::Stop);
                 assert!(s.parallel.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn early_chrome_references_require_a_real_success_in_either_order() {
+        use rt_engine::WindowSource;
+        use rt_protocol::{ChromeMode, Layout};
+        for with_question in [false, true] {
+            for order in ["early", "late", "failed", "expired", "interrupted"] {
+                let (mut s, _out) = session().await;
+                let (id, _) = spoken_chrome(&mut s);
+                let wire = s.parallel.as_ref().unwrap().wire_id;
+                let receipt = || Event::Host {
+                    id,
+                    result: if order == "failed" {
+                        Err("Unverified launch.".into())
+                    } else {
+                        Ok("Opened Chrome once.".into())
+                    },
+                };
+                if matches!(order, "early" | "expired") {
+                    s.handle(receipt());
+                    if order == "expired" {
+                        s.clock -= Duration::from_secs(31);
+                    }
+                }
+                let text = if with_question {
+                    "Open Chrome and explain gravity"
+                } else {
+                    "Open Chrome."
+                };
+                s.transcript(text.into(), true);
+                if with_question {
+                    let plan = s.plan.as_ref().unwrap().0;
+                    s.handle(Event::Model(Input::ModelText {
+                        id: plan,
+                        text: "Gravity pulls masses together.".into(),
+                    }));
+                    s.handle(Event::Model(Input::ModelDone {
+                        id: plan,
+                        calls: vec![],
+                    }));
+                    assert_eq!(s.turn.output, "Gravity pulls masses together.");
+                }
+                if order == "interrupted" {
+                    s.client(Client::Stop);
+                }
+                if s.parallel.is_some() || order == "interrupted" {
+                    s.handle(receipt());
+                }
+                ask(&mut s, "Move it left.");
+                if matches!(order, "early" | "late") {
+                    let op = s.active.as_ref().expect("Move the verified Chrome window");
+                    assert_eq!(
+                        op.action,
+                        Action::Chrome {
+                            mode: ChromeMode::Follow(Layout::Left)
+                        }
+                    );
+                    match s.engine.placement_source(op.id) {
+                        Some(WindowSource::Parallel(n)) if with_question => assert_eq!(wire, n),
+                        Some(WindowSource::Foreground(_)) if !with_question => (),
+                        other => panic!("wrong source {other:?} for {text}, {order}"),
+                    }
+                } else {
+                    assert!(s.active.is_none() && s.parallel.is_none(), "{text} {order}");
+                }
+                s.client(Client::Stop);
             }
         }
     }
@@ -4197,6 +4320,9 @@ mod tests {
         for text in [
             "Open a new Chrome window",
             "Open two Chrome windows side by side",
+            "Open a new Chrome window on the left",
+            "Open Chrome and put it on the right",
+            "Move Chrome to the top right",
             "Open the file on the top right of my desktop",
             "Move Calculator left",
         ] {
@@ -4210,6 +4336,9 @@ mod tests {
         }
         assert!(!launch_only(&Action::Chrome {
             mode: rt_protocol::ChromeMode::NewWindow
+        }));
+        assert!(!launch_only(&Action::Chrome {
+            mode: rt_protocol::ChromeMode::Follow(rt_protocol::Layout::Left)
         }));
         ask(
             &mut s,

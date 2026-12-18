@@ -3,7 +3,7 @@
 //! name when the command was derived from an earlier operation.
 use super::{Action, Event, Ordering, Session};
 use rt_engine::WindowSource;
-use rt_protocol::App;
+use rt_protocol::{App, ChromeMode};
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
@@ -11,16 +11,23 @@ pub(super) enum Target {
     Follow(Option<WindowSource>),
 }
 
-pub(super) fn app(action: &Action) -> Option<App> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Owner {
+    Named(App),
+    Chrome,
+}
+
+pub(super) fn app(action: &Action) -> Option<Owner> {
     match *action {
         Action::OpenApp { app } | Action::FocusApp { app } | Action::SnapWindow { app, .. } => {
-            Some(app)
+            Some(Owner::Named(app))
         }
+        Action::Chrome { .. } => Some(Owner::Chrome),
         _ => None,
     }
 }
 
-pub(super) struct Pins<T>(Vec<(App, WindowSource, T)>);
+pub(super) struct Pins<T>(Vec<(Owner, WindowSource, T)>);
 
 impl<T> Default for Pins<T> {
     fn default() -> Self {
@@ -29,7 +36,7 @@ impl<T> Default for Pins<T> {
 }
 
 impl<T> Pins<T> {
-    fn record(&mut self, app: App, source: WindowSource, pin: Option<T>) {
+    fn record(&mut self, app: Owner, source: WindowSource, pin: Option<T>) {
         // Keep at most one receipt per supported app, including when a
         // successful launch could not yet identify its window.
         self.0.retain(|(a, key, _)| *a != app && *key != source);
@@ -38,23 +45,48 @@ impl<T> Pins<T> {
         }
     }
 
+    // If speech drops a trailing question, an early Chrome operation can
+    // become the entire foreground request. Transfer only that exact result.
+    pub(super) fn promote_chrome(&mut self, wire: u64, id: u64) {
+        if let Some((_, source, _)) = self
+            .0
+            .iter_mut()
+            .find(|(app, key, _)| *app == Owner::Chrome && *key == WindowSource::Parallel(wire))
+        {
+            *source = WindowSource::Foreground(id);
+        }
+    }
+
     pub(super) fn claim(
         &mut self,
         action: &Action,
         target: Target,
     ) -> Result<Option<T>, &'static str> {
-        match (action, target) {
-            (_, Target::Direct) => Ok(None),
-            (Action::SnapWindow { app, .. }, Target::Follow(Some(source))) => {
-                let index = self
-                    .0
-                    .iter()
-                    .position(|(a, key, _)| a == app && *key == source)
-                    .ok_or(rt_host::WINDOW_CHANGED_MESSAGE)?;
-                Ok(Some(self.0.swap_remove(index).2))
+        let (owner, source) = match (action, target) {
+            (
+                Action::Chrome {
+                    mode: ChromeMode::Follow(_),
+                },
+                Target::Follow(Some(key)),
+            ) => (Owner::Chrome, key),
+            (
+                Action::Chrome {
+                    mode: ChromeMode::Follow(_),
+                },
+                _,
+            ) => return Err(rt_host::WINDOW_CHANGED_MESSAGE),
+            (_, Target::Direct) => return Ok(None),
+            (Action::SnapWindow { app, .. }, Target::Follow(Some(key))) => {
+                (Owner::Named(*app), key)
             }
-            _ => Err(rt_host::WINDOW_CHANGED_MESSAGE),
-        }
+            _ => return Err(rt_host::WINDOW_CHANGED_MESSAGE),
+        };
+        let index = self
+            .0
+            .iter()
+            .position(|(a, key, _)| *a == owner && *key == source)
+            .ok_or(rt_host::WINDOW_CHANGED_MESSAGE)?;
+        Ok(Some(self.0.swap_remove(index).2))
     }
 }
 
@@ -112,8 +144,8 @@ mod tests {
         let key = WindowSource::Foreground(7);
         let parallel = WindowSource::Parallel(7);
         let follow = Target::Follow(Some(key));
-        pins.record(App::Editor, key, Some(101));
-        pins.record(App::Calculator, parallel, Some(202));
+        pins.record(Owner::Named(App::Editor), key, Some(101));
+        pins.record(Owner::Named(App::Calculator), parallel, Some(202));
         assert!(pins
             .claim(&left(App::Editor), Target::Follow(None))
             .is_err());
@@ -141,15 +173,45 @@ mod tests {
             layout: Layout::Left,
         };
         let key = WindowSource::Foreground;
-        pins.record(App::Editor, key(1), Some(10));
-        pins.record(App::Editor, key(2), Some(20));
+        pins.record(Owner::Named(App::Editor), key(1), Some(10));
+        pins.record(Owner::Named(App::Editor), key(2), Some(20));
         assert!(pins.claim(&action, Target::Follow(Some(key(1)))).is_err());
-        pins.record(App::Editor, key(3), None);
+        pins.record(Owner::Named(App::Editor), key(3), None);
         for i in 1..=3 {
             assert_eq!(
                 pins.claim(&action, Target::Follow(Some(key(i)))),
                 Err(rt_host::WINDOW_CHANGED_MESSAGE)
             );
         }
+    }
+
+    #[test]
+    fn a_chrome_follow_up_requires_one_exact_receipt_and_never_borrows_safari() {
+        let mut pins = Pins::default();
+        let chrome = Action::Chrome {
+            mode: ChromeMode::Follow(Layout::Left),
+        };
+        let safari = Action::SnapWindow {
+            app: App::Browser,
+            layout: Layout::Left,
+        };
+        let fg = |id| Target::Follow(Some(WindowSource::Foreground(id)));
+        let bg = |id| Target::Follow(Some(WindowSource::Parallel(id)));
+        pins.record(
+            Owner::Named(App::Browser),
+            WindowSource::Foreground(7),
+            Some(42),
+        );
+        pins.record(Owner::Chrome, WindowSource::Parallel(7), Some(51));
+        pins.promote_chrome(8, 11);
+        for target in [Target::Direct, Target::Follow(None), fg(7), fg(11), bg(8)] {
+            assert!(pins.claim(&chrome, target).is_err());
+        }
+        assert!(pins.claim(&safari, bg(7)).is_err());
+        pins.promote_chrome(7, 11);
+        assert!(pins.claim(&chrome, bg(7)).is_err());
+        assert_eq!(pins.claim(&chrome, fg(11)), Ok(Some(51)));
+        assert!(pins.claim(&chrome, fg(11)).is_err());
+        assert_eq!(pins.claim(&safari, fg(7)), Ok(Some(42)));
     }
 }

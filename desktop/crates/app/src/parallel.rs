@@ -444,6 +444,18 @@ mod tests {
                 "tell me what color is the sky",
             ),
             (
+                "open Chrome and put it on the left",
+                " and ",
+                ChromeMode::OpenAt(Layout::Left),
+                "explain gravity",
+            ),
+            (
+                "Open a new Chrome window on the right",
+                ", and also ",
+                ChromeMode::NewWindowAt(Layout::Right),
+                "why is the sky blue?",
+            ),
+            (
                 "Please open a new Google Chrome window",
                 ", and also ",
                 ChromeMode::NewWindow,
@@ -471,6 +483,9 @@ mod tests {
             );
             assert!(mixed(&input), "{input}");
             assert!(committed(&action));
+            if mode != ChromeMode::Open {
+                assert!(chrome_lead(&input, true).is_none());
+            }
         }
         let action = Action::OpenApp {
             app: App::Calculator,
@@ -716,7 +731,7 @@ mod tests {
             "tell me to open Chrome and explain gravity",
             "never open Chrome and explain gravity",
             "open Chrome instead and explain gravity",
-            "open Chrome and put it on the left and explain gravity",
+            "open Chrome and put it on the left or the right and explain gravity",
             "open Chrome and open Notes and explain gravity",
             "Open Notes then launch Calculator and explain gravity",
             "open Chrome and tell me why not",
