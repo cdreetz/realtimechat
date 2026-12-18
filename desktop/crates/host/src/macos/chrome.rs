@@ -8,6 +8,8 @@ use std::path::Path;
 const APP: &str = "/Applications/Google Chrome.app";
 const BINARY: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const CHANGED: &str = "Cannot verify the new Chrome window. Check Chrome before retrying.";
+const PAIR_CHANGED: &str =
+    "Chrome’s windows or focus changed. Check Chrome for new windows before retrying.";
 const INSTALL: &str = "Install Google Chrome in Applications, then try again.";
 const MULTIPLE: &str = "Use one running copy of Google Chrome in Applications.";
 
@@ -332,6 +334,15 @@ fn new_window_command(owner: &Element, pid: i32, guard: &Guard) -> Result<Elemen
     Ok(item)
 }
 
+// The request may initially bring Chrome forward. Once the first window
+// exists, losing focus must end the pair, never initiate another activation.
+fn needs_activation(pid: i32, front: Option<i32>, first_pid: Option<i32>) -> Result<bool> {
+    if first_pid.is_some_and(|first| first != pid || front != Some(pid)) {
+        return Err(PAIR_CHANGED.into());
+    }
+    Ok(front != Some(pid))
+}
+
 fn request_window(
     pid: i32,
     before: &mut Before,
@@ -343,7 +354,7 @@ fn request_window(
         return Err(CHANGED.into());
     }
     let owner = Element::app(pid)?;
-    if foreground_pid() != Some(pid) {
+    if needs_activation(pid, foreground_pid(), first.map(|w| w.pid))? {
         submit_once(guard, || {
             VerifiedWrite::Frontmost.apply(
                 |key| owner.set_status(key, &CFBoolean::true_value()),
@@ -371,7 +382,11 @@ fn request_window(
     // Changing Spaces, unminimizing and resolving menus can all happen
     // after the initial snapshot. Exclude everything present before AXPress.
     before.observe(&owner, first, guard)?;
-    if !is_chrome(pid) || foreground_pid() != Some(pid) {
+    if let Some(left) = first {
+        // The user may have selected another Chrome window during menu
+        // discovery. Require the exact new window, not just the app's PID.
+        left.verify_selection(Selection::Opened, guard, None)?;
+    } else if !is_chrome(pid) || foreground_pid() != Some(pid) {
         return Err(MENU.into());
     }
     submit_once(guard, || {
@@ -411,11 +426,19 @@ impl Before {
         Ok(())
     }
 
-    fn fresh(&self, pending: &mut Pending, guard: &Guard) -> Result<Option<ChromePin>> {
+    fn fresh(
+        &self,
+        pending: &mut Pending,
+        guard: &Guard,
+        second: bool,
+    ) -> Result<Option<ChromePin>> {
         guard.check()?;
         let Some(pid) = foreground_pid()
             .filter(|&pid| self.pid.is_none_or(|expected| expected == pid) && is_chrome(pid))
         else {
+            if second {
+                return Err(PAIR_CHANGED.into());
+            }
             retain_first(&mut pending.surface, None)?;
             return Ok(None);
         };
@@ -547,13 +570,6 @@ impl ChromePin {
         }
     }
 
-    fn tile(&self, layout: Layout, guard: &Guard) -> Result<()> {
-        place_checked(&self.window, layout, guard, false, "Chrome", &|expected| {
-            self.check(guard, expected).map(|_| ())
-        })?;
-        Ok(())
-    }
-
     fn selected(&self, selection: Selection, guard: &Guard, expected: Option<Frame>) -> Result<()> {
         if self.verify_selection(selection, guard, expected).is_err() {
             guard.check()?;
@@ -607,12 +623,13 @@ impl ChromePin {
 fn create(before: &mut Before, first: Option<&ChromePin>, guard: &Guard) -> Result<ChromePin> {
     match before.pid {
         Some(pid) => request_window(pid, before, first, guard)?,
+        None if first.is_some() => return Err(PAIR_CHANGED.into()),
         None => launch(true, guard)?,
     }
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
     let mut pending = Pending::default();
     loop {
-        if let Some(window) = before.fresh(&mut pending, guard)? {
+        if let Some(window) = before.fresh(&mut pending, guard, first.is_some())? {
             return Ok(window);
         }
         guard.check()?;
@@ -653,23 +670,76 @@ fn open_chrome(pid: Option<i32>, guard: &Guard) -> Result<(String, i32)> {
     }
 }
 
+fn pair_selected<T: PartialEq>(
+    pid: i32,
+    front: Option<i32>,
+    windows: &[T],
+    focused: Option<&T>,
+    left: &T,
+    right: &T,
+) -> bool {
+    pid > 1
+        && front == Some(pid)
+        && left != right
+        && focused == Some(right)
+        && [left, right]
+            .into_iter()
+            .all(|pin| windows.iter().filter(|window| *window == pin).count() == 1)
+}
+
 fn pair(mut before: Before, left: ChromePin, guard: &Guard) -> Result<String> {
     before.pid = Some(left.pid);
-    before.observe(&Element::app(left.pid)?, Some(&left), guard)?;
+    let owner = Element::app(left.pid)?;
+    before.observe(&owner, Some(&left), guard)?;
     let right = create(&mut before, Some(&left), guard)?;
-    // Validate both fresh windows before changing either. Never close a
-    // window on partial failure or replay a creation after a timeout.
-    left.check(guard, None)?;
-    right.check(guard, None)?;
+    if left.pid != right.pid || left.id == right.id || left.id == 0 || right.id == 0 {
+        return Err(PAIR_CHANGED.into());
+    }
+    // Moving the first window does not require raising it. The second must
+    // remain selected, and both pins must still be visible and unique, at
+    // every write and readback. Never close a window after partial failure.
+    let verify = |l, r| -> Result<(Frame, Frame)> {
+        let frames = (left.check(guard, l)?, right.check(guard, r)?);
+        let windows = ax_windows(&owner)?;
+        let focused = owner.optional_attribute("AXFocusedWindow")?;
+        if owner.pid()? != left.pid
+            || !pair_selected(
+                left.pid,
+                foreground_pid(),
+                &windows,
+                focused.as_ref(),
+                &left.window.0,
+                &right.window.0,
+            )
+        {
+            return Err(PAIR_CHANGED.into());
+        }
+        guard.check()?;
+        Ok(frames)
+    };
+    let (initial_left, initial_right) = verify(None, None)?;
     if !left.window.size_settable()? || !right.window.size_settable()? {
         return Err("The new Chrome windows cannot be resized.".into());
     }
-    left.tile(Layout::Left, guard)?;
-    right.tile(Layout::Right, guard)?;
-    let area = work_area()?;
-    let left = (left.id, left.check(guard, None)?);
-    let right = (right.id, right.check(guard, None)?);
-    if !ax_policy::tiled_pair(area, left, right) {
+    let left_goal = work_area()?.tile(Layout::Left);
+    place_checked(
+        &left.window,
+        Layout::Left,
+        guard,
+        false,
+        "Chrome",
+        &|goal| verify(Some(goal.unwrap_or(initial_left)), Some(initial_right)).map(|_| ()),
+    )?;
+    place_checked(
+        &right.window,
+        Layout::Right,
+        guard,
+        false,
+        "Chrome",
+        &|goal| verify(Some(left_goal), Some(goal.unwrap_or(initial_right))).map(|_| ()),
+    )?;
+    let (l, r) = verify(None, None)?;
+    if !ax_policy::tiled_pair(work_area()?, (left.id, l), (right.id, r)) {
         return Err(
             "Chrome opened two windows but could not fit both halves. Check their sizes.".into(),
         );
@@ -808,5 +878,36 @@ mod tests {
         assert!(!Selection::Follow.permits(42, 0, || Some(0)));
         assert!(!Selection::Opened.permits(42, 43, || Some(43)));
         assert!(Selection::Named.permits(42, 43, || panic!()));
+    }
+
+    #[test]
+    fn chrome_pair_never_reactivates_after_first_window() {
+        assert_eq!(needs_activation(42, Some(43), None), Ok(true));
+        assert_eq!(needs_activation(42, Some(42), None), Ok(false));
+        assert_eq!(needs_activation(42, Some(42), Some(42)), Ok(false));
+        for lost in [None, Some(0), Some(43)] {
+            assert!(needs_activation(42, lost, Some(42)).is_err());
+        }
+        assert!(needs_activation(43, Some(43), Some(42)).is_err());
+    }
+
+    #[test]
+    fn chrome_pair_requires_both_pins_and_exact_second_window_focus() {
+        let windows = [3, 2, 1]; // right, left, older window
+        let check = |front, focused: Option<u32>, rows: &[u32]| {
+            pair_selected(42, front, rows, focused.as_ref(), &2, &3)
+        };
+        assert!(check(Some(42), Some(3), &windows));
+        assert!(check(Some(42), Some(3), &[1, 2, 3]));
+        for lost in [None, Some(0), Some(43)] {
+            assert!(!check(lost, Some(3), &windows));
+        }
+        for changed in [None, Some(1), Some(2), Some(4)] {
+            assert!(!check(Some(42), changed, &windows));
+        }
+        for changed in [&[3, 1][..], &[2, 1], &[3, 2, 2], &[3, 3, 2]] {
+            assert!(!check(Some(42), Some(3), changed));
+        }
+        assert!(!pair_selected(42, Some(42), &[3], Some(&3), &3, &3));
     }
 }
