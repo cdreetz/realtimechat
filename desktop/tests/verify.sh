@@ -11,6 +11,10 @@ unset RT_PRIME_TEAM_ID RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MOD
       RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
       RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL \
       RT_ASR_PARTIAL_CONTEXT RT_ASR_TIMING_FILE
+if ! python3 -IB -c 'from websockets.sync.client import connect; from websockets.legacy.framing import Frame'; then
+    echo 'Use the Python test environment in docs/validation.md under Reproduce.' >&2
+    exit 1
+fi
 cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/linux/test_verify.py

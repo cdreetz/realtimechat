@@ -1282,6 +1282,12 @@ cargo test --locked --workspace
 node --test ui/tests/audio.test.cjs
 
 # Complete suite including the optional local recognizer
+# Use the distribution Python for GTK and AT-SPI. Debian 12 needs a newer
+# websockets package for the synchronous vision client.
+test_env=$(mktemp -d)
+/usr/bin/python3 -m venv --system-site-packages "$test_env"
+"$test_env/bin/python3" -m pip install --only-binary=:all: websockets==13.1
+export PATH="$test_env/bin:$PATH"
 LOCAL_MODEL=/path/to/ggml-tiny.en.bin sh tests/verify.sh
 
 # Twelve fresh, paced, live X11 sessions using the release binary built above

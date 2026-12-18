@@ -34,7 +34,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xdotool python3-pyatspi xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core \
-            libclang-dev cmake sox espeak-ng python3-websockets python3-gi gir1.2-gtk-3.0 libglib2.0-bin
+            libclang-dev cmake sox espeak-ng python3-venv python3-gi gir1.2-gtk-3.0 libglib2.0-bin
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/desktop-tests"
+          "$RUNNER_TEMP/desktop-tests/bin/python3" -m pip install --only-binary=:all: websockets==13.1
           rustup target add aarch64-apple-darwin
           rustup component add clippy rustfmt
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.66.0
@@ -46,7 +48,7 @@ jobs:
           echo "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  $RUNNER_TEMP/tiny.en.bin" | sha256sum -c -
       - name: Run Rust, recognition, timing, X11 and browser checks
         run: |
-          export PATH="$(dirname "$(command -v node)"):$HOME/.cargo/bin:/usr/bin:$PATH"
+          export PATH="$RUNNER_TEMP/desktop-tests/bin:$(dirname "$(command -v node)"):$HOME/.cargo/bin:/usr/bin:$PATH"
           LOCAL_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/verify.sh
           sh tests/package-linux.sh
           stage=$(mktemp -d)
