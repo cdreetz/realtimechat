@@ -20,6 +20,8 @@ pub enum Input {
     LocalAnswer {
         id: u64,
         text: String,
+        /// Optional concise rendition of a detailed local result.
+        speech: Option<String>,
     },
     ModelText {
         id: u64,
@@ -347,9 +349,16 @@ impl Engine {
                 };
                 out.push(Effect::LocalQuestion { id: self.next_id });
             }
-            Input::LocalAnswer { id, text } if self.turn.local_question == Some(id) => {
-                if !text.is_empty() && text.len() <= MAX_OUTPUT_BYTES {
-                    self.reply(text, &mut out);
+            Input::LocalAnswer { id, text, speech } if self.turn.local_question == Some(id) => {
+                let spoken = speech.as_deref().unwrap_or(&text);
+                if !text.is_empty()
+                    && text.len() <= MAX_OUTPUT_BYTES
+                    && !spoken.is_empty()
+                    && spoken.len() <= MAX_OUTPUT_BYTES
+                {
+                    self.turn.phrases.append(spoken);
+                    out.push(Effect::Reply { text });
+                    self.turn.phrases.ready(&mut out);
                     self.turn.phrases.flush(&mut out);
                 } else {
                     out.push(Effect::Error {

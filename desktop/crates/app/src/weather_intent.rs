@@ -20,6 +20,24 @@ pub(crate) fn sensitive(text: &str) -> bool {
     })
 }
 
+/// A short Whisper chunk can punctuate the beginning of “weather” as
+/// “way?”. Wait for a revision before spending a planner call. This is
+/// only a speculation veto. A final “What's the way?” is still chat.
+pub(crate) fn clipped_voice(text: &str) -> bool {
+    let mut words = text.split_whitespace().rev();
+    let Some(tail) = words.next() else {
+        return false;
+    };
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("the"))
+        && {
+            let word = tail.trim_end_matches(['?', '.', '!', ',']);
+            (word.starts_with(['w', 'W']) && word.len() <= 5)
+                || word.eq_ignore_ascii_case("whether")
+        }
+}
+
 fn date(words: &[&str]) -> Option<(When, usize)> {
     match words {
         ["today" | "today's", ..] => Some((When::Today, 1)),

@@ -117,6 +117,7 @@ pub enum Event {
     LocalAnswer {
         id: u64,
         text: String,
+        speech: Option<String>,
         available: bool,
     },
     MailOpened {
@@ -875,9 +876,10 @@ impl Session {
             Event::LocalAnswer {
                 id,
                 text,
+                speech,
                 available,
             } if !self.stop_pending() => {
-                self.complete_forecast(id, text, available);
+                self.complete_forecast(id, text, speech, available);
             }
             Event::MailOpened { id, result } if !self.stop_pending() => {
                 self.complete_mail(id, result);
@@ -2231,6 +2233,28 @@ mod tests {
     const MIXED: &str = "hey can you open chrome and go to my email and find the last email from jeff so i can write a response.. also can you check on the weather in Texas this weekend";
 
     #[tokio::test]
+    async fn clipped_weather_audio_cannot_guess_a_local_query_or_start_chat() {
+        for is_weather in [true, false] {
+            let (mut s, _out) = session().await;
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript("What's the way?".into(), false);
+            s.clock -= Duration::from_secs(1);
+            s.drive(Input::Tick);
+            assert!(s.plan.is_none() && s.turn.forecast.is_none());
+            let text = if is_weather {
+                "What's the weather in Texas this weekend?"
+            } else {
+                "What's the way?"
+            };
+            s.transcript(text.into(), true);
+            assert_eq!(s.plan.is_some(), !is_weather);
+            assert_eq!(s.turn.forecast.is_some(), is_weather);
+        }
+    }
+
+    #[tokio::test]
     async fn a_missing_city_accepts_one_short_lived_reply_without_a_planner() {
         for scenario in ["city", "stop", "expiry", "other"] {
             let (mut s, _rx, _out) = live_fixture(true).await;
@@ -2398,11 +2422,16 @@ mod tests {
         assert_eq!(approvals, 1);
         s.handle(Event::LocalAnswer {
             id,
-            text: "Austin will be sunny.".into(),
+            text: "Austin will be sunny. More details on screen.".into(),
+            speech: Some("Austin will be sunny.".into()),
             available: true,
         });
         assert_eq!(speech.try_recv().unwrap(), "Austin will be sunny.");
-        assert_eq!(s.turn.output, "Austin will be sunny.");
+        assert!(speech.try_recv().is_err());
+        assert_eq!(
+            s.turn.output,
+            "Austin will be sunny. More details on screen."
+        );
         assert!(s.history.is_empty() && s.turn.results.is_empty());
         assert!(s.mail.as_ref().unwrap().work.is_none());
         s.client(Client::Approve {
@@ -2464,6 +2493,7 @@ mod tests {
             s.handle(Event::LocalAnswer {
                 id: forecast,
                 text: "forecast".into(),
+                speech: None,
                 available: true,
             });
             assert!(s.turn.forecast.is_none());

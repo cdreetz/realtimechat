@@ -215,7 +215,8 @@ impl Session {
             return false;
         }
         let mail = mail_intent::sensitive(text);
-        let weather = weather_intent::sensitive(text);
+        let weather = weather_intent::sensitive(text)
+            || (!done && self.turn.voice && weather_intent::clipped_voice(text));
         if !mail && !weather && pending.is_none() {
             return false;
         }
@@ -293,6 +294,7 @@ impl Session {
         self.drive(Input::LocalAnswer {
             id,
             text: reply.into(),
+            speech: None,
         });
     }
 
@@ -304,6 +306,7 @@ impl Session {
             return self.drive(Input::LocalAnswer {
                 id,
                 text: "Online forecasts are off for this session.".into(),
+                speech: None,
             });
         }
         let Request::Forecast { place, when } = req else {
@@ -316,6 +319,7 @@ impl Session {
             return self.drive(Input::LocalAnswer {
                 id,
                 text: guidance.into(),
+                speech: None,
             });
         };
         let Some(wire_id) = Operation::next_wire_id() else {
@@ -326,10 +330,11 @@ impl Session {
         let work = self.cfg.lifetime.spawn(async move {
             let answer =
                 tokio::time::timeout(Duration::from_secs(7), weather::answer(&place, when)).await;
-            let (text, available) = match answer {
-                Ok(answer) => (answer.text, answer.available),
+            let (text, speech, available) = match answer {
+                Ok(answer) => (answer.text, answer.speech, answer.available),
                 Err(_) => (
                     "The National Weather Service request timed out.".to_string(),
+                    None,
                     false,
                 ),
             };
@@ -337,6 +342,7 @@ impl Session {
                 .send(Event::LocalAnswer {
                     id,
                     text,
+                    speech,
                     available,
                 })
                 .await;
@@ -355,7 +361,13 @@ impl Session {
         self.emit(status);
     }
 
-    pub(super) fn complete_forecast(&mut self, id: u64, text: String, available: bool) {
+    pub(super) fn complete_forecast(
+        &mut self,
+        id: u64,
+        text: String,
+        speech: Option<String>,
+        available: bool,
+    ) {
         let Some(job) = self.turn.forecast.take_if(|q| q.id == id) else {
             return;
         };
@@ -364,7 +376,7 @@ impl Session {
         } else {
             job.update("failed", "No current forecast was available.")
         });
-        self.drive(Input::LocalAnswer { id, text });
+        self.drive(Input::LocalAnswer { id, text, speech });
     }
 
     pub(super) fn cancel_forecast(&mut self) {
