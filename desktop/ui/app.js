@@ -32,7 +32,7 @@ let latestDraft = null, turnActive = false, voiceGeneration = 0;
 // "waiting" flag lets a delayed Start → Stop pair acknowledge and then
 // disconnect a newer capture before its own Start has been acknowledged.
 const micTransitions = [];
-let approvalTimer, displayedApproval, captured;
+let approvalTimer, displayedApproval, captured, visualPress;
 let mayCapture = false;
 const messages = new Map();
 const actions = new Map();
@@ -160,6 +160,7 @@ function showPipeline() {
     (capabilities.gmail_search ? " Gmail searches require approval." : "") +
     (capabilities.screen_review ? " Review a screenshot before sharing it with " + recipient + "." :
       capabilities.live && capabilities.platform === "macos" ? screenRequirements : "") +
+    (capabilities.visual_buttons ? " Try “Click the blue button on my screen.” You review the image and approve the matched button separately." : "") +
     (capabilities.forecasts ? " Forecast requests send city coordinates to the National Weather Service." :
       " Online forecasts are off.");
   $("planner-tools").hidden = !config.planner || !!capabilities.limited;
@@ -543,6 +544,8 @@ function describe(action) {
     case "chrome": return action.mode === "pair" ? "Open two new Chrome windows side by side" :
       action.mode === "new_window" ? "Open a new Chrome window" : "Open Chrome";
     case "look": return "Answer a screen question";
+    case "point": return "Locate a visible button";
+    case "press_visual": return "Press the matched button";
     case "gmail_search": return "Open Gmail search in Chrome";
     case "forecast": return "Check the forecast";
     case "desktop_file": return "Open the file at the " + action.corner.replace("_", " ") + " of the desktop";
@@ -607,6 +610,7 @@ function preview(candidates) {
 function invalidateApprovals(reason) {
   mayCapture = false;
   captured = null;
+  visualPress = null;
   if (!approvals.size) return;
   for (const id of approvals.keys()) {
     const row = actions.get(id);
@@ -628,14 +632,26 @@ function admitLook(event) {
   mayCapture = false;
   captured = null;
   const { action, id, detail, frame } = event;
+  if (action.kind === "point" && (!capabilities.visual_buttons || capabilities.limited)) return false;
   if (!capabilities.live || event.early || approvals.size || !Number.isSafeInteger(id) || id <= 0 ||
       typeof action.question !== "string" || !action.question.trim() ||
       typeof detail !== "string" || !detail.trim()) return false;
   if (first) return frame === undefined && !grant;
   const prefix = "data:image/jpeg;base64,";
-  return grant?.done && id !== grant.id && action.question === grant.question &&
+  if (action.kind === "point" && grant) event.captureId = grant.id;
+  return grant?.done && id !== grant.id && action.kind === grant.kind && action.question === grant.question &&
     typeof frame === "string" && frame.length <= prefix.length + 360 * 1024 * 4 / 3 &&
     frame.startsWith(prefix) && /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(frame.slice(prefix.length));
+}
+
+function admitVisualPress(event) {
+  const grant = visualPress;
+  visualPress = null;
+  return capabilities.live && capabilities.visual_buttons && !capabilities.limited &&
+    !event.early && !approvals.size && grant?.done && event.frame === undefined &&
+    Number.isSafeInteger(event.id) && event.id > 0 && event.id !== grant.id &&
+    event.id !== grant.captureId && typeof event.detail === "string" && event.detail.trim() &&
+    Number.isFinite(event.remaining_ms) && event.remaining_ms > 0;
 }
 
 // A screenshot is only ever rendered in this transient panel. Keep it out of
@@ -693,9 +709,12 @@ function showApproval() {
   const body = element("div");
   const action = pending.action;
   const sharing = action.kind === "inspect_window" && action.goal;
-  const look = action.kind === "look";
+  const point = action.kind === "point";
+  const look = action.kind === "look" || point;
+  const pressing = action.kind === "press_visual";
   const review = look && pending.frame != null;
   const title = sharing ? "Share labels with the planner?" :
+    point && review ? "Share this screenshot to locate a button?" :
     review ? "Share this screenshot and question?" :
     look ? "Capture the primary display locally?" : describe(action) + "?";
   body.append(element("strong", title));
@@ -733,6 +752,8 @@ function showApproval() {
     body.append(payload);
   } else if (action.kind === "inspect_ui") {
     body.append(element("p", "Visible control names and roles may be sent to the planner. Check for private information first."));
+  } else if (pressing) {
+    body.append(element("p", "Check the app and button below. This will activate it once."));
   } else if (action.kind === "activate_control" || action.kind === "press_control") {
     body.append(element("p", "Activating this control can change the app. Check the destination and effect."));
   } else if (action.kind === "type_text") {
@@ -760,15 +781,16 @@ function showApproval() {
   }
   const accept = element("button", sharing || review ? "Share once" : look ? "Capture once" :
     action.kind === "gmail_search" ? "Open search once" :
-    action.kind === "desktop_file" ? "Open once" : action.kind === "press_control" ? "Press once" : "Allow once");
+    action.kind === "desktop_file" ? "Open once" : action.kind === "press_control" || pressing ? "Press once" : "Allow once");
   if (review) reviewImage(panel, pending, accept, valid);
   for (const button of [element("button", "Decline"), accept]) {
     const allow = button === accept;
     button.type = "button";
     button.onclick = event => {
-      if (!valid() || button.disabled || (review && allow && event.detail > 1)) return;
+      if (!valid() || button.disabled || ((review || pressing) && allow && event.detail > 1)) return;
       if (!send({ type: "approve", id: pending.id, allow })) return;
-      if (look && !review && allow) captured = { id: pending.id, question: action.question };
+      if (look && !review && allow) captured = { id: pending.id, question: action.question, kind: action.kind };
+      if (point && review && allow) visualPress = { id: pending.id, captureId: pending.captureId };
       approvals.delete(pending.id);
       showApproval();
       status();
@@ -866,14 +888,20 @@ function windowList(row, event) {
 function step(event) {
   const { action, id, detail, ms, early } = event;
   if (event.status === "approval" && !turnActive) return;
-  if (action.kind === "look") {
-    if (captured && captured.id === id) {
+  const visual = action.kind === "look" || action.kind === "point";
+  if (visual) {
+    if (captured && captured.id === id && action.kind === captured.kind) {
       if (event.status === "done") captured.done = true;
       if (event.status === "failed" || event.status === "cancelled") captured = null;
     }
+    if (action.kind === "point" && visualPress?.id === id) {
+      if (event.status === "done") visualPress.done = true;
+      if (event.status === "failed" || event.status === "cancelled") visualPress = null;
+    }
   }
-  if (event.status === "approval" && (action.kind === "look" ? !admitLook(event) :
-      event.frame != null || approvals.get(id)?.action.kind === "look")) {
+  if (event.status === "approval" && (visual ? !admitLook(event) :
+      action.kind === "press_visual" ? !admitVisualPress(event) :
+      event.frame != null || ["look", "point", "press_visual"].includes(approvals.get(id)?.action.kind))) {
     invalidateApprovals("Review closed");
     send({ type: "approve", id, allow: false });
     notice("Screenshot review unavailable. Ask again to take a new capture.");
@@ -903,8 +931,9 @@ function step(event) {
     if (early) meta.push("Early");
     if (Number.isFinite(ms)) meta.push(Math.round(ms) + " ms");
     let label = describe(action);
-    if (action.kind === "look") {
-      if (event.status === "approval") label = event.frame ? "Share screenshot and question" : "Capture primary display locally";
+    if (visual) {
+      if (event.status === "approval") label = event.frame ?
+        (action.kind === "point" ? "Locate button in screenshot" : "Share screenshot and question") : "Capture primary display locally";
       else label = row.querySelector("strong")?.textContent || label;
     }
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", label));
@@ -914,7 +943,7 @@ function step(event) {
         Array.isArray(event.windows) && event.windows.length) windowList(row, event);
     else if (action.kind === "inspect_window" && event.status === "done" && capabilities.live && !capabilities.limited &&
              Array.isArray(event.controls) && event.controls.length) controlList(row, event);
-    else if (detail && action.kind !== "look") row.append(element("p", detail));
+    else if (detail && !visual && action.kind !== "press_visual") row.append(element("p", detail));
   });
   if (event.status === "approval") {
     // The server expires unanswered operations after 45 seconds. A tab that

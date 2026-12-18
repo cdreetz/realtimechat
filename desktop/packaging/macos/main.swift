@@ -1461,11 +1461,21 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 struct DesktopApplication {
     @MainActor static func main() {
         if Array(CommandLine.arguments.dropFirst()) == ["--check-access"] { accessReport() }
+        if Array(CommandLine.arguments.dropFirst()) == ["--check-screen-access"] {
+            // Launch Services can attribute access differently from a shell.
+            // Never request a grant, start a helper or capture a frame here.
+            guard #available(macOS 14, *) else { exit(3) }
+            let allowed = CGPreflightScreenCaptureAccess()
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
+            print("Build \(build) | Screen Recording \(allowed ? "allowed" : "needed")")
+            exit(allowed ? 0 : 1)
+        }
         if CommandLine.arguments.dropFirst().contains("--reviewed-mail") {
             guard Array(CommandLine.arguments.dropFirst()) == ["--reviewed-mail"] else { exit(1) }
             ReviewedMail.run()
         }
         if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-frame"] { VisionFrame.run() }
+        if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-button-frame"] { VisionFrame.run(button: true) }
         let application = NSApplication.shared
         let desktop = Desktop()
         _ = application.setActivationPolicy(.regular)

@@ -1,6 +1,7 @@
 //! The single writer to the inference engine. No provider or desktop I/O
 //! runs on this path. All workers are bounded and tied to the socket lifetime.
 mod local;
+mod point;
 use crate::{
     model,
     realtime::{self, Audio},
@@ -127,6 +128,10 @@ pub enum Event {
     Frame {
         id: u64,
         result: Result<String, String>,
+    },
+    Point {
+        wire_id: u64,
+        result: Result<point::Review, String>,
     },
     Transcript {
         generation: u64,
@@ -297,6 +302,7 @@ struct Operation {
     sharing: bool,
     file: Option<Box<rt_host::DesktopFile>>,
     frame: Option<String>,
+    point: point::Stage,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -317,10 +323,12 @@ impl Operation {
     }
     fn expired(&self) -> bool {
         self.start.elapsed() >= Duration::from_secs(45)
+            || self.point.expired()
             || self.press.as_ref().is_some_and(|p| p.remaining().is_zero())
     }
     fn update(&self, status: &str, detail: &str) -> Value {
         let action = match &self.action {
+            Action::Point { .. } if self.point.is_press() => json!({"kind":"press_visual"}),
             Action::ActivateControl { app, .. } | Action::PressNamedControl { app, .. } => {
                 json!({"kind":"activate_control","app":app})
             }
@@ -527,6 +535,7 @@ pub async fn run(
         "model":s.cfg.chat.as_ref().map(|m|crate::pipeline::identifier(&m.model)).unwrap_or("Local commands"),
         "api_voice":!s.cfg.remote && s.cfg.key.is_some() && s.cfg.piper.is_none(),
         "screen_review":s.cfg.screen_review(),"gmail_search":s.cfg.bundled_mac(),
+        "visual_buttons":s.cfg.screen_review() && !s.cfg.limited && s.cfg.remote && s.cfg.chat.as_ref().is_some_and(model::Planner::can_point),
         "forecasts":s.cfg.forecasts,"pipeline":s.cfg.pipeline()});
     if s.cfg.remote {
         ready["mic_prepare"] = json!(true);
@@ -861,6 +870,12 @@ impl Session {
                         if self
                             .active
                             .as_ref()
+                            .is_some_and(|op| matches!(op.action, Action::Point { .. }))
+                        {
+                            self.advance_point()
+                        } else if self
+                            .active
+                            .as_ref()
                             .is_some_and(|op| matches!(op.action, Action::Look { .. }))
                         {
                             self.run_vision()
@@ -950,6 +965,7 @@ impl Session {
             }
             Event::Model(input) => self.drive(input),
             Event::TaskError(error) => self.error(&error),
+            Event::Point { wire_id, result } => self.review_point(wire_id, result),
             Event::Frame { id, result }
                 if self.active.as_ref().is_some_and(|op| {
                     op.id == id
@@ -1050,9 +1066,17 @@ impl Session {
         self.turn.input.clone_from(&text);
         self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
-        let background = tasks::background(&text);
+        // A visual button request can contain words like "weather", or
+        // appear in a mixed request. Keep it out of every parallel route,
+        // including speculative chat and a persisted background objective.
+        let visual = !self.engine.is_dictation(&text) && rt_engine::visual_request(&text);
+        let background = if visual {
+            None
+        } else {
+            tasks::background(&text)
+        };
         if self.turn.voice && !self.stop_pending() {
-            self.track_chrome(&text, done, background.is_some());
+            self.track_chrome(&text, done, visual || background.is_some());
         }
         if done {
             self.turn.typed = false;
@@ -1079,7 +1103,7 @@ impl Session {
             }
             return;
         }
-        if !self.stop_pending() && self.route_local(&text, done) {
+        if !visual && !self.stop_pending() && self.route_local(&text, done) {
             if done {
                 self.turn.voice = false;
             }
@@ -1087,7 +1111,7 @@ impl Session {
         }
         // Run only the independent question through the model. The local
         // launch owns its receipt and never contributes tools or history.
-        let text = if done && self.cfg.chat.is_some() && !self.stop_pending() {
+        let text = if done && !visual && self.cfg.chat.is_some() && !self.stop_pending() {
             if let Some((action, question)) = crate::parallel::split(&text) {
                 self.start_parallel(action);
                 self.turn.input.clone_from(&question);
@@ -1460,6 +1484,7 @@ impl Session {
             sharing: false,
             file: None,
             frame: None,
+            point: point::Stage::default(),
         };
         if self.cfg.limited && !launch_only(&op.action) {
             self.emit(op.update(
@@ -1651,6 +1676,7 @@ impl Session {
                         return;
                     };
                     let approval = match &action {
+                        Action::Point { .. } if self.cfg.live => Some(self.point_consent()),
                         Action::Look{question} if self.cfg.live => {
                             if self.cfg.chat.as_ref().is_some_and(|p| !p.accepts_images()) {
                                 Some(Err("This planner only accepts text. Choose a vision-capable planner for screen questions. No image was captured.".into()))
@@ -1689,6 +1715,7 @@ impl Session {
                         sharing: false,
                         file: None,
                         frame: None,
+                        point: point::Stage::default(),
                     };
                     let reserve = matches!(
                         op.action,
@@ -2058,6 +2085,7 @@ impl Session {
         let target = op.destination.take();
         let file = op.file.take();
         let press = op.press.take();
+        let visual = op.point.take_target();
         let action = op.action.clone();
         let id = op.id;
         let cancelled = op.cancelled.clone();
@@ -2117,7 +2145,9 @@ impl Session {
                                 (detail, Some(Observation::Windows(state)))
                             });
                         }
-                        if matches!(action, Action::DesktopFile { .. }) {
+                        if matches!(action, Action::Point { .. }) {
+                            visual.ok_or("No reviewed visual target.")?.activate(&flag)
+                        } else if matches!(action, Action::DesktopFile { .. }) {
                             file.ok_or("File was not reviewed.")?.open(&flag)
                         } else if matches!(action, Action::TypeText { .. }) {
                             let target = target.ok_or("Insertion point was not verified.")?;

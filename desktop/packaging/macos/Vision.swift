@@ -22,11 +22,22 @@ enum VisionFrame {
     }
 
     @available(macOS 14, *)
-    static func image() async throws -> Data {
+    static func image(button: Bool) async throws -> Data {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }),
               display.width > 0, display.height > 0 else { throw CaptureError.unavailable }
-        let excluded = content.applications.filter { $0.bundleIdentifier == "com.cdreetz.RealtimeDesktop" }
+        var excluded = content.applications.filter { $0.bundleIdentifier == "com.cdreetz.RealtimeDesktop" }
+        if button {
+            // The native hit test ignores exactly the verified launcher. Another copy
+            // covering the target would make the reviewed image inconsistent.
+            guard let value = ProcessInfo.processInfo.environment["RT_REVIEW_OWNER_PID"],
+                  let owner = Int32(value), owner > 1,
+                  let executable = NSRunningApplication(processIdentifier: owner)?.executableURL,
+                  executable.standardizedFileURL == Bundle.main.executableURL?.standardizedFileURL
+            else { throw CaptureError.unavailable }
+            excluded = excluded.filter { $0.processID == owner }
+            guard excluded.count == 1 else { throw CaptureError.unavailable }
+        }
         let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
         let scale = min(1.0, 1536 / Double(max(display.width, display.height)))
         let options = SCStreamConfiguration()
@@ -47,13 +58,13 @@ enum VisionFrame {
 
     enum CaptureError: Error { case unavailable }
 
-    @MainActor static func run() -> Never {
+    @MainActor static func run(button: Bool = false) -> Never {
         guard launchedByHelper(), unlocked() else { exit(4) }
         guard #available(macOS 14, *) else { exit(3) }
         guard CGPreflightScreenCaptureAccess() else { exit(2) }
         Task {
             do {
-                let bytes = try await image()
+                let bytes = try await image(button: button)
                 guard unlocked() else { exit(4) }
                 try FileHandle.standardOutput.write(contentsOf: bytes)
                 exit(0)

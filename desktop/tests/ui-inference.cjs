@@ -41,11 +41,12 @@ async function testInference(browser, url) {
   const disclose = { ...found, id: 13, status: "approval", action: { ...scan, goal: "find undo." },
     detail: "Share with Test Planner?", remaining_ms: 25000 };
   const look = { kind: "look", question: "What is on my screen?" };
+  const point = { kind: "point", question: "Click the blue button on my screen." };
   const file = { type: "action", status: "approval", id: 18, action: { kind: "desktop_file", corner: "top_right" },
     detail: "Open “<i>Demo</i>.txt” from the desktop?" };
   const mailPrompt = "Find the latest email from Jeff and check the weather in Austin this weekend.";
   const mailTitle = "Open Gmail search in Chrome";
-  let capture, review, mail;
+  let capture, review, mail, visualPress;
   await page.routeWebSocket("**/*", socket => {
     wire = socket;
     socket.onMessage(raw => {
@@ -61,7 +62,7 @@ async function testInference(browser, url) {
         else if (m.text === "Inspect window 1") send(found);
         else if (m.text === "Click control 1") send(press);
         else if (m.text === "In window 1, find undo.") send(disclose);
-        else if (m.text === look.question) send(capture);
+        else if (m.text === look.question || m.text === point.question) send(capture);
         else if (m.text === "Open the file on the top right of my desktop") send(file);
         else if (m.text === mailPrompt) send(mail);
         else send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
@@ -77,10 +78,13 @@ async function testInference(browser, url) {
           send({ type: "action", id: m.id, early: false, action: { kind: "gmail_search" },
             status: m.allow ? "done" : "cancelled" });
         } else if (m.id === capture?.id || m.id === review?.id) {
-          const step = { type: "action", id: m.id, action: look };
+          const step = { type: "action", id: m.id, action: capture.action };
           if (m.allow) send({ ...step, status: "running" });
           send({ ...step, status: m.allow ? "done" : "cancelled" });
           if (m.id === capture.id && m.allow) send(review);
+          if (m.id === review.id && m.allow && capture.action.kind === "point") send(visualPress);
+        } else if (m.id === visualPress?.id) {
+          send({ ...visualPress, status: m.allow ? "done" : "cancelled" });
         } else send({ ...press, id: m.id, status: m.allow ? "done" : "cancelled" });
       } else if (m.type === "stop" && settings.remote) {
         stops++;
@@ -320,7 +324,7 @@ async function testInference(browser, url) {
     assert.equal(await approval.locator("pre").textContent(), "find undo.\n\n1. <i>Undo</i> · button");
     assert.equal(await approval.evaluate(el => el.scrollWidth <= el.clientWidth &&
       document.documentElement.scrollWidth <= innerWidth), true);
-    await approval.getByText("Share once").click();
+    await approval.getByRole("button", { name: "Share once", exact: true }).click();
     await approval.getByText("Press once").waitFor();
     assert.deepEqual(decisions.slice(1), [{type: "approve", id: 13, allow: true}]);
     assert.match(await approval.innerText(), /Example · button “<i>Undo<\/i>”/);
@@ -420,7 +424,7 @@ async function testInference(browser, url) {
       background: "Prime GPU · Qwen3-1.7B Q8_0"
     };
     await reconnect("qwen", { platform: "macos", live: true, remote: true,
-      screen_review: true, pipeline: privatePipeline });
+      screen_review: true, visual_buttons: true, pipeline: privatePipeline });
     await page.locator("#dismiss").click();
     for (const viewport of [{ width: 1080, height: 780 }, { width: 375, height: 667 }]) {
       await page.setViewportSize(viewport);
@@ -454,10 +458,10 @@ async function testInference(browser, url) {
     });
     const approved = decisions.slice();
     let sequence = 30;
-    async function ask(detail = "Send once to Test Vision. AI voice may use the speech provider.") {
-      capture = { type: "action", id: sequence++, status: "approval", action: look, detail: "Local capture only." };
+    async function ask(detail = "Send once to Test Vision. AI voice may use the speech provider.", action = look) {
+      capture = { type: "action", id: sequence++, status: "approval", action, detail: "Local capture only." };
       review = { ...capture, id: sequence++, frame, detail };
-      await submit(look.question);
+      await submit(action.question);
       await approval.getByText("Capture once").waitFor();
       assert.match(await approval.innerText(), /primary display locally/);
       assert.equal(await approval.locator("img").count(), 0);
@@ -468,13 +472,13 @@ async function testInference(browser, url) {
       await approval.getByText("Capture once").click();
       approved.push({ type: "approve", id: capture.id, allow: true });
     }
-    async function openReview(detail) {
-      await ask(detail);
+    async function openReview(detail, action = look) {
+      await ask(detail, action);
       await captureOnce();
       await approval.locator("button:enabled").filter({ hasText: "Share once" }).waitFor();
       assert.deepEqual(decisions, approved);
       assert.equal(await approval.locator("p").textContent(), review.detail);
-      assert.equal(await approval.locator("pre").textContent(), look.question);
+      assert.equal(await approval.locator("pre").textContent(), action.question);
       assert.equal(await page.evaluate(() => {
         const image = document.querySelector("#approval img");
         window.oldImage = image;
@@ -516,7 +520,7 @@ async function testInference(browser, url) {
     await page.locator("#steps .done").filter({ hasText: "Capture primary display locally" }).waitFor();
     await cleared();
     await openReview();
-    await approval.getByText("Share once").click();
+    await approval.getByRole("button", { name: "Share once", exact: true }).click();
     approved.push({ type: "approve", id: review.id, allow: true });
     await page.locator("#steps li:last-child.done").waitFor();
     await cleared();
@@ -567,6 +571,32 @@ async function testInference(browser, url) {
     await cleared();
     await openReview();
     send({ type: "action", id: review.id, action: look, status: "cancelled" });
+    await cleared();
+    // A visual press is separate from both local capture and disclosure.
+    // Keep the label transient and never reuse a share click as a press.
+    for (const allow of [false, true]) {
+      await openReview("Share once with Qwen3-VL on the private GPU to locate a button.", point);
+      visualPress = { type: "action", id: sequence++, status: "approval", action: { kind: "press_visual" },
+        detail: "Workshop clock · button “<i>Start timer</i>”", remaining_ms: 30000 };
+      await approval.getByRole("button", { name: "Share once", exact: true }).click();
+      approved.push({ type: "approve", id: review.id, allow: true });
+      const pressOnce = approval.getByText("Press once", { exact: true });
+      await pressOnce.waitFor();
+      assert.ok((await approval.innerText()).includes(visualPress.detail));
+      assert.equal(await approval.locator("img,i").count(), 0);
+      assert.equal(await page.locator("#steps").getByText(/Start timer/).count(), 0);
+      await pressOnce.dispatchEvent("click", { detail: 2 });
+      await page.evaluate(() => window.oldShare.click());
+      assert.deepEqual(decisions, approved);
+      await (allow ? pressOnce : approval.getByText("Decline")).click();
+      approved.push({ type: "approve", id: visualPress.id, allow });
+      await page.locator("#steps li:last-child." + (allow ? "done" : "cancelled")).waitFor();
+      await cleared();
+      assert.equal(await page.locator("#steps").getByText(/Start timer/).count(), 0);
+    }
+    send(visualPress);
+    approved.push({ type: "approve", id: visualPress.id, allow: false });
+    await page.locator("#steps li:last-child.cancelled").waitFor();
     await cleared();
     await openReview();
     await reconnect("local");
