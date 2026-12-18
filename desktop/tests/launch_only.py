@@ -4,7 +4,9 @@ python3 tests/launch_only.py --allow-calculator --allow-chrome --helper /absolut
 
 Select either app or both. The non-prompting helper preflight reports existing
 Accessibility permission. Timings are helper dispatch-to-receipt milliseconds.
-No provider, mic, screenshot, window listing, file request or approval. The
+No provider by default. --prime-question runs a separate opt-in test, sending a
+fixed arithmetic question per selected app to Prime Inference via RT_CHAT_API_KEY
+and optional RT_PRIME_TEAM_ID. No mic, screenshots, window listing or files. The
 numbered targets are deliberately unbound, so they cannot resolve even if a
 regression skips the launch-only check. The test never moves or closes an app.
 """
@@ -17,6 +19,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from time import monotonic
 
 import websockets
 
@@ -34,6 +37,63 @@ LAUNCHES = {
         "Google Chrome is already in front.": "already_in_front",
     }),
 }
+
+MODEL = "google/gemma-4-26b-a4b-it"
+
+
+async def overlap(ui, apps, report):
+    # The hosted question and the launch are in the same final transcript.
+    # Require the actual native receipt, not a model's claim of success.
+    await ui.expect("ready", platform="macos", live=True, limited=True, agent=True,
+                    model=MODEL, remote=False, voice=False, tts=False)
+    for app in apps:
+        text, action, verified = LAUNCHES[app]
+        report[app] = "unverified"
+        start = monotonic()
+        await ui.transcript(text.rstrip(".") + " and what is two plus two?", True)
+        launch = await ui.expect("action", action=action, status="running", early=False)
+        ident = remember(ui, launch)
+        # This fails on an implementation that waits for activation first.
+        model = await ui.expect("metric", label="Model start")
+        times = {"model_start_ms": model["ms"]}
+        report["overlap"][app] = times
+        answered = activated = False
+        while not (answered and activated):
+            raw = await asyncio.wait_for(ui.ws.recv(), 28)
+            event = json.loads(raw)
+            kind = event["type"]
+            if kind == "tasks":
+                # The initial empty worker snapshot may arrive after the
+                # first launch. Never accept a background job in this test.
+                assert event["items"] == []
+                continue
+            if kind == "state":
+                continue
+            if kind == "metric":
+                assert event["label"] != "Model start"
+                continue
+            elapsed = round(1000 * (monotonic() - start), 2)
+            if kind == "reply":
+                assert not answered and not event.get("interrupted")
+                if event["text"].strip():
+                    times.setdefault("first_text_ms", elapsed)
+                if event["final"]:
+                    assert re.search(r"\b(4|four)\b", event["text"], re.I)
+                    times["answer_ms"] = elapsed
+                    answered = True
+            elif kind == "action":
+                no_content(event)
+                assert not activated and event["id"] == ident and event["action"] == action
+                if event["status"] == "failed":
+                    times["launch_failure_ms"] = elapsed
+                assert event["status"] == "done" and event["detail"] in verified
+                report[app] = verified[event["detail"]]
+                report["ms"][app] = event["ms"]
+                times["receipt_ms"] = elapsed
+                activated = True
+            else:
+                raise AssertionError
+        await ui.barrier()
 
 BLOCKED = (
     ("Open a new Chrome window", dict(kind="chrome", mode="new_window")),
@@ -117,11 +177,17 @@ async def accessibility(helper, env):
     return "granted"
 
 
-async def check(helper, apps, report):
+async def check(helper, apps, report, prime_question):
     with tempfile.TemporaryDirectory() as home:
         env = dict(HOME=home, TMPDIR=home, PATH="/usr/bin:/bin",
                    RT_STATE_DIR=str(Path(home) / "tasks"))
         report["accessibility"] = await accessibility(helper, env)
+        if prime_question:
+            report["overlap"] = {}
+            env.update(RT_CHAT_BASE_URL="https://api.pinference.ai/api/v1", RT_CHAT_MODEL=MODEL,
+                       RT_CHAT_API_KEY=os.environ["RT_CHAT_API_KEY"])
+            if "RT_PRIME_TEAM_ID" in os.environ:
+                env["RT_PRIME_TEAM_ID"] = os.environ["RT_PRIME_TEAM_ID"]
         proc = await asyncio.create_subprocess_exec(
             helper, "--launcher", "--launch-only", env=env, cwd=home,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -137,7 +203,10 @@ async def check(helper, apps, report):
                                           **options) as socket:
                 ui = Panel(socket)
                 await ui.send(type="auth", token=match[2].decode("ascii"))
-                await exercise(ui, apps, report)
+                if prime_question:
+                    await overlap(ui, apps, report)
+                else:
+                    await exercise(ui, apps, report)
         finally:
             proc.stdin.close()
             try:
@@ -153,6 +222,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-calculator", action="store_true")
     parser.add_argument("--allow-chrome", action="store_true")
+    parser.add_argument("--prime-question", action="store_true",
+                        help="Also ask Prime Inference a billable arithmetic question per app.")
     parser.add_argument("--helper", type=Path, required=True)
     args = parser.parse_args()
     apps = [app for app in LAUNCHES if getattr(args, "allow_" + app)]
@@ -165,9 +236,15 @@ def main():
     report = {app: "not_started" for app in apps}
     report.update(accessibility="unknown", ms={}, restrictions={})
     try:
-        asyncio.run(asyncio.wait_for(check(args.helper.resolve(strict=True), apps, report), 30))
-    except (Exception, KeyboardInterrupt):
+        asyncio.run(asyncio.wait_for(check(args.helper.resolve(strict=True), apps, report,
+                                           args.prime_question), 65 if args.prime_question else 30))
+    except (Exception, KeyboardInterrupt) as exc:
         # No launcher URL, token, server error, host text or path in output.
+        point = exc.__traceback__
+        while point:
+            if point.tb_frame.f_code.co_filename == __file__:
+                report["failed_line"] = point.tb_lineno
+            point = point.tb_next
         print(json.dumps(dict(report, passed=False)))
         return 1
     print(json.dumps(dict(report, passed=True)))
