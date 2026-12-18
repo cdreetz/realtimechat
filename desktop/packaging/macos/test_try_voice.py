@@ -3,6 +3,7 @@ import ctypes
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -44,7 +45,9 @@ class Trial(unittest.TestCase):
         self.client.wait_for_creation.assert_called_once_with(self.sandbox, max_attempts=90)
         self.provision.assert_called_once_with([self.sandbox, "--archive", str(voice.BUNDLE),
                                                 "--sha256", voice.EXPECTED, "--private-vision"])
-        self.connect.assert_called_once_with([self.sandbox], provisioned_profile="prime-vision-small-en-v1")
+        self.connect.assert_called_once_with([self.sandbox], provisioned_profile="prime-vision-small-en-v1",
+                                             verify_target=unittest.mock.ANY)
+        self.connect.call_args.kwargs["verify_target"](voice.connect.APP)
         self.client.delete.assert_called_once_with(self.sandbox)
 
     def test_cold_check_only_releases_on_unconfirmed_vision(self):
@@ -462,6 +465,173 @@ class Bundle(unittest.TestCase):
         self.assertIn("Build 28 (PID 123, selected copy)", labels)
         self.assertIn("Build 28 (PID 456, other copy)", labels)
         self.assertNotIn(str(voice.DIST), labels)
+
+    def installed_copy(self):
+        self.enable_bridge()
+        bundle = voice.DIST / "home/Applications/Realtime Desktop.app"
+        shutil.copytree(self.app.parents[2], bundle)
+        for directory in (bundle.parent.parent, bundle.parent, bundle, bundle / "Contents",
+                          bundle / "Contents/MacOS", bundle / "Contents/Helpers"):
+            directory.chmod(0o700)
+        location = patch.object(voice, "installed_bundle", return_value=bundle)
+        location.start()
+        self.addCleanup(location.stop)
+        return bundle / "Contents/MacOS/RealtimeDesktop"
+
+    def modern_copy(self):
+        installed = self.installed_copy()
+        self.metadata.update(CFBundleVersion="42", RTBridgePanelReady=True)
+        (installed.parents[1] / "Info.plist").write_bytes(plistlib.dumps(self.metadata))
+        return installed
+
+    def test_installed_choice_round_trip_and_explicit_upgrade(self):
+        installed = self.modern_copy()
+        marker = voice.DIST / ".voice-build"
+        marker.write_text("28\n")
+        picked, identity = voice.bind_installed()
+        self.assertEqual(picked, installed.parents[2])
+        self.assertEqual(voice.select_launcher(), "42")
+        self.assertEqual(voice.connect.APP, installed)
+        self.assertEqual(voice.preflight(), identity)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(str(picked), marker.read_text())
+        voice.recheck_target(installed, identity)
+        # A valid replacement with the same build number needs a new choice.
+        installed.write_bytes(b"new!")
+        with self.assertRaises(voice.connect.Failure):
+            voice.recheck_target(installed, identity)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        voice.bind_installed()
+        self.assertEqual(voice.select_launcher(), "42")
+        voice.unbind_installed()
+        self.assertEqual(marker.read_text(), "28\n")
+        self.assertEqual(voice.select_launcher(), "28")
+        self.assertEqual(voice.connect.APP.parents[3], voice.DIST / "Mac Build 28")
+
+    def test_pin_requires_all_verified_files_even_when_dist_exists(self):
+        installed = self.modern_copy()
+        voice.bind_installed()
+        voice.select_launcher()
+        parent = installed.parents[1]
+        for item in [installed, parent / "Helpers/realtime-desktop",
+                     parent / "Helpers/LaunchBridge", parent / "Info.plist"]:
+            data = item.read_bytes()
+            item.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            with self.assertRaises(voice.provision.Failure):
+                voice.select_launcher()
+            item.write_bytes(data)
+            unsafe = item.with_name("unsafe")
+            item.rename(unsafe)
+            item.symlink_to(unsafe)
+            with self.assertRaises(voice.provision.Failure):
+                voice.select_launcher()
+            item.unlink()
+            unsafe.rename(item)
+        self.assertEqual(voice.preflight()[0], "42")
+        shutil.rmtree(installed.parents[2])
+        with self.assertRaises(voice.provision.Failure):
+            voice.select_launcher()
+        voice.unbind_installed()
+        self.assertFalse((voice.DIST / ".voice-build").exists())
+        self.assertIsNone(voice.select_launcher())
+        self.assertEqual(voice.connect.APP, self.app)
+
+    def test_failed_selection_preserves_marker_and_serializes_with_voice(self):
+        installed = self.modern_copy()
+        marker = voice.DIST / ".voice-build"
+        marker.write_text("28")
+        for change in (patch.object(voice.os, "replace", side_effect=OSError),
+                       patch.object(voice, "installed_digest", side_effect=["a"*64, "b"*64]),
+                       patch.object(voice, "local_tool", side_effect=OSError)):
+            with change, self.assertRaises(voice.provision.Failure):
+                voice.bind_installed()
+            self.assertEqual(marker.read_text(), "28")
+        with voice.voice_lock(), self.assertRaises(voice.provision.Failure):
+            voice.bind_installed()
+        self.assertEqual(marker.read_text(), "28")
+        for path in (installed, installed.parents[2], installed.parents[3]):
+            old = path.stat().st_mode
+            path.chmod(0o777)
+            with self.assertRaises(voice.provision.Failure):
+                voice.bind_installed()
+            path.chmod(old)
+            self.assertEqual(marker.read_text(), "28")
+
+    def test_installed_marker_requires_canonical_trusted_format(self):
+        self.installed_copy()  # Legacy Build 32 has no panel readiness check.
+        with self.assertRaises(voice.provision.Failure):
+            voice.bind_installed()
+        marker = voice.DIST / ".voice-build"
+        digest = "0" * 64
+        for text in [f"installed-v1 32 {digest} -\n", f"installed-v1 42 {digest} 01\n",
+                     f"installed-v1 42 {digest} -\n\n", "installed-v1 42 /tmp -\n",
+                     f"installed-v1 42 {digest} 28\nmore"]:
+            marker.write_text(text)
+            with self.assertRaises(voice.provision.Failure):
+                voice.select_launcher()
+            self.assertEqual(marker.read_text(), text)
+
+    def test_running_installed_and_dist_copies_with_same_version_stay_distinct(self):
+        installed = self.installed_copy()
+        self.pgrep = 0
+        paths = {123: os.fsencode(installed), 456: os.fsencode(self.app)}
+        self.record.side_effect = lambda pid: (paths[pid], 2**63)
+        self.assertEqual(voice.running_build(123), voice.RunningCopy(123, installed, "32", 2**63))
+        for selected, chosen, other in [(installed, 123, 456), (self.app, 456, 123)]:
+            with patch.object(voice.connect, "APP", selected):
+                labels = voice.running_copies("32")
+                self.assertIn(f"Build 32 (PID {chosen}, selected copy)", labels)
+                self.assertIn(f"Build 32 (PID {other}, other copy)", labels)
+                self.assertNotIn(str(voice.DIST), labels)
+                with self.assertRaisesRegex(voice.provision.Failure, "already running"):
+                    voice.check_duplicate("32")
+        self.assertEqual(voice.connect.APP, self.app)
+
+    def test_running_installed_identity_checks_the_actual_tree_and_signature(self):
+        installed = self.installed_copy()
+        bundle = installed.parents[2]
+        self.record.return_value = (os.fsencode(installed), 2**63)
+        copy = voice.running_build(123)
+        with patch.object(voice, "DIST", voice.DIST / "missing"):
+            self.assertEqual(voice.running_identity(copy), voice.app_identity(installed))
+            self.verify.assert_called_with(bundle)
+            self.verify.return_value = False
+            with self.assertRaises(voice.provision.Failure):
+                voice.running_identity(copy)
+            self.verify.return_value = True
+            bridge = bundle / "Contents/Helpers/LaunchBridge"
+            for unsafe in (bundle.parent.parent, bundle.parent, bundle, bridge):
+                unsafe.chmod(0o777)
+                with self.assertRaises(voice.provision.Failure):
+                    voice.running_identity(copy)
+                unsafe.chmod(0o700)
+            bridge.unlink()
+            bridge.symlink_to(self.bridge)
+            with self.assertRaises(voice.provision.Failure):
+                voice.running_identity(copy)
+        self.assertEqual(voice.connect.APP, self.app)
+
+    def test_running_installed_requires_exact_path_and_same_process(self):
+        installed = self.installed_copy()
+        path = os.fsencode(installed)
+        bundle = installed.parents[2]
+        sibling = bundle.with_name("Other Realtime Desktop.app")
+        shutil.copytree(bundle, sibling)
+        for invalid in (path.replace(b"/Contents/", b"//Contents/"),
+                        path.replace(b"/Contents/", b"/./Contents/"),
+                        os.fsencode(sibling / "Contents/MacOS/RealtimeDesktop")):
+            self.record.return_value = (invalid, 2**63)
+            self.assertIsNone(voice.running_build(123))
+        self.record.return_value = (path, 2**63)
+        copy = voice.running_build(123)
+        self.record.return_value = (os.fsencode(self.app), 2**63)
+        with self.assertRaises(voice.provision.Failure):
+            voice.running_identity(copy)
+        self.record.return_value = (path, 2**63)
+        bundle.rename(bundle.with_name("Original.app"))
+        bundle.symlink_to(sibling)
+        self.assertIsNone(voice.running_build(123))
 
     def test_comparison_checks_exact_signed_running_copy_without_switching_selection(self):
         self.pgrep = 0

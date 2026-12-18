@@ -166,7 +166,7 @@ class BridgeHandshake(unittest.TestCase):
 class Launcher(unittest.TestCase):
     def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
                 platform="darwin", monitor_error=False, provisioned_profile=None, forecasts=None,
-                bridge_reply=None, invalid_build=False):
+                bridge_reply=None, invalid_build=False, verify_target=None):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -240,7 +240,7 @@ class Launcher(unittest.TestCase):
                 os.environ["RT_FORECASTS"] = forecasts
             stack.enter_context(contextlib.redirect_stdout(output))
             stack.enter_context(contextlib.redirect_stderr(output))
-            code = connect.main(list(args), provisioned_profile=provisioned_profile)
+            code = connect.main(list(args), provisioned_profile=provisioned_profile, verify_target=verify_target)
         self.assertNotIn(KEY, output.getvalue())
         self.output = output.getvalue()
         self.assertEqual(self.blocks, int(action is not None))
@@ -315,6 +315,16 @@ class Launcher(unittest.TestCase):
         self.assertIn("Opening preview", self.output)
         self.assertEqual(self.order, [(True, False, 8)])
         self.kill.assert_not_called()
+
+    def test_target_changes_after_handshake_never_start_a_child(self):
+        check = Mock(side_effect=connect.Failure("Selected app changed"))
+        self.assertEqual(self.run_cli("box", "--check-only", verify_target=check), 0)
+        check.assert_not_called()
+        self.assertEqual(self.run_cli("box", verify_target=check), 1)
+        self.client.getresponse.assert_called_once()
+        check.assert_called_once_with(connect.APP)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assertIn("Selected app changed", self.output)
 
     def test_bad_signature_or_launch_failure_never_falls_back_to_direct_exec(self):
         self.assertEqual(self.run_cli("box", invalid_build=True), 1)

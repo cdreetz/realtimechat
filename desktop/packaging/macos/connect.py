@@ -292,7 +292,7 @@ def close(process):
     print("Session shutdown timed out. Check the app and SSH session.", file=sys.stderr)
 
 
-def main(argv, *, provisioned_profile=None):
+def main(argv, *, provisioned_profile=None, verify_target=None):
     stopping = 0
 
     def stop(sig, _frame):
@@ -339,6 +339,8 @@ def main(argv, *, provisioned_profile=None):
             print("Private gateway ready. Model matched.")
             return 0
         bridge = bridge_for(APP)
+        if verify_target is not None:
+            verify_target(APP)
         require_tunnel(ssh, monitor)
         interrupted()
         app = launch(port, key, args.model, args.server_tasks, profile, bridge=bridge)
@@ -371,15 +373,15 @@ def main(argv, *, provisioned_profile=None):
 
 
 if __name__ == "__main__":
+    verify = None
     if sys.platform == "darwin" and "--check-only" not in sys.argv and "--help" not in sys.argv:
         # The command-line and double-click paths must select the same app.
         import try_voice
         try:
-            selected = try_voice.selected_build()
-            if selected is not None:
-                APP = try_voice.DIST / f"Mac Build {selected}" / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
-            try_voice.connect.APP = APP
-            try_voice.preflight()
+            try_voice.select_launcher()
+            APP = try_voice.connect.APP
+            identity = try_voice.preflight()
+            verify = lambda path: try_voice.recheck_target(path, identity)
         except try_voice.provision.Failure as exc:
             sys.exit(str(exc))
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], verify_target=verify))

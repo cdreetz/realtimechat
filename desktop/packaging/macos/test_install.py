@@ -117,6 +117,13 @@ connect.signing._codesign = lambda *args: b''
         self.install("--selected", "22", success=True)
         self.assertEqual((self.installed / LAUNCHER).read_text(), "different")
 
+    def test_never_replace_an_installed_voice_pin_with_matching_number(self):
+        self.marker.write_text("installed-v1 42 " + "a" * 64 + " 28\n")
+        self.app(self.dist / "Mac Build 42" / NAME, "42", "different")
+        self.app(self.installed, "42", "pinned")
+        self.assertIn("--use-development", self.install("--replace", "--selected", "42"))
+        self.assertEqual((self.installed / LAUNCHER).read_text(), "pinned")
+
     def test_unsafe_marker_never_falls_back(self):
         self.app(self.dist / "Mac Build 22" / NAME, "22", "selected")
         for value in (b"", b"022", b"22\n\n", b"../22", b"2" * 13):

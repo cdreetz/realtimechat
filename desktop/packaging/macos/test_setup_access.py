@@ -9,6 +9,7 @@ import setup_access as setup
 class SetupTests(TestCase):
     def setUp(self):
         self.bundle = Path("/private/testing/Mac Build 28/Realtime Desktop.app")
+        self.installed = Path("/private/testhome/Applications/Realtime Desktop.app")
         self.expected = self.bundle, ("28", (1,))
         for obj, key, result in [
             (setup.sys, "platform", "darwin"),
@@ -16,6 +17,9 @@ class SetupTests(TestCase):
             (setup, "identify", Mock(return_value=self.expected)),
             (setup, "print", Mock()),
             (setup, "probe", Mock()),
+            (setup.voice, "installed_bundle", Mock(return_value=self.installed)),
+            (setup.voice, "bind_installed", Mock(return_value=(self.installed, ("40", (1,))))),
+            (setup.voice, "unbind_installed", Mock()),
             (setup.voice, "running_copies", Mock(return_value=None)),
             (setup.voice, "local_tool", Mock(return_value=Mock(returncode=0))),
         ]:
@@ -26,11 +30,105 @@ class SetupTests(TestCase):
     def answers(self, app=False, helper=False, screen=False, build="28"):
         setup.probe.side_effect = [
             f"Build {build} | Accessibility {'allowed' if app else 'needed'} | Helper {'passed' if helper else 'unavailable'}\n".encode(),
-            f"Build 28 | Screen Recording {'allowed' if screen else 'needed'}\n".encode()
+            f"Build {build} | Screen Recording {'allowed' if screen else 'needed'}\n".encode()
         ]
 
     def messages(self):
         return "\n".join(str(call.args[0]) for call in setup.print.call_args_list)
+
+    def test_installed_pin_requires_exclusive_command_and_never_launches(self):
+        for flag in ("--use-installed", "--use-development"):
+            for extra in ("--check-only", "--reveal", "--compare-running", flag, "/other.app"):
+                with self.assertRaises(setup.FAIL):
+                    setup.main([flag, extra])
+        with patch.object(setup.sys, "platform", "linux"):
+            for flag in ("--use-installed", "--use-development"):
+                with self.assertRaises(setup.FAIL):
+                    setup.main([flag])
+        setup.voice.bind_installed.assert_not_called()
+        self.assertEqual(setup.main(["--use-installed"]), 0)
+        setup.voice.bind_installed.assert_called_once_with()
+        setup.voice.unbind_installed.assert_not_called()
+        for text in ("Build 40", str(self.installed), "--check-only", "--use-development",
+                     "Permissions are unchanged"):
+            self.assertIn(text, self.messages())
+        setup.identify.assert_not_called()
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
+    def test_missing_or_unverified_install_never_falls_back_or_displays_untrusted_paths(self):
+        for error in (FileNotFoundError("/private/untrusted"), setup.FAIL("/private/untrusted")):
+            setup.voice.bind_installed.side_effect = error
+            with self.assertRaises(setup.FAIL) as failure:
+                setup.main(["--use-installed"])
+            self.assertIn("~/Applications/Realtime Desktop.app", str(failure.exception))
+            self.assertIn("--use-development", str(failure.exception))
+            self.assertNotIn("untrusted", str(failure.exception))
+        setup.voice.bind_installed.side_effect = None
+        setup.voice.bind_installed.return_value = (self.bundle, ("40", (1,)))
+        with self.assertRaisesRegex(setup.FAIL, "changed"):
+            setup.main(["--use-installed"])
+        setup.voice.unbind_installed.assert_not_called()
+        setup.print.assert_not_called()
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
+    def test_explicit_development_restores_numbered_or_root_without_opening(self):
+        for number, folder in (("28", "Mac Build 28"), (None, "")):
+            bundle = setup.voice.DIST / folder / "Realtime Desktop.app"
+            setup.print.reset_mock()
+            with patch.object(setup.voice, "selected_build", return_value=number), \
+                    patch.object(setup.voice, "selected_bundle", return_value=bundle) as selected:
+                self.assertEqual(setup.main(["--use-development"]), 0)
+                selected.assert_called_once_with(number)
+            self.assertIn(str(bundle), self.messages())
+            self.assertIn("Build 28" if number else "root dist app", self.messages())
+        self.assertEqual(setup.voice.unbind_installed.call_count, 2)
+        setup.voice.bind_installed.assert_not_called()
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
+    def test_identify_uses_verified_installed_selection_without_trusting_same_build_elsewhere(self):
+        app = self.installed / "Contents/MacOS/RealtimeDesktop"
+        with patch.object(setup.voice.connect, "APP", self.bundle), \
+                patch.object(setup.voice, "selected_build", return_value="40"), \
+                patch.object(setup.voice, "selected_bundle", return_value=self.installed) as selected, \
+                patch.object(setup.voice, "app_identity", return_value=("40", (1,))) as verify:
+            self.assertEqual(select_bundle(), (self.installed, ("40", (1,))))
+            self.assertEqual(setup.voice.connect.APP, app)
+            selected.assert_called_once_with("40")
+            verify.assert_called_once_with(app)
+            verify.return_value = ("41", (2,))
+            with self.assertRaisesRegex(setup.FAIL, "changed"):
+                select_bundle()
+            selected.return_value = Path("/private/untrusted/Realtime Desktop.app")
+            verify.reset_mock()
+            with self.assertRaisesRegex(setup.FAIL, "changed"):
+                select_bundle()
+            verify.assert_not_called()
+        setup.voice.bind_installed.assert_not_called()
+        setup.voice.unbind_installed.assert_not_called()
+        setup.probe.assert_not_called()
+
+    def test_installed_reveal_and_guide_use_applications_even_with_same_number_in_dist(self):
+        setup.identify.return_value = (self.installed, ("40", (1,)))
+        self.assertEqual(setup.main(["--reveal"]), 0)
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_called_once_with(["/usr/bin/open", "-R", str(self.installed)])
+        setup.voice.local_tool.reset_mock()
+        self.answers(build="40")
+        self.assertEqual(setup.main([]), 0)
+        self.assertEqual([call.args[0] for call in setup.voice.local_tool.call_args_list], [
+            ["/usr/bin/open", "-R", str(self.installed)], ["/usr/bin/open", setup.BASE + "Accessibility"],
+        ])
+        self.assertIn(str(self.installed), self.messages())
+        self.assertNotIn("Mac Build 40", self.messages())
+        self.answers(build="40")
+        summary = "\n".join(setup.voice_summary(self.installed, "40", True))
+        for text in ("~/Applications/Realtime Desktop.app", str(self.installed), "--reveal"):
+            self.assertIn(text, summary)
+        setup.voice.bind_installed.assert_not_called()
+        setup.voice.unbind_installed.assert_not_called()
 
     def test_selected_build_is_distinct_from_running_builds_without_opening_them(self):
         setup.voice.running_copies.return_value = "Running now · Build 22 (PID 56), Build 28 (PID 60, selected copy)"
@@ -266,6 +364,39 @@ class SetupTests(TestCase):
             self.assertIn(text, output)
         self.assertNotIn("To move windows", output)
         self.assertNotIn("/private/", output)
+        setup.voice.local_tool.assert_not_called()
+
+    def test_comparison_disambiguates_installed_and_numbered_even_when_versions_match(self):
+        self.running()
+        numbered = setup.voice.DIST / "Mac Build 40/Realtime Desktop.app"
+        for selected, other, selected_text, other_text in (
+            (self.installed, numbered, setup.INSTALLED, "dist/Mac Build 40/Realtime Desktop.app"),
+            (numbered, self.installed, "dist/Mac Build 40/Realtime Desktop.app", setup.INSTALLED),
+        ):
+            setup.print.reset_mock()
+            setup.identify.return_value = (selected, ("40", (1,)))
+            setup.voice.running_pids.return_value = (111, 112)
+            records = {pid: setup.voice.RunningCopy(pid, bundle / "Contents/MacOS/RealtimeDesktop",
+                                                    "40", 100)
+                       for pid, bundle in ((111, selected), (112, other))}
+            setup.voice.running_build.side_effect = records.get
+            setup.probe.reset_mock()
+            self.answers(build="40")
+            setup.probe.side_effect = [
+                *setup.probe.side_effect,
+                b"Build 40 | Accessibility allowed | Helper passed\n",
+                b"Build 40 | Screen Recording allowed\n",
+            ]
+            self.assertEqual(setup.main(["--compare-running"]), 0)
+            self.assertEqual([call.args[0] for call in setup.probe.call_args_list],
+                             [selected, selected, other, other])
+            text = self.messages()
+            self.assertIn("PID 111 · Build 40 · selected copy", text)
+            self.assertIn(f"Build 40 at {other_text} already has access", text)
+            self.assertIn(f"Drag this exact copy from Finder · {selected_text}", text)
+            self.assertNotIn("/private/", text)
+        setup.voice.bind_installed.assert_not_called()
+        setup.voice.unbind_installed.assert_not_called()
         setup.voice.local_tool.assert_not_called()
 
     def test_older_grant_is_not_evidence_of_screen_access(self):

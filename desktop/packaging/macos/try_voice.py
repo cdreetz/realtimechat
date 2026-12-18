@@ -1,4 +1,6 @@
 """User-initiated voice preview. --preflight stays offline. --check-only uses a real server."""
+from __future__ import annotations
+
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -12,6 +14,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from typing import NamedTuple
 import uuid
@@ -67,12 +70,22 @@ def local_tool(args, *, timeout=10):
                           timeout=timeout)
 
 
-def selected_build():
-    """An optional local build number keeps the approved full-control bundle intact."""
+class Selection(NamedTuple):
+    build: str | None
+    digest: str | None = None
+    previous: str | None = None
+
+
+def installed_bundle():
+    return Path.home() / "Applications/Realtime Desktop.app"
+
+
+def selection():
+    """One atomic marker. Never take a filesystem path from its contents."""
     try:
         fd = os.open(DIST / ".voice-build", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return None
+        return Selection(None)
     except OSError:
         raise provision.Failure("Cannot verify the selected voice build. " + NO_BILLING) from None
     try:
@@ -80,12 +93,138 @@ def selected_build():
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                 or info.st_mode & 0o022 or info.st_nlink != 1):
             raise provision.Failure("Unsafe voice build selection. " + NO_BILLING)
-        value = os.read(fd, 14)
+        value = os.read(fd, 110)
     finally:
         os.close(fd)
-    if not re.fullmatch(rb"[1-9][0-9]{0,11}\n?", value):
-        raise provision.Failure("Expected a build number in dist/.voice-build. " + NO_BILLING)
-    return value.strip().decode("ascii")
+    if re.fullmatch(rb"[1-9][0-9]{0,11}\n?", value):
+        return Selection(value.strip().decode("ascii"))
+    match = re.fullmatch(rb"installed-v1 ([1-9][0-9]{0,11}) ([0-9a-f]{64}) (-|[1-9][0-9]{0,11})\n", value)
+    if match and int(match[1]) >= 33:
+        return Selection(match[1].decode(), match[2].decode(),
+                         None if match[3] == b"-" else match[3].decode())
+    raise provision.Failure("Unexpected selection in dist/.voice-build. " + NO_BILLING)
+
+
+def selected_build():
+    return selection().build
+
+
+def installed_digest():
+    """Pin the signed launcher plus its metadata and both nested executables."""
+    bundle = installed_bundle()
+    contents = bundle / "Contents"
+    failure = ("Could not verify ~/Applications/Realtime Desktop.app. "
+               "Install a trusted copy of Build 33 or later. " + NO_BILLING)
+    try:
+        if bundle.resolve(strict=True) != bundle:
+            raise provision.Failure(failure)
+        for folder in (bundle.parent.parent, bundle.parent, bundle, contents,
+                       contents / "MacOS", contents / "Helpers"):
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise provision.Failure(failure)
+        digest = hashlib.sha256()
+        for path in (contents / "Info.plist", contents / "MacOS/RealtimeDesktop",
+                     contents / "Helpers/realtime-desktop", contents / "Helpers/LaunchBridge"):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o022 or info.st_nlink != 1
+                        or not 0 < info.st_size <= 256 << 20):
+                    raise provision.Failure(failure)
+                digest.update(struct.pack(">Q", info.st_size))
+                for block in iter(lambda: stream.read(262144), b""):
+                    digest.update(block)
+                current = path.lstat()
+                if (not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns
+                        or stream.tell() != info.st_size):
+                    raise provision.Failure(failure)
+        return digest.hexdigest()
+    except (OSError, RuntimeError):
+        raise provision.Failure(failure) from None
+
+
+def selected_bundle(selected):
+    choice = selection()
+    if choice.build != selected:
+        raise provision.Failure("Selected Mac build changed. " + NO_BILLING)
+    if choice.digest is None:
+        folder = DIST if selected is None else DIST / f"Mac Build {selected}"
+        return folder / "Realtime Desktop.app"
+    if installed_digest() != choice.digest:
+        raise provision.Failure("The installed app changed. Verify it before running setup "
+                                "with --use-installed again. " + NO_BILLING)
+    return installed_bundle()
+
+
+@contextmanager
+def voice_lock(*, diagnose=False):
+    fd = os.open(DIST / ".voice-lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or info.st_nlink != 1):
+            raise provision.Failure("Voice preview lock is unsafe. " + NO_BILLING)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if diagnose:
+                check_duplicate(selected_build())
+            raise provision.Failure("Quit the active voice session before changing the selection.") from None
+        yield
+
+
+def save_selection(previous, data):
+    target = DIST / ".voice-build"
+    if previous != selection():
+        raise provision.Failure("Selection changed. Run setup again.")
+    if data is None:
+        target.unlink()
+        return
+    with tempfile.NamedTemporaryFile(dir=DIST, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            output.write(data.encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def change_selection(*, installed):
+    try:
+        info = DIST.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise provision.Failure("Use a private desktop/dist folder for setup.")
+        with voice_lock():
+            before = selection()
+            previous = before.previous if before.digest else before.build
+            if not installed:
+                if before.digest:
+                    save_selection(before, previous + "\n" if previous else None)
+                return None
+            bundle = installed_bundle()
+            digest = installed_digest()
+            identity = app_identity(bundle / "Contents/MacOS/RealtimeDesktop")
+            number = identity[0]
+            if not re.fullmatch("[1-9][0-9]{0,11}", number) or int(number) < 33:
+                raise provision.Failure("Installed voice requires Build 33 or later.")
+            if digest != installed_digest():
+                raise provision.Failure("The installed app changed. Verify it before selecting it again.")
+            save_selection(before, f"installed-v1 {number} {digest} {previous or '-'}\n")
+            return bundle, identity
+    except OSError:
+        raise provision.Failure("Cannot save the voice selection. Check access to desktop/dist.") from None
+
+
+def bind_installed():
+    return change_selection(installed=True)
+
+
+def unbind_installed():
+    change_selection(installed=False)
 
 
 def app_identity(app=None):
@@ -169,7 +308,9 @@ def running_build(pid):
         match = re.fullmatch(re.escape(os.fsencode(DIST)) +
                              rb"/(?:Mac Build ([1-9][0-9]{0,11})/)?Realtime Desktop\.app/Contents/MacOS/RealtimeDesktop",
                              path)
-        if not match:
+        # Compare the process path before Path can collapse duplicate
+        # separators or ".". No other copy in Applications is eligible.
+        if not match and path != os.fsencode(installed_bundle() / "Contents/MacOS/RealtimeDesktop"):
             return None
         app = Path(os.fsdecode(path))
         info = app.parents[1] / "Info.plist"
@@ -188,7 +329,7 @@ def running_build(pid):
         if (meta.get("CFBundleIdentifier") != "com.cdreetz.RealtimeDesktop"
                 or meta.get("CFBundleExecutable") != app.name or meta.get("CFBundlePackageType") != "APPL"
                 or not re.fullmatch("[1-9][0-9]{0,11}", number)
-                or (match[1] and match[1] != number.encode("ascii"))
+                or (match and match[1] and match[1] != number.encode("ascii"))
                 or process_record(pid) != record):
             return None
         return RunningCopy(pid, app, number, started)
@@ -207,7 +348,11 @@ def running_identity(copy):
     bridge = helper.with_name("LaunchBridge")
     if int(copy.build) >= 32 or bridge.exists():
         paths.append(bridge)
-    for directory in (DIST, contents.parent.parent, contents.parent, contents,
+    # Validate the actual installation tree. An installed process need not
+    # have a development dist directory beside the setup script.
+    installed = installed_bundle()
+    root = installed.parent.parent if contents.parent == installed else DIST
+    for directory in (root, contents.parent.parent, contents.parent, contents,
                       copy.app.parent, helper.parent):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
@@ -281,10 +426,10 @@ def check_duplicate(build):
 def preflight(check_only=False, *, diagnose=False):
     if not shutil.which("prime") or not shutil.which("ssh") or not hasattr(connect.select, "kqueue"):
         raise provision.Failure("Check the Prime CLI, OpenSSH and macOS Python installation.")
-    identity = app_identity()
     selected = selected_build()
-    folder = DIST if selected is None else DIST / f"Mac Build {selected}"
-    if (connect.APP != folder / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+    bundle = selected_bundle(selected)
+    identity = app_identity()
+    if (connect.APP != bundle / "Contents/MacOS/RealtimeDesktop"
             or (selected is not None and identity[0] != selected)):
         raise provision.Failure("Selected Mac build changed or does not match. " + NO_BILLING)
     if not check_only:
@@ -294,7 +439,6 @@ def preflight(check_only=False, *, diagnose=False):
         # These nonactivating probes run only on a signed, version-checked
         # copy. A missing grant should never prevent a preview session.
         import setup_access
-        bundle = connect.APP.parents[2]
         bridge = connect.bridge_for(connect.APP)
         if bridge is not None:
             # Fail before allocating a GPU if Launch Services cannot start
@@ -308,9 +452,24 @@ def preflight(check_only=False, *, diagnose=False):
                                         "app in Finder. " + NO_BILLING)
         for line in setup_access.voice_summary(bundle, identity[0], bridge is not None):
             print(line, flush=True)
-        if selected_build() != selected or app_identity() != identity:
+        if selected_bundle(selected) != bundle or app_identity() != identity:
             raise provision.Failure("The Mac app changed during the permission check. " + NO_BILLING)
     return identity
+
+
+def select_launcher():
+    selected = selected_build()
+    connect.APP = selected_bundle(selected) / "Contents/MacOS/RealtimeDesktop"
+    return selected
+
+
+def recheck_target(path, identity):
+    """Repeat after the SSH handshake, before starting the credentialed child."""
+    try:
+        if path != connect.APP or preflight() != identity:
+            raise provision.Failure("The selected application changed. Reopen the voice shortcut.")
+    except provision.Failure as error:
+        raise connect.Failure(str(error)) from None
 
 
 def create(client):
@@ -419,10 +578,12 @@ def run(client, existing=None, check_only=False, *, identity=None):
                   "Keep this window open. In the app, wait for Controller connected, then choose Start mic. "
                   "Quit the app to disconnect.", flush=True)
         args = [sandbox] + (["--check-only"] if check_only else [])
+        options = {}
         if owned:
-            # Require the new archive's authenticated profile before launch.
-            return connect.main(args, provisioned_profile="prime-vision-small-en-v1")
-        return connect.main(args)
+            options["provisioned_profile"] = "prime-vision-small-en-v1"
+        if not check_only:
+            options["verify_target"] = lambda path: recheck_target(path, before)
+        return connect.main(args, **options)
     finally:
         if owned:
             try:
@@ -507,25 +668,11 @@ def main():
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        selected = selected_build()
-        if selected is not None:
-            connect.APP = DIST / f"Mac Build {selected}" / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+        select_launcher()
         if "--preflight" in sys.argv:
             return offline()
         check_only = "--check-only" in sys.argv
-        fd = os.open(DIST / ".voice-lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        with os.fdopen(fd, "r+b") as lock:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                    or info.st_mode & 0o022 or info.st_nlink != 1):
-                raise provision.Failure("Voice preview lock is unsafe. " + NO_BILLING)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if not check_only:
-                    check_duplicate(selected)
-                print("A voice preview is already running. Check the other Terminal window.")
-                return 1
+        with voice_lock(diagnose=not check_only):
             identity = preflight(check_only, diagnose=not check_only)
             print(f"Checked Realtime Desktop · Build {identity[0]}.", flush=True)
             existing = choose_server()

@@ -53,6 +53,21 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ## Try voice on this development Mac
 
+### Keep setup and voice on one installed app
+
+For Build 33 or later, install a trusted copy at `~/Applications/Realtime Desktop.app`. From the checkout’s `desktop` directory, run the first command once. The second command checks the selection without changing permissions.
+
+```sh
+./"Set Up Realtime Desktop.command" --use-installed
+./"Set Up Realtime Desktop.command" --compare-running
+```
+
+**Try Realtime Voice**, **Set Up Realtime Desktop** and the direct private connector now select this exact installation. Double-click **Set Up Realtime Desktop.command** for help opening the appropriate settings pane. If another copy is already running, save your work and quit it before starting voice.
+
+The selection records the build number and a digest of the launcher, helper, bridge and app metadata. A missing or changed installation stops the launch. After verifying an intentional update, run `--use-installed` again. A changed signature may require a new macOS grant. To return to the previous checkout selection, run `./"Set Up Realtime Desktop.command" --use-development`. This works even if the installed copy has been removed. The checkout installer also requires that step before it can replace an installed selection.
+
+### Using a build from the checkout
+
 For Build 28, look for **Build 28** in Terminal and in the app’s title bar. A local `dist/.voice-build` containing `28` selects `dist/Mac Build 28/Realtime Desktop.app`. The voice shortcut verifies that build number. Without the marker the voice shortcut opens `dist/Realtime Desktop.app`. Keep any older authorized copy installed. Quit it before launching another copy so it doesn’t hold Global Stop.
 
 Starting with Build 32, private voice sessions use macOS Launch Services, the same launch method as the setup check. The signed bridge checks the selected app and waits for a new instance to finish launching. It rejects other running copies, a replaced binary or a missing bridge. Keep the Terminal window open during the session. Closing the connection asks only that new instance to quit. If the bridge disappears, the new app also monitors its exit. Earlier builds still use direct launches and may have different permissions in a voice session.
@@ -91,7 +106,7 @@ To test an actual launch, use **Session settings → Launch only → Apply and r
 
 Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. To include the screenshot model, append `--private-vision` to the `provision.py` archive command. The installer checks the trusted archive digest and rejects older bootstraps without vision support before uploading. Manual provisioning defaults to the text-only planner. The app itself never allocates a GPU.
 
-If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` and the voice shortcut both use the `dist/.voice-build` selection. Without a selection, they open `dist/Realtime Desktop.app`.
+With a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` and the voice shortcut both use the `dist/.voice-build` selection. This can point to the verified installed copy or a numbered build in `dist`. Without a selection, they open `dist/Realtime Desktop.app`.
 
 ```sh
 python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only
@@ -181,7 +196,7 @@ The embedded WebKit page loads the bundled `/mic.js` AudioWorklet from its own l
 
 The installer verifies the signature and copies the app into `~/Applications`. The commands above assume no numbered voice selection. If `dist/.voice-build` selects a numbered build, the installer stops and prints the command for the selected copy. For example, use `packaging/macos/install.sh --selected 28` when the voice shortcut selects Build 28. A mismatch or a changed source stops installation. Quit a previous installation and add `--replace` to update it.
 
-Installation leaves the development shortcuts pointing at their original copy under `dist`. Check permissions in the copy you launch. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
+Installation leaves the development shortcuts pointing at their original copy under `dist`. [Select the installed app](#keep-setup-and-voice-on-one-installed-app) to use that copy for setup and private voice. Check permissions in the copy you launch. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
 
 ## Replay speech through the packaged Mac panel
 

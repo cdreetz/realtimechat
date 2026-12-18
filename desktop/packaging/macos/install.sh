@@ -53,7 +53,11 @@ def identity(bundle):
 
 try:
     source = Path.cwd() / sys.argv[1]
-    selected = voice.selected_build()
+    choice = voice.selection()
+    if choice.digest:
+        sys.exit("Voice is pinned to the installed app. Run Set Up Realtime Desktop.command "
+                 "with --use-development before replacing it.")
+    selected = choice.build
     if selected != (sys.argv[2] or None):
         if selected:
             sys.exit(f"Voice selects Build {selected}. To install that copy, use "
@@ -65,7 +69,7 @@ try:
         sys.exit("Selected build and signed app version disagree. Verify dist/.voice-build.")
     if len(sys.argv) == 4 and identity(Path(sys.argv[3]))[0] != stamp:
         sys.exit("The staged app differs from the selected source. Nothing installed.")
-    if selected != voice.selected_build():
+    if choice != voice.selection():
         sys.exit("Voice selection changed. Verify dist/.voice-build and retry.")
     print(stamp[0], stamp[1], files)
 except voice.provision.Failure as error:

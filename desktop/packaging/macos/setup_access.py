@@ -13,6 +13,9 @@ BASE = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
 UNKNOWN = "Cannot verify this copy. Use Check setup in the selected app."
 CHANGED = "The selected build changed. Run setup again."
 REVEAL = './"Set Up Realtime Desktop.command" --reveal'
+CHECK = './"Set Up Realtime Desktop.command" --check-only'
+DEVELOPMENT = './"Set Up Realtime Desktop.command" --use-development'
+INSTALLED = "~/Applications/Realtime Desktop.app"
 SCREEN_PANE = "Screen & System Audio Recording"
 
 
@@ -40,6 +43,48 @@ def helper_step(build):
             "Keep the switch on. Use Check setup in this build. If needed, quit and reopen it.")
 
 
+def location(bundle, build):
+    """Return only known, nonpersonal locations for process comparisons."""
+    if bundle == voice.installed_bundle():
+        return INSTALLED
+    if bundle == voice.DIST / "Realtime Desktop.app":
+        return "dist/Realtime Desktop.app"
+    if bundle == voice.DIST / f"Mac Build {build}/Realtime Desktop.app":
+        return f"dist/Mac Build {build}/Realtime Desktop.app"
+    raise FAIL(UNKNOWN)
+
+
+def choose_copy(installed):
+    """Only these explicit commands change the voice selection. Neither launches an app."""
+    if sys.platform != "darwin":
+        raise FAIL("Run this shortcut on the Mac.")
+    if installed:
+        try:
+            bundle, identity = voice.bind_installed()
+        except (FAIL, OSError, ValueError, subprocess.SubprocessError):
+            raise FAIL(f"Cannot verify Build 33 or later at {INSTALLED}. "
+                       "Check the installed app and its Launch Services bridge. "
+                       f"To select the development copy explicitly, run {DEVELOPMENT}") from None
+        if bundle != voice.installed_bundle() or int(identity[0]) < 33:
+            raise FAIL(CHANGED)
+        selected = identity[0]
+        print(f"Selected for Try Realtime Voice · Build {selected}\n{bundle}")
+        print(f"After replacing this app, select it again. To switch back, run {DEVELOPMENT}")
+    else:
+        voice.unbind_installed()
+        selected = voice.selected_build()
+        bundle = voice.selected_bundle(selected)
+        expected = voice.DIST if selected is None else voice.DIST / f"Mac Build {selected}"
+        if bundle != expected / "Realtime Desktop.app":
+            raise FAIL(CHANGED)
+        label = f"Build {selected}" if selected else "root dist app"
+        print(f"Development selection · {label}\n{bundle}")
+    print("No app was launched. Permissions are unchanged.")
+    if selected and int(selected) >= 28:
+        print(f"To check this copy, run {CHECK}")
+    return 0
+
+
 def identify():
     selected = voice.selected_build()
     if selected is None:
@@ -48,11 +93,15 @@ def identify():
     if int(selected) < 28:
         raise FAIL(f"Try Realtime Voice selects Build {selected}. This setup needs Build 28 or later. "
                    "No copy was opened.")
-    bundle = voice.DIST / f"Mac Build {selected}" / "Realtime Desktop.app"
-    voice.connect.APP = bundle / "Contents/MacOS/RealtimeDesktop"
-    identity = voice.app_identity()
+    bundle = voice.selected_bundle(selected)
+    if bundle != voice.DIST / f"Mac Build {selected}/Realtime Desktop.app" and (
+            bundle != voice.installed_bundle() or int(selected) < 33):
+        raise FAIL(CHANGED)
+    app = bundle / "Contents/MacOS/RealtimeDesktop"
+    identity = voice.app_identity(app)
     if identity[0] != selected:
         raise FAIL(CHANGED)
+    voice.connect.APP = app
     return bundle, identity
 
 
@@ -117,7 +166,7 @@ def compare_running():
     def describe(path, number, permissions):
         app, helper, screen = permissions
         screen_text = "not checked" if screen is None else "allowed" if screen else "needed"
-        return (f"Build {number} · dist/{path.relative_to(voice.DIST)}\n"
+        return (f"Build {number} · {location(path, number)}\n"
                 f"  Accessibility {'allowed' if app else 'needed'} · "
                 f"Helper {'passed' if helper else 'unavailable'} · Screen Recording {screen_text}")
 
@@ -139,6 +188,7 @@ def compare_running():
             if copy is None or voice.running_build(pid) != copy:
                 raise FAIL(UNKNOWN)
             path = copy.app.parents[2]
+            where = location(path, copy.build)
             if path in checked:
                 reason = "selected copy" if path == bundle else "same copy already checked"
                 lines.append(f"PID {pid} · Build {copy.build} · {reason}")
@@ -161,7 +211,7 @@ def compare_running():
             if step and other_grant is None:
                 granted = allowed if step[0] == "Accessibility" else capture is True
                 if granted:
-                    other_grant = f"Build {copy.build} at dist/{path.relative_to(voice.DIST)}"
+                    other_grant = f"Build {copy.build} at {where}"
         except (FAIL, OSError, ValueError, subprocess.SubprocessError):
             failed = True
             lines.append(f"PID {pid} · Unable to verify this running copy or its access.")
@@ -173,7 +223,7 @@ def compare_running():
             lines.append(f"{other_grant} already has access under {step[1]}. Keep its grant.")
         lines.append(instruction(build, step))
         lines.append(f"Select it in Finder with {REVEAL}")
-        lines.append(f"Drag this exact copy from Finder · dist/{bundle.relative_to(voice.DIST)}")
+        lines.append(f"Drag this exact copy from Finder · {location(bundle, build)}")
     elif app and not helper:
         lines.append(helper_step(build))
     if int(build) < 32:
@@ -199,14 +249,16 @@ def voice_summary(bundle, build, via_bridge):
         states.append("Screen Recording " + ("allowed" if screen else "needed"))
         if not app and not screen:
             states[-1] += f" ({SCREEN_PANE})"
-    lines = [f"Selected Build {build} · Finder · " + " · ".join(states)]
+    installed = bundle == voice.installed_bundle()
+    source = f" · {INSTALLED}" if installed else ""
+    lines = [f"Selected Build {build}{source} · Finder · " + " · ".join(states)]
     step = next_permission(major, app, helper, screen)
     if step:
         lines.append("Preview works without these grants.")
         lines.append(instruction(build, step))
         lines.append("Click +, press Shift-Command-G and paste this exact app path.")
         lines.append(str(bundle))
-        if major >= 14 and bundle.parent.name == f"Mac Build {build}":
+        if major >= 14 and (installed or bundle.parent.name == f"Mac Build {build}"):
             lines.append(f"Keep grants for other copies. Select this one in Finder with {REVEAL}")
     elif app and not helper:
         lines.append(helper_step(build))
@@ -246,7 +298,7 @@ def guide(check_only, *, reveal_only=False):
         reveal(bundle)
         print(f"Revealed Build {build} in Finder. Voice selection and permissions are unchanged.")
         return 0
-    print(f"Checking Finder access for Build {build} only. A grant for another build may not apply.",
+    print(f"Checking Finder access for Build {build} only. A grant for another build or copy may not apply.",
           flush=True)
     app, helper, screen = status(bundle, build)
     if identify() != (bundle, identity):
@@ -273,11 +325,11 @@ def guide(check_only, *, reveal_only=False):
         print(f"To reveal only the selected copy in Finder, run {REVEAL}")
         return 1
     target, pane, _ = step
-    print(f"\nDrag Realtime Desktop.app from the selected Mac Build {build} folder")
+    print("\nDrag this exact Realtime Desktop.app from the Finder selection")
     print(f"into Privacy & Security → {pane}, then turn on its switch.")
     print("If you use +, press Shift-Command-G and paste the full app path printed above.")
     print("If the switch is on but access still fails, remove and re-add only the entry "
-          f"you can identify as Build {build}. Leave other entries in place.")
+          "you can identify by the exact path above. Leave other entries in place.")
     print("Quit any running copy after granting access. Run setup again to check the next step.",
           flush=True)
     reveal(bundle)
@@ -287,11 +339,13 @@ def guide(check_only, *, reveal_only=False):
 
 
 def main(args):
+    if args in (["--use-installed"], ["--use-development"]):
+        return choose_copy(args == ["--use-installed"])
     if args == ["--compare-running"]:
         return compare_running()
     if args not in ([], ["--check-only"], ["--reveal"]):
         raise FAIL("Use Set Up Realtime Desktop.command with --check-only, --reveal, "
-                   "--compare-running or no flags.")
+                   "--compare-running, --use-installed, --use-development or no flags.")
     return guide("--check-only" in args, reveal_only="--reveal" in args)
 
 
