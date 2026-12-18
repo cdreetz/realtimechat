@@ -7,10 +7,13 @@ from pathlib import Path
 import re
 import secrets
 import selectors
+import socket
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 # Use an executable stand-in for the isolated Piper worker; it never consumes speech.
 # The protocol and actual PCM flow are checked by rt-speech and the model replay.
@@ -31,6 +34,10 @@ def run(binary, speech, home):
     auth = {"Authorization": "Bearer " + token}
     requests = []
     release = threading.Event()
+    # A closed client socket must release both the gateway slot and the
+    # actual upstream connection, including while waiting for headers.
+    cancelled = {f"interrupt-{phase}-{n}": (threading.Event(), threading.Event())
+                 for phase in ("waiting", "streaming") for n in range(5)}
 
     class Upstream(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -54,7 +61,33 @@ def run(binary, speech, home):
             if (data["model"] != route or self.headers.get("X-Private") is not None
                     or self.headers.get("X-Prime-Team-ID") is not None):
                 return self.reply(b"invalid upstream", 400)
-            if data["messages"][0]["content"] == "redirect":
+            prompt = data["messages"][0]["content"]
+            if prompt in cancelled:
+                accepted, closed = cancelled[prompt]
+                if prompt.startswith("interrupt-streaming"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b"data: {}\n\n")
+                    self.wfile.flush()
+                accepted.set()
+                self.connection.settimeout(4)
+                try:
+                    if self.connection.recv(1) == b"":
+                        closed.set()
+                except ConnectionResetError:
+                    closed.set()
+                except socket.timeout:
+                    pass
+                return
+            if prompt == "limited":
+                self.send_response(429)
+                self.send_header("Retry-After", "35")
+                self.send_header("X-Private", "never return")
+                self.end_headers()
+                self.wfile.write(b"provider diagnostics")
+                return
+            if prompt == "redirect":
                 self.send_response(307)
                 self.send_header("Location", "/leaked")
                 self.end_headers()
@@ -131,6 +164,47 @@ def run(binary, speech, home):
         finally:
             conn.close()
         assert len(requests) == 5
+        for phase in ("waiting", "streaming"):
+            elapsed = []
+            for n in range(5):
+                prompt = f"interrupt-{phase}-{n}"
+                accepted, closed = cancelled[prompt]
+                conn = HTTPConnection("127.0.0.1", port, timeout=4)
+                try:
+                    payload = {**body, "messages": [dict(role="user", content=prompt)]}
+                    conn.request("POST", "/v1/" + chat, json.dumps(payload), headers)
+                    assert accepted.wait(2), (phase, "upstream request missing", n)
+                    if phase == "streaming":
+                        partial = conn.getresponse()
+                        assert partial.status == 200 and partial.readline() == b"data: {}\n"
+                    start = time.monotonic()
+                    if phase == "streaming":
+                        partial.close()
+                finally:
+                    conn.close()
+                assert closed.wait(2), (phase, "upstream still open", n)
+                elapsed.append((time.monotonic() - start) * 1000)
+            print(f"Disconnect {phase} n={len(elapsed)} upstream close ms "
+                  f"median={median(elapsed):.3f} max={max(elapsed):.3f}")
+        assert len(requests) == 15
+
+        # Observe the real HTTP contract, including the absence of arbitrary
+        # upstream headers. Revisions must not restart a rate-limited request.
+        for prompt in ("limited", "partial revision", "final"):
+            conn = HTTPConnection("127.0.0.1", port, timeout=4)
+            try:
+                payload = {**body, "messages": [dict(role="user", content=prompt)]}
+                conn.request("POST", "/v1/" + chat, json.dumps(payload), headers)
+                response = conn.getresponse()
+                assert response.status == 429 and not response.read()
+                assert response.getheader("X-Private") is None
+                assert response.getheader("Cache-Control") == "no-store"
+                assert 1 <= int(response.getheader("Retry-After")) <= 35
+            finally:
+                conn.close()
+        assert len(requests) == 16
+        assert json.loads(call(chat, 200, headers, {**body, "stream": False})) == {"worker": "verified"}
+        assert len(requests) == 17 and requests[-1][0] == "worker"
         for role, credential, path in requests:
             assert credential == "Bearer " + keys[role]
             assert path in (f"/{role}/v1/models", f"/{role}/v1/chat/completions")

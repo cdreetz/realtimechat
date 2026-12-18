@@ -150,6 +150,8 @@ All requests require one bearer credential. Browser-originated requests and redi
 
 An upstream HTTP 429 temporarily pauses new completion requests to that provider within the gateway process. The gateway returns 429 immediately with the remaining whole seconds rounded up. It limits a single numeric `Retry-After` value to 1–60 seconds and uses one second for missing, ambiguous or nonnumeric values. A separately configured worker stays available. Requests already sent upstream may continue. Health checks and local capacity limits are independent.
 
+The chat relay allows up to 4 MiB per response. Foreground requests have a 25-second budget and worker requests have 90 seconds, including time spent waiting for headers. A client that stops reading loses its upstream stream and slot when that budget expires. A disconnect releases both immediately. An incomplete stream is an error. Closing the connection cannot guarantee that a hosted provider stops computing or billing.
+
 For an API planner behind the gateway, run the gateway binary directly with `RT_REQUIRE_CUDA=1`, `RT_GATEWAY_TOKEN` injected by a secret manager, the speech paths above and an HTTPS `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL` and provider-specific `RT_CHAT_API_KEY`. The provider must support the models endpoint, streamed Chat Completions, tool calls and the desktop request parameters. To isolate workers use `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL` and `RT_WORKER_API_KEY`. If the worker URL is absent both roles use the planner. The Mac receives only the gateway token. External API compatibility requires a separate provider check.
 
 ## Verification

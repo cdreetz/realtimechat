@@ -2,10 +2,10 @@
 //! behind SSH or a TLS reverse proxy. Never expose the model's own HTTP port.
 mod cooldown;
 mod jobs;
+mod relay;
 mod voice;
 
 use axum::{
-    body::Body,
     extract::{DefaultBodyLimit, Request, State, WebSocketUpgrade},
     http::{header, StatusCode, Uri},
     middleware::{self, Next},
@@ -291,15 +291,18 @@ async fn forward(
     // Local capacity rejections carry no upstream rate-limit information.
     let permit = capacity.admit(stream).await?;
     body["model"] = json!(backend.model);
+    let timeout = Duration::from_secs(if stream { 25 } else { 90 });
     let request = backend
         .client
         .post(format!("{}/chat/completions", backend.base))
-        .timeout(Duration::from_secs(if stream { 25 } else { 90 }))
+        .timeout(timeout)
         .json(&body);
     // A concurrent 429 may arrive during worker admission or serialization.
     if let Some(rejection) = backend.cooldown.rejection() {
         return Ok(rejection);
     }
+    // Header wait and body forwarding share one absolute budget.
+    let deadline = tokio::time::Instant::now() + timeout;
     let upstream = backend
         .authenticated(request)
         .send()
@@ -311,21 +314,6 @@ async fn forward(
     if !upstream.status().is_success() {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    // Body owns the upstream response and its permit. Client disconnect drops
-    // both without waiting for the rest of a speculative completion.
-    let chunks = futures_util::stream::try_unfold(
-        (upstream, permit, 0usize),
-        |(mut response, slot, total)| async move {
-            let Some(bytes) = response.chunk().await.map_err(std::io::Error::other)? else {
-                return Ok::<_, std::io::Error>(None);
-            };
-            let total = total + bytes.len();
-            if total > 4 * 1024 * 1024 {
-                return Err(std::io::Error::other("Oversized planner response"));
-            }
-            Ok(Some((bytes, (response, slot, total))))
-        },
-    );
     let mime = if stream {
         "text/event-stream"
     } else {
@@ -336,7 +324,7 @@ async fn forward(
             (header::CONTENT_TYPE, mime),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        Body::from_stream(chunks),
+        relay::body(upstream, permit, deadline),
     )
         .into_response())
 }
