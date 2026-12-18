@@ -1,0 +1,10 @@
+Desktop warm-up completed in 4826 ms.
+Conversation warm-up completed in 409 ms.
+TRIAL {"final_to_token_ms": 138.0694979998225, "final_to_pcm_ms": 526.0773709997011, "final_to_reply_ms": 379.9961409995376, "model_to_action_ms": 355.78515299948776}
+TRIAL {"final_to_token_ms": 54.32549299985112, "final_to_pcm_ms": 386.8657430002713, "final_to_reply_ms": 294.3102799999906, "model_to_action_ms": 0.1010389996736194}
+TRIAL {"final_to_token_ms": 34.63419600029738, "final_to_pcm_ms": 375.96157000007224, "final_to_reply_ms": 277.761840000494, "model_to_action_ms": 138.24673300041468}
+final_to_token_ms median 54.3 p95 138.1
+final_to_pcm_ms median 386.9 p95 526.1
+final_to_reply_ms median 294.3 p95 380.0
+model_to_action_ms median 138.2 p95 355.8
+Passed live speech, agent, tool, worker, restart and launcher checks

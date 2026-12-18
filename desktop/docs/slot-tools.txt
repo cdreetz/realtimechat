@@ -1,0 +1,41 @@
+Packaged build, one slot, first 3 trials with stable text 800 ms in advance.
+Desktop warm-up completed in 4466 ms.
+Conversation warm-up completed in 618 ms.
+TRIAL {"final_to_token_ms": 111.27738900086115, "final_to_pcm_ms": 472.45369800020853, "final_to_reply_ms": 332.86410800064914, "model_to_action_ms": 293.5851370002638}
+TRIAL {"final_to_token_ms": 136.00915799997892, "final_to_pcm_ms": 487.1503660006056, "final_to_reply_ms": 348.7151230001473, "model_to_action_ms": 0.07681599981879117}
+TRIAL {"final_to_token_ms": 145.32097799929033, "final_to_pcm_ms": 484.47743899942, "final_to_reply_ms": 360.25200999938534, "model_to_action_ms": 149.28971699919202}
+final_to_token_ms median 136.0 p95 145.3
+final_to_pcm_ms median 484.5 p95 487.2
+final_to_reply_ms median 348.7 p95 360.3
+model_to_action_ms median 149.3 p95 293.6
+Passed live speech, agent, tool, worker, restart and launcher checks
+One slot, final only after repeating warm-up
+Desktop warm-up completed in 124 ms.
+Conversation warm-up completed in 346 ms.
+TRIAL {"final_to_token_ms": 133.3186060001026, "final_to_pcm_ms": 430.5831629999375, "final_to_reply_ms": 326.5958279998813, "model_to_action_ms": 919.0799319994767}
+TRIAL {"final_to_token_ms": 84.88505300010729, "final_to_pcm_ms": 373.4785260003264, "final_to_reply_ms": 261.1393480001425, "model_to_action_ms": 640.601580999828}
+TRIAL {"final_to_token_ms": 108.3908970003904, "final_to_pcm_ms": 369.5958950002023, "final_to_reply_ms": 287.01129399996717, "model_to_action_ms": 626.1292819999653}
+final_to_token_ms median 108.4 p95 133.3
+final_to_pcm_ms median 373.5 p95 430.6
+final_to_reply_ms median 287.0 p95 326.6
+model_to_action_ms median 640.6 p95 919.1
+Passed live speech, agent, tool, worker, restart and launcher checks
+Three slots, warm-up then 3 with 800 ms advance and 3 final only
+Desktop warm-up completed in 4584 ms.
+Conversation warm-up completed in 711 ms.
+TRIAL {"final_to_token_ms": 126.30198099941481, "final_to_pcm_ms": 461.5784449997591, "final_to_reply_ms": 312.5215999998545, "model_to_action_ms": 215.01947500019014}
+TRIAL {"final_to_token_ms": 50.53530100030912, "final_to_pcm_ms": 359.55749100048706, "final_to_reply_ms": 258.9605749999464, "model_to_action_ms": 0.10441399990668288}
+TRIAL {"final_to_token_ms": 27.85260600012407, "final_to_pcm_ms": 301.67205300040223, "final_to_reply_ms": 212.38505100063776, "model_to_action_ms": 0.08616000013716985}
+final_to_token_ms median 50.5 p95 126.3
+final_to_pcm_ms median 359.6 p95 461.6
+final_to_reply_ms median 259.0 p95 312.5
+model_to_action_ms median 0.1 p95 215.0
+Passed live speech, agent, tool, worker, restart and launcher checks
+TRIAL {"final_to_token_ms": 28.650619000472943, "final_to_pcm_ms": 311.0470100000384, "final_to_reply_ms": 218.822204999924, "model_to_action_ms": 580.5214979991433}
+TRIAL {"final_to_token_ms": 28.756986999724177, "final_to_pcm_ms": 350.3437560002567, "final_to_reply_ms": 247.4973090002095, "model_to_action_ms": 565.3434229998311}
+TRIAL {"final_to_token_ms": 26.93076099967584, "final_to_pcm_ms": 307.0768389998193, "final_to_reply_ms": 222.20334200028447, "model_to_action_ms": 621.8649040001765}
+final_to_token_ms median 28.7 p95 28.8
+final_to_pcm_ms median 311.0 p95 350.3
+final_to_reply_ms median 222.2 p95 247.5
+model_to_action_ms median 580.5 p95 621.9
+Passed live speech, agent, tool, worker, restart and launcher checks

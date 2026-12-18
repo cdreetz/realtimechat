@@ -114,3 +114,34 @@ After the speech backlog and microphone restart fixes, the [extracted release](c
 Combined resident memory grew from 409.70 to 490.83 MiB between the second and last blocks. The app peaked at 213.10 MiB and the Piper child at 278.30 MiB in this run. The [isolated speech worker test](piper.md) examines how much memory the voice runtime retains over a longer series. The two model servers are outside both measurements.
 
 The three slowest ordinary first-audio arrivals were turns 11, 57 and 17. They took 808.06, 251.77 and 127.77 ms respectively from final transcript to first token. Once the first token arrived, each took a further 208–233 ms to deliver PCM. The recorded first-token interval accounts for most of the difference between these turns. The old trace has no request start times, server queue data or prompt-cache counters to identify the underlying cause.
+
+## Scheduling and worker interference
+
+Two 12-vCPU Prime hosts ran the same release-mode service, Whisper base.en, Piper and resident Qwen3 1.7B Q8 model. The service executable had SHA-256 `19154a689d7e76b90963d036bcb8f8fb83bbbe7ee9a82e00877ca796deba7bab`. This was the integration build with Stop acknowledgements, before the final UI and voice-toggle changes. The test uses a WebSocket client without a browser. Each foreground model server started fresh and received one separate preview warm-up before its first session. The second session reused that server. The two-thread worker server stayed separate. A solo session submitted no tasks.
+
+The [reference configuration](inference.md) used three foreground slots with four threads, a context of 16,384 tokens and `--load-mode none`. Host A changed only `--parallel 3` to `--parallel 1`. Host B instead added `--batch-size 64 --ubatch-size 64` to the three-slot configuration. The reference ran before the change on each host. Worker order reversed between hosts.
+
+Each row covers 30 voice turns, with 24 ordinary replies and six interruptions. All 192 numeric responses and 48 interruptions passed across the eight sessions. Speech timing starts at the final transcript and ends at the first PCM packet at the client. Times in each measurement column are median / p95 / maximum in milliseconds.
+
+| Host and run order | Three slots | Changed configuration |
+| --- | --- | --- |
+| A, workers first | [308.76 / 1,216.33 / 1,471.33](latency-a-workers.jsonl) | [283.36 / 566.39 / 666.06](latency-a1-workers.jsonl) |
+| A, solo second | [251.03 / 356.67 / 371.06](latency-a-solo.jsonl) | [257.48 / 419.91 / 499.64](latency-a1-solo.jsonl) |
+| B, solo first | [298.00 / 1,249.94 / 1,872.57](latency-b-solo.jsonl) | [303.45 / 921.58 / 928.23](latency-b64-solo.jsonl) |
+| B, workers second | [272.49 / 635.85 / 839.01](latency-b-workers.jsonl) | [268.28 / 480.16 / 857.26](latency-b64-workers.jsonl) |
+
+On both first reference sessions, turn eleven started two speculative calls before a third request on the final transcript. Both clients heard the same question. Waiting for the first token consumed 1,193 ms on A and 1,625 ms on B. Host A observed a running worker for just 16 ms of that wait. Host B had no worker jobs. The foreground server logs showed a cancelled request still processing while the committed request began. The same outlier can occur without a background job.
+
+One slot reduced the first session's tail, but increased p95 by 63 ms in the second session. Smaller batches helped the tail on B but had little effect on medians. The [host A](latency-a-pairs.jsonl) and [host B](latency-b-pairs.jsonl) comparisons include separate statistics for matching transcripts. Between 22 and 23 of 24 ordinary transcripts matched exactly in each pair. Repeated phrases, order and prompt caching limit the comparison. Test a dedicated single foreground slot for a single controller. Keep worker traffic on a separate service.
+
+Run the comparison from the desktop directory. Within each pair, supply reference then candidate even when the candidate ran first. Use `BA` for a reversed execution order. Signed per-turn differences use candidate minus reference. A percentile of these differences can differ from subtracting two percentiles.
+
+```sh
+python3 tests/test_compare_continuous.py
+python3 tests/compare_continuous.py --order AB,AB \
+  docs/latency-a-workers.jsonl docs/latency-a1-workers.jsonl \
+  docs/latency-a-solo.jsonl docs/latency-a1-solo.jsonl
+python3 tests/compare_continuous.py --order AB,AB \
+  docs/latency-b-solo.jsonl docs/latency-b64-solo.jsonl \
+  docs/latency-b-workers.jsonl docs/latency-b64-workers.jsonl
+```
