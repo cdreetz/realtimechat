@@ -4,7 +4,7 @@
 pub use intent::{
     blocks_command, launch_placement, point_color, point_label_matches, stop_phrase, visual_request,
 };
-use rt_protocol::{Action, App};
+use rt_protocol::{Action, App, ChromeMode};
 pub use veto::retracts_or_reports;
 
 /// Transcript updates replace the entire current hypothesis. All IDs are
@@ -240,7 +240,7 @@ struct WindowResult {
 #[derive(Clone, Copy)]
 enum ParallelWindow {
     Pending {
-        app: App,
+        target: intent::WindowRef,
         wire: u64,
         placement_follows: bool,
     },
@@ -285,8 +285,7 @@ impl Turn {
         self.window_results.last().copied().flatten()
     }
 
-    fn placement_source(&self, app: App) -> Option<WindowSource> {
-        let target = intent::WindowRef::App(app);
+    fn placement_source(&self, target: intent::WindowRef) -> Option<WindowSource> {
         if self.intent.previous_app {
             return self.previous_window.filter(|r| r.target == target)?.source;
         }
@@ -408,8 +407,8 @@ impl Engine {
             .any(|a| matches!(a, Action::SnapWindow { .. }))
     }
 
-    /// The prior receipt required by this active built-in placement. A
-    /// standalone named move has no dependency on a previous turn.
+    /// The prior receipt required by this active SnapWindow or Chrome
+    /// Follow. A named standalone move never borrows a previous turn.
     pub fn placement_source(&self, id: u64) -> Option<WindowSource> {
         if self.turn.active == Some(id) {
             self.turn.active_placement
@@ -454,11 +453,20 @@ impl Engine {
             return;
         }
         self.parallel_window = None;
-        let app = match steps {
-            [Action::OpenApp { app }] => *app,
+        let target = match steps {
+            [Action::OpenApp { app }] => intent::WindowRef::App(*app),
             [Action::OpenApp { app }, Action::SnapWindow { app: target, .. }] if app == target => {
-                *app
+                intent::WindowRef::App(*app)
             }
+            // A split cannot infer a pronoun or disambiguate a pair.
+            [Action::Chrome {
+                mode:
+                    ChromeMode::Open
+                    | ChromeMode::NewWindow
+                    | ChromeMode::OpenAt(_)
+                    | ChromeMode::NewWindowAt(_)
+                    | ChromeMode::Place(_),
+            }] => intent::WindowRef::Chrome,
             _ => return,
         };
         let Some(done) = self.confirmed_prefix(steps) else {
@@ -469,12 +477,12 @@ impl Engine {
                 self.parallel_window = self
                     .turn
                     .window_result()
-                    .filter(|r| r.source.is_some() && r.target == intent::WindowRef::App(app))
+                    .filter(|r| r.source.is_some() && r.target == target)
                     .map(ParallelWindow::Received);
             }
         } else if let Some(wire) = wire.filter(|&id| id != 0) {
             self.parallel_window = Some(ParallelWindow::Pending {
-                app,
+                target,
                 wire,
                 placement_follows: done == 0 && steps.len() == 2,
             });
@@ -485,7 +493,7 @@ impl Engine {
     /// pair must hand off to a fresh placement before any reference is valid.
     pub fn parallel_result(&mut self, wire: u64, ok: bool, next_wire: Option<u64>, now_ms: u64) {
         let Some(ParallelWindow::Pending {
-            app,
+            target,
             wire: expected,
             placement_follows,
         }) = self.parallel_window
@@ -502,14 +510,14 @@ impl Engine {
         if ok && placement_follows {
             if let Some(next) = next_wire.filter(|&next| next > wire) {
                 self.parallel_window = Some(ParallelWindow::Pending {
-                    app,
+                    target,
                     wire: next,
                     placement_follows: false,
                 });
             }
         } else if next_wire.is_none() {
             let result = WindowResult {
-                target: intent::WindowRef::App(app),
+                target,
                 at: now_ms,
                 source: (ok && !self.limited).then_some(WindowSource::Parallel(wire)),
             };
@@ -967,7 +975,12 @@ impl Engine {
                 return;
             }
             self.turn.active_placement = match &action {
-                Action::SnapWindow { app, .. } => self.turn.placement_source(*app),
+                Action::SnapWindow { app, .. } => {
+                    self.turn.placement_source(intent::WindowRef::App(*app))
+                }
+                Action::Chrome {
+                    mode: ChromeMode::Follow(_),
+                } => self.turn.placement_source(intent::WindowRef::Chrome),
                 _ => None,
             };
             if self.turn.intent.previous_app && self.turn.active_placement.is_none() {

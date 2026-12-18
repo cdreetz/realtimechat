@@ -31,6 +31,14 @@ pub enum ChromeMode {
     Open,
     NewWindow,
     Pair,
+    /// Activate (or launch) Chrome, then position its verified window.
+    OpenAt(Layout),
+    /// Require a new Chrome window identity before placing it.
+    NewWindowAt(Layout),
+    /// Explicit, local instruction to place an existing Chrome window.
+    Place(Layout),
+    /// Use only the receipt of an earlier, verified Chrome command.
+    Follow(Layout),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

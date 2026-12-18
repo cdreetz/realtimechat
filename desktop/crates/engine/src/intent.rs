@@ -1,7 +1,7 @@
 //! A small English command grammar for the latency-critical path. Start at
 //! the beginning of the utterance and stop at the first unknown clause. Never
 //! search arbitrary text for embedded commands.
-use rt_protocol::{Action, App, Layout};
+use rt_protocol::{Action, App, ChromeMode, Layout};
 mod requests;
 pub use requests::{point_color, point_label_matches, visual_request};
 
@@ -14,7 +14,7 @@ pub(crate) struct Intent {
     pub complete: bool,
     pub question: Option<Question>,
     /// Only the final, standalone pronoun grammar can borrow a previous
-    /// built-in app. A named placement is independent even for the same app.
+    /// app. A named placement is independent even for the same app.
     pub(super) previous_app: bool,
 }
 
@@ -37,11 +37,21 @@ pub(crate) enum Question {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WindowRef {
     App(App),
+    Chrome,
     Native,
 }
 
 pub(super) fn window_ref(action: &Action) -> Option<WindowRef> {
     match action {
+        Action::Chrome {
+            mode:
+                ChromeMode::Open
+                | ChromeMode::NewWindow
+                | ChromeMode::OpenAt(_)
+                | ChromeMode::NewWindowAt(_)
+                | ChromeMode::Place(_)
+                | ChromeMode::Follow(_),
+        } => Some(WindowRef::Chrome),
         Action::FocusWindow { .. } | Action::PlaceWindow { .. } => Some(WindowRef::Native),
         _ => target(action).map(WindowRef::App),
     }
@@ -366,6 +376,12 @@ fn placed_followup(recent: Option<WindowRef>, layout: Layout) -> Intent {
         Some(WindowRef::App(app)) => {
             result.previous_app = true;
             result.actions.push(Action::SnapWindow { app, layout });
+        }
+        Some(WindowRef::Chrome) => {
+            result.previous_app = true;
+            result.actions.push(Action::Chrome {
+                mode: ChromeMode::Follow(layout),
+            });
         }
         Some(WindowRef::Native) => result.actions.push(Action::PlaceWindow {
             target: "it".into(),

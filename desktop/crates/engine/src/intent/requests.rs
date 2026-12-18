@@ -1,7 +1,7 @@
 //! Final-only capabilities. Detection can withhold an incomplete or invalid
 //! request. Only an entire command may authorize an action.
-use super::{native_window, veto, Intent, Question};
-use rt_protocol::{Action, ChromeMode, Corner};
+use super::{native_window, placement, veto, Intent, Question};
+use rt_protocol::{Action, ChromeMode, Corner, Layout};
 
 fn polite<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
     let words = match words {
@@ -44,7 +44,92 @@ fn chrome_windows<'a, 'b>(words: &'a [&'b str], noun: &'static str) -> Option<&'
     }
 }
 
+fn chrome_layout(words: &[&str]) -> Option<Layout> {
+    let (layout, tail) = placement(words)?;
+    screen_tail(tail).then_some(layout)
+}
+
+// A typed hypothesis may end inside "Chrome" or a qualifier. This is
+// only a speculation veto, never a source of dispatch authority.
+fn chrome_prefix(words: &[&str]) -> bool {
+    let ["open" | "launch" | "start", tail @ ..] = words else {
+        return false;
+    };
+    let Some((last, prior)) = tail.split_last() else {
+        return true;
+    };
+    const LEAD: &[&str] = &[
+        "up",
+        "the",
+        "a",
+        "new",
+        "another",
+        "fresh",
+        "brand",
+        "brand-new",
+        "window",
+        "in",
+        "of",
+        "google",
+        "chrome",
+    ];
+    prior.iter().all(|w| LEAD.contains(w)) && LEAD.iter().any(|w| w.starts_with(*last))
+}
+
+// Keep the whole command atomic. The second clause can only position
+// the single Chrome window just requested, never select another target.
+fn single_chrome(tail: &[&str], new: bool) -> Option<ChromeMode> {
+    let layout = match tail {
+        [] => {
+            return Some(if new {
+                ChromeMode::NewWindow
+            } else {
+                ChromeMode::Open
+            })
+        }
+        ["maximized"] => Layout::Maximize,
+        ["," | "and" | "then", ..] => {
+            let rest = tail.strip_prefix(&[","]).unwrap_or(tail);
+            let rest = match rest {
+                ["and", "then", rest @ ..] | ["and" | "then", rest @ ..] => rest,
+                _ => return None,
+            };
+            let ([verb, "it", position @ ..] | [verb, "that", "window", position @ ..]) = rest
+            else {
+                return None;
+            };
+            match (*verb, position) {
+                ("maximize", []) => Layout::Maximize,
+                ("put" | "move" | "snap", words) => chrome_layout(words)?,
+                _ => return None,
+            }
+        }
+        _ => chrome_layout(tail)?,
+    };
+    Some(if new {
+        ChromeMode::NewWindowAt(layout)
+    } else {
+        ChromeMode::OpenAt(layout)
+    })
+}
+
 fn chrome(words: &[&str]) -> Option<ChromeMode> {
+    // Named placement never opens an app. Keep the launch reassurance
+    // below out of the existing-window grammar.
+    if let [verb @ ("move" | "put" | "snap" | "maximize"), rest @ ..] = words {
+        if veto(words) {
+            return None;
+        }
+        let rest = rest.strip_prefix(&["the"]).unwrap_or(rest);
+        let tail = chrome_name(rest)?;
+        let tail = tail.strip_prefix(&["window"]).unwrap_or(tail);
+        let layout = if *verb == "maximize" {
+            tail.is_empty().then_some(Layout::Maximize)?
+        } else {
+            chrome_layout(tail)?
+        };
+        return Some(ChromeMode::Place(layout));
+    }
     // This exact trailing reassurance never conditions the operation on
     // browser state. All other "if" clauses and corrections remain vetoed.
     let words = match words {
@@ -66,20 +151,16 @@ fn chrome(words: &[&str]) -> Option<ChromeMode> {
     let words = words.strip_prefix(&["the"]).unwrap_or(words);
     if let Some(rest) = chrome_name(words) {
         return match rest {
-            [] => Some(ChromeMode::Open),
-            ["in", "a", "new" | "fresh", "window"] | ["in", "new" | "another", "window"] => {
-                Some(ChromeMode::NewWindow)
-            }
-            _ => None,
+            ["in", "a", "new" | "fresh", "window", tail @ ..]
+            | ["in", "new" | "another", "window", tail @ ..] => single_chrome(tail, true),
+            _ => single_chrome(rest, false),
         };
     }
     if let ["a", "new" | "fresh" | "brand-new", rest @ ..]
     | ["a", "brand", "new", rest @ ..]
     | ["new" | "another" | "fresh", rest @ ..] = words
     {
-        return chrome_windows(rest, "window")?
-            .is_empty()
-            .then_some(ChromeMode::NewWindow);
+        return single_chrome(chrome_windows(rest, "window")?, true);
     }
     let rest = match words {
         ["two" | "2", rest @ ..] | ["a", "pair", "of", rest @ ..] => rest,
@@ -712,7 +793,7 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
                     }
                     native_window(words).filter(|action| {
                         matches!(
-                            action, Action::FocusWindow { target } | Action::PlaceWindow { target, .. }
+                            action, Action::FocusWindow { target }
                                 if matches!(target.as_str(), "chrome" | "google chrome")
                         )
                     })
@@ -726,7 +807,11 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
         let action = desktop_file(words).map(|corner| Action::DesktopFile { corner });
         return Some(held(Question::DesktopFile, action, is_final));
     }
-    if !is_final && (prefix(words) || matches!(spoken, [] | ["can" | "could" | "would" | "will"])) {
+    if !is_final
+        && (prefix(words)
+            || chrome_prefix(spoken)
+            || matches!(spoken, [] | ["can" | "could" | "would" | "will"]))
+    {
         return Some(held(Question::Screen, None, is_final));
     }
     None

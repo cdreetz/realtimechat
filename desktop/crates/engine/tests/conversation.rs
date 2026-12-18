@@ -564,7 +564,7 @@ fn completed_early_launch_keeps_its_age_and_only_accepts_an_outstanding_placemen
 #[test]
 fn malformed_parallel_sequences_and_wire_handoffs_never_supply_a_target() {
     let chrome = Action::Chrome {
-        mode: ChromeMode::Open,
+        mode: ChromeMode::Pair,
     };
     for (steps, wire, next) in [
         (vec![LEFT], Some(8), None),
@@ -679,7 +679,9 @@ fn visible_windows_are_final_only_and_never_sent_to_a_planner() {
         ),
         (
             "Put Google Chrome on the left",
-            place_window("google chrome", Layout::Left),
+            Action::Chrome {
+                mode: ChromeMode::Place(Layout::Left),
+            },
         ),
         ("Maximize Zoom", place_window("zoom", Layout::Maximize)),
         ("Inspect window one", inspect_window("window 1", None)),
@@ -2816,6 +2818,36 @@ fn plain_chrome_open_never_extracts_a_prefix_or_relaxes_the_final_grammar() {
 fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
     for (text, mode) in [
         ("Open Chrome.", ChromeMode::Open),
+        (
+            "Open Chrome and put it on the right.",
+            ChromeMode::OpenAt(Layout::Right),
+        ),
+        ("Open Chrome left.", ChromeMode::OpenAt(Layout::Left)),
+        (
+            "Open Google Chrome, then maximize it.",
+            ChromeMode::OpenAt(Layout::Maximize),
+        ),
+        (
+            "Open a new Chrome window on the left.",
+            ChromeMode::NewWindowAt(Layout::Left),
+        ),
+        (
+            "Open a new window in Chrome, then move it to the bottom left.",
+            ChromeMode::NewWindowAt(Layout::BottomLeft),
+        ),
+        (
+            "Open Chrome in a new window and snap that window right.",
+            ChromeMode::NewWindowAt(Layout::Right),
+        ),
+        (
+            "Move Chrome to the top right.",
+            ChromeMode::Place(Layout::TopRight),
+        ),
+        (
+            "Could you put the Google Chrome window on the left side of my screen?",
+            ChromeMode::Place(Layout::Left),
+        ),
+        ("Maximize Chrome.", ChromeMode::Place(Layout::Maximize)),
         ("Please launch Google Chrome", ChromeMode::Open),
         ("Hey, can you please open up Google Chrome?", ChromeMode::Open),
         ("Please, open Chrome.", ChromeMode::Open),
@@ -2890,6 +2922,162 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
 }
 
 #[test]
+fn typed_chrome_revisions_do_not_trigger_speculation_or_an_early_open() {
+    let mut e = listening(true);
+    let mut at = 0;
+    for text in [
+        "Open a new Google Chrome window on the left.",
+        "Open Chrome and put it on the right.",
+        "Move Chrome to the top right.",
+    ] {
+        for end in 1..=text.len() {
+            at += 1000;
+            assert!(e.push(partial(&text[..end]), at).is_empty(), "{text} {end}");
+            assert!(e.push(Input::Tick, at + 900).is_empty(), "{text} {end}");
+        }
+    }
+    let mode = ChromeMode::Place(Layout::TopRight);
+    let events = e.push(commit("Move Chrome to the top right."), at + 1000);
+    let id = dispatch(&events, Action::Chrome { mode }, false);
+    assert_eq!(e.placement_source(id), None);
+    assert!(e.private_input());
+    assert_eq!((e.stats().actions, e.stats().speculations), (1, 0));
+}
+
+#[test]
+fn chrome_follow_uses_only_the_latest_successful_single_window_receipt() {
+    let follow = |layout| Action::Chrome {
+        mode: ChromeMode::Follow(layout),
+    };
+    assert_eq!(rt_engine::chrome_request("Move it left."), None);
+    for text in [
+        "Open Chrome.",
+        "Open a new Chrome window.",
+        "Open Chrome on the right.",
+        "Open another Chrome window on the right.",
+        "Move Chrome to the top right.",
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        let mode = rt_engine::chrome_request(text).unwrap();
+        let first = dispatch(&e.push(commit(text), 1), Action::Chrome { mode }, false);
+        assert_eq!(e.placement_source(first), None);
+        e.push(result(first), 2);
+        e.push(Input::SpeechStart, 3);
+        e.mark_voice();
+        assert!(e.push(partial("Move it left."), 4).is_empty());
+        let second = dispatch(
+            &e.push(commit("Move it left."), 5),
+            follow(Layout::Left),
+            false,
+        );
+        assert_eq!(
+            e.placement_source(second),
+            Some(WindowSource::Foreground(first))
+        );
+        assert!(e.private_input());
+        e.push(result(second), 6);
+        assert_eq!(e.placement_source(second), None);
+        e.push(Input::SpeechStart, 7);
+        let third = dispatch(
+            &e.push(commit("Now, move it to the top right."), 8),
+            follow(Layout::TopRight),
+            false,
+        );
+        assert_eq!(
+            e.placement_source(third),
+            Some(WindowSource::Foreground(second))
+        );
+        e.push(result(third), 9);
+        e.push(Input::SpeechStart, 10);
+        let named = Action::Chrome {
+            mode: ChromeMode::Place(Layout::Left),
+        };
+        let move_id = dispatch(&e.push(commit("Move Chrome left."), 11), named, false);
+        assert_eq!(e.placement_source(move_id), None);
+        assert_eq!(e.stats().rounds, 0);
+    }
+}
+
+#[test]
+fn chrome_pair_failure_stop_and_expiry_supply_no_pronoun() {
+    for state in ["pair", "failed", "stop", "expired", "unrelated", "limited"] {
+        let mut e = listening(true)
+            .with_live_guidance(true)
+            .with_launch_guidance(state == "limited");
+        let text = if state == "pair" {
+            "Open two new Chrome windows side by side."
+        } else {
+            "Open Chrome."
+        };
+        let mode = rt_engine::chrome_request(text).unwrap();
+        let first = dispatch(&e.push(commit(text), 1), Action::Chrome { mode }, false);
+        e.push(
+            Input::ActionResult {
+                id: first,
+                ok: state != "failed",
+                detail: "Receipt.".into(),
+            },
+            2,
+        );
+        if state == "stop" {
+            e.push(Input::Interrupt, 3);
+        } else if state == "unrelated" {
+            e.push(Input::SpeechStart, 3);
+            e.push(commit("What can you do?"), 4);
+        }
+        e.push(Input::SpeechStart, 5);
+        assert!(e.push(result(first), 6).is_empty());
+        let at = if state == "expired" { 30_003 } else { 7 };
+        let events = e.push(commit("Move it left."), at);
+        assert!(events.contains(&Effect::Done), "{state}");
+        assert!(e.private_input());
+        assert_eq!((e.stats().actions, e.stats().rounds), (1, 0), "{state}");
+    }
+}
+
+#[test]
+fn split_chrome_uses_the_parallel_receipt_in_either_completion_order() {
+    for mode in [
+        ChromeMode::Open,
+        ChromeMode::NewWindow,
+        ChromeMode::OpenAt(Layout::Left),
+        ChromeMode::NewWindowAt(Layout::Right),
+        ChromeMode::Place(Layout::Maximize),
+        ChromeMode::Pair,
+        ChromeMode::Follow(Layout::Left),
+    ] {
+        for host_first in [true, false] {
+            let mut e = listening(true).with_live_guidance(true);
+            e.bind_parallel_window(&[Action::Chrome { mode }], Some(11));
+            let question = Input::IndependentQuestion {
+                text: "Explain gravity.".into(),
+            };
+            let id = plan(&e.push(question, 1), false);
+            if host_first {
+                e.parallel_result(11, true, None, 2);
+            }
+            e.push(token(id, "Mass attracts mass."), 3);
+            e.push(Input::ModelDone { id, calls: vec![] }, 4);
+            if !host_first {
+                e.parallel_result(11, true, None, 5);
+            }
+            e.push(Input::SpeechStart, 6);
+            let events = e.push(commit("Move it right."), 7);
+            if matches!(mode, ChromeMode::Pair | ChromeMode::Follow(_)) {
+                needs_window(&events);
+            } else {
+                let action = Action::Chrome {
+                    mode: ChromeMode::Follow(Layout::Right),
+                };
+                let snap = dispatch(&events, action, false);
+                assert_eq!(e.placement_source(snap), Some(WindowSource::Parallel(11)));
+                assert!(e.private_input());
+            }
+        }
+    }
+}
+
+#[test]
 fn chrome_mixed_requests_require_a_separately_validated_question() {
     // The app can split a final and pass only this exact launch clause
     // to chrome_request. The engine alone cannot execute a subset.
@@ -2933,6 +3121,17 @@ fn chrome_mixed_requests_require_a_separately_validated_question() {
 #[test]
 fn chrome_partial_launch_does_not_survive_a_space_change_or_cancel() {
     for final_text in [
+        "Open Chrome and put it left or right.",
+        "Open Chrome and put it on the left, actually right.",
+        "Open a new Chrome window on the left, never mind.",
+        "Open Chrome and move Safari left.",
+        "Open Chrome and put it on the right and open Notes.",
+        "Move Google Chrome right now.",
+        "Move Chrome if it is open.",
+        "Move Chrome to desktop two.",
+        "Don't move Chrome left.",
+        "She said move Chrome left.",
+        "“Move Chrome left.”",
         "Open Chrome in a new window on desktop two.",
         "Open two Chrome windows on different Spaces and explain gravity.",
         "Open Chrome, minimize every window, and check the weather in Austin.",
