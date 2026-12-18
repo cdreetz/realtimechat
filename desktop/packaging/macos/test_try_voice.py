@@ -397,6 +397,20 @@ class Bundle(unittest.TestCase):
         with self.assertRaisesRegex(voice.provision.Failure, "Cannot check"):
             voice.preflight()
 
+    def test_duplicate_blocks_legacy_and_modern_probes_before_launch_or_billing(self):
+        self.metadata["CFBundleVersion"] = "28"
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.pgrep = 0
+        with patch("setup_access.voice_summary") as summary, patch.object(voice, "create") as create:
+            for modern in (False, True):
+                if modern:
+                    self.enable_bridge()
+                with self.assertRaisesRegex(voice.provision.Failure, "already running"):
+                    voice.offline()
+                # The local tool mock also rejects any attempt to start LaunchBridge.
+                summary.assert_not_called()
+                create.assert_not_called()
+
     def numbered_copy(self):
         app = voice.DIST / "Mac Build 28" / self.app.relative_to(voice.DIST)
         app.parent.mkdir(parents=True)
@@ -424,6 +438,28 @@ class Bundle(unittest.TestCase):
         for value in (str(voice.DIST), "secret", "Mac Build 28/", "Contents/MacOS"):
             self.assertNotIn(value, message)
         self.assertEqual(voice.connect.APP, self.app)
+
+    def test_setup_labels_two_identical_build_numbers_by_exact_path(self):
+        app, _ = self.numbered_copy()
+        self.plist.write_bytes(plistlib.dumps({**self.metadata, "CFBundleVersion": "28"}))
+        self.assertIsNone(voice.running_copies("28"))
+        self.pgrep = 0
+        paths = {123: os.fsencode(app), 456: os.fsencode(self.app)}
+        self.record.side_effect = lambda pid: (paths[pid], 2**63)
+        with patch.object(voice.connect, "APP", app):
+            labels = voice.running_copies("28")
+        self.assertIn("Build 28 (PID 123, selected copy)", labels)
+        self.assertIn("Build 28 (PID 456, other copy)", labels)
+        self.assertNotIn(str(voice.DIST), labels)
+
+    def test_untrusted_process_output_never_looks_like_no_running_copies(self):
+        self.pgrep = 0
+        for raw in (b"", b"1\n", b"123\nsecret", b"123\n" * 20, b"9999999999\n"):
+            self.pids = raw
+            self.assertIn("build unknown", voice.running_copies("28"))
+            with self.assertRaisesRegex(voice.provision.Failure, "already running"):
+                voice.check_duplicate("28")
+        self.record.assert_not_called()
 
     def test_duplicate_ambiguous_or_replaced_build_has_no_guessed_version(self):
         app, info = self.numbered_copy()

@@ -59,7 +59,12 @@ Build 33 hands off the private connection over a local socket. Both ends check t
 
 For visual buttons, double-click **Set Up Realtime Desktop.command** in the checkout’s `desktop` folder. It verifies the selected app and checks permissions through Launch Services. It reveals the exact app in Finder and opens the missing pane in System Settings. On macOS 27, enable **Realtime Desktop** under **Device Control and Data Access**. Earlier versions call it **Accessibility**. Run the shortcut again for **Screen & System Audio Recording**. Quit and reopen after changing a grant. If the app isn't listed, drag the selected app into the pane or use the plus button to choose it. Only grant permissions to a copy you trust.
 
-The setup shortcut requires a numbered build from 28 onward. To check status without opening Finder or Settings, run `./"Set Up Realtime Desktop.command" --check-only`. It takes no image, starts no model and never edits permissions. A nonzero result indicates missing access or a failed check.
+The setup shortcut requires a numbered build from 28 onward. It prints the selected voice build and its full path above the list of running copies. When the numbers differ, granting access to a running copy may leave the selected build without permission.
+
+- Run `./"Set Up Realtime Desktop.command" --reveal` to select the verified app in Finder without launching a copy or opening Settings.
+- Run `./"Set Up Realtime Desktop.command" --check-only` to check permissions through Launch Services without opening Finder or Settings. A nonzero result indicates missing access or a failed check.
+
+Both commands leave the voice selection and permissions unchanged. Neither takes a screenshot or starts a model.
 
 If you see several entries named **Realtime Desktop**, choose the app selected in Finder. In the **+** chooser press **Shift-Command-G**, paste the entire path printed by the setup shortcut and press Return. Verify **Check setup** in the actual voice session too. A successful check in a development terminal can have different access from an app opened in Finder.
 

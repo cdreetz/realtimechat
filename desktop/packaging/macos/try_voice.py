@@ -25,6 +25,8 @@ EXPECTED = "d949e703a5b577c1a5ff75b8226dffad7c462003b68fe3e188fcb49c84892ad1"
 LIFETIME = 45
 INVALID_APP = "Rebuild the signed Realtime Desktop app and its helper together in desktop/dist."
 DUPLICATE = "Realtime Desktop is already running. Quit the other copy before reconnecting."
+QUIT_HELP = ("Save work and press Command-Q in each copy. If there’s no window, match "
+             "RealtimeDesktop and its PID in Activity Monitor and choose Stop → Quit.")
 BAD_HINT = "The saved preview server hint is invalid or unsafe."
 NO_BILLING = "No new GPU requested."
 SANDBOX = re.compile(r"[a-z0-9]{24}")
@@ -186,7 +188,8 @@ def running_build(pid):
         return None
 
 
-def check_duplicate(build):
+def running_copies(build):
+    """Describe same-user launchers without opening a copy or exposing process arguments."""
     try:
         result = local_tool(["/usr/bin/pgrep", "-x", "-u", str(os.geteuid()), connect.APP.name])
     except (OSError, subprocess.SubprocessError):
@@ -195,9 +198,6 @@ def check_duplicate(build):
         return
     if not result or result.returncode != 0:
         raise provision.Failure("Cannot check for other Realtime Desktop copies. Check macOS process access.")
-    lines = [DUPLICATE]
-    if build:
-        lines.append(f"This shortcut opens Build {build}.")
     raw = result.stdout or b""
     if re.fullmatch(rb"[1-9][0-9]{0,9}(?:\n[1-9][0-9]{0,9}){0,7}\n?", raw):
         known, unknown = [], []
@@ -207,15 +207,27 @@ def check_duplicate(build):
             copy = running_build(int(pid))
             if copy:
                 number, selected = copy
-                known.append(f"Build {number} (PID {pid}" + (", selected copy)" if selected else ")"))
+                label = ", selected copy" if selected else ", other copy" if number == build else ""
+                known.append(f"Build {number} (PID {pid}{label})")
             else:
                 unknown.append(pid)
         if unknown:
             known.append("unverified build (PID " + ", ".join(unknown) + ")")
         if known:
-            lines.append("Running " + ", ".join(known) + ".")
-    lines.append("Save work and press Command-Q in each copy. If there’s no window, match "
-                 "RealtimeDesktop and its PID in Activity Monitor and choose Stop → Quit.")
+            return "Running now · " + ", ".join(known)
+    # pgrep did find a match. Malformed or excessive output cannot clear
+    # the duplicate guard or be printed in the terminal.
+    return "Running now · Realtime Desktop (build unknown)"
+
+
+def check_duplicate(build):
+    running = running_copies(build)
+    if running is None:
+        return
+    lines = [DUPLICATE]
+    if build:
+        lines.append(f"This shortcut opens Build {build}.")
+    lines.extend([running, QUIT_HELP])
     lines.append("Reopen this shortcut. Verify app and helper in Check setup. "
                  "Different builds can have different permissions.")
     raise provision.Failure("\n".join(lines))
@@ -229,18 +241,15 @@ def preflight(check_only=False, *, diagnose=False):
     if selected is not None and (
             identity[0] != selected or connect.APP.parents[3] != DIST / f"Mac Build {selected}"):
         raise provision.Failure("Selected Mac build changed or does not match. " + NO_BILLING)
+    if not check_only:
+        # Even a permission probe would start another launcher process.
+        check_duplicate(identity[0])
     if diagnose and not check_only:
         # These nonactivating probes run only on a signed, version-checked
         # copy. A missing grant should never prevent a preview session.
         import setup_access
         bundle = connect.APP.parents[2]
         bridge = connect.bridge_for(connect.APP)
-        if bridge is None:
-            for line in setup_access.voice_summary(bundle, identity[0], False):
-                print(line, flush=True)
-    if not check_only:
-        check_duplicate(identity[0])
-    if diagnose and not check_only:
         if bridge is not None:
             # Fail before allocating a GPU if Launch Services cannot start
             # this exact app. The probe has no token, UI or controller.
@@ -251,8 +260,8 @@ def preflight(check_only=False, *, diagnose=False):
             if not passed:
                 raise provision.Failure("Mac launch check failed. Quit other copies and verify this "
                                         "app in Finder. " + NO_BILLING)
-            for line in setup_access.voice_summary(bundle, identity[0], True):
-                print(line, flush=True)
+        for line in setup_access.voice_summary(bundle, identity[0], bridge is not None):
+            print(line, flush=True)
         if selected_build() != selected or app_identity() != identity:
             raise provision.Failure("The Mac app changed during the permission check. " + NO_BILLING)
     return identity

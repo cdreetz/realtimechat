@@ -16,6 +16,7 @@ class SetupTests(TestCase):
             (setup, "identify", Mock(return_value=self.expected)),
             (setup, "print", Mock()),
             (setup, "probe", Mock()),
+            (setup.voice, "running_copies", Mock(return_value=None)),
             (setup.voice, "local_tool", Mock(return_value=Mock(returncode=0))),
         ]:
             change = patch.object(obj, key, result, create=True)
@@ -27,6 +28,56 @@ class SetupTests(TestCase):
             f"Build {build} | Accessibility {'allowed' if app else 'needed'} | Helper {'passed' if helper else 'unavailable'}\n".encode(),
             f"Build 28 | Screen Recording {'allowed' if screen else 'needed'}\n".encode()
         ]
+
+    def messages(self):
+        return "\n".join(str(call.args[0]) for call in setup.print.call_args_list)
+
+    def test_selected_build_is_distinct_from_running_builds_without_opening_them(self):
+        setup.voice.running_copies.return_value = "Running now · Build 22 (PID 56), Build 28 (PID 60, selected copy)"
+        self.answers()
+        with patch.object(setup.voice, "create") as create, patch.object(setup.voice.connect, "main") as connect:
+            self.assertEqual(setup.guide(True), 1)
+            create.assert_not_called()
+            connect.assert_not_called()
+        setup.voice.running_copies.assert_called_once_with("28")
+        self.assertEqual([call.args for call in setup.probe.call_args_list], [
+            (self.bundle, "--check-access"), (self.bundle, "--check-screen-access"),
+        ])
+        setup.voice.local_tool.assert_not_called()
+        messages = self.messages()
+        for word in ("Selected for Try Realtime Voice · Build 28", str(self.bundle),
+                     "Build 22 (PID 56)", "PID 60, selected copy", "Activity Monitor",
+                     "Global Stop", "Finder access for Build 28 only", "Device Control and Data Access · Needed",
+                     "another build", "--reveal"):
+            self.assertIn(word, messages)
+        self.assertNotIn("passed for Build 22", messages)
+
+    def test_reveal_selects_exact_signed_path_without_any_other_launch(self):
+        setup.voice.running_copies.return_value = "Running now · Build 22 (PID 56)"
+        self.assertEqual(setup.guide(False, reveal_only=True), 0)
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_called_once_with(["/usr/bin/open", "-R", str(self.bundle)])
+        self.assertIn("unchanged", self.messages())
+
+    def test_reveal_fails_on_changed_identity_or_conflicting_flags(self):
+        setup.identify.side_effect = [self.expected, (self.bundle, ("28", (2,)))]
+        with self.assertRaisesRegex(setup.FAIL, "changed"):
+            setup.guide(False, reveal_only=True)
+        with self.assertRaises(setup.FAIL):
+            setup.guide(True, reveal_only=True)
+        setup.probe.assert_not_called()
+        setup.voice.local_tool.assert_not_called()
+
+    def test_unknown_process_list_never_infers_access_or_displays_diagnostics(self):
+        setup.voice.running_copies.side_effect = setup.FAIL("secret")
+        self.answers(True, True, True)
+        self.assertEqual(setup.guide(True), 0)
+        messages = self.messages()
+        for text in ("Running copies unknown", "Finder access passed for Build 28", "Terminal", "Check setup"):
+            self.assertIn(text, messages)
+        for text in ("secret", "No Realtime Desktop copies found"):
+            self.assertNotIn(text, messages)
+        setup.voice.local_tool.assert_not_called()
 
     def test_one_pane_at_a_time(self):
         for access, pane in [(False, "Accessibility"), (True, "ScreenCapture")]:
@@ -99,9 +150,9 @@ class SetupTests(TestCase):
             self.assertNotIn("ready", text)
 
     def test_old_or_missing_marker_never_probes_an_unsupported_app(self):
-        for value in ["27", None]:
+        for value in ["22", "27", None]:
             with patch.object(setup.voice, "selected_build", return_value=value):
-                with self.assertRaises(setup.FAIL):
+                with self.assertRaisesRegex(setup.FAIL, f"Build {value}" if value else "dist/Realtime Desktop.app"):
                     select_bundle()
         setup.probe.assert_not_called()
         setup.voice.local_tool.assert_not_called()

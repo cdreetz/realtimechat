@@ -12,12 +12,17 @@ FAIL = voice.provision.Failure
 BASE = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
 UNKNOWN = "Cannot verify this copy. Use Check setup in the selected app."
 CHANGED = "The selected build changed. Run setup again."
+REVEAL = './"Set Up Realtime Desktop.command" --reveal'
 
 
 def identify():
     selected = voice.selected_build()
-    if selected is None or int(selected) < 28:
-        raise FAIL("Select a numbered voice build with permission checks (Build 28 or later).")
+    if selected is None:
+        raise FAIL("No numbered build is selected. Try Realtime Voice uses dist/Realtime Desktop.app. "
+                   "This setup needs a numbered build with permission checks (Build 28 or later).")
+    if int(selected) < 28:
+        raise FAIL(f"Try Realtime Voice selects Build {selected}. This setup needs Build 28 or later. "
+                   "No copy was opened.")
     bundle = voice.DIST / f"Mac Build {selected}" / "Realtime Desktop.app"
     voice.connect.APP = bundle / "Contents/MacOS/RealtimeDesktop"
     identity = voice.app_identity()
@@ -71,7 +76,7 @@ def voice_summary(bundle, build, via_bridge):
         states.append("Visual controls require macOS 14 or newer")
     else:
         states.append("Screen Recording " + ("allowed" if screen else "needed"))
-    lines = [f"Build {build} · Finder · " + " · ".join(states)]
+    lines = [f"Selected Build {build} · Finder · " + " · ".join(states)]
     missing = []
     if not app:
         missing.append("Device Control and Data Access" if major >= 27 else "Accessibility")
@@ -84,22 +89,46 @@ def voice_summary(bundle, build, via_bridge):
                      "Privacy & Security under " + " and ".join(f"“{item}”" for item in missing) + ".")
         lines.append(str(bundle))
         if major >= 14 and bundle.parent.name == f"Mac Build {build}":
-            lines.append("Set Up Realtime Desktop.command selects this copy in Finder.")
+            lines.append("Another build may already be allowed. Set Up Realtime Desktop.command "
+                         "reveals this copy in Finder.")
     if not via_bridge:
         lines.append("This older build starts directly from Terminal. Verify access again in Check setup.")
     return lines
 
 
-def guide(check_only):
+def reveal(bundle):
+    if voice.local_tool(["/usr/bin/open", "-R", str(bundle)]).returncode:
+        raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")
+
+
+def guide(check_only, *, reveal_only=False):
     if sys.platform != "darwin":
         raise FAIL("Run this shortcut on the Mac.")
+    if check_only and reveal_only:
+        raise FAIL("Choose either --check-only or --reveal.")
     major = int(platform.mac_ver()[0].split(".")[0])
     if major < 14:
         raise FAIL("Visual buttons require macOS 14 or later.")
     pane = "Device Control and Data Access" if major >= 27 else "Accessibility"
     bundle, identity = identify()
     build = identity[0]
-    print(f"Realtime Desktop · Build {build} · Finder launch\n{bundle}", flush=True)
+    print(f"Selected for Try Realtime Voice · Build {build}\n{bundle}", flush=True)
+    try:
+        running = voice.running_copies(build)
+    except FAIL:
+        running = "Running copies unknown. Check Activity Monitor for RealtimeDesktop."
+    print(running or "Running now · No Realtime Desktop copies found")
+    if running:
+        print("Before starting voice, quit running copies so they release Global Stop.")
+        print(voice.QUIT_HELP)
+    if reveal_only:
+        if identify() != (bundle, identity):
+            raise FAIL(CHANGED)
+        reveal(bundle)
+        print(f"Revealed Build {build} in Finder. Voice selection and permissions are unchanged.")
+        return 0
+    print(f"Checking Finder access for Build {build} only. A grant for another build may not apply.",
+          flush=True)
     app, helper, screen = status(bundle, build)
     if identify() != (bundle, identity):
         raise FAIL(CHANGED)
@@ -107,12 +136,15 @@ def guide(check_only):
     print(f"Desktop helper · {'Passed' if helper else 'Unavailable'}")
     print(f"Screen Recording · {'Allowed' if screen else 'Needed'}")
     if app and helper and screen:
-        print("Finder access passed for this copy. Quit older copies, then open Try Realtime Voice.command.")
+        print(f"Finder access passed for Build {build}. Open Try Realtime Voice.command when ready.")
         if int(build) < 32:
             print("This build starts directly from Terminal, which can have different permissions.")
         print("In that session, click Check setup to confirm the app, helper and screen access.")
         return 0
+    print("Preview works without these grants. Setup stays on this Mac.")
     if check_only:
+        print("Run Set Up Realtime Desktop.command without flags for help with access.")
+        print(f"To reveal only the selected copy in Finder, run {REVEAL}")
         return 1
     if not app:
         target = "Accessibility"
@@ -124,21 +156,21 @@ def guide(check_only):
     print(f"\nDrag Realtime Desktop.app from the selected Mac Build {build} folder")
     print(f"into Privacy & Security → {pane}, then turn on its switch.")
     print("If you use +, press Shift-Command-G and paste the full app path printed above.")
-    print("Other builds have the same name. Use the selected copy even if another is already enabled.")
-    print("Quit that app after granting access. Run this shortcut again to check the next step.",
+    print("If the switch is on but access still fails, remove and re-add only the entry "
+          f"you can identify as Build {build}. Leave other entries in place.")
+    print("Quit any running copy after granting access. Run setup again to check the next step.",
           flush=True)
-    if voice.local_tool(["/usr/bin/open", "-R", str(bundle)]).returncode:
-        raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")
+    reveal(bundle)
     if voice.local_tool(["/usr/bin/open", BASE + target]).returncode:
         raise FAIL(f"Open System Settings → Privacy & Security → {pane}.")
     return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--check-only"]):
-        sys.exit("Use Set Up Realtime Desktop.command with the optional --check-only flag.")
+    if sys.argv[1:] not in ([], ["--check-only"], ["--reveal"]):
+        sys.exit("Use Set Up Realtime Desktop.command with --check-only or --reveal, or no flags.")
     try:
-        sys.exit(guide("--check-only" in sys.argv))
+        sys.exit(guide("--check-only" in sys.argv, reveal_only="--reveal" in sys.argv))
     except FAIL as error:
         sys.exit(str(error))
     except (OSError, ValueError, subprocess.SubprocessError):
