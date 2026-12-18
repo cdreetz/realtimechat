@@ -20,6 +20,11 @@ const COVER: &str = "org.realtimechat.axfixture.cover";
 // reaping its process so the PID cannot be recycled while eligible.
 pub(super) static TARGET: Mutex<Option<(i32, String)>> = Mutex::new(None);
 static OVERLAY: Mutex<Option<(i32, String)>> = Mutex::new(None);
+static OWNED_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn owned_windows_active() -> bool {
+    OWNED_WINDOWS.load(std::sync::atomic::Ordering::Acquire)
+}
 
 // Compiled only into the host test binary. Both unreaped AppKit children
 // must still be running from the exact private bundles just built here.
@@ -54,13 +59,18 @@ struct Fixture {
     child: Child,
     replies: mpsc::Receiver<String>,
     bundle: &'static str,
+    restore_to: Option<i32>,
     _scratch: Scratch,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // Also attempt the guarded return on assertion failure. Never
+        // panic, retry an activation or claim focus from a third app.
+        let _ = self.return_focus();
         if self.bundle == EDITOR {
             *TARGET.lock().unwrap() = None;
+            OWNED_WINDOWS.store(false, std::sync::atomic::Ordering::Release);
         } else {
             *OVERLAY.lock().unwrap() = None;
         }
@@ -71,6 +81,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     fn launch(bundle: &'static str) -> Self {
+        Self::start(bundle, None)
+    }
+
+    fn start(bundle: &'static str, restore_to: Option<i32>) -> Self {
         assert!(matches!(bundle, EDITOR | COVER));
         let dir = PathBuf::from(format!(
             "/private/tmp/rt-host-ax-{}-{bundle}",
@@ -112,9 +126,16 @@ impl Fixture {
         let path = binary.canonicalize().unwrap();
         let path = path.to_str().unwrap().to_owned();
         let (tx, replies) = mpsc::channel();
-        let child = Command::new(&path)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+        let mut command = Command::new(&path);
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+        if let Some(pid) = restore_to {
+            assert!(
+                pid > 1 && super::foreground_pid() == Some(pid),
+                "Focus changed"
+            );
+            command.env("RT_AX_EXPECT_FRONT", pid.to_string());
+        }
+        let child = command
             .current_dir(&scratch.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -124,10 +145,12 @@ impl Fixture {
             child,
             replies,
             bundle,
+            restore_to,
             _scratch: scratch,
         };
         let pid = i32::try_from(fixture.child.id()).unwrap();
         if bundle == EDITOR {
+            OWNED_WINDOWS.store(restore_to.is_some(), std::sync::atomic::Ordering::Release);
             *TARGET.lock().unwrap() = Some((pid, path));
         } else {
             *OVERLAY.lock().unwrap() = Some((pid, path));
@@ -163,9 +186,40 @@ impl Fixture {
         fixture
     }
 
+    fn return_focus(&mut self) -> bool {
+        let Some(previous) = self.restore_to.take() else {
+            return true;
+        };
+        let current = self.child.id() as i32;
+        if super::foreground_pid() != Some(current)
+            || self
+                .child
+                .stdin
+                .as_mut()
+                .is_none_or(|input| writeln!(input, "return-focus").is_err())
+            || !self
+                .replies
+                .recv_timeout(Duration::from_secs(1))
+                .is_ok_and(|line| line == "returned")
+        {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if super::foreground_pid() == Some(previous) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        false
+    }
+
     fn call(&mut self, op: &str) -> Value {
         writeln!(self.child.stdin.as_mut().unwrap(), "{op}").unwrap();
-        let line = self.replies.recv_timeout(Duration::from_secs(5)).unwrap();
+        let line = self
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|why| panic!("{} fixture command failed: {why}", self.bundle));
         let state: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(state["pid"], self.child.id());
         assert_eq!(state["bundle"], self.bundle);
@@ -821,6 +875,108 @@ fn verified_corner_placement() {
         assert!(frame.agrees(area.anchor(size, layout).unwrap()));
         assert_eq!(editor.call("read"), before);
     }
+}
+
+#[test]
+#[ignore = "opt-in two owned AppKit windows with existing Accessibility access"]
+fn tracked_window_requires_the_original_document_and_selected_window() {
+    use crate::{execute_tracked, Layout};
+    assert_eq!(std::env::var("RT_TEST_OWNED_WINDOWS").as_deref(), Ok("1"));
+    let _session = session();
+    let previous = super::foreground_pid().expect("No verified foreground app");
+    let mut editor = Fixture::start(EDITOR, Some(previous));
+    editor.wait_active(true);
+    let app = App::Editor;
+    let (pid, original) = target(app).unwrap();
+    assert_eq!(pid as u32, editor.child.id());
+    let owner = super::Element::app(pid).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let sequence = std::cell::Cell::new(0);
+    let pin = |action| {
+        let stage = sequence.get() + 1;
+        sequence.set(stage);
+        assert!(super::foreground_pid() == Some(pid));
+        let (detail, pin) = execute_tracked(&action, None, &cancelled).unwrap();
+        assert!(!detail.contains("rt-ax-test"));
+        pin.unwrap_or_else(|| panic!("Expected an exact window binding at step {stage}"))
+    };
+    let place =
+        |pin, layout| execute_tracked(&Action::SnapWindow { app, layout }, Some(pin), &cancelled);
+    let area = super::work_area().unwrap();
+    let check = |window: &super::Element, layout| {
+        let actual = window.frame().unwrap();
+        assert!(actual.agrees(area.anchor(actual, layout).unwrap()));
+    };
+
+    // A different document can occupy the exact same AX and CG window.
+    let before = original.frame().unwrap();
+    let started = Instant::now();
+    let first = pin(Action::OpenApp { app });
+    eprintln!("Initial pinned launch {} us", started.elapsed().as_micros());
+    editor.call("document");
+    assert_eq!(
+        place(first, Layout::TopLeft).err().as_deref(),
+        Some(crate::WINDOW_CHANGED_MESSAGE)
+    );
+    assert!(original.frame().unwrap().agrees(before));
+    editor.call("reset");
+
+    // Exercise an explicit named placement, then the typed follow-up
+    // while only the other owned test child stands in for our panel.
+    let named = pin(Action::SnapWindow {
+        app,
+        layout: Layout::BottomRight,
+    });
+    check(&original, Layout::BottomRight);
+    let mut cover = Fixture::start(COVER, Some(pid));
+    cover.wait_active(true);
+    editor.wait_active(false);
+    let other = cover.call("read");
+    let (_, placed) = place(named, Layout::TopLeft).unwrap();
+    assert!(placed.is_some());
+    check(&original, Layout::TopLeft);
+    assert_eq!(cover.call("read"), other);
+    assert!(cover.return_focus(), "Panel could not safely return focus");
+    drop(cover);
+    editor.wait_active(true);
+
+    // Focus the Editor child and open a second window of that same PID.
+    // Even its AXDocument matches. No write may affect either window.
+    let selected = pin(Action::FocusApp { app });
+    editor.wait_active(true);
+    let before = original.frame().unwrap();
+    editor.call("peer");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let peer = loop {
+        if let Ok(peer) = owner.child("AXFocusedWindow") {
+            if peer.0 != original.0 && super::windows().unwrap().supported.len() == 2 {
+                break peer;
+            }
+        }
+        assert!(Instant::now() < deadline, "Second owned window not visible");
+        thread::sleep(Duration::from_millis(15));
+    };
+    peer.require_standard(pid).unwrap();
+    let second = peer.frame().unwrap();
+    assert!(!before.agrees(second));
+    assert_eq!(
+        place(selected, Layout::TopRight).err().as_deref(),
+        Some(crate::WINDOW_CHANGED_MESSAGE)
+    );
+    assert!(original.frame().unwrap().agrees(before));
+    assert!(peer.frame().unwrap().agrees(second));
+
+    // A fresh explicit instruction can target the new selected window.
+    let fresh = pin(Action::OpenApp { app });
+    assert!(place(fresh, Layout::TopRight).unwrap().1.is_some());
+    check(&peer, Layout::TopRight);
+    assert!(original.frame().unwrap().agrees(before));
+    assert!(
+        editor.return_focus(),
+        "Editor could not safely return focus"
+    );
+    drop(editor);
+    assert!(super::foreground_pid() == Some(previous));
 }
 
 fn inspected() -> Vec<Value> {

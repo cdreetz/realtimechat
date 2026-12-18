@@ -2,6 +2,8 @@
 
 Run python3 tests/visible_windows.py [path/to/realtime-desktop] from desktop/.
 Uses the Debian X11 test tools in awareness_live.py plus xmessage and xeyes.
+Two real XCalc clients exercise named-window receipt identity independently
+of the numbered visible-window list.
 """
 import asyncio
 import os
@@ -15,7 +17,7 @@ from time import perf_counter_ns
 
 import websockets
 
-from awareness_live import active, child, completed, desktop, frame, query, visible, wait_for
+from awareness_live import LEFT, OPEN, TOP_RIGHT, active, child, completed, desktop, frame, query, visible, wait_for
 from desktop_awareness import Panel, speculate
 
 
@@ -25,6 +27,9 @@ STALE = "That window is no longer available. Say list my windows to refresh."
 MISSING = "No matching visible window. Say list my windows to see available apps."
 AMBIGUOUS = "More than one window matches. Say list my windows, then choose a number."
 NEED_LIST = "Say list my windows first."
+CHANGED = "I couldn’t verify the same window. Say “List my windows” and choose a window number."
+XCALC = ("/usr/bin/xcalc", "-title", PRIVATE)
+RIGHT = {"kind": "snap_window", "app": "calculator", "layout": "right"}
 
 
 class Windows(Panel):
@@ -92,6 +97,43 @@ async def foreground(env, name, exclude=None):
 def placement(env, window, target):
     actual = frame(env, window)
     assert all(abs(a - b) <= 24 for a, b in zip(actual, target)), (actual, target)
+
+
+async def tracked_calculator(env, ui):
+    assert not visible(env, "XCalc")
+    async with child(env, *XCALC):
+        original = await foreground(env, "XCalc")
+        await ui.step("Open Calculator.", OPEN, "Focused Calculator")
+        async with child(env, *XCALC) as sibling:
+            other = await foreground(env, "XCalc", original)
+            before = frame(env, other)
+            # A same-class sibling won focus after the launch receipt. A
+            # fresh lookup by app would move it instead of the original.
+            await ui.step("Move it left.", *LEFT)
+            placement(env, original, (0, 0, 720, 900))
+            assert frame(env, other) == before
+
+            # Naming the app explicitly selects the current target afresh.
+            # A second pronoun must follow that successful placement.
+            await activate(env, other)
+            await ui.step("Move Calculator to the right.", RIGHT, "Placed Calculator Right")
+            placement(env, other, (720, 0, 720, 900))
+            await activate(env, original)
+            await ui.step("Move it to the top right.", *TOP_RIGHT)
+            placement(env, other, (720, 0, 720, 450))
+            placement(env, original, (0, 0, 720, 900))
+
+        await wait_for(lambda: visible(env, "XCalc") == original, "Sibling remained visible")
+        async with child(env, *XCALC) as replacement:
+            assert replacement.pid != sibling.pid
+            new = await foreground(env, "XCalc", original)
+            before = frame(env, new)
+            # Replacement has identical WM_CLASS and title. Xvfb can even
+            # reuse the old XID. Neither surviving client owns that receipt.
+            await ui.step("Move it to the right.", RIGHT, CHANGED, failed=True)
+            assert frame(env, new) == before
+            placement(env, original, (0, 0, 720, 900))
+    await wait_for(lambda: not visible(env, "XCalc"), "Calculator did not close")
 
 
 async def exercise(env, ui):
@@ -177,6 +219,7 @@ async def main(binary):
                     await ui.send(type="auth", token=token)
                     await ui.expect("ready", live=True, remote=False, voice=False, tts=False,
                                     model="offline-fixture", agent=True)
+                    await tracked_calculator(env, ui)
                     await exercise(env, ui)
                     # Capture the very next planner request in a loopback
                     # fixture. Neither live results nor private commands
@@ -186,7 +229,8 @@ async def main(binary):
                             lambda r, w: connections.put_nowait((r, w)), sock=sock):
                         await speculate(ui, connections, private_terms=(
                             "xmessage", "xeyes", "list my windows", "focus window 1",
-                            "move window 2", PRIVATE.lower()))
+                            "move window 2", "move calculator", "move it", "placed calculator",
+                            "verify the same window", PRIVATE.lower()))
                         assert connections.empty()
                 helper.stdin.close()
                 assert await asyncio.wait_for(helper.wait(), 5) == 0
@@ -200,4 +244,4 @@ if __name__ == "__main__":
         sys.exit("Use a disposable Linux host with assertions enabled and at most one helper path.")
     target = sys.argv[1] if len(sys.argv) == 2 else "target/release/realtime-desktop"
     asyncio.run(asyncio.wait_for(main(Path(target).resolve(strict=True)), 35))
-    print("Private Xvfb visible windows passed. Focus, placement, reorder, Stop and stale targets verified.")
+    print("Private Xvfb windows passed. Focus, placement, same-app identity, Stop and stale targets verified.")

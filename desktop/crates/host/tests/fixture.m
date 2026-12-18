@@ -2,6 +2,7 @@
 // switch it during an AXEnabled read. Editing, ownership and AXPress use AppKit.
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
+#import <libproc.h>
 #import <math.h>
 #import <stdio.h>
 #import <stdlib.h>
@@ -120,8 +121,20 @@
 }
 @end
 
+// A foreground application need not have an AppKit launchDate. Use the
+// kernel process start time, including microseconds, to reject PID reuse.
+static uint64_t processStart(pid_t pid) {
+    struct proc_bsdinfo info = {0};
+    if (pid <= 1 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+        info.pbi_pid != (uint32_t)pid || !info.pbi_start_tvsec) return 0;
+    return info.pbi_start_tvsec * 1000000ULL + info.pbi_start_tvusec;
+}
+
 @interface Fixture : NSObject <NSApplicationDelegate>
 @property(strong) DocumentWindow *window;
+@property(strong) DocumentWindow *peer;
+@property(strong) NSRunningApplication *previous;
+@property uint64_t previousLaunch;
 @property(strong) SelectionEditor *first;
 @property(strong) SelectionEditor *other;
 @property(strong) ToolbarButton *toolbar;
@@ -135,6 +148,17 @@
 @end
 
 @implementation Fixture
+- (BOOL)previousStillRunning {
+    if (!self.previous || !self.previousLaunch || self.previous.isTerminated ||
+        self.previous.isHidden || self.previous.processIdentifier <= 1) return NO;
+    return processStart(self.previous.processIdentifier) == self.previousLaunch;
+}
+
+- (BOOL)holdsFocus {
+    return NSApp.isActive &&
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+}
+
 - (void)pressed:(id)sender {
     // Observe the actual AppKit action. Do not override NSButton's AXPress
     // implementation or change its animation or delivery semantics.
@@ -280,7 +304,15 @@
 }
 
 - (void)command:(NSString *)op {
-    if ([op isEqual:@"reset"]) {
+    if ([op isEqual:@"return-focus"]) {
+        // Only the active fixture can yield. Nothing supplied over the
+        // private pipe can choose a PID, app, document or window.
+        BOOL ok = [self previousStillRunning] && [self holdsFocus] &&
+            [self.previous activateWithOptions:0];
+        puts(ok ? "returned" : "refused");
+        fflush(stdout);
+        return;
+    } else if ([op isEqual:@"reset"]) {
         self.first.readsUntilSelection = 0;
         self.window.armAfterDocumentRead = NO;
         self.window.switchOnButtonCheck = NO;
@@ -292,6 +324,22 @@
         }
     } else if ([op isEqual:@"document"]) {
         self.window.documentID = @"file:///rt-ax-test/B";
+    } else if ([op isEqual:@"peer"]) {
+        // Same owner, title, document and size, a different native window.
+        // Never reactivate a background application or use a user window.
+        if (self.peer || ![self holdsFocus] || !self.window.isKeyWindow ||
+            ![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.realtimechat.axfixture"]) exit(2);
+        NSRect content = [self.window contentRectForFrameRect:self.window.frame];
+        self.peer = [[DocumentWindow alloc] initWithContentRect:NSOffsetRect(content, 52, -32)
+                                                     styleMask:NSWindowStyleMaskTitled
+                                                       backing:NSBackingStoreBuffered defer:NO];
+        self.peer.animationBehavior = NSWindowAnimationBehaviorNone;
+        self.peer.title = self.window.title;
+        self.peer.documentID = self.window.documentID;
+        if (![self holdsFocus]) exit(2);
+        [self.peer makeKeyAndOrderFront:nil];
+        [self.peer displayIfNeeded];
+        if (!self.peer.isKeyWindow || self.window.isKeyWindow) exit(2);
     } else if ([op isEqual:@"panel"]) {
         self.window.animationBehavior = NSWindowAnimationBehaviorNone;
         [self.window center];
@@ -457,8 +505,21 @@
         origin.x += 80;
         [self.window setFrameOrigin:origin];
     }
+    if (self.previous && (![self previousStillRunning] ||
+        (![self holdsFocus] && ![NSWorkspace.sharedWorkspace.frontmostApplication
+            isEqual:self.previous]))) {
+        fputs("Fixture refused handoff before showing its window\n", stderr);
+        exit(4);
+    }
     [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (!self.previous || ![self holdsFocus]) {
+        if (self.previous && ![NSWorkspace.sharedWorkspace.frontmostApplication
+            isEqual:self.previous]) {
+            fputs("Fixture lost focus before activation\n", stderr);
+            exit(4);
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+    }
 
     // Use a private pipe, never a socket, file, clipboard or synthetic key.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -477,9 +538,23 @@
 
 int main(void) {
     @autoreleasepool {
+        Fixture *fixture __attribute__((objc_precise_lifetime)) = [Fixture new];
+        const char *expected = getenv("RT_AX_EXPECT_FRONT");
+        if (expected) {
+            fixture.previous = NSWorkspace.sharedWorkspace.frontmostApplication;
+            fixture.previousLaunch = processStart(fixture.previous.processIdentifier);
+            if (fixture.previous.processIdentifier != strtol(expected, NULL, 10)) {
+                fputs("Fixture foreground changed at startup\n", stderr);
+                return 4;
+            }
+            if (![fixture previousStillRunning]) {
+                fputs(fixture.previousLaunch ? "Fixture original app unavailable\n" :
+                    "Fixture cannot read original process start\n", stderr);
+                return 4;
+            }
+        }
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        Fixture *fixture __attribute__((objc_precise_lifetime)) = [Fixture new];
         NSApp.delegate = fixture;
         [NSApp run];
     }
