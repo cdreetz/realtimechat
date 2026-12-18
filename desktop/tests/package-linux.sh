@@ -36,7 +36,10 @@ cp docs/*.md docs/*.txt docs/*.jsonl docs/*.mp4 "$stage/docs/"
 ldd "$stage/realtime-desktop" > "$out/links"
 if grep 'not found' "$out/links"; then exit 1; fi
 python3 packaging/linux/manifest.py "$stage"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$out" -czf "target/packages/$name.tar.gz" "$name"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$out" -czf "$out/$name.tar.gz" "$name"
+# Verify the compressed result before replacing a previously usable archive.
+python3 packaging/linux/verify.py "$out/$name.tar.gz" "$stage"
+mv "$out/$name.tar.gz" "target/packages/$name.tar.gz"
 cd target/packages
 sha256sum realtime-desktop-linux-*.tar.gz > SHA256SUMS
 sha256sum -c SHA256SUMS
