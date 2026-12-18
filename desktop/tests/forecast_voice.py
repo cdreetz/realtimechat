@@ -12,6 +12,11 @@ Needs Python 3.10+, websockets 10–15, the test tree and crates/speech/src/pipe
 Offline Piper only generates the fixed inputs. A loopback WebSocket relay
 allows ASR and TTS only, rejecting all planner and task requests. Timings
 include that hop, exclude fixture synthesis and do not measure device playback.
+Each timing object uses milliseconds from the start of the paced clip. The
+last input frame is scheduled one frame before the nominal end. Sent means
+the helper WebSocket send returned. ASR and TTS marks are observed at the
+relay before forwarding. The last matched commit includes VAD, helper queues
+and local transit. Commit to final includes gateway queueing and transport.
 The visible forecast always includes city detail. Six daytime highs require
 the shorter spoken ranges. Any missing day, missing city or low requires full speech.
 --mixed replaces the first request with one spoken mail-and-weather command.
@@ -107,17 +112,97 @@ def fixtures(mixed=False, extended=False):
                               for part in text.split("|")) for text in prompts]
 
 
+class Timing:
+    """Only timestamps and counts. Never retain or log transcript text."""
+    def __init__(self, ws, row, pcm):
+        self.ws = ws
+        self.start = monotonic()
+        self.times = {}
+        self.count = len(pcm) // len(SILENCE)
+        self.pending = None
+        self.data = row["timing"] = dict(
+            input_frames=0, padding_frames=0, max_send_lag_ms=0,
+            asr_bytes=0, asr_partials=0, asr_commits=0, asr_finals=0,
+        )
+        self.stages = row["stages"] = {}
+        self.mark("last_input_scheduled", self.start + (self.count - 1) * .02)
+
+    def mark(self, key, at=None):
+        now = monotonic() if at is None else at
+        self.times[key] = now
+        self.data[key + "_ms"] = round(1000 * (now - self.start), 2)
+
+    def stage(self, a, b):
+        self.stages[a + "_to_" + b + "_ms"] = round(1000 * (self.times[b] - self.times[a]), 2)
+
+    async def send(self, frame):
+        # Wrap the existing paced sender without changing its deadlines.
+        await self.ws.send(frame)
+        now = monotonic()
+        i = self.data["input_frames"] + self.data["padding_frames"]
+        lag = now - (self.start + i * .02)
+        self.data["max_send_lag_ms"] = max(self.data["max_send_lag_ms"], round(lag * 1000, 2))
+        self.data["input_frames" if i < self.count else "padding_frames"] += 1
+        if i == self.count - 1:
+            self.mark("last_input_sent", now)
+        elif i == self.count:
+            self.mark("first_padding_sent", now)
+
+    def asr(self, event, sending, now):
+        if sending:
+            assert event["type"] == "input_audio_buffer.commit" and self.pending is None
+            self.pending = event["segment"], now
+            self.data["asr_commits"] += 1
+        elif event["final"]:
+            assert self.pending and event["segment"] == self.pending[0]
+            # Audio::Continue also commits. Only the last completed segment
+            # corresponds to the endpoint published to the controller.
+            self.mark("asr_commit", self.pending[1])
+            self.mark("asr_final", now)
+            self.data["asr_finals"] += 1
+            self.pending = None
+        else:
+            self.data["asr_partials"] += 1
+            if event["text"].strip() and "asr_partial" not in self.times:
+                self.mark("asr_partial", now)
+                self.stage("asr_first_pcm", "asr_partial")
+
+    def endpoint(self, final):
+        assert not self.pending and self.data["asr_finals"] > 0
+        assert self.data["input_frames"] == self.count
+        self.mark("helper_final", final)
+        self.stage("last_input_sent", "asr_commit")
+        if "first_padding_sent" in self.times:
+            self.stage("first_padding_sent", "asr_commit")
+        self.stage("asr_commit", "asr_final")
+        self.stage("asr_final", "helper_final")
+
+    def output(self, voice, first):
+        assert voice.first_speak is not None and voice.first_pcm is not None
+        self.mark("speak", voice.first_speak)
+        self.mark("gateway_pcm", voice.first_pcm)
+        self.mark("helper_pcm", first)
+        self.stage("helper_final", "speak")
+        self.stage("speak", "gateway_pcm")
+        self.stage("gateway_pcm", "helper_pcm")
+        if "first_padding_sent" in self.times:
+            self.stage("first_padding_sent", "helper_pcm")
+
+
 class Voice:
     def __init__(self):
         self.parts = []
         self.expected = None
         self.done = self.size = self.before = 0
+        self.first_speak = self.first_pcm = None
         self.digest = sha256()
 
     def observe(self, frame, sending):
         if frame.opcode in (OP_CLOSE, OP_PING, OP_PONG):
             return
         if sending:
+            if self.first_speak is None:
+                self.first_speak = monotonic()
             assert frame.opcode == OP_TEXT and len(self.parts) == self.done
             item = json.loads(frame.data)
             assert item["type"] == "speak" and 0 < len(item["text"]) <= 1024
@@ -126,6 +211,8 @@ class Voice:
                 assert self.expected.startswith(" ".join(self.parts))
             self.before = self.size
         elif frame.opcode == OP_BINARY:
+            if self.first_pcm is None:
+                self.first_pcm = monotonic()
             assert len(self.parts) > self.done and frame.data and not len(frame.data) % 2
             self.size += len(frame.data)
             self.digest.update(frame.data)
@@ -141,6 +228,7 @@ class SpeechOnly:
         self.port, self.token = port, credentials()
         self.key = secrets.token_hex(24)
         self.asr = self.rejected = 0
+        self.timing = None
         self.voices = []
         self.handlers = set()
 
@@ -150,6 +238,15 @@ class SpeechOnly:
             assert frame.fin
             if voice:
                 voice.observe(frame, sending)
+            elif frame.opcode == OP_BINARY and sending:
+                if not self.timing.data["asr_bytes"]:
+                    self.timing.mark("asr_first_pcm")
+                self.timing.data["asr_bytes"] += len(frame.data)
+            elif frame.opcode == OP_TEXT:
+                at = monotonic()
+                event = json.loads(frame.data)
+                if not (sending and event["type"] == "session.update"):
+                    self.timing.asr(event, sending, at)
             frame.write(writer.write, mask=sending)
             await writer.drain()
             if frame.opcode == OP_CLOSE:
@@ -247,9 +344,9 @@ async def expect(ws, row, kind, **fields):
     return event
 
 
-async def hear(ws, row, pcm):
-    start = monotonic()
-    sender = asyncio.create_task(feed(ws, pcm + SILENCE * 60, start))
+async def hear(ws, row, pcm, timing):
+    start = timing.start
+    sender = asyncio.create_task(feed(timing, pcm + SILENCE * 60, start))
     try:
         await expect(ws, row, "clear_audio")
         await expect(ws, row, "state", state="hearing")
@@ -259,6 +356,7 @@ async def hear(ws, row, pcm):
             if item["final"]:
                 final = monotonic()
                 row["final_ms"] = ms(start)
+                timing.endpoint(final)
                 words = re.findall("[a-z]+", item["text"].lower())
                 row["recognized"] = ("weather" in words and "texas" in words
                                      and words[-2:] == ["this", "weekend"])
@@ -285,7 +383,8 @@ async def hear(ws, row, pcm):
 
 async def spoken_forecast(ws, relay, row, pcm, index):
     row.update(input_sha256=sha256(pcm).hexdigest(), input_ms=len(pcm) // 48)
-    final = await hear(ws, row, pcm)
+    relay.timing = timing = Timing(ws, row, pcm)
+    final = await hear(ws, row, pcm, timing)
     await expect(ws, row, "state", state="thinking")
     if row.get("mixed"):
         preview = await expect(ws, row, "action", action=MAIL, status="done", detail=PREVIEW)
@@ -301,6 +400,7 @@ async def spoken_forecast(ws, relay, row, pcm, index):
     require(result["status"] == "done" and "National Weather Service" in result["detail"],
             "No verified weather data.")
     reply = await expect(ws, row, "reply", final=False)
+    timing.mark("helper_text")
     row["final_to_text_ms"] = ms(final)
     text = reply["text"]
     row.update(check_weather(text))
@@ -318,12 +418,20 @@ async def spoken_forecast(ws, relay, row, pcm, index):
                 continue
         else:
             assert isinstance(chunk, bytes)
-            arrived = ms(final)
+            now = monotonic()
+            arrived = round(1000 * (now - final), 2)
+            if not received:
+                timing.output(relay.voices[index], now)
+                timing.stage("helper_text", "speak")
             row.setdefault("final_to_pcm_ms", arrived)
             row["final_to_last_pcm_ms"] = arrived
+            timing.data["helper_pcm_packets"] = timing.data.get("helper_pcm_packets", 0) + 1
             received += len(chunk)
             digest.update(chunk)
             audible = audible or max(memoryview(chunk).cast("h")) > 120
+            if audible and "audible_chunk" not in timing.times:
+                timing.mark("audible_chunk", now)
+                timing.stage("helper_pcm", "audible_chunk")
         voice = relay.voices[index]
         voice.expected = spoken
         phrases = " ".join(voice.parts)
@@ -343,16 +451,19 @@ async def spoken_forecast(ws, relay, row, pcm, index):
             return
 
 
-async def interrupt(ws, row, pcm):
-    start = monotonic()
+async def interrupt(ws, row, pcm, relay):
+    relay.timing = timing = Timing(ws, row, pcm)
+    start = timing.start
     row["input_sha256"] = sha256(pcm).hexdigest()
-    sender = asyncio.create_task(feed(ws, pcm + SILENCE * 60, start))
+    sender = asyncio.create_task(feed(timing, pcm + SILENCE * 60, start))
+    timing.data["pcm_before_clear_bytes"] = 0
     try:
         while True:
             packet = await receive(ws, row)
             if not isinstance(packet, bytes):
                 require(packet["type"] == "clear_audio", "Missing barge-in clear.")
                 break
+            timing.data["pcm_before_clear_bytes"] += len(packet)
         row["barge_clear_ms"] = ms(start)
         await expect(ws, row, "state", state="hearing")
         matched = None
@@ -361,6 +472,8 @@ async def interrupt(ws, row, pcm):
             require(isinstance(item, dict), "Audio after barge-in.")
             if item["type"] == "transcript":
                 matched = item["text"].strip().lower().rstrip(".,!?")
+                if matched in ("stop", "stop now"):
+                    timing.mark("stop_match")
             elif item["type"] == "state":
                 assert item["state"] == "thinking"
             else:
@@ -368,14 +481,19 @@ async def interrupt(ws, row, pcm):
                         and item["reason"] == "spoken_stop" and item["phrase"] == matched,
                         "Spoken Stop was not confirmed.")
                 row["mic_off_ms"] = ms(start)
+                timing.mark("mic_off")
+                timing.stage("stop_match", "mic_off")
                 break
+        sender.cancel()
+        await expect(ws, row, "clear_audio")
+        row["stop_clear_ms"] = ms(start)
+        timing.mark("stop_clear")
+        timing.stage("stop_match", "stop_clear")
     finally:
         sender.cancel()
         outcome, = await asyncio.gather(sender, return_exceptions=True)
         if isinstance(outcome, Exception):
             raise outcome
-    await expect(ws, row, "clear_audio")
-    row["stop_clear_ms"] = ms(start)
     await expect(ws, row, "state", state="idle")
     await send(ws, type="heartbeat", id=1)
     await expect(ws, row, "heartbeat", id=1)
@@ -404,7 +522,7 @@ async def session(app, relay, clips, report):
                     report[key]["extended"] = True
             await asyncio.wait_for(spoken_forecast(ws, relay, report[key], clips[index], index), 22)
         report["stop"] = {"model_starts": 0}
-        await asyncio.wait_for(interrupt(ws, report["stop"], clips[2]), 8)
+        await asyncio.wait_for(interrupt(ws, report["stop"], clips[2], relay), 8)
 
 
 async def run(args, report):
