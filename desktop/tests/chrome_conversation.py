@@ -1,0 +1,348 @@
+"""Pinned two-turn voice preview on a private Prime gateway, no live mode.
+
+python3 -IB tests/chrome_conversation.py --sandbox ID --binary /path/to/realtime-desktop \
+    --clip /tmp/early.pcm --follow /tmp/right.pcm
+
+One controller, one mic grant and one ASR socket. Neither the input nor
+the reply PCM goes through a device. Times are from each clip's first frame.
+"""
+import argparse
+import asyncio
+from hashlib import sha256
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+from time import monotonic
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import chrome_layout_relay as gate
+import chrome_layout_voice as layout
+import early_chrome_voice as early
+import placement_relay as base
+from early_chrome_relay import EARLY_SHA, EarlyRelay
+from forecast_voice import Voice, ms, send
+from continuous_voice import Check, SILENCE, require
+
+
+HELPERS = {
+    "d9192f16f21381db80ad7b8457f23eace9d1c11e2250ea992dc7b050b5f56565": 41,
+    "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a": 42,
+}
+RIGHT_SHA = "5980be15842c6a59d16f601622e330db98a904335bf404031b49c7131ea3a490"
+
+
+def read_follow(path):
+    # The original placement clip loader requires at least one second.
+    # This pinned follow-up is exactly 48 frames (960 ms).
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) in (0o400, 0o600) and info.st_size == 46080,
+                "Expected the private 960 ms synthetic follow-up.")
+        pcm = stream.read(46081)
+    require(len(pcm) == 46080 and sha256(pcm).hexdigest() == RIGHT_SHA, "Wrong follow-up clip.")
+    return pcm
+
+
+def verified(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o022 and 0 < info.st_size < 256 << 20,
+                "Expected a private copy of the packaged helper.")
+        digest = sha256()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    require(digest.hexdigest() in HELPERS, "Unverified preview helper.")
+    return HELPERS[digest.hexdigest()]
+
+
+class Segment:
+    """Check outgoing audio bytes, allowing up to 300 ms of prior silent VAD history."""
+    def __init__(self, clip, follow):
+        head = 15 if follow else 0
+        self.offsets = list(range(0, (head + 1) * 960, 960))
+        self.audio = SILENCE * head + clip + SILENCE * 60
+        self.end = head * 960 + len(clip)
+        self.sent = self.decoded = self.partials = 0
+        self.commit = None
+
+    def append(self, data):
+        base.require(self.commit is None and data and len(data) % 960 == 0, "pcm_order")
+        offsets = [i for i in self.offsets if self.audio.startswith(data, i + self.sent)]
+        base.require(offsets, "pcm_mismatch")
+        self.offsets = offsets
+        self.sent += len(data)
+
+    def finish(self):
+        base.require(self.commit is None and any(i + self.sent >= self.end for i in self.offsets),
+                     "pcm_incomplete")
+        self.commit = monotonic()
+
+
+class Observer(base.Relay):
+    """Observe every actual hypothesis, including blanks, errors in wording and revisions."""
+    _question = EarlyRelay._question
+
+    def __init__(self, port, token, verify, first, follow):
+        super().__init__(port, token, verify_tunnel=verify, preview=True)
+        base.require(sha256(first).hexdigest() == EARLY_SHA and sha256(follow).hexdigest() == RIGHT_SHA,
+                     "clip")
+        self.segments = [Segment(first, False), Segment(follow, True)]
+        self.voices = [Voice(), Voice()]
+        self.index = 0
+        self._reply = ""
+        self._tts_pumps = {}
+        self.metrics["tts_upgrades"] = 0
+        self.stream_done = False
+
+    def next_turn(self):
+        # The helper opens a fresh voice socket at each onset. Re-arm just
+        # that one-use slot after the first complete answer, never ASR/chat.
+        m = self.metrics
+        base.require(self.index == 0 and self.stream_done and m["asr_finals"] == 1
+                     and m["tts_connections"] == m["tts_upgrades"] == m["chat_requests"] == 1
+                     and m["tts_done"] == m["tts_speaks"] > 0, "turn_order")
+        self.index = 1
+        m["tts_connections"] = 0
+
+    async def _pump(self, reader, writer, sending, asr):
+        if not asr:
+            # Count successful upgrades once, when the request pump starts.
+            # The inherited tts_connections field is a per-turn admission slot.
+            if sending:
+                self.metrics["tts_upgrades"] += 1
+            self._tts_pumps[asyncio.current_task()] = self.index
+        await super()._pump(reader, writer, sending, asr)
+
+    async def _asr(self, frame, sending):
+        m = self.metrics
+        seg = self.segments[self.index]
+        if sending and frame.opcode == base.OP_BINARY:
+            base.require(self._configured, "pcm_order")
+            seg.append(frame.data)
+            m["asr_bytes"] += len(frame.data)
+            return
+        base.require(frame.opcode == base.OP_TEXT)
+        item = base.message(frame.data)
+        if sending and not self._configured:
+            return await super()._asr(frame, True)
+        base.require(type(item.get("segment")) is int and item["segment"] == self.index + 1
+                     and m["asr_finals"] == self.index and seg.sent, "asr_order")
+        if sending:
+            base.require(item == dict(base.COMMIT, segment=self.index + 1), "asr_commit")
+            seg.finish()
+            m["asr_commits"] += 1
+            return
+        # Reuse the single-segment schema validator on a copy. The original
+        # frame, including its actual segment ordinal, always passes through.
+        base.validate_transcript(dict(item, segment=1), seg.sent // 2)
+        if item["final"]:
+            base.require(seg.commit is not None, "asr_order")
+            seg.commit_to_final_ms = ms(seg.commit)
+            m["asr_finals"] += 1
+        else:
+            count = item.get("decoded_samples")
+            base.require(type(count) is int and count > seg.decoded and seg.partials < 64, "progress")
+            seg.decoded = count
+            seg.partials += 1
+            m["asr_partials"] += 1
+
+    async def _answer(self, source, writer, status, fields):
+        stream = gate._Stream(source, "transfer-encoding" in fields, self)
+        await super()._answer(stream, writer, status, fields)
+        base.require(stream.done, "chat_incomplete")
+        self.stream_done = True
+
+    def _tts(self, frame, sending):
+        base.require(self._tts_pumps[asyncio.current_task()] == self.index
+                     and self.metrics["tts_connections"] == 1, "stale_voice")
+        voice = self.voices[self.index]
+        if sending:
+            target = early.PREVIEW if self.index else " ".join(self._reply.split())
+            phrase = base.message(frame.data).get("text")
+            base.require(self.metrics["asr_finals"] == self.index + 1 and type(phrase) is str,
+                         "speech_order")
+            spoken = " ".join([*voice.parts, phrase])
+            base.require(target == spoken or target.startswith(spoken + " "), "speech_scope")
+        super()._tts(frame, sending)
+        voice.observe(frame, sending)
+
+
+class Panel:
+    """Digest all received audio, including frames consumed by early.measure."""
+    def __init__(self, ws):
+        self.ws, self.send = ws, ws.send
+        self.start = monotonic()
+        self.size = 0
+        self.digest = sha256()
+        self.reply = None
+        self.audible = False
+
+    async def recv(self):
+        raw = await self.ws.recv()
+        if isinstance(raw, bytes):
+            if not self.size:
+                self.first = ms(self.start)
+            self.last = ms(self.start)
+            self.size += len(raw)
+            self.digest.update(raw)
+            self.audible |= any(abs(v) > 120 for v in memoryview(raw).cast("h"))
+        else:
+            item = json.loads(raw)
+            if item["type"] == "reply" and item["final"]:
+                require(self.reply is None and not item.get("interrupted"), "Invalid final reply.")
+                self.reply = " ".join(item["text"].split())
+        return raw
+
+    def complete(self, voice, expected):
+        require(self.reply == " ".join(expected.split()) and self.size <= voice.size,
+                "Panel reply does not match the gateway.")
+        if (not self.size or self.size < voice.size or voice.done != len(voice.parts)
+                or self.reply != " ".join(voice.parts)):
+            return False
+        require(self.audible and self.digest.digest() == voice.digest.digest(),
+                "Missing or corrupted reply audio.")
+        return True
+
+    async def drain(self, relay, row):
+        i = relay.index
+        seg, voice = relay.segments[i], relay.voices[i]
+        expected = early.PREVIEW if i else relay._reply
+        while not self.complete(voice, expected) or not relay.stream_done:
+            require(not relay.failed.is_set(), "Gateway stream rejected.")
+            try:
+                item = await asyncio.wait_for(layout.packet(self), 0.1)
+            except asyncio.TimeoutError:
+                continue  # done is a provider marker, not a panel event
+            require(isinstance(item, bytes), "Unexpected event during playback.")
+        row.update(complete=True, gateway_partials=seg.partials, commit_to_final_ms=seg.commit_to_final_ms,
+                   phrases=voice.done, audio_ms=round(self.size / 48, 2),
+                   pcm_start_ms=self.first, pcm_end_ms=self.last)
+
+
+async def followup(panel, pcm, row, ident):
+    source = early.Input(panel, pcm, row)
+    sender = asyncio.create_task(early.feed(source, pcm + SILENCE * 60, source.start))
+    try:
+        await layout.expect(panel, "clear_audio")
+        await layout.expect(panel, "state", state="hearing")
+        while True:
+            item = await layout.expect(panel, "transcript")
+            if item["final"]:
+                row["final_ms"] = ms(source.start)
+                require(source.sent >= source.frames and early.words(item["text"]) == ["move", "it", "right"],
+                        "Follow-up recognition failed.")
+                break
+            row["panel_partials"] = row.get("panel_partials", 0) + 1
+    finally:
+        sender.cancel()
+        result, = await asyncio.gather(sender, return_exceptions=True)
+        require(not isinstance(result, Exception), "Paced follow-up failed.")
+    await layout.expect(panel, "state", state="thinking")
+    second = await layout.dispatch(panel, layout.RIGHT, ident)
+    row["dispatch_ms"] = ms(source.start)
+    await layout.expect(panel, "action", id=second, action=layout.RIGHT, early=False,
+                        status="done", detail=early.PREVIEW)
+    row["done_ms"] = ms(source.start)
+    await layout.expect(panel, "reply", text=early.PREVIEW, final=False)
+    await layout.expect(panel, "reply", text=early.PREVIEW, final=True)
+    await layout.expect(panel, "state", state="listening")
+    early.timings(row)
+
+
+async def conversation(ws, relay, first, follow, row):
+    row["stage"] = "opening"
+    panel = Panel(ws)
+    initial = row["first"] = {}
+    try:
+        ident = await early.measure(panel, first, initial, True)
+    finally:
+        initial["panel_partials"] = len(initial.pop("partials", []))
+        initial.pop("transcript", None)
+    row["stage"] = "first_audio"
+    await panel.drain(relay, initial)
+    relay.next_turn()
+    row["stage"] = "followup"
+    panel = Panel(ws)
+    other = row["follow"] = {}
+    await followup(panel, follow, other, ident)
+    row["stage"] = "follow_audio"
+    await panel.drain(relay, other)
+    row["stage"] = "stop"
+    start = monotonic()
+    await ws.send('{"type":"stop"}')
+    await layout.expect(ws, "mic", enabled=False)
+    await layout.expect(ws, "clear_audio")
+    row["stop_clear_ms"] = ms(start)
+    await layout.expect(ws, "state", state="idle")
+    await send(ws, type="heartbeat", id=1)
+    await layout.expect(ws, "heartbeat", id=1)
+    early.check_timing(initial)
+    require(initial["done_before_audio_end_ms"] > 0, "Late Chrome receipt.")
+
+
+def run(args, row):
+    row["helper_build"] = verified(args.binary)
+    follow = read_follow(args.follow)
+    args.sha256, args.write_clip, args.tts, args.port = EARLY_SHA, None, True, 9041
+    preview = layout.preview
+
+    async def route(args, first, row, token, port, verify):
+        relay = Observer(port, token, verify, first, follow)
+
+        async def trial(ws, pcm, record, tts, live):
+            require(not live and tts, "Expected voice preview.")
+            await conversation(ws, relay, pcm, follow, record)
+
+        try:
+            async with relay:
+                row["stage"] = "helper"
+                require(verified(args.binary) == row["helper_build"], "Changed helper.")
+                with patch.object(layout, "trial", trial):
+                    await preview(args, first, row, relay._key, int(relay._host.split(":")[1]), verify)
+            m = relay.metrics
+            require(not relay.failed.is_set() and m["asr_finals"] == m["asr_commits"] == 2
+                    and m["asr_connections"] == m["chat_requests"] == 1 and m["tts_upgrades"] == 2
+                    and not m["withheld"] and m["tts_done"] == m["tts_speaks"],
+                    "Bad provider sequence.")
+        finally:
+            row["gateway"] = {k: v for k, v in relay.metrics.items() if k != "tts_connections"}
+            if relay.reason:
+                row["refusal"] = relay.reason
+
+    row["stage"] = "preflight"
+    # Reuse the packaged-test tunnel ownership checks, health/profile
+    # verification, disposable HOME, shutdown and preview-only command.
+    with patch.object(layout, "preview", route):
+        layout.run(args, row)
+
+
+def main():
+    logging.disable(logging.CRITICAL)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--sandbox", required=True)
+    for name in ("binary", "clip", "follow"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    args = parser.parse_args()
+    if not __debug__ or sys.platform != "darwin" or not re.fullmatch("[a-z0-9]{24}", args.sandbox):
+        parser.error("Requires macOS, assertions and a private Prime sandbox.")
+    row = dict(passed=False, stage="fixtures")
+    try:
+        run(args, row)
+        row.update(passed=True, stage="complete")
+    except (Exception, KeyboardInterrupt) as exc:
+        row["error"] = str(exc) if isinstance(exc, Check) else type(exc).__name__
+    print(json.dumps(row, separators=(",", ":")), flush=True)
+    return int(not row["passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
