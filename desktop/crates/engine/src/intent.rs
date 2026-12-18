@@ -3,6 +3,7 @@
 //! search arbitrary text for embedded commands.
 use rt_protocol::{Action, App, Layout};
 mod requests;
+pub use requests::{point_color, point_label_matches, visual_request};
 
 #[derive(Default, Debug)]
 pub(crate) struct Intent {
@@ -25,6 +26,7 @@ pub(crate) enum Question {
     Workspaces,
     DesktopFile,
     Screen,
+    Point,
 }
 
 /// The host keeps native identity. No window name or list index survives
@@ -355,6 +357,9 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         }
         return result;
     }
+    if let Some(request) = requests::protected(text, is_final) {
+        return request;
+    }
     // A malformed or revised control request may already contain a private
     // goal. Neither it nor the target may fall through to the general planner.
     // Check literal dictation first so a payload cannot become an instruction.
@@ -526,16 +531,14 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
         }
         return result;
     }
-    if let ["click" | "press", request @ ..] = words {
+    if let ["click" | "press", ..] = words {
         // Never speculate on a possible control label. A partial can change
         // the requested button or application right up to the final word.
         if !is_final {
             result.complete = true;
-        } else if !veto(words) {
-            if let Some(action) = named_control(request) {
-                result.complete = true;
-                result.actions.push(action);
-            }
+        } else if let Some(action) = exact_named_control(text) {
+            result.complete = true;
+            result.actions.push(action);
         }
         return result;
     }
@@ -926,9 +929,28 @@ fn window_name(words: &[&str]) -> Option<String> {
     (name.len() <= 80).then_some(name)
 }
 
-// A single name, an optional role and a mandatory destination. No substring
-// search, coordinates, inferred destination, compound actions or pronouns.
-fn named_control(words: &[&str]) -> Option<Action> {
+// Both the visual-request exemption and native dispatch must use the same
+// original words. A lossy tokenizer could mistake a quoted label, punctuation
+// or an unsupported courtesy for a valid local command and leak it to chat.
+fn exact_named_control(text: &str) -> Option<Action> {
+    let lower = text.trim().to_ascii_lowercase();
+    let request = lower
+        .strip_suffix([',', '.', ';', '!', '?'])
+        .unwrap_or(&lower);
+    let tokens: Vec<_> = request.split_whitespace().collect();
+    let words = match tokens.as_slice() {
+        ["please", rest @ ..] | ["can" | "could" | "would", "you", rest @ ..] => rest,
+        words => words,
+    };
+    let words = words.strip_prefix(&["please"]).unwrap_or(words);
+    let ["click" | "press", words @ ..] = words else {
+        return None;
+    };
+    if veto(words) {
+        return None;
+    }
+    // One name, optional role and mandatory destination. Never infer the
+    // destination or use a substring, coordinate, compound action or pronoun.
     let (prefix, app_name) = match words {
         [prefix @ .., "in", "the", name] | [prefix @ .., "in", name] => (prefix, *name),
         _ => return None,

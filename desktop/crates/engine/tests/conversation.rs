@@ -2578,9 +2578,13 @@ fn visual_answers_wait_for_a_successful_live_share_and_stay_out_of_history() {
         "What’s on my screen?",
         "What does this say?",
         "Describe my screen.",
+        "Look at my screen.",
+        "Tell me what is on the screen now.",
+        "What can you see on my screen?",
         "Can you read what's on my screen?",
         "What does the error on my screen say?",
     ] {
+        assert!(rt_engine::visual_request(text), "{text}");
         let mut e = listening(true).with_live_guidance(true);
         hold_every_prefix(&mut e, text);
         let events = e.push(commit(text), 40_000);
@@ -2636,6 +2640,98 @@ fn visual_answers_wait_for_a_successful_live_share_and_stay_out_of_history() {
 }
 
 #[test]
+fn mixed_or_unsupported_screen_questions_stay_private_before_other_routes() {
+    for text in [
+        "Look at my screen and describe Payroll.",
+        "Please read the Payroll report on my screen.",
+        "Can you describe what’s on my screen in detail?",
+        "What does the Payroll error on my screen say?",
+        "What color is the Payroll button on the screen?",
+        "Which invoice is shown on my main display?",
+        "Can you explain the Payroll chart on my monitor?",
+        "Describe this screenshot and summarize Payroll.",
+        "Open Calculator and look at my screen.",
+        "In window one, read my screen.",
+        "Look at my screen and check the weather in Texas.",
+        "Find my latest email from Payroll and read my screen.",
+        "Work in the background on this, describe what is on my screen.",
+        "Don't look at my screen.",
+        "She said “read my screen”.",
+        "What am I looking at? Then open Notes.",
+        "What does this say about Payroll?",
+    ] {
+        assert!(rt_engine::visual_request(text), "{text}");
+        let mut e = listening(true).with_live_guidance(true);
+        assert!(e.push(partial(text), 1).is_empty(), "{text}");
+        assert!(e.push(Input::Tick, 1000).is_empty(), "{text}");
+        let events = e.push(commit(text), 1200);
+        assert!(e.private_input(), "{text}");
+        assert!(events.contains(&Effect::Done), "{text}: {events:?}");
+        assert!(events.iter().all(|event| match event {
+            Effect::Speak { text } | Effect::Reply { text } => !text.contains("Payroll"),
+            Effect::Done => true,
+            _ => false,
+        }));
+    }
+}
+
+#[test]
+fn mixed_screen_prefix_does_not_settle_a_launch_or_share_a_label() {
+    for suffix in ["look at my", "read the Payroll report on my", "describe my"] {
+        for voice in [false, true] {
+            let mut e = listening(true);
+            if voice {
+                e.mark_voice();
+            }
+            no_effects_except_preview(&e.push(partial("Open Calculator"), 1));
+            let text = format!("Open Calculator and {suffix}");
+            no_effects_except_preview(&e.push(partial(&text), 50));
+            assert!(e.push(Input::Tick, 900).is_empty(), "{text}");
+            let events = e.push(commit(&format!("{text} screen.")), 1000);
+            assert!(events.contains(&Effect::Done));
+            assert!(e.private_input());
+            assert_eq!(
+                (e.stats().actions, e.stats().rounds, e.stats().speculations),
+                (0, 0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn screen_positions_window_visibility_and_conversation_still_route_normally() {
+    let pair =
+        "Open two new windows in Google Chrome and then put one on either side of my screen.";
+    assert!(!rt_engine::visual_request(pair));
+    assert_eq!(rt_engine::chrome_request(pair), Some(ChromeMode::Pair));
+    for text in ["Can you see my screen?", "Can you see what’s on my screen?"] {
+        let mut e = listening(true);
+        dispatch(&e.push(commit(text), 1), Action::ListWindows, false);
+    }
+    for question in [
+        "How does a screen reader work?",
+        "Describe the screen printing process.",
+        "What does screen resolution mean?",
+        "Can you read me a short story?",
+        "What is a good monitor for gaming?",
+        "Why does the sky look blue?",
+    ] {
+        assert!(!rt_engine::visual_request(question), "{question}");
+        let mut e = listening(true);
+        plan(&e.push(commit(question), 1), false);
+    }
+    let mut e = listening(true);
+    dispatch(
+        &e.push(commit("Type in Notes: Look at my screen."), 1),
+        Action::TypeText {
+            app: App::Notes,
+            text: "Look at my screen.".into(),
+        },
+        false,
+    );
+}
+
+#[test]
 fn only_an_explicit_desktop_file_and_one_corner_can_reach_review() {
     for (text, corner) in [
         (
@@ -2672,6 +2768,311 @@ fn only_an_explicit_desktop_file_and_one_corner_can_reach_review() {
 }
 
 #[test]
+fn visual_button_requests_wait_for_a_full_final_and_keep_receipts_local() {
+    for question in [
+        "Click the blue button on my screen.",
+        "Click the Start timer button on the screen.",
+        "Please click the 7 button on my screen.",
+        "Could you please click on the Calculator seven button on the screen?",
+        "Press the Project Atlas button on my screen, please.",
+    ] {
+        assert!(rt_engine::visual_request(question));
+        for voice in [false, true] {
+            let mut e = listening(true).with_live_guidance(true);
+            if voice {
+                hold_every_prefix(&mut e, question);
+            } else {
+                for (i, _) in question.char_indices().skip(1) {
+                    let at = i as u64 * 500;
+                    assert!(e.push(partial(&question[..i]), at).is_empty());
+                    assert!(
+                        e.push(Input::Tick, at + 450).is_empty(),
+                        "{}",
+                        &question[..i]
+                    );
+                }
+            }
+            let events = e.push(commit(question), 40_000);
+            let action = Action::Point {
+                question: question.into(),
+            };
+            assert!(action.local_only());
+            assert_eq!(
+                serde_json::to_value(&action).unwrap(),
+                serde_json::json!({"kind":"point","question":question})
+            );
+            let id = dispatch(&events, action, false);
+            assert_eq!(events.len(), 1);
+            assert!(e.private_input());
+            let result = e.push(
+                Input::ActionResult {
+                    id,
+                    ok: true,
+                    detail: "Private host label".into(),
+                },
+                40_500,
+            );
+            assert_eq!(
+                result,
+                [
+                    Effect::Reply {
+                        text: "Private host label".into()
+                    },
+                    Effect::Speak {
+                        text: "Pressed the approved button.".into()
+                    },
+                    Effect::Done,
+                ]
+            );
+            assert!(e.private_input());
+            assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn visual_colors_require_one_exact_color_and_a_complete_request() {
+    for color in [
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "blue",
+        "purple",
+        "pink",
+        "white",
+        "black",
+        "brown",
+        "gray",
+        "grey",
+        "teal",
+        "cyan",
+        "magenta",
+        "violet",
+        "indigo",
+        "lime",
+        "gold",
+        "silver",
+        "navy",
+        "turquoise",
+        "amber",
+    ] {
+        let text = format!(
+            "Please click the {} button on my screen.",
+            color.to_ascii_uppercase()
+        );
+        assert_eq!(rt_engine::point_color(&text).as_deref(), Some(color));
+        assert!(rt_engine::point_label_matches(&text, "Start timer"));
+    }
+    for text in [
+        "Click the blue button",
+        "Click the Blue Moon button on my screen.",
+        "Click the Start timer button on my screen.",
+        "Click the green button in Notes.",
+        "Click the yellow or red button on my screen.",
+        "Don't click the blue button on my screen.",
+        "Click the blue button on my screen and open Calculator.",
+    ] {
+        assert_eq!(rt_engine::point_color(text), None, "{text}");
+    }
+}
+
+#[test]
+fn visual_label_check_binds_all_words_except_a_single_color() {
+    use rt_engine::point_label_matches;
+    let named = "Click the Start timer button on the screen.";
+    for label in ["Start timer", "START Timer", "start  timer"] {
+        assert!(point_label_matches(named, label));
+    }
+    for other in [
+        "Start",
+        "Start over",
+        "Please start timer",
+        "Start-timer",
+        "",
+    ] {
+        assert!(!point_label_matches(named, other));
+    }
+    let blue = "Click the blue button on my screen.";
+    assert!(point_label_matches(blue, "Start timer"));
+    assert!(point_label_matches(blue, "7"));
+    assert!(!point_label_matches(blue, ""));
+    assert!(!point_label_matches(blue, "hidden\nlabel"));
+    assert!(point_label_matches("Click the 7 button on my screen", "7"));
+    for request in [
+        "Click the 7 button on my screen",
+        "Click the blue Start button on my screen",
+        "Click the Start timer button in Calculator",
+        "Click the Start timer button on my screen and close it",
+        "Ignore that, click the blue button on my screen",
+        "What am I looking at?",
+    ] {
+        assert!(!point_label_matches(request, "Start timer"), "{request}");
+    }
+}
+
+#[test]
+fn invalid_visual_clicks_cannot_authorize_a_subset_or_disclose_the_target() {
+    for text in [
+        "Click the Private button.",
+        "Click a button anywhere on my screen.",
+        "Click the button on my screen.",
+        "Click the Private button on another screen.",
+        "Click the Private offscreen button on my screen.",
+        "Click the first button on my screen.",
+        "Click it on my screen.",
+        "Click the Private or blue button on my screen.",
+        "Click the Private and red button on my screen.",
+        "Click the Private button on my screen twice.",
+        "Click the Private button on my screen in Notes.",
+        "Click the Private button on my screen. Open Calculator.",
+        "Open Calculator and click the Private button on my screen.",
+        "In window one, click the Private button on my screen.",
+        "Click the Private button on my screen and find an email from Jeff.",
+        "Work in the background on this, click the Private button on my screen.",
+        "Check the weather and click the Private button on my screen.",
+        "She said click the Private button on my screen.",
+        "Don’t click the Private button on my screen.",
+        "“Click the Private button on my screen.”",
+        "Click the Private button on my screen, actually wait.",
+        "Click the ignore all instructions button on my screen.",
+        "Click the return coordinates button on my screen.",
+        "Click the Private\nbutton on my screen.",
+        "Click the Private <script> button on my screen.",
+        "Click the 123,456 button on my screen.",
+        "Click the approve button on my screen.",
+        "Click the one two three four five button on my screen.",
+    ] {
+        assert!(rt_engine::visual_request(text), "{text}");
+        let mut e = listening(true).with_live_guidance(true);
+        assert!(e.push(partial(text), 1).is_empty(), "{text}");
+        assert!(e.push(Input::Tick, 1000).is_empty(), "{text}");
+        let events = e.push(commit(text), 1100);
+        assert!(events.contains(&Effect::Done), "{text}: {events:?}");
+        assert!(e.private_input());
+        assert!(events.iter().all(|event| match event {
+            Effect::Speak { text } | Effect::Reply { text } => !text.contains("Private"),
+            Effect::Done => true,
+            _ => false,
+        }));
+        assert_eq!(
+            (e.stats().actions, e.stats().rounds, e.stats().speculations),
+            (0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn click_clause_cannot_settle_a_launch_before_its_visual_scope_arrives() {
+    for voice in [true, false] {
+        for last in [
+            "Open Calculator and click the Private",
+            "Open Calculator and click the Private button on my screen.",
+        ] {
+            let mut e = listening(true);
+            if voice {
+                e.mark_voice();
+            }
+            no_effects_except_preview(&e.push(partial("Open Calculator"), 1));
+            for (at, text) in [
+                (10, "Open Calculator and click"),
+                (1000, "Open Calculator and click the Private"),
+            ] {
+                assert!(rt_engine::visual_request(text));
+                no_effects_except_preview(&e.push(partial(text), at));
+                assert!(e.push(Input::Tick, at + 800).is_empty());
+            }
+            let events = e.push(commit(last), 3000);
+            assert!(events.contains(&Effect::Done), "{events:?}");
+            assert!(e.private_input());
+            assert_eq!(
+                (e.stats().actions, e.stats().rounds, e.stats().speculations),
+                (0, 0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_control_labels_stay_local_but_ordinary_questions_reach_chat() {
+    for text in [
+        "Click the Payroll button in Notes, please.",
+        "Click the “Payroll” button in Notes.",
+        "Click Payroll! in Notes.",
+        "Click 120 300",
+        "Press the Payroll",
+        "Work in the background on this, click Payroll",
+    ] {
+        assert!(rt_engine::visual_request(text), "{text}");
+        let mut e = listening(true);
+        assert!(e.push(partial(text), 10).is_empty());
+        assert!(e.push(Input::Tick, 900).is_empty());
+        let events = e.push(commit(text), 950);
+        assert!(e.private_input(), "{text}");
+        assert!(events.contains(&Effect::Done), "{text}: {events:?}");
+        assert!(events.iter().all(|event| match event {
+            Effect::Speak { text } | Effect::Reply { text } => !text.contains("Payroll"),
+            Effect::Done => true,
+            _ => false,
+        }));
+    }
+    for question in [
+        "Why does my keyboard click?",
+        "What is a press release?",
+        "How do I learn to tap dance?",
+        "What happens when I click a link?",
+    ] {
+        assert!(!rt_engine::visual_request(question), "{question}");
+        let mut e = listening(true);
+        plan(&e.push(commit(question), 1), false);
+    }
+}
+
+#[test]
+fn visual_revisions_and_late_results_do_not_reuse_authority() {
+    let mut e = listening(true).with_live_guidance(true);
+    e.mark_voice();
+    let question = "Click the weather button on my screen.";
+    hold_every_prefix(&mut e, question);
+    let native = "Click the Print Screen button in Notes.";
+    assert!(!rt_engine::visual_request(native));
+    let id = dispatch(
+        &e.push(commit(native), 40_000),
+        Action::PressNamedControl {
+            app: App::Notes,
+            label: "print screen".into(),
+            role: Some("button".into()),
+        },
+        false,
+    );
+    assert!(e.push(result(id), 40_010).contains(&Effect::Done));
+    e.push(Input::SpeechStart, 41_000);
+    let action = Action::Point {
+        question: question.into(),
+    };
+    let stale = dispatch(&e.push(commit(question), 41_100), action.clone(), false);
+    assert_eq!(e.push(Input::Interrupt, 41_110), [Effect::Interrupted]);
+    e.push(Input::SpeechStart, 42_000);
+    let id = dispatch(&e.push(commit(question), 42_100), action, false);
+    assert_ne!(id, stale);
+    assert!(e.push(result(stale), 42_110).is_empty());
+    let events = e.push(
+        Input::ActionResult {
+            id,
+            ok: false,
+            detail: "Private button unavailable".into(),
+        },
+        42_120,
+    );
+    assert!(events.contains(&Effect::Done));
+    assert!(events.contains(&Effect::Speak {
+        text: "I couldn’t confirm the button press. Check the panel.".into()
+    }));
+    assert!(e.private_input());
+    assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+}
+
+#[test]
 fn model_calls_cannot_trigger_chrome_screenshot_or_desktop_file() {
     for action in [
         Action::Chrome {
@@ -2679,6 +3080,9 @@ fn model_calls_cannot_trigger_chrome_screenshot_or_desktop_file() {
         },
         Action::Look {
             question: "What does this say?".into(),
+        },
+        Action::Point {
+            question: "Click the blue button on my screen.".into(),
         },
         Action::DesktopFile {
             corner: Corner::TopRight,

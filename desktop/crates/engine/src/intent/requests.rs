@@ -221,7 +221,347 @@ fn visual(words: &[&str]) -> bool {
     )
 }
 
+/// Withhold visual requests from other routes, even when quoted, negated,
+/// revised or embedded in a longer instruction. This is deliberately
+/// broader than the grammar. It grants no capture authority.
+pub fn visual_request(text: &str) -> bool {
+    point_request(text) || screen_request(text, false)
+}
+
+// This detector may only withhold a request. Never use these lossy tokens
+// for capture permission. In particular a window position "on my screen"
+// by itself says nothing about reading that screen.
+fn screen_request(text: &str, partial: bool) -> bool {
+    let boundary = |c: char| !c.is_alphanumeric();
+    if !text.split(boundary).any(|w| {
+        matches!(w.len(), 3..=10)
+            && [
+                "screen",
+                "display",
+                "monitor",
+                "screenshot",
+                "looking",
+                "say",
+                "look",
+                "read",
+                "describe",
+            ]
+            .iter()
+            .any(|key| w.eq_ignore_ascii_case(key))
+    }) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower.split(boundary).filter(|w| !w.is_empty()).collect();
+    let phrase = |part: &[&str]| words.windows(part.len()).any(|w| w == part);
+    if phrase(&["what", "am", "i", "looking", "at"]) || phrase(&["what", "does", "this", "say"]) {
+        return true;
+    }
+    let reading = |word: &str| matches!(word, "look" | "read" | "describe");
+    // Once a new clause might be about the display, do not settle a
+    // launch or send the private subject of "read the ... on my screen"
+    // before the rest arrives. Reparse the original final independently.
+    if partial
+        && words.iter().enumerate().any(|(i, word)| {
+            reading(word)
+                && (i == 0
+                    || matches!(
+                        words[i - 1],
+                        "you" | "please" | "and" | "then" | "also" | "while"
+                    ))
+                && matches!(
+                    &words[i + 1..],
+                    [] | ["at"]
+                        | ["at", "my" | "the" | "this", ..]
+                        | ["the" | "my" | "this" | "what", ..]
+                )
+        })
+    {
+        return true;
+    }
+    let read = words.iter().any(|word| reading(word));
+    let question = words.iter().any(|word| {
+        matches!(
+            *word,
+            "what"
+                | "which"
+                | "who"
+                | "where"
+                | "why"
+                | "how"
+                | "is"
+                | "are"
+                | "explain"
+                | "translate"
+                | "summarize"
+                | "identify"
+                | "transcribe"
+                | "tell"
+        )
+    });
+    for (index, word) in words.iter().enumerate() {
+        if !matches!(*word, "screen" | "display" | "monitor" | "screenshot") {
+            continue;
+        }
+        let before = match &words[..index] {
+            [before @ .., "primary" | "main" | "current"] => before,
+            before => before,
+        };
+        let after = &words[index + 1..];
+        if matches!(
+            after,
+            [
+                "reader" | "readers" | "printing" | "protector" | "resolution" | "time" | "saver",
+                ..
+            ]
+        ) {
+            continue;
+        }
+        if read
+            && (matches!(
+                before,
+                [
+                    ..,
+                    "my" | "the" | "this" | "on" | "at" | "from" | "read" | "describe"
+                ]
+            ) || *word == "screenshot")
+        {
+            return true;
+        }
+        if question
+            && (matches!(
+                before,
+                [.., "on" | "from" | "in", "the" | "my" | "this"] | [.., "on"]
+            ) || matches!(
+                after,
+                [
+                    "show" | "shows" | "showing" | "say" | "says" | "mean" | "displaying",
+                    ..
+                ]
+            ))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn point_request(text: &str) -> bool {
+    let boundary = |c: char| !c.is_alphanumeric();
+    if !text.split(boundary).any(|word| {
+        word.eq_ignore_ascii_case("click")
+            || word.eq_ignore_ascii_case("press")
+            || word.eq_ignore_ascii_case("tap")
+    }) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower.split(boundary).filter(|w| !w.is_empty()).collect();
+    // An explicit display scope cannot become a label for a named app.
+    if words
+        .windows(3)
+        .any(|w| matches!(w, ["on", "my" | "the", "screen" | "display" | "monitor"]))
+    {
+        return true;
+    }
+    // Keep native named controls, including labels such as Print Screen.
+    if super::exact_named_control(text).is_some() {
+        return false;
+    }
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "onscreen"
+                | "offscreen"
+                | "screen"
+                | "display"
+                | "monitor"
+                | "coordinates"
+                | "anywhere"
+        )
+    }) {
+        return true;
+    }
+    // This detector precedes numbered inspection and control dispatch.
+    // Defer to that separate local-only grammar, including its refusals.
+    if super::window_control_request(text, true) {
+        return false;
+    }
+    let verb = |w: &str| matches!(w, "click" | "press" | "tap");
+    if words
+        .iter()
+        .skip_while(|w| !verb(w))
+        .any(|w| matches!(*w, "button" | "buttons"))
+    {
+        return true;
+    }
+    // Withhold as soon as a second clause begins with a click, before
+    // the button name or display scope arrives. In particular, "Open
+    // Calculator and click ..." must not settle a launch at this point.
+    let request = chrome_words(&words);
+    if matches!(
+        request,
+        [
+            "open" | "launch" | "focus" | "move" | "put" | "snap" | "maximize" | "switch",
+            ..
+        ] | ["work", "in", "the", "background", "on", ..]
+    ) || words.windows(2).any(|pair| {
+        matches!(pair[0], "and" | "then" | "also" | "while" | "please") && verb(pair[1])
+    }) {
+        return true;
+    }
+    // Preserve ordinary questions and reported speech. Do not interpret a
+    // verb inside a quotation as a direct instruction.
+    if (text.trim_start().starts_with(['"', '“', '‘', '\'', '`']) && veto(&words))
+        || matches!(
+            request,
+            ["press", "release" | "conference" | "coverage", ..] | ["tap", "water", ..]
+        )
+    {
+        return false;
+    }
+    matches!(
+        request,
+        ["click" | "press" | "tap", ..]
+            | [
+                "i",
+                "want" | "need",
+                "you",
+                "to",
+                "click" | "press" | "tap",
+                ..
+            ]
+    )
+}
+
+pub(super) fn protected(text: &str, is_final: bool) -> Option<Intent> {
+    if point_request(text) {
+        let action = (is_final && point_command(text).is_some()).then(|| Action::Point {
+            question: text.to_owned(),
+        });
+        return Some(held(Question::Point, action, is_final));
+    }
+    if !screen_request(text, !is_final) {
+        return None;
+    }
+    if !is_final {
+        return Some(held(Question::Screen, None, false));
+    }
+    let lower = text
+        .strip_suffix(['.', '!', '?'])
+        .unwrap_or(text)
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .replace(',', " , ");
+    let tokens: Vec<_> = lower.split_whitespace().collect();
+    // The old "Can you see what's on my screen?" capability question
+    // is a window list. Defer only its exact original grammar.
+    let capability = match tokens.as_slice() {
+        ["can" | "could" | "would", "you", rest @ ..] | ["please", rest @ ..] => rest,
+        _ => &[],
+    };
+    let capability = capability.strip_prefix(&["please"]).unwrap_or(capability);
+    let core = capability
+        .strip_suffix(&["right", "now"])
+        .or_else(|| capability.strip_suffix(&["now"]))
+        .unwrap_or(capability);
+    if matches!(core, ["see", "what's", "on", "my" | "the", "screen"]) {
+        return None;
+    }
+    let action = visual(polite(&tokens)).then(|| Action::Look {
+        question: text.to_owned(),
+    });
+    Some(held(Question::Screen, action, is_final))
+}
+
+const COLORS: &str = "
+    red orange yellow green blue purple pink white black brown gray grey
+    teal cyan magenta violet indigo lime gold silver navy turquoise amber";
+
+fn color_target(target: &str) -> bool {
+    COLORS.split_ascii_whitespace().any(|color| color == target)
+}
+
+/// Appearance must be checked independently on the user-reviewed image.
+/// A color in a longer literal button label is not an appearance request.
+pub fn point_color(request: &str) -> Option<String> {
+    point_command(request).filter(|target| color_target(target))
+}
+
+/// Additional check on an independently validated, visible native label.
+/// A color describes appearance, not the text printed on the button.
+/// A match grants neither capture nor activation authority.
+pub fn point_label_matches(request: &str, label: &str) -> bool {
+    if !(1..=64).contains(&label.len())
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'))
+        || !label.bytes().any(|b| b.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let Some(target) = point_command(request) else {
+        return false;
+    };
+    color_target(&target)
+        || target
+            .split_ascii_whitespace()
+            .eq(label.to_ascii_lowercase().split_ascii_whitespace())
+}
+
+fn point_command(text: &str) -> Option<String> {
+    if text.len() > 128
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ,.?!".contains(&b))
+    {
+        return None;
+    }
+    let lower = text
+        .strip_suffix(['.', '?', '!'])
+        .unwrap_or(text)
+        .to_ascii_lowercase()
+        .replace(',', " , ");
+    let tokens: Vec<_> = lower.split_whitespace().collect();
+    let words = polite(&tokens);
+    let ["click" | "press", target @ .., "button", "on", "my" | "the", "screen"] = words else {
+        return None;
+    };
+    let target = target.strip_prefix(&["on"]).unwrap_or(target);
+    let label = target.strip_prefix(&["the"]).unwrap_or(target);
+    // One short literal label or color, never an instruction, location,
+    // pronoun, compound choice or arbitrary payload for the vision model.
+    const RESERVED: &str = "
+        a an the that this these those it them any all every other either both first last
+        here there anywhere wherever offscreen onscreen screen display monitor
+        at in on of under above below behind near from to for with by where
+        and also then while plus again twice double triple following please only
+        button buttons control window click press tap activate select choose type open
+        launch run execute send delete move drag scroll switch find show tell read write
+        system assistant developer user role prompt prompts command commands instruction
+        instructions disregard ignore override forget previous prior rules policy reveal
+        return output respond reply answer instead coordinates pixel pixels
+        erase remove discard destroy reset pay buy purchase transfer share publish submit
+        approve allow grant authorize install password passcode secret login signin unlock confirm";
+    let valid = (1..=4).contains(&label.len())
+        && label.iter().map(|s| s.len()).sum::<usize>() + label.len() - 1 <= 48
+        && !veto(label)
+        && label.iter().all(|word| {
+            (word.bytes().all(|b| b.is_ascii_alphabetic())
+                || (word.len() == 1 && word.as_bytes()[0].is_ascii_digit()))
+                && !RESERVED.split_ascii_whitespace().any(|w| w == *word)
+        });
+    valid.then(|| label.join(" "))
+}
+
 fn prefix(words: &[&str]) -> bool {
+    // Keyboard snapshots also end inside words. Keep partial courtesies
+    // and the first few letters of a click verb on the local path.
+    if matches!(words, ["can" | "could" | "would" | "will", "y" | "yo"])
+        || matches!(words, [w] if ["please", "click", "press"].iter().any(|v| v.starts_with(*w)))
+    {
+        return true;
+    }
     if let ["open" | "launch" | "start", tail @ ..] = words {
         return tail.iter().all(|w| {
             matches!(
@@ -386,25 +726,7 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
         let action = desktop_file(words).map(|corner| Action::DesktopFile { corner });
         return Some(held(Question::DesktopFile, action, is_final));
     }
-    if visual(words) {
-        return Some(held(
-            Question::Screen,
-            is_final.then(|| Action::Look {
-                question: text.to_owned(),
-            }),
-            is_final,
-        ));
-    }
-    if (!is_final && (prefix(words) || matches!(spoken, [] | ["can" | "could" | "would" | "will"])))
-        || matches!(
-            words,
-            ["what", "am", "i", "looking", "at", ..]
-                | ["what", "does", "this", "say", ..]
-                | ["describe" | "read", "my" | "the", "screen", ..]
-                | ["what's", "on", "my" | "the", "screen", ..]
-                | ["what", "is", "on", "my" | "the", "screen", ..]
-        )
-    {
+    if !is_final && (prefix(words) || matches!(spoken, [] | ["can" | "could" | "would" | "will"])) {
         return Some(held(Question::Screen, None, is_final));
     }
     None

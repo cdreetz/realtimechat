@@ -53,6 +53,12 @@ pub enum Action {
     Look {
         question: String,
     },
+    /// Request a reviewed visual button lookup. Never a coordinate,
+    /// an authorization to press, or a planner-provided tool.
+    #[serde(skip_deserializing)]
+    Point {
+        question: String,
+    },
     #[serde(skip_deserializing)]
     DesktopFile {
         corner: Corner,
@@ -117,7 +123,10 @@ impl Action {
         self.uses_window_session()
             || matches!(
                 self,
-                Self::Look { .. } | Self::DesktopFile { .. } | Self::Chrome { .. }
+                Self::Look { .. }
+                    | Self::Point { .. }
+                    | Self::DesktopFile { .. }
+                    | Self::Chrome { .. }
             )
     }
 

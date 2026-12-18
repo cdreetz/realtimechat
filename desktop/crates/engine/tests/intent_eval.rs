@@ -236,6 +236,20 @@ fn spoken_question_wrappers_never_reparse_commands_or_quotations() {
             },
             1600,
         );
+        if matches!(
+            phrase,
+            "Hey, look at my screen." | "Hey, what’s on my screen?"
+        ) {
+            // The greeting does not authorize capture. The screen request
+            // must also stay out of the planner and conversation history.
+            assert!(engine.private_input());
+            assert!(events.contains(&Effect::Done));
+            assert!(events.iter().all(|event| matches!(
+                event,
+                Effect::Reply { .. } | Effect::Speak { .. } | Effect::Done
+            )));
+            continue;
+        }
         assert!(
             matches!(events.as_slice(), [Effect::Plan { text, speculative: false, .. }] if text == phrase),
             "{phrase}: {events:?}"

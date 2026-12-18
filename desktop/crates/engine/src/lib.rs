@@ -1,7 +1,7 @@
 //! Clock-injected, nonblocking turn scheduler. Drive one engine per conversation.
 //! The driver owns transport, host authorization, execution and audio playback.
 
-pub use intent::{blocks_command, stop_phrase};
+pub use intent::{blocks_command, point_color, point_label_matches, stop_phrase, visual_request};
 use rt_protocol::{Action, App};
 pub use veto::retracts_or_reports;
 
@@ -562,6 +562,7 @@ impl Engine {
                         | intent::Question::Chrome
                         | intent::Question::DesktopFile
                         | intent::Question::Screen
+                        | intent::Question::Point
                         | intent::Question::Workspaces
                 )
             ) || next.actions.iter().any(|action| {
@@ -916,6 +917,9 @@ impl Engine {
                 Some(intent::Question::Screen) => {
                     response = "Ask a separate screen question, like “What am I looking at?” I’ll ask before sharing a screenshot.".into();
                 }
+                Some(intent::Question::Point) => {
+                    response = "Name one visible button by label or color, like “Click the blue button on my screen.” This needs full live control, private vision and separate approvals for the screenshot and button press.".into();
+                }
                 Some(intent::Question::Placement) if !self.live => {
                     response =
                         "Preview only. Give one app name and a position to preview a move.".into();
@@ -972,12 +976,20 @@ impl Engine {
         }
         if let Some(action) = self.turn.intent.actions.iter().find(|a| {
             a.uses_window_session()
-                || matches!(a, Action::DesktopFile { .. })
+                || matches!(a, Action::DesktopFile { .. } | Action::Point { .. })
                 || (matches!(a, Action::Look { .. }) && (self.turn.failed || !self.live))
         }) {
             // Name, number, inventory and diagnostic details are local to
             // the panel. A speech provider sees only a fixed status phrase.
             let spoken = match action {
+                Action::Point { .. } if !self.live => "Preview only. No button was pressed.",
+                Action::Point { .. } if self.limited => {
+                    "Launch only is on. Pressing buttons needs full live control."
+                }
+                Action::Point { .. } if self.turn.failed => {
+                    "I couldn’t confirm the button press. Check the panel."
+                }
+                Action::Point { .. } => "Pressed the approved button.",
                 Action::Look { .. } if self.turn.failed => "I couldn’t check the screen.",
                 Action::Look { .. } => "Preview only. No screenshot was shared.",
                 Action::DesktopFile { .. } if self.turn.failed => {
