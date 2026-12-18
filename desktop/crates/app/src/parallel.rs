@@ -379,12 +379,14 @@ pub(super) struct ChromeLead {
     command: String,
     question: String,
     pub(super) complete: bool,
+    sustain_only: bool,
 }
 
 impl ChromeLead {
     fn new(command: String, question: &str, complete: bool) -> Self {
         Self {
             complete,
+            sustain_only: false,
             command,
             question: question
                 .trim_end_matches(['?', '.', '!', ','])
@@ -397,6 +399,8 @@ impl ChromeLead {
 
     pub(super) fn extends(&self, previous: &Self) -> bool {
         self.complete
+            && !self.sustain_only
+            && !previous.sustain_only
             && self.command == previous.command
             && self
                 .question
@@ -431,6 +435,70 @@ pub(super) fn chrome_lead(input: &str, chat: bool) -> Option<ChromeLead> {
         };
         Some(ChromeLead::new(command, pair.second, complete))
     })
+}
+
+/// Only the already separated, complete mail clause. The caller must
+/// validate any forecast independently and still require sender consent.
+pub(crate) fn mail_chrome_request(input: &str) -> bool {
+    crate::mail_intent::chrome_prefix(input, true).is_some()
+}
+
+/// The private voice gate must see two adjacent, growing observations.
+/// Only literal launch and search grammar enter the evidence key. No
+/// sender or forecast content is retained or forwarded to a planner.
+pub(crate) fn mail_chrome_lead(input: &str) -> Option<ChromeLead> {
+    use crate::mail_intent::chrome_prefix;
+    if input.len() > 768 || input.contains(char::is_control) || !input.is_ascii() {
+        return None;
+    }
+    if let Some((command, key, complete)) = chrome_prefix(input, false) {
+        return Some(ChromeLead::new(command, &key, complete));
+    }
+    // A partial may end exactly at the connector before the forecast.
+    let text = input.trim_end();
+    let (command, key, complete) = match text.rsplit_once(' ') {
+        Some((prefix, marker)) if marker.eq_ignore_ascii_case("also") => {
+            chrome_prefix(prefix.trim_end_matches([',', '.']), true)?
+        }
+        _ => clauses(text).find_map(|pair| {
+            if !forecast_progress(pair.second) {
+                return None;
+            }
+            chrome_prefix(pair.first, true)
+        })?,
+    };
+    // Even if a decode jumps straight from the mailbox to a forecast,
+    // no new authority can come from a later independent clause.
+    let mut lead = ChromeLead::new(command, &key, complete);
+    lead.sustain_only = true;
+    Some(lead)
+}
+
+// A closed introduction can sustain evidence during a mixed weather
+// request. It does not authorize a forecast, even with a valid location.
+fn forecast_progress(input: &str) -> bool {
+    use crate::weather_intent::{parse, Request};
+    if matches!(
+        parse(input),
+        Some(Request::Forecast { .. } | Request::MissingPlace(_))
+    ) {
+        return true;
+    }
+    let lower = input.to_ascii_lowercase();
+    let body = lower.strip_suffix(['.', '?', '!']).unwrap_or(&lower);
+    if let Some(prefix) = body.strip_suffix(" this") {
+        return matches!(parse(prefix), Some(Request::Forecast { .. }));
+    }
+    let words: Vec<_> = body.split_ascii_whitespace().collect();
+    let words = match words.as_slice() {
+        ["can" | "could" | "will" | "would"] => return true,
+        ["can" | "could" | "will" | "would", "you", tail @ ..] => tail,
+        words => words,
+    };
+    matches!(
+        words,
+        [] | ["check"] | ["check", "on" | "the"] | ["check", "on", "the"]
+    )
 }
 
 /// A new window is a separate side effect. Require a literal first clause
@@ -516,6 +584,115 @@ pub(super) fn new_chrome_lead(
 mod tests {
     use super::*;
     use rt_protocol::{App, ChromeMode, Layout};
+
+    const MAIL: &str = "Hey can you open Chrome and go to my email";
+    const SEARCH: &str = "Hey can you open Chrome and go to my email and find the last email from";
+
+    #[test]
+    fn mail_chrome_lead_grows_only_on_literal_search_words() {
+        let first = mail_chrome_lead(MAIL).unwrap();
+        assert!(!first.complete);
+        for tail in [" and", " and find", " and find the"] {
+            let next = mail_chrome_lead(&format!("{MAIL}{tail}")).unwrap();
+            assert!(!next.complete && !next.extends(&first));
+        }
+        let request = format!("{MAIL} and find the last");
+        let next = mail_chrome_lead(&request).unwrap();
+        assert!(next.complete && next.extends(&first));
+        assert!(!next.extends(&next));
+        let from = mail_chrome_lead(SEARCH).unwrap();
+        assert!(from.extends(&next));
+        for changed in [
+            SEARCH.replace("open Chrome", "launch Chrome"),
+            SEARCH.replace("Chrome", "Google Chrome"),
+            SEARCH.replace("my email", "my Gmail"),
+            SEARCH.replace("the last", "the latest"),
+        ] {
+            assert!(!mail_chrome_lead(&changed).unwrap().extends(&next));
+        }
+        for text in [MAIL, &request, SEARCH] {
+            assert!(!mail_chrome_request(text));
+            assert!(chrome_lead(text, true).is_none());
+            assert!(plan(text).is_none());
+        }
+    }
+
+    #[test]
+    fn mail_chrome_keeps_sender_and_forecast_out_of_the_growth_key() {
+        let from = mail_chrome_lead(SEARCH).unwrap();
+        let mail = format!("{SEARCH} Jeff so I can write a response");
+        assert!(mail_chrome_request(&mail));
+        assert_eq!(crate::mail_intent::parse(&mail).as_deref(), Some("Jeff"));
+        let mixed = format!("{mail}.. also can you check on the weather in Texas this weekend?");
+        let early = mail_chrome_lead(MAIL).unwrap();
+        assert!(!mail_chrome_lead(&mixed).unwrap().extends(&early));
+        for input in [
+            format!("{SEARCH} Jeff"),
+            format!("{SEARCH} Jane Doe, so I can draft a reply."),
+            format!("{SEARCH} jane.doe@example.com"),
+            mixed.clone(),
+        ] {
+            let updated = mail_chrome_lead(&input).unwrap();
+            assert!(updated.complete);
+            assert_eq!(updated.command, from.command);
+            assert_eq!(updated.question, from.question);
+            assert!(!updated.extends(&from));
+        }
+        assert!(!mail_chrome_request(&mixed)); // Validate the weather split separately.
+        for (end, _) in mixed
+            .match_indices(' ')
+            .filter(|(at, _)| *at > SEARCH.len())
+        {
+            let partial = &mixed[..end];
+            if partial.ends_with("..") {
+                continue; // A sentence boundary alone has no weather continuation.
+            }
+            let lead = mail_chrome_lead(partial).unwrap_or_else(|| panic!("{partial}"));
+            assert!(lead.complete && !lead.extends(&from));
+        }
+        for command in [
+            "Open Chrome and find the last email from Jeff.",
+            "Hey, could you please open Google Chrome, go to my email, and find the last email from Jeff, so I can write a response?",
+            "Launch Chrome and search Gmail for the most recent message from Jane Doe.",
+        ] {
+            assert!(mail_chrome_request(command), "{command}");
+            assert!(mail_chrome_lead(command).unwrap().complete);
+        }
+    }
+
+    #[test]
+    fn mail_chrome_rejects_ambiguous_or_unrelated_actions() {
+        for text in [
+            "Check my email",
+            "Go to my email and find the last email from Jeff",
+            "Open Gmail in Chrome and find the last email from Jeff",
+            "Open Chrome and check my email",
+            "Open Chrome and go to my email and delete the last email from Jeff",
+            "Open Chrome and find the last file from Jeff",
+            "Open Chrome and find the last message from Jeff",
+            "Open Chrome and find the last",
+            "Open Chrome and explain gravity and find the last email from Jeff",
+            "Open Chrome and go to my email and find the last email from Jeff then send a reply",
+            "Open Chrome and find the last email from Jeff so you can write a response",
+            "Open Chrome and find the last email from Jeff. Also check the weather and click",
+            "Open Chrome and find the last email from Jeff provided",
+            "Open Chrome and find the last email from Jeff click",
+            "Open Chrome and find the last email from Jeff or Anna",
+            "Open Chrome and find the last email from Jeff actually Anna",
+            "Open Chrome and find the last email from Jeff. Stop.",
+            "Open Chrome and find the last email from Jeff\n",
+            "Open Chrome if available and find the last email from Jeff",
+            "Open a new Chrome window and find the last email from Jeff",
+            "Go to desktop two and open Chrome and find the last email from Jeff",
+            "Do not open Chrome and find the last email from Jeff",
+            "She said open Chrome and find the last email from Jeff",
+            "‘Open Chrome and find the last email from Jeff’",
+            "\"Open Chrome and find the last email from Jeff\"",
+        ] {
+            assert!(mail_chrome_lead(text).is_none(), "{text}");
+            assert!(!mail_chrome_request(text), "{text}");
+        }
+    }
 
     #[test]
     fn new_chrome_lead_requires_word_growth_and_agrees_with_the_final_plan() {

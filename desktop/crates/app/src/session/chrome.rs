@@ -1,4 +1,4 @@
-//! Early creation needs evidence of continued speech on the private link.
+//! Early creation and mail-related activation require continued private speech.
 //! The launch and its placement are one host operation. A revised placement
 //! must never create a second window or adopt the first window by name.
 
@@ -16,17 +16,37 @@ pub(super) struct Observation {
     samples: usize,
 }
 
+// A later ASR revision may drop the negation or report entirely. An
+// unambiguous final can still be handled by the ordinary, reviewed route.
+pub(super) fn vetoed(text: &str) -> bool {
+    if text.len() > 768
+        || text.contains(char::is_control)
+        || text.contains(['"', '“', '”', '‘', '`'])
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    rt_engine::retracts_or_reports(&words)
+        || words
+            .iter()
+            .any(|w| w.ends_with(['\'', '’']) || rt_engine::blocks_command(w))
+}
+
 impl Session {
-    pub(super) fn confirm_new_window(
+    pub(super) fn confirm_private_chrome(
         &mut self,
         candidate: Option<(ChromeMode, ChromeLead)>,
     ) -> Option<ChromeMode> {
         // Consume every previous observation, including when this hypothesis
         // has no audio cursor, arrived after a pause or changed the target.
-        let previous = self.turn.new_window_lead.take();
+        let previous = self.turn.private_chrome_lead.take();
         let (mode, lead) = candidate?;
         if !self.cfg.remote
-            || self.cfg.limited
+            || (self.cfg.limited && mode != ChromeMode::Open)
             || (self.cfg.live && !cfg!(target_os = "macos"))
             || self.mic.is_none()
             || self.recovery.link != SpeechLink::Active
@@ -56,7 +76,7 @@ impl Session {
                 return Some(mode);
             }
         }
-        self.turn.new_window_lead = Some(Observation {
+        self.turn.private_chrome_lead = Some(Observation {
             mode,
             lead,
             voiced_ms,
@@ -126,12 +146,210 @@ mod tests {
         op.id
     }
 
+    const MAIL: &str = "Hey can you open Chrome and go to my email";
+    const SEARCH: &str = "Hey can you open Chrome and go to my email and find the last email";
+    const MIXED: &str = "Hey can you open Chrome and go to my email and find the last email from Jeff so I can write a response. Also can you check on the weather in Texas this weekend?";
+
+    fn mail_begin(s: &mut Session) -> u64 {
+        hypothesis(s, MAIL);
+        assert!(s.parallel.is_none() && s.plan.is_none());
+        feed(s, 10);
+        hypothesis(s, SEARCH);
+        let op = s.parallel.as_ref().expect("early plain activation");
+        assert!(op.early && !s.turn.finalized);
+        assert_eq!(
+            op.action,
+            Action::Chrome {
+                mode: ChromeMode::Open
+            }
+        );
+        op.id
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_opens_once_without_early_review_forecast_or_sender_disclosure() {
+        for case in ["early", "delayed", "failed"] {
+            let (mut s, mut out, _frames) = fixture(case == "delayed").await;
+            let id = mail_begin(&mut s);
+            let result = || Event::Host {
+                id,
+                result: if case == "failed" {
+                    Err("Activation failed".into())
+                } else {
+                    Ok("Opened once".into())
+                },
+            };
+            if case != "delayed" {
+                s.handle(result());
+            }
+            for text in [MIXED.split_once(" Also").unwrap().0, MIXED] {
+                feed(&mut s, 10);
+                hypothesis(&mut s, text);
+                s.clock -= Duration::from_secs(1);
+                s.drive(Input::Tick);
+                assert!(s.plan.is_none() && s.mail.is_none() && s.turn.forecast.is_none());
+            }
+            s.transcript(MIXED.into(), true);
+            let forecast = s.turn.forecast.as_ref().unwrap().id;
+            s.handle(Event::LocalAnswer {
+                id: forecast,
+                text: "Forecast details.".into(),
+                speech: None,
+                available: true,
+            });
+            assert_eq!(s.turn.output, "Forecast details.");
+            if case == "delayed" {
+                assert_eq!(s.parallel.as_ref().unwrap().id, id);
+                s.handle(result());
+            }
+            assert!(s.engine.private_input() && s.history.is_empty() && s.plan.is_none());
+            let mut launches = 0;
+            let mut reviews = 0;
+            let mut committed = false;
+            while let Ok(Message::Text(message)) = out.try_recv() {
+                let row: Value = serde_json::from_str(&message).unwrap();
+                if row["type"] == "transcript" {
+                    committed = row["final"] == true;
+                    continue;
+                }
+                assert!(!message.to_ascii_lowercase().contains("jeff"));
+                if row["type"] != "action" {
+                    continue;
+                }
+                match row["action"]["kind"].as_str().unwrap() {
+                    "chrome" => {
+                        assert_eq!(row["early"], true);
+                        assert_ne!(row["status"], "cancelled");
+                        if row["status"] == "running" {
+                            assert!(!committed);
+                            launches += 1;
+                        }
+                    }
+                    "gmail_search" => {
+                        assert!(committed && row["status"] == "done");
+                        reviews += 1;
+                    }
+                    "forecast" => assert!(committed),
+                    other => panic!("unexpected {other}"),
+                }
+            }
+            assert_eq!((launches, reviews), (1, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_requires_private_growth_and_falls_back_only_on_valid_final() {
+        for case in [
+            "same_audio",
+            "duplicate",
+            "legacy",
+            "retraction",
+            "paused",
+            "different",
+        ] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            if case == "retraction" {
+                hypothesis(&mut s, "Do not open Chrome.");
+                feed(&mut s, 10);
+            }
+            hypothesis(&mut s, MAIL);
+            if case == "paused" {
+                for _ in 0..10 {
+                    s.frame(&[0; FRAME_SAMPLES * 2]);
+                }
+            }
+            if case != "same_audio" {
+                feed(&mut s, 10);
+            }
+            match case {
+                "duplicate" => hypothesis(&mut s, MAIL),
+                "legacy" => s.transcript(SEARCH.into(), false),
+                "different" => hypothesis(&mut s, "Launch Chrome and find the latest email"),
+                _ => hypothesis(&mut s, SEARCH),
+            }
+            assert!(
+                s.parallel.is_none() && !s.turn.first_action && s.plan.is_none(),
+                "{case}"
+            );
+            s.transcript(MIXED.into(), true);
+            let op = s.parallel.as_ref().expect("final activation");
+            assert!(
+                !op.early
+                    && op.action
+                        == (Action::Chrome {
+                            mode: ChromeMode::Open
+                        })
+            );
+            assert!(s.turn.forecast.is_some() && s.plan.is_none());
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_never_uses_a_rewritten_negation_quote_or_condition_as_growth() {
+        for prefix in [
+            "Don't open Chrome.",
+            "I can't open Chrome.",
+            "Don’t open Chrome.",
+            "I can’t open Chrome.",
+            "Don t open Chrome.",
+            "\"Open Chrome\"",
+            "'Open Chrome'",
+            "“If I ask, open Chrome.”",
+            "Open Chrome if I ask.",
+        ] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            hypothesis(&mut s, prefix);
+            assert!(s.turn.mail_revised, "{prefix}");
+            for text in [MAIL, SEARCH] {
+                feed(&mut s, 10);
+                hypothesis(&mut s, text);
+                assert!(!s.turn.first_action && s.parallel.is_none(), "{prefix}");
+            }
+            s.client(Client::Stop);
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_revokes_pending_activation_and_never_sends_rewrites_to_chat() {
+        for changed in [
+            "Stop.",
+            "disconnect",
+            "Do not open Chrome and find the last email from Jeff.",
+            "Instead, explain Jeff.",
+            "Work in the background on researching Jeff.",
+            "Open Calculator and explain Jeff.",
+        ] {
+            let (mut s, _out, _frames) = fixture(false).await;
+            let id = mail_begin(&mut s);
+            let flag = s.parallel.as_ref().unwrap().cancelled.clone();
+            if changed == "disconnect" {
+                s.disconnect();
+            } else {
+                hypothesis(&mut s, changed);
+                s.clock -= Duration::from_secs(1);
+                s.drive(Input::Tick);
+                if s.turn.voice {
+                    s.transcript(changed.into(), true);
+                }
+            }
+            assert!(flag.load(Ordering::Acquire), "{changed}");
+            s.handle(Event::Host {
+                id,
+                result: Ok("Stale".into()),
+            });
+            assert!(s.parallel.is_none() && s.active.is_none() && s.mail.is_none());
+            assert!(s.plan.is_none() && s.turn.forecast.is_none() && s.history.is_empty());
+            assert!(!s.turn.output.contains("Stale"));
+        }
+    }
+
     #[tokio::test]
     async fn a_pause_between_hypotheses_requires_two_fresh_observations() {
         for renewed in [false, true] {
             let (mut s, mut out, _frames) = fixture(false).await;
             hypothesis(&mut s, START);
-            assert!(s.turn.new_window_lead.is_some());
+            assert!(s.turn.private_chrome_lead.is_some());
             // No intervening hypothesis. The pause breaks continuity but
             // stays short of VAD End and within the decode spacing limit.
             for _ in 0..12 {
@@ -140,7 +358,7 @@ mod tests {
             feed(&mut s, 5);
             assert!(s.turn.voice && s.turn.waiting.is_none());
             hypothesis(&mut s, MORE);
-            assert!(s.turn.new_window_lead.is_some());
+            assert!(s.turn.private_chrome_lead.is_some());
             assert!(!s.turn.first_action && s.parallel.is_none() && s.active.is_none());
 
             let text = format!("{MORE} today");

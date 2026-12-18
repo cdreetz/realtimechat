@@ -31,29 +31,34 @@ fn split(text: &str) -> Option<(&str, Request)> {
     None
 }
 
-fn route(text: &str) -> Option<(Option<Vec<Action>>, Query)> {
+type Route = (Option<Vec<Action>>, Query);
+
+fn mail_route(text: &str, sender: String, forecast: Option<Request>) -> Route {
+    // A plain Chrome activation is separate from navigation. Neither
+    // mentioning Chrome nor asking for Gmail grants that first action.
+    let launch = parallel::mail_chrome_request(text).then(|| {
+        vec![Action::Chrome {
+            mode: rt_protocol::ChromeMode::Open,
+        }]
+    });
+    (launch, Query::Mail { sender, forecast })
+}
+
+pub(super) fn confirms_mail_launch(text: &str) -> bool {
+    matches!(route(text), Some((Some(_), Query::Mail { .. })))
+}
+
+fn route(text: &str) -> Option<Route> {
     if let Some(q) = weather_intent::parse(text) {
         return Some((None, Query::Weather(q)));
     }
     if let Some(sender) = mail_intent::parse(text) {
-        return Some((
-            None,
-            Query::Mail {
-                sender,
-                forecast: None,
-            },
-        ));
+        return Some(mail_route(text, sender, None));
     }
     if weather_intent::sensitive(text) {
         if let Some((prefix, forecast @ Request::Forecast { .. })) = split(text) {
             if let Some(sender) = mail_intent::parse(prefix) {
-                return Some((
-                    None,
-                    Query::Mail {
-                        sender,
-                        forecast: Some(forecast),
-                    },
-                ));
+                return Some(mail_route(prefix, sender, Some(forecast)));
             }
             if let Some(action) = parallel::desktop(prefix) {
                 return Some((Some(action), Query::Weather(forecast)));
@@ -212,7 +217,7 @@ impl Mail {
 }
 
 impl Session {
-    pub(super) fn route_local(&mut self, text: &str, done: bool) -> bool {
+    pub(super) fn route_local(&mut self, text: &str, done: bool, mail_only: bool) -> bool {
         let pending = self
             .pending_city
             .filter(|(start, _)| start.elapsed() < Duration::from_secs(30));
@@ -221,11 +226,11 @@ impl Session {
         }
         if text.len() > rt_engine::MAX_INPUT_BYTES
             || rt_engine::stop_phrase(text).is_some()
-            || self.engine.is_dictation(text)
+            || (!mail_only && self.engine.is_dictation(text))
         {
             return false;
         }
-        let mail = mail_intent::sensitive(text);
+        let mail = mail_only || mail_intent::sensitive(text);
         let weather = weather_intent::sensitive(text)
             || (!done && self.turn.voice && weather_intent::clipped_voice(text));
         if !mail && !weather && pending.is_none() {
@@ -270,11 +275,18 @@ impl Session {
             return true;
         }
         let followup = pending.and_then(|(_, when)| weather_intent::city_reply(text, when));
-        let Some((launch, query)) = followup
-            .map(|q| (None, Query::Weather(q)))
-            .or_else(|| route(text))
-        else {
-            return false;
+        let (launch, query) = if mail_only {
+            route(text)
+                .filter(|(_, q)| matches!(q, Query::Mail { .. }))
+                .unwrap_or((None, Query::RefuseMail))
+        } else {
+            let Some(route) = followup
+                .map(|q| (None, Query::Weather(q)))
+                .or_else(|| route(text))
+            else {
+                return false;
+            };
+            route
         };
         if let Some(action) = launch {
             self.start_sequence(action);

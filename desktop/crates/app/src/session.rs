@@ -381,7 +381,9 @@ struct Turn {
     speech_failed: bool,
     first_action: bool,
     chrome_lead: Option<crate::parallel::ChromeLead>,
-    new_window_lead: Option<chrome::Observation>,
+    private_chrome_lead: Option<chrome::Observation>,
+    mail_context: bool,
+    mail_revised: bool,
     early_chrome: Option<EarlyChrome>,
     question_only: bool,
     withhold_speculation: bool,
@@ -1158,17 +1160,26 @@ impl Session {
             self.turn.voice = false;
             return;
         }
-        // A visual button request can contain words like "weather", or
-        // appear in a mixed request. Keep it out of every parallel route,
-        // including speculative chat and a persisted background objective.
-        let visual = !self.engine.is_dictation(&text) && rt_engine::visual_request(&text);
-        let background = if visual {
+        // A later ASR rewrite can drop the mailbox words while retaining a
+        // sender. Keep it local for this turn, including a rewritten task.
+        let dictation = self.engine.is_dictation(&text);
+        let mail_lead = (!done && !dictation && crate::mail_intent::sensitive(&text))
+            .then(|| crate::parallel::mail_chrome_lead(&text))
+            .flatten();
+        self.turn.mail_context |= mail_lead.is_some();
+        let mail_only = self.turn.mail_context
+            && !text.trim().is_empty()
+            && !(done && rt_engine::chrome_request(&text) == Some(rt_protocol::ChromeMode::Open));
+        // A visual button request can contain words like "weather". Keep
+        // it out of speculative chat and persisted background objectives.
+        let visual = !mail_only && !dictation && rt_engine::visual_request(&text);
+        let background = if visual || mail_only {
             None
         } else {
             tasks::background(&text)
         };
         if self.turn.voice && !self.stop_pending() {
-            self.track_chrome(&text, done, visual || background.is_some());
+            self.track_chrome(&text, done, visual || background.is_some(), mail_lead);
         }
         if done {
             self.turn.typed = false;
@@ -1195,7 +1206,7 @@ impl Session {
             }
             return;
         }
-        if !visual && !self.stop_pending() && self.route_local(&text, done) {
+        if !visual && !self.stop_pending() && self.route_local(&text, done, mail_only) {
             if done {
                 self.turn.voice = false;
             }
@@ -1371,13 +1382,13 @@ impl Session {
         let event = self.vad.push(&frame);
         // A pause can begin and end entirely between recognition results.
         // Expire only pending evidence, never a dispatched window receipt.
-        if self.turn.new_window_lead.is_some()
+        if self.turn.private_chrome_lead.is_some()
             && self
                 .vad
                 .active_decode_ms(self.vad.segment_samples())
                 .is_none()
         {
-            self.turn.new_window_lead = None;
+            self.turn.private_chrome_lead = None;
         }
         if sending {
             if matches!(event, Some(VadEvent::Continue)) {
@@ -1515,23 +1526,37 @@ impl Session {
         self.launch_parallel(action, false);
     }
 
-    fn track_chrome(&mut self, text: &str, done: bool, background: bool) {
+    fn track_chrome(
+        &mut self,
+        text: &str,
+        done: bool,
+        background: bool,
+        mail_lead: Option<crate::parallel::ChromeLead>,
+    ) {
         use rt_protocol::ChromeMode;
         let previous = self.turn.chrome_lead.take();
         let eligible = !background
             && !self.engine.is_dictation(text)
             && rt_engine::stop_phrase(text).is_none();
-        let new_window = (eligible && self.cfg.remote && !self.cfg.limited)
+        if self.cfg.remote && !done && mail_lead.is_none() {
+            self.turn.mail_revised |= self.turn.mail_context || chrome::vetoed(text);
+        }
+        let ordinary = eligible && !self.turn.mail_context;
+        let new_window = (ordinary && self.cfg.remote && !self.cfg.limited)
             .then(|| crate::parallel::new_chrome_lead(text, self.cfg.chat.is_some()))
             .flatten();
-        let lead = eligible
+        let lead = ordinary
             .then(|| crate::parallel::chrome_lead(text, self.cfg.chat.is_some()))
             .flatten();
         if let Some(early) = &self.turn.early_chrome {
             // A final may drop the question entirely. In that case the
             // foreground engine reuses the receipt below, never a new launch.
             let same = match early.mode {
-                ChromeMode::Open => lead.is_some_and(|candidate| candidate.complete),
+                ChromeMode::Open => {
+                    lead.is_some_and(|candidate| candidate.complete)
+                        || (eligible && mail_lead.is_some_and(|candidate| candidate.complete))
+                        || (eligible && done && local::confirms_mail_launch(text))
+                }
                 mode => {
                     new_window.is_some_and(|(now, candidate)| now == mode && candidate.complete)
                 }
@@ -1542,10 +1567,15 @@ impl Session {
             return;
         }
         if done || self.turn.first_action || self.active.is_some() || self.parallel.is_some() {
-            self.turn.new_window_lead = None;
+            self.turn.private_chrome_lead = None;
             return;
         }
-        let mode = self.confirm_new_window(new_window).or_else(|| {
+        let candidate = new_window.or_else(|| {
+            mail_lead
+                .filter(|_| eligible && !self.turn.mail_revised)
+                .map(|candidate| (ChromeMode::Open, candidate))
+        });
+        let mode = self.confirm_private_chrome(candidate).or_else(|| {
             let (now, before) = (lead.as_ref()?, previous?);
             now.extends(&before).then_some(ChromeMode::Open)
         });
@@ -1576,7 +1606,7 @@ impl Session {
             let update = op.update("cancelled", detail);
             drop(op);
             self.emit(update);
-        } else if early.mode != rt_protocol::ChromeMode::Open {
+        } else if early.mode != rt_protocol::ChromeMode::Open || self.turn.mail_context {
             // A completed creation can't be undone. A retraction must
             // invalidate its follow-up authority even if ASR oscillates.
             if let Some((receipt, _)) = &mut early.result {
@@ -3259,6 +3289,7 @@ mod tests {
         // Single-thread runtime. Inject the forecast before yielding so no
         // socket, app or real audio device gets used by this test.
         let (mut s, _rx, mut out) = live_fixture(true).await;
+        s.cfg.lifetime.host.close();
         let mut speech = start_speech(&mut s);
         for prefix in ["Find the last email from Jeff", MIXED] {
             s.transcript(prefix.into(), false);
@@ -3266,6 +3297,15 @@ mod tests {
             assert!(s.active.is_none() && s.mail.is_none() && s.plan.is_none());
         }
         s.transcript(MIXED.into(), true);
+        let launch = s.parallel.as_ref().unwrap();
+        assert!(!launch.early);
+        assert_eq!(
+            launch.action,
+            Action::Chrome {
+                mode: rt_protocol::ChromeMode::Open
+            }
+        );
+        let launch_id = launch.id;
         let mail = s.mail.as_ref().unwrap().id;
         let id = s.turn.forecast.as_ref().unwrap().id;
         assert!(s.plan.is_none() && s.engine.private_input());
@@ -3296,6 +3336,12 @@ mod tests {
         );
         assert!(s.history.is_empty() && s.turn.results.is_empty());
         assert!(s.mail.as_ref().unwrap().work.is_none());
+        assert_eq!(s.parallel.as_ref().unwrap().id, launch_id);
+        s.handle(Event::Host {
+            id: launch_id,
+            result: Ok("Opened once".into()),
+        });
+        assert!(s.parallel.is_none() && s.mail.as_ref().unwrap().work.is_none());
         s.client(Client::Approve {
             id: mail,
             allow: false,
@@ -3305,6 +3351,33 @@ mod tests {
             allow: true,
         });
         assert!(s.mail.is_none());
+    }
+
+    #[tokio::test]
+    async fn mail_chrome_typed_activation_requires_an_explicit_first_clause_and_valid_final() {
+        for (text, launch) in [
+            ("Open Chrome and find the last email from Jeff.", true),
+            ("Please launch Google Chrome and find the latest email from Jeff.", true),
+            ("Find the last email from Jeff.", false),
+            ("Open Gmail in Chrome and find my last message from Jeff.", false),
+            ("Check the weather in Texas this weekend. Also open Chrome and find the latest email from Jeff.", false),
+        ] {
+            let (mut s, _rx, _out) = live_fixture(true).await;
+            s.cfg.lifetime.host.close();
+            for draft in ["Open Chrome and go to my email", "Open Chrome and go to my email and find the last email"] {
+                s.client(Client::Text {
+                    text: draft.into(),
+                    done: false,
+                });
+                assert!(s.parallel.is_none() && s.active.is_none() && s.mail.is_none());
+            }
+            ask(&mut s, text);
+            assert_eq!(s.parallel.is_some(), launch, "{text}");
+            assert!(s.mail.as_ref().unwrap().work.is_none());
+            assert!(s.plan.is_none() && s.engine.private_input() && s.history.is_empty());
+            s.client(Client::Stop);
+            assert!(s.parallel.is_none() && s.mail.is_none());
+        }
     }
 
     #[tokio::test]
@@ -3318,6 +3391,7 @@ mod tests {
             "approved",
         ] {
             let (mut s, _rx, _out) = live_fixture(true).await;
+            s.cfg.lifetime.host.close();
             ask(&mut s, MIXED);
             let mail = s.mail.as_ref().unwrap().id;
             let forecast = s.turn.forecast.as_ref().unwrap().id;

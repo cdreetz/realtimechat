@@ -1,6 +1,9 @@
 //! A final request may propose a sender search for local review. No URL,
 //! search syntax, message selection or reply instruction comes from speech.
 
+mod activation;
+pub(crate) use activation::chrome_prefix;
+
 /// Broader than the command grammar. A partial, correction, quotation or
 /// unsupported request can already contain a private name or mailbox query.
 pub(crate) fn sensitive(text: &str) -> bool {
@@ -35,6 +38,19 @@ fn after_navigation<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
     }
 }
 
+fn request_start<'a, 'b>(tokens: &'a [&'b str]) -> &'a [&'b str] {
+    let words = match tokens {
+        ["hey" | "hi" | "okay" | "ok", rest @ ..] => rest.strip_prefix(&[","]).unwrap_or(rest),
+        words => words,
+    };
+    let words = words.strip_prefix(&["please"]).unwrap_or(words);
+    let words = match words {
+        ["can" | "could" | "would" | "will", "you", rest @ ..] => rest,
+        _ => words,
+    };
+    words.strip_prefix(&["please"]).unwrap_or(words)
+}
+
 /// Match the whole utterance only. A bare mail search also requires the
 /// caller to show the fixed Gmail destination and obtain explicit consent.
 pub(crate) fn parse(text: &str) -> Option<String> {
@@ -45,16 +61,7 @@ pub(crate) fn parse(text: &str) -> Option<String> {
     let text = text.strip_suffix(['.', '?', '!']).unwrap_or(text);
     let text = text.to_ascii_lowercase().replace(',', " , ");
     let tokens: Vec<_> = text.split_ascii_whitespace().collect();
-    let words = match tokens.as_slice() {
-        ["hey" | "hi" | "okay" | "ok", rest @ ..] => rest.strip_prefix(&[","]).unwrap_or(rest),
-        words => words,
-    };
-    let words = words.strip_prefix(&["please"]).unwrap_or(words);
-    let words = match words {
-        ["can" | "could" | "would" | "will", "you", rest @ ..] => rest,
-        _ => words,
-    };
-    let words = words.strip_prefix(&["please"]).unwrap_or(words);
+    let words = request_start(&tokens);
     if rt_engine::retracts_or_reports(words) {
         return None;
     }
