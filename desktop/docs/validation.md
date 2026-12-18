@@ -20,12 +20,12 @@ Earlier trials heard “note” for “notes”, confused “type” with “tig
 
 These runs used the [local model configuration](inference.md) on a 12-vCPU Prime sandbox. Each trial launched a fresh Rust process. Two background jobs drafted and checked independent answers while the app listened to an eSpeak question, transcribed it with Whisper tiny.en, streamed Qwen's answer and produced Piper PCM. A subsequent typed request explicitly asked the planner to launch Calculator. X11 confirmed the window. Each trial also stopped speech, restarted the app, checked both saved tasks and removed the test records.
 
-| Median time after final input | Final only, 8 runs | 800 ms stable partial, 8 runs |
+| Delay after final input | Final only, 8 runs | 800 ms stable partial, 8 runs |
 | --- | ---: | ---: |
-| Planner request to first tool dispatch, measured from final text | 1,148.2 ms | 350.0 ms |
+| Median time to first tool dispatch | 1,148.2 ms | 350.0 ms |
 | Same tool timing at p95 | 1,414.2 ms | 744.7 ms |
-| Spoken question to first reply token, measured from final transcript | 35.7 ms | 34.2 ms |
-| Spoken question to first PCM received, measured from final transcript | 732.6 ms | 731.1 ms |
+| Spoken question to first reply token, median | 35.7 ms | 34.2 ms |
+| Spoken question to first PCM received, median | 732.6 ms | 731.1 ms |
 
 The 800 ms interval applies only to the typed tool request. The partial text was deliberately identical to the final text. Inference could start during that interval. An assertion rejected any model tool dispatched before the final. This measures the time **remaining after the user finishes**, excluding window creation. Including the 800 ms interval, median time since the stable partial was 1,150 ms. A changed hypothesis discards speculative work. Both conditions used the same repeated prompts, warm CPU servers and prompt caching. The foreground reply and the model tool are separate measurements. The two runs bracketed a change to long-phrase playback and microphone cancellation. [Per-trial observations](provider-timings.txt) include the original harness field name `model_to_action_ms` for final text to action.
 
@@ -70,4 +70,3 @@ The loopback provider test streams synthetic recognition deltas, fragmented plan
 ## Remaining Mac release gates
 
 Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher and icon code on Linux, and the Foundation session origin, link and navigation tests ran there. The workflow passed actionlint. A native build and GUI smoke test still require a Mac runner. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization, microphone access and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.
-

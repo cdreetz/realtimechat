@@ -49,6 +49,13 @@ jobs:
           export PATH="$(dirname "$(command -v node)"):$HOME/.cargo/bin:/usr/bin:$PATH"
           LOCAL_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/verify.sh
           sh tests/package-linux.sh
+          stage=$(mktemp -d)
+          tar xzf target/packages/realtime-desktop-linux-x86_64.tar.gz -C "$stage"
+          binary="$stage/realtime-desktop-linux-x86_64/realtime-desktop"
+          cmp "$binary" target/dist-v3/release/realtime-desktop
+          python3 tests/interruptions.py "$binary"
+          sh tests/controls.sh "$binary"
+          node tests/ui-work.cjs "$binary"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: realtime-desktop-linux-x86_64
