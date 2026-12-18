@@ -476,26 +476,29 @@ def wait_for_quit(pids):
 
 
 def interactive_preflight():
-    """Only the ordinary interactive shortcut can offer to switch sessions."""
+    """Return the verified app and server together. Never reselect after Quit."""
     if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():
-        return preflight(diagnose=True)
+        return preflight(diagnose=True), choose_server()
     pids = running_pids()
     if not pids:
-        return preflight(diagnose=True)
+        return preflight(diagnose=True), choose_server()
     # Verify the destination and available launch route before offering
     # to close any current session. No server request or permission probe.
     before = preflight(check_only=True)
-    saved = warm_server()
+    route = server_route()
+    saved = choose_server(route)
     if not saved and not verified_archive():
         raise provision.Failure("Missing or changed GPU archive. " + NO_BILLING)
+    if route != server_route():
+        raise provision.Failure("Voice setup changed. Reopen this shortcut. " + NO_BILLING)
     try:
         review_copies(before[0], pids, check_only=False)
         wait_for_quit(pids)
     except (OSError, subprocess.SubprocessError):
         raise provision.Failure("Unable to review the running copies. " + QUIT_HELP) from None
-    if preflight(diagnose=True) != before or saved != warm_server():
+    if preflight(diagnose=True) != before or route != server_route():
         raise provision.Failure("Voice setup changed. Reopen this shortcut. " + NO_BILLING)
-    return before
+    return before, saved
 
 
 def preflight(check_only=False, *, diagnose=False):
@@ -701,11 +704,19 @@ def warm_server():
     return match[1].decode("ascii")
 
 
-def choose_server():
+def server_route():
+    """Preserve the difference between an absent hint and a failed check."""
     try:
-        return warm_server()
+        return warm_server(), None
     except HintError as error:
-        print(error, file=sys.stderr)
+        return None, str(error)
+
+
+def choose_server(route=None):
+    server, error = server_route() if route is None else route
+    if error is None:
+        return server
+    print(error, file=sys.stderr)
     if sys.stdin is not None and sys.stdin.isatty():
         try:
             if input("Type NEW for one billed Prime H200 (up to 45 minutes), or press Return to stop: ") == "NEW":
@@ -748,9 +759,11 @@ def main():
             return offline()
         check_only = "--check-only" in sys.argv
         with voice_lock(diagnose=not check_only):
-            identity = preflight(check_only=True) if check_only else interactive_preflight()
+            if check_only:
+                identity, existing = preflight(check_only=True), choose_server()
+            else:
+                identity, existing = interactive_preflight()
             print(f"Checked Realtime Desktop · Build {identity[0]}.", flush=True)
-            existing = choose_server()
             from prime_sandboxes import APIClient, SandboxClient
             return run(SandboxClient(APIClient()), existing, check_only, identity=identity)
     except KeyboardInterrupt:

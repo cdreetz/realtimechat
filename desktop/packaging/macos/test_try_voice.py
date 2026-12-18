@@ -222,13 +222,38 @@ class Recovery(unittest.TestCase):
 
     def test_interactive_recovery_before_normal_preflight(self):
         self.tool.side_effect = self.launch_ui
-        self.assertEqual(voice.interactive_preflight(), self.identity)
+        self.assertEqual(voice.interactive_preflight(), (self.identity, None))
         self.assertFalse(self.request.exists())
         self.assertEqual(self.verify.call_count, 2)
         self.wait.assert_called_once_with(self.pids)
         self.assertEqual(self.preflight.call_args_list, [unittest.mock.call(check_only=True),
                                                         unittest.mock.call(diagnose=True)])
-        self.assertEqual(self.server.call_count, 2)
+        self.assertEqual(self.server.call_count, 3)
+        self.create.assert_not_called()
+
+    def test_expired_hint_requires_explicit_new_before_offering_to_quit(self):
+        self.server.side_effect = voice.HintError("expired")
+        self.tool.side_effect = self.launch_ui
+        with patch("builtins.input", return_value=""), patch.object(voice, "print", create=True):
+            with self.assertRaisesRegex(voice.provision.Failure, "No new GPU"):
+                voice.interactive_preflight()
+        self.tool.assert_not_called()
+        with patch("builtins.input", return_value="NEW") as prompt, patch.object(voice, "print", create=True):
+            self.assertEqual(voice.interactive_preflight(), (self.identity, None))
+        prompt.assert_called_once()
+        self.tool.assert_called_once()
+        self.create.assert_not_called()
+
+    def test_route_changes_before_quit_cancel_the_dialog_and_warm_choice_is_retained(self):
+        server = "a" * 24
+        self.server.side_effect = [server, None]
+        with self.assertRaisesRegex(voice.provision.Failure, "No new GPU"):
+            voice.interactive_preflight()
+        self.tool.assert_not_called()
+        self.server.side_effect = [server, server, server, None]
+        self.tool.side_effect = self.launch_ui
+        self.assertEqual(voice.interactive_preflight(), (self.identity, server))
+        self.archive.assert_not_called()
         self.create.assert_not_called()
 
     def test_user_can_cancel_and_unexpected_replies_never_continue(self):
@@ -264,7 +289,7 @@ class Recovery(unittest.TestCase):
             self.stdin.stdout.isatty.return_value = b
             if a and b:
                 self.running.return_value = ()
-            self.assertEqual(voice.interactive_preflight(), self.identity)
+            self.assertEqual(voice.interactive_preflight(), (self.identity, None))
         self.preflight.assert_called_with(diagnose=True)
         self.tool.assert_not_called()
 
@@ -275,7 +300,7 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(voice.provision.Failure):
                 voice.interactive_preflight()
         self.preflight.side_effect = None
-        self.server.side_effect = ["b" * 24, None]
+        self.server.side_effect = ["b" * 24, "b" * 24, None]
         with self.assertRaises(voice.provision.Failure):
             voice.interactive_preflight()
         self.assertEqual(self.wait.call_count, 3)

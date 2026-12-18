@@ -17,7 +17,14 @@ private struct Request: Decodable {
     let selected: String
     let copies: [Copy]
 
-    static func read(_ path: String) -> Request? {
+    struct Snapshot: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let created: TimeInterval
+        let bytes: Data
+    }
+
+    static func read(_ path: String) -> (Request, Snapshot)? {
         guard path.hasPrefix("/"), getuid() == geteuid(), geteuid() != 0 else { return nil }
         let url = URL(fileURLWithPath: path)
         let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
@@ -35,7 +42,9 @@ private struct Request: Decodable {
               let request = try? JSONDecoder().decode(Self.self, from: data),
               validBuild(request.selected), (1...8).contains(request.copies.count),
               Set(request.copies.map(\.pid)).count == request.copies.count else { return nil }
-        return request
+        let birth = info.st_birthtimespec
+        let created = Double(birth.tv_sec) + Double(birth.tv_nsec) / 1_000_000_000
+        return (request, Snapshot(device: info.st_dev, inode: info.st_ino, created: created, bytes: data))
     }
 }
 
@@ -150,21 +159,35 @@ private struct Copy: Decodable {
 }
 
 @MainActor private func run() -> Int32 {
+    let caller = getppid()
+    let clock = ContinuousClock()
+    let start = clock.now
     let args = CommandLine.arguments.dropFirst()
     let check = args.first == "--check"
     guard args.count == (check ? 2 : 1), let path = args.last,
-          let request = Request.read(path) else { return 2 }
+          let (request, original) = Request.read(path) else { return 2 }
     let targets = request.copies.compactMap { Target($0) }
     guard targets.count == request.copies.count else { return 2 }
     if check {
         print("VERIFIED")
         return 0
     }
+    // Include interpreter startup in the budget. The continuous clock also
+    // expires across sleep. Python removes the private file on timeout, even
+    // if xcrun left an intermediate driver between us and the shortcut.
+    let age = Date().timeIntervalSince1970 - original.created
+    guard (0..<150).contains(age) else { return 2 }
+    let deadline = start.advanced(by: .seconds(150 - age))
+    func active() -> Bool {
+        Request.read(path)?.1 == original && caller > 1 && getppid() == caller &&
+            clock.now < deadline
+    }
+    guard active() else { return 2 }
     guard consent(request) else { return 3 }
     // Check the whole set before any quit, then each original instance again.
-    guard targets.allSatisfy({ $0.unchanged() }) else { return 2 }
+    guard active(), targets.allSatisfy({ $0.unchanged() }) else { return 2 }
     for target in targets {
-        guard target.unchanged(), target.app.terminate() else { return 2 }
+        guard target.unchanged(), active(), target.app.terminate() else { return 2 }
     }
     print("QUIT")
     return 0
