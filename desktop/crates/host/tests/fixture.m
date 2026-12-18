@@ -38,6 +38,37 @@
 }
 @end
 
+// Model a virtualized list without moving real windows or opening a menu.
+// The 65th row stays attached and enabled after it leaves the AX viewport.
+@interface ListButton : NSButton
+@property BOOL popup;
+@end
+
+@implementation ListButton
+- (NSAccessibilityRole)accessibilityRole {
+    return self.popup ? NSAccessibilityPopUpButtonRole : NSAccessibilityMenuButtonRole;
+}
+- (NSString *)accessibilityLabel { return self.title; }
+- (id)accessibilityValue { return @"private selection"; }
+- (BOOL)accessibilityPerformPress {
+    return [self sendAction:self.action to:self.target];
+}
+@end
+
+@interface Viewport : NSView
+@property BOOL scrolledAway;
+@property(strong) ListButton *button;
+@end
+
+@implementation Viewport
+- (BOOL)isAccessibilityElement { return YES; }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityListRole; }
+- (NSArray *)accessibilityChildren { return self.subviews; }
+- (NSArray *)accessibilityVisibleChildren {
+    return self.scrolledAway ? @[] : @[self.subviews.lastObject];
+}
+@end
+
 // Act like a user selecting the emoji between AXSelectedTextRange and
 // AXSelectedTextRanges. Keep the same focused text area and document.
 @interface SelectionEditor : NSTextView
@@ -61,12 +92,37 @@
 @property(strong) DocumentWindow *window;
 @property(strong) SelectionEditor *first;
 @property(strong) SelectionEditor *other;
+@property(strong) Viewport *list;
 @property NSUInteger presses;
+@property NSUInteger menuPresses;
 @end
 
 @implementation Fixture
 - (void)pressed:(id)sender {
     self.presses++;
+}
+
+- (void)menuPressed:(id)sender {
+    self.menuPresses++;
+}
+
+- (void)addList {
+    self.list = [[Viewport alloc] initWithFrame:NSMakeRect(185, 15, 180, 32)];
+    for (int i = 0; i < 64; i++) {
+        NSButton *offscreen = [[NSButton alloc] initWithFrame:NSMakeRect(0, -64 - i*32, 180, 32)];
+        offscreen.title = @"private offscreen row";
+        [self.list addSubview:offscreen];
+    }
+    NSView *group = [[NSView alloc] initWithFrame:self.list.bounds];
+    group.accessibilityElement = YES;
+    group.accessibilityRole = NSAccessibilityGroupRole;
+    self.list.button = [[ListButton alloc] initWithFrame:group.bounds];
+    self.list.button.title = @"Row options";
+    self.list.button.target = self;
+    self.list.button.action = @selector(menuPressed:);
+    [group addSubview:self.list.button];
+    [self.list addSubview:group];
+    [self.window.contentView addSubview:self.list];
 }
 
 - (SelectionEditor *)editorAt:(CGFloat)y {
@@ -108,6 +164,14 @@
     } else if ([op isEqual:@"focus"]) {
         [self.window makeFirstResponder:self.other];
         self.other.selectedRange = NSMakeRange(3, 0);
+    } else if ([op isEqual:@"list"]) {
+        [self addList];
+    } else if ([op isEqual:@"scroll-out"] || [op isEqual:@"scroll-in"]) {
+        self.list.scrolledAway = [op isEqual:@"scroll-out"];
+        NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
+    } else if ([op isEqual:@"popup"]) {
+        self.list.button.popup = YES;
+        NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
     } else if (![op isEqual:@"read"] && ![op isEqual:@"activation"]) {
         exit(2);
     }
@@ -116,6 +180,7 @@
     NSDictionary *snapshot = @{
         @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"document": self.window.documentID, @"presses": @(self.presses),
+        @"menus": @(self.menuPresses),
         @"first": self.first.string, @"other": self.other.string,
         @"range": @[@(range.location), @(range.length)],
         @"focus": @(self.window.firstResponder == self.first ? 1 :

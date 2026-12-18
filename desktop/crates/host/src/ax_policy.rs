@@ -76,6 +76,41 @@ pub(super) fn belongs_to<T: PartialEq>(
     pid > 0 && owner == pid && window == expected && top_level == expected
 }
 
+/// Only in-window controls with a fixed AXPress action. Keep the native
+/// variants distinct so a role change invalidates an existing approval.
+pub(super) fn press_role(role: &str) -> Option<&'static str> {
+    Some(match role {
+        "AXButton" => "button",
+        "AXCheckBox" => "checkbox",
+        "AXRadioButton" => "radio",
+        "AXSwitch" => "switch",
+        "AXMenuButton" => "menu button",
+        "AXPopUpButton" => "pop-up button",
+        _ => return None,
+    })
+}
+
+/// Prefer the viewport to the first page of an entire scrolling collection.
+/// Only an unsupported attribute permits fallback. An empty viewport and a
+/// failed read must never expose controls from the unfiltered children.
+pub(super) fn children_for<T, E>(
+    role: &str,
+    mut load: impl FnMut(&'static str) -> Result<Option<T>, E>,
+) -> Result<Option<(&'static str, T)>, E> {
+    let keys: &[&str] = match role {
+        "AXMenuBar" | "AXMenu" | "AXMenuItem" | "AXMenuBarItem" => return Ok(None),
+        "AXTable" | "AXOutline" => &["AXVisibleRows", "AXVisibleChildren", "AXChildren"],
+        "AXScrollArea" | "AXList" | "AXBrowser" => &["AXVisibleChildren", "AXChildren"],
+        _ => &["AXChildren"],
+    };
+    for &key in keys {
+        if let Some(children) = load(key)? {
+            return Ok(Some((key, children)));
+        }
+    }
+    Ok(None)
+}
+
 /// AX reports the primary selection and the complete list in separate
 /// calls. A single range in the latter can already be a new selection.
 pub(super) fn agreed_caret(first: (isize, isize), latest: (isize, isize)) -> Option<isize> {
@@ -159,6 +194,50 @@ mod tests {
         assert!(!belongs_to(0, 0, &window, &window, &window));
         assert!(!belongs_to(pid, pid, &window, &3, &window));
         assert!(!belongs_to(pid, pid, &window, &window, &sheet));
+    }
+
+    #[test]
+    fn menu_buttons_are_distinct_from_menu_items_and_other_roles() {
+        assert_eq!(press_role("AXMenuButton"), Some("menu button"));
+        assert_eq!(press_role("AXPopUpButton"), Some("pop-up button"));
+        assert_eq!(press_role("AXSwitch"), Some("switch"));
+        for role in ["AXMenuBar", "AXMenu", "AXMenuItem", "AXMenuBarItem"] {
+            assert_eq!(press_role(role), None);
+            assert_eq!(children_for::<(), ()>(role, |_| panic!()), Ok(None));
+        }
+        for role in ["AXComboBox", "AXTextField", "AXLink", "AXRow", "AXCell"] {
+            assert_eq!(press_role(role), None);
+        }
+    }
+
+    #[test]
+    fn visible_collections_never_fall_through_on_empty_or_failed_reads() {
+        let children = |key| match key {
+            "AXVisibleRows" => Ok::<_, ()>(Some(vec![88])),
+            "AXVisibleChildren" => Ok(Some(vec![73])),
+            _ => Ok(Some(vec![1])),
+        };
+        assert_eq!(
+            children_for("AXTable", children),
+            Ok(Some(("AXVisibleRows", vec![88])))
+        );
+        assert_eq!(
+            children_for("AXList", children),
+            Ok(Some(("AXVisibleChildren", vec![73])))
+        );
+        for result in [Ok(Vec::<u8>::new()), Err("timeout")] {
+            let actual = children_for("AXScrollArea", |key| {
+                assert_eq!(key, "AXVisibleChildren");
+                result.clone().map(Some)
+            });
+            assert_eq!(actual, result.map(|v| Some(("AXVisibleChildren", v))));
+        }
+        assert_eq!(
+            children_for("AXOutline", |k| Ok::<_, ()>(
+                (k == "AXChildren").then_some(1)
+            )),
+            Ok(Some(("AXChildren", 1)))
+        );
     }
 
     #[test]

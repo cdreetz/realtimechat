@@ -210,20 +210,83 @@ fn focus_selected_process() {
     assert_eq!(cover.call("read"), other);
 }
 
-fn button() -> Action {
+fn inspected() -> Vec<Value> {
     let app = App::Editor;
     let scan = execute(&Action::InspectUi { app }).unwrap();
-    assert!(!scan.contains("A🙂B") && !scan.contains("rt-ax-test"));
-    let data: Value = serde_json::from_str(&scan).unwrap();
-    let mut buttons = data["controls"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item["label"] == "Count press" && item["role"] == "button");
+    for private in [
+        "A🙂B",
+        "rt-ax-test",
+        "private selection",
+        "private offscreen",
+    ] {
+        assert!(!scan.contains(private));
+    }
+    let mut data: Value = serde_json::from_str(&scan).unwrap();
+    serde_json::from_value(data["controls"].take()).unwrap()
+}
+
+fn control(label: &str, role: &str) -> Action {
+    let app = App::Editor;
+    let mut buttons = inspected()
+        .into_iter()
+        .filter(|item| item["label"] == label && item["role"] == role);
     let button = buttons.next().unwrap();
     let handle = button["handle"].as_str().unwrap().to_owned();
     assert!(buttons.next().is_none());
+    assert_eq!(
+        crate::describe_control(app, &handle).unwrap(),
+        format!("Editor · {role} “{label}”")
+    );
     Action::ActivateControl { app, handle }
+}
+
+fn button() -> Action {
+    control("Count press", "button")
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn nested_visible_controls() {
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut fixture = Fixture::launch(EDITOR);
+    fixture.wait_active(true);
+    fixture.call("reset");
+    let before = fixture.call("list");
+    let press = control("Row options", "menu button");
+    // Same enabled button, same document, but its group is no longer a
+    // visible child. An empty viewport must not expose the first 64 rows.
+    fixture.call("scroll-out");
+    assert_eq!(
+        execute(&press).unwrap_err(),
+        "Control no longer visible. Inspect again"
+    );
+    assert_eq!(fixture.call("read"), before);
+    assert!(inspected()
+        .iter()
+        .all(|item| item["label"] != "Row options"));
+    fixture.call("scroll-in");
+    assert!(execute(&press).is_err());
+
+    let press = control("Row options", "menu button");
+    fixture.call("popup");
+    assert_eq!(
+        execute(&press).unwrap_err(),
+        "Control changed. Inspect again"
+    );
+    assert_eq!(fixture.call("read"), before);
+
+    let press = control("Row options", "pop-up button");
+    execute(&press).unwrap();
+    assert!(execute(&press).is_err());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while fixture.call("read")["menus"] == 0 {
+        assert!(Instant::now() < deadline, "Nested press not delivered");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut expected = before;
+    expected["menus"] = json!(1);
+    assert_eq!(fixture.call("read"), expected);
 }
 
 #[test]

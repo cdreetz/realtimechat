@@ -278,6 +278,7 @@ fn owned(value: CFTypeRef) -> Result<CFType> {
     Ok(unsafe { CFType::wrap_under_create_rule(value) })
 }
 
+#[derive(Clone)]
 struct Element(CFType);
 impl Element {
     fn app(pid: i32) -> Result<Self> {
@@ -480,6 +481,7 @@ pub(super) struct Identity {
     window: Element,
     node: Element,
     checked: Option<i32>,
+    path: Vec<VisibleEdge>,
     key: RandomState,
     context: (u64, Option<CFType>),
 }
@@ -488,6 +490,15 @@ pub(super) struct Identity {
 // references cross the thread boundary. The application serializes workers.
 // No run loop, observer, callback or AppKit view is transferred.
 unsafe impl Send for Identity {}
+
+// Keep the exact path starting at a visible collection. A scrolled-out
+// row and its nested buttons can remain enabled in the same window.
+#[derive(Clone)]
+struct VisibleEdge {
+    parent: Element,
+    key: &'static str,
+    child: Element,
+}
 
 // A toolbar may be retained while a tab or note changes. Check the active
 // editor object and a keyed fingerprint of bounded, local window metadata.
@@ -523,36 +534,45 @@ fn target(app: App) -> Result<(i32, Element)> {
 }
 
 impl Element {
-    fn children(&self) -> Result<Vec<Element>> {
-        let key = CFString::new("AXChildren");
+    fn children(&self, attribute: &str) -> Result<Option<Vec<Element>>> {
+        let key = CFString::new(attribute);
         let mut raw = ptr::null();
         // SAFETY: key and element are valid and the output is owned on success.
-        check(
-            unsafe {
-                AXUIElementCopyAttributeValues(
-                    self.0.as_CFTypeRef(),
-                    key.as_concrete_TypeRef(),
-                    0,
-                    64,
-                    &mut raw,
-                )
-            },
-            "Inspect children",
-        )?;
+        let status = unsafe {
+            AXUIElementCopyAttributeValues(
+                self.0.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                0,
+                64,
+                &mut raw,
+            )
+        };
+        if status == -25205 {
+            return Ok(None); // AttributeUnsupported
+        }
+        if status == -25212 {
+            return Ok(Some(Vec::new())); // NoValue
+        }
+        check(status, "Inspect children")?;
         if raw.is_null() {
-            return Ok(vec![]);
+            return Ok(Some(Vec::new()));
         }
         // SAFETY: the Create/Copy rule transfers the array and its elements
         // remain alive while the iterator takes its own retained references.
         let array: CFArray = unsafe { CFArray::wrap_under_create_rule(raw) };
-        Ok(array
-            .iter()
-            .take(64)
-            .filter_map(|v| {
-                let obj = unsafe { CFType::wrap_under_get_rule(*v) };
-                Element::new(obj).ok()
-            })
-            .collect())
+        Ok(Some(
+            array
+                .iter()
+                .take(64)
+                .filter_map(|v| {
+                    if v.is_null() {
+                        return None;
+                    }
+                    let obj = unsafe { CFType::wrap_under_get_rule(*v) };
+                    Element::new(obj).ok()
+                })
+                .collect(),
+        ))
     }
 
     fn supports_press(&self) -> Result<bool> {
@@ -571,21 +591,10 @@ impl Element {
     }
 
     fn name(&self, key: &str) -> Option<String> {
-        Some(
-            self.attribute(key)
-                .ok()?
-                .downcast::<CFString>()?
-                .to_string(),
-        )
+        self.metadata(key).ok().flatten()
     }
 
-    fn button(&self, pid: i32, window: &Element) -> Result<(&'static str, String, Option<i32>)> {
-        let role = match self.name("AXRole").as_deref() {
-            Some("AXButton") => "button",
-            Some("AXCheckBox") => "checkbox",
-            Some("AXRadioButton") => "radio",
-            _ => return Err("Unsupported control role".into()),
-        };
+    fn button(&self, pid: i32, window: &Element, role: &str) -> Result<(String, Option<i32>)> {
         self.require_member(pid, window)?;
         if self.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
             || self.optional_flag("AXHidden")?
@@ -602,9 +611,9 @@ impl Element {
             .filter_map(|k| self.name(k))
             .find(|s| safe_label(s))
             .ok_or("No usable button label")?;
-        let checked = if role == "button" {
-            None
-        } else {
+        // A menu's AXValue may contain a private selection. Only read
+        // numeric or boolean state for controls whose press toggles it.
+        let checked = if matches!(role, "checkbox" | "radio" | "switch") {
             let value = self.attribute("AXValue")?;
             Some(
                 value
@@ -617,8 +626,10 @@ impl Element {
                     })
                     .ok_or("Unable to verify toggle state")?,
             )
+        } else {
+            None
         };
-        Ok((role, label, checked))
+        Ok((label, checked))
     }
 }
 
@@ -626,7 +637,7 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
     let (pid, window) = target(app)?;
     let key = RandomState::new();
     let initial = context(app, pid, &window, &key)?;
-    let mut queue = std::collections::VecDeque::from(window.children()?);
+    let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::new())]);
     let mut out = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(650);
     for _ in 0..256 {
@@ -634,15 +645,22 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
         if Instant::now() >= deadline || out.len() >= LIMIT {
             break;
         }
-        let Some(node) = queue.pop_front() else {
+        let Some((node, path)) = queue.pop_front() else {
             break;
         };
-        if let Ok((role, label, checked)) = node.button(pid, &window) {
+        let Ok(Some(native_role)) = node.metadata("AXRole") else {
+            continue;
+        };
+        if let Some(role) = ax_policy::press_role(&native_role) {
+            let Ok((label, checked)) = node.button(pid, &window, role) else {
+                continue;
+            };
             let identity = Identity {
                 pid,
-                window: Element(window.0.clone()),
+                window: window.clone(),
                 node,
                 checked,
+                path,
                 key: key.clone(),
                 context: initial.clone(),
             };
@@ -651,12 +669,29 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
                 role,
                 identity,
             });
-        } else if let Ok(children) = node.children() {
-            queue.extend(
-                children
-                    .into_iter()
-                    .take(256usize.saturating_sub(queue.len())),
-            );
+        } else if let Ok(Some((attribute, children))) =
+            ax_policy::children_for(&native_role, |k| node.children(k))
+        {
+            let scoped = attribute != "AXChildren" || !path.is_empty();
+            if scoped
+                && (path.len() >= 12
+                    || node.require_member(pid, &window).is_err()
+                    || node.optional_flag("AXHidden").unwrap_or(true))
+            {
+                continue;
+            }
+            let capacity = 256usize.saturating_sub(queue.len());
+            for child in children.into_iter().take(capacity) {
+                let mut branch = path.clone();
+                if scoped {
+                    branch.push(VisibleEdge {
+                        parent: node.clone(),
+                        key: attribute,
+                        child: child.clone(),
+                    });
+                }
+                queue.push_back((child, branch));
+            }
         }
     }
     guard.check()?;
@@ -667,6 +702,22 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
 }
 
 impl Identity {
+    fn verify_path(&self, verify: &dyn Fn() -> Result<()>) -> Result<()> {
+        for edge in &self.path {
+            verify()?;
+            edge.parent.require_member(self.pid, &self.window)?;
+            if edge.parent.optional_flag("AXHidden")?
+                || !edge
+                    .parent
+                    .children(edge.key)?
+                    .is_some_and(|nodes| nodes.iter().any(|n| n.0 == edge.child.0))
+            {
+                return Err("Control no longer visible. Inspect again".into());
+            }
+        }
+        Ok(())
+    }
+
     fn verify_target(&self, app: App) -> Result<()> {
         let (pid, window) = target(app)?;
         if pid != self.pid || self.window.0 != window.0 {
@@ -682,14 +733,19 @@ impl Identity {
 pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>) -> Result<()> {
     let id = &control.identity;
     id.verify_target(app)?;
-    let (role, label, checked) = id.node.button(id.pid, &id.window)?;
-    if role != control.role || label != control.label || checked != id.checked {
+    let native_role = id.node.metadata("AXRole")?.ok_or("Missing control role")?;
+    if ax_policy::press_role(&native_role) != Some(control.role) {
+        return Err("Control changed. Inspect again".into());
+    }
+    let (label, checked) = id.node.button(id.pid, &id.window, control.role)?;
+    if label != control.label || checked != id.checked {
         return Err("Control changed. Inspect again".into());
     }
     let action = CFString::new("AXPress");
     // A retained toolbar can outlive a tab switch during the separate AX
     // reads in button(). Recheck the active document before dispatch, with
     // cancellation and expiration checks on both sides of the last IPCs.
+    id.verify_path(verify)?;
     verify()?;
     id.verify_target(app)?;
     verify()?;
