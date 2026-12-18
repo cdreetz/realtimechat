@@ -19,6 +19,10 @@ The [model installer](models.sh) starts up to three concurrent transfers for thi
 
 ## Check readiness and recovery
 
+On a fresh host, [bootstrap](bootstrap.sh) installs the CUDA voice runtime while it downloads and verifies the requested weights. Both operations run in separate process groups. A failure or cancellation stops the other group. The installer rolls back only its newly reserved, unverified voice directory. A verified cache remains available on retry. The launcher keeps the runtime lock through installation and the switch to the supervisor.
+
+The private startup log reports the completion time of each operation from their common start. The slower operation determines when the supervisor can start. These times exclude assigning the GPU, uploading the archive, installing system packages and starting the models. Use the authenticated health check to measure readiness. [H200 measurements](../../docs/validation.md#build-33-mac-launch-and-private-inference)
+
 Check the authenticated profile and run the [synthetic acceptance check](../../crates/gateway/README.md#verification) before sharing a screen image. With private vision enabled the client uses `qwen`, and the expected profile is `prime-vision-small-en-v1` or `prime-vision-base-en-v1`. The gateway alone selects `qwen-vision`. The [image policy](../../crates/gateway/README.md#private-screenshot-model) explains approvals, input limits and prompt cache settings.
 
 | Symptom | Check |

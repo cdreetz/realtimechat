@@ -1,5 +1,39 @@
 # Desktop validation
 
+## Build 33 Mac launch and private inference
+
+**December 18 UTC, Apple Silicon development ZIP.** [Measurements and digests](build33-launch.json) · [Reproduction steps](../packaging/macos/README.md#replay-speech-through-the-packaged-mac-panel). All five speech replays passed through the signed Launch Services bridge. The panel used a fixed recording, real private inference and simulated actions. Each run checked a typed follow-up, interruption and shutdown.
+
+### What the Mac measured
+
+The bridge delivered a temporary relay configuration only after verifying the newly launched app. The app authenticated its WebKit panel to the helper and confirmed remote Preview mode. The [test](../tests/mac_voice_preview.py) then checked the same Calculator request as Build 32. One chat request ran per trial. No hardware audio device or real desktop action was enabled.
+
+| WebKit measurement | Median of 5 |
+| --- | ---: |
+| First audio packet to first transcript | 768 ms |
+| First packet to Calculator preview starting | 1,747 ms |
+| First packet to left placement preview starting | 3,226 ms |
+| Left placement start before final transcript | 1,433 ms |
+| Final transcript to first answer text | 162 ms |
+| Final transcript to first scheduled non-silent audio | 467 ms |
+| Typed follow-up to preview starting | 4 ms |
+| Stop click to mic-off, audio-clear and idle messages | 1 ms |
+
+Intervals use paired events within each run. The browser clock reported whole milliseconds, including zero for two Stop samples. These figures exclude the time to start a GPU. They measure messages and scheduled audio, without audible playback.
+
+The [disconnect check](../tests/mac_bridge_disconnect.py) ended only the bridge as speech connected to an offline test endpoint. In three runs the helper exited after a median 2.45 ms and the app after 111.29 ms. All three runs finished without a remaining owner of the extracted executables. The first development attempt failed in the observer before signalling the bridge. The test now closes the kernel event queue explicitly.
+
+### What ran on Prime
+
+- A fresh H200 took 135.917 seconds from the create request to the authenticated private health check. With the new overlapping installer, CUDA voice setup finished at 41.69 seconds and weight verification at 96.88 seconds after installation began. The previous fresh server took about 162 seconds overall. Different hosts and download rates limit comparison.
+- The [overlap test](../tests/vision_overlap.py) passed 12 of 12 rounds using fixture images and synthetic speech. All original and replacement image targets matched. Median replacement headers arrived 30.13 ms after cancellation. The test measures concurrent requests.
+- The [background job test](../tests/remote_tasks_preview.py) used the exact Mac helper and an empty private queue. All three jobs were still running after the first helper exited. A fresh helper retrieved each completed story verbatim and removed it. Median acknowledgement took 81.20 ms, observed completion another 915.43 ms and reattachment 235.08 ms. The GPU stayed up for this test. A session-owned sandbox is still deleted when its shortcut closes.
+- The [Linux suite](../tests/verify.sh) passed in 291.238 seconds. It recorded 402 Rust release passes, 10 timing passes including repeats, 23 Node audio passes and 16 XCalc overlap cases. No stale model or approval actions appeared in 500 interruptions. A simulated answer finished at 38.65 ms during a delayed 497.66 ms launch. A separate final run passed 129 targeted Python tests.
+
+### Open checks
+
+The extracted Mac app lacked control access while its directly launched helper passed. The shortcut still selects the existing installed build. A normal interactive session with mic, speakers, real control and reviewed screen capture remains unverified on Build 33. The OpenAI model-list check with the shell credential returned HTTP 401. The private profile worked independently. This build is ad hoc and has no Developer ID or notarization.
+
 ## Build 32 Mac voice preview
 
 **December 18 UTC, Apple Silicon development ZIP.** [Measurements](build32-webkit.json) · [Reproduction steps](../packaging/macos/README.md#replay-speech-through-the-packaged-mac-panel). Five of five trials passed through the packaged WebKit panel and a private Prime H200. The test used synthetic speech and simulated desktop actions. Build 31 below covers actual window movement.

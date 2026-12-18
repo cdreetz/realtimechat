@@ -55,13 +55,17 @@ For Build 28, look for **Build 28** in Terminal and in the app’s title bar. A 
 
 Starting with Build 32, private voice sessions use macOS Launch Services, the same launch method as the setup check. The signed bridge checks the selected app and waits for a new instance to finish launching. It rejects other running copies, a replaced binary or a missing bridge. Keep the Terminal window open during the session. Closing the connection asks only that new instance to quit. If the bridge disappears, the new app also monitors its exit. Earlier builds still use direct launches and may have different permissions in a voice session.
 
+Build 33 hands off the private connection over a local socket. Both ends check the peer’s user and process ID. The bridge verifies the exact signed launcher before sending the configuration. Launch Services receives just the socket name and bridge PID. The shortcut waits for the remote preview panel to connect to its own helper before it confirms startup. This receipt says nothing about microphone, screen or control permissions.
+
 For visual buttons, double-click **Set Up Realtime Desktop.command** in the checkout’s `desktop` folder. It verifies the selected app and checks permissions through Launch Services. It reveals the exact app in Finder and opens the missing pane in System Settings. On macOS 27, enable **Realtime Desktop** under **Device Control and Data Access**. Earlier versions call it **Accessibility**. Run the shortcut again for **Screen & System Audio Recording**. Quit and reopen after changing a grant. If the app isn't listed, drag the selected app into the pane or use the plus button to choose it. Only grant permissions to a copy you trust.
 
 The setup shortcut requires a numbered build from 28 onward. To check status without opening Finder or Settings, run `./"Set Up Realtime Desktop.command" --check-only`. It takes no image, starts no model and never edits permissions. A nonzero result indicates missing access or a failed check.
 
 If you see several entries named **Realtime Desktop**, choose the app selected in Finder. In the **+** chooser press **Shift-Command-G**, paste the entire path printed by the setup shortcut and press Return. Verify **Check setup** in the actual voice session too. A successful check in a development terminal can have different access from an app opened in Finder.
 
-From the checkout’s `desktop` folder, run `./"Try Realtime Voice.command" --preflight` for a **free offline check** of the app, helper, tools and local launch files. If another copy is running, save your work and quit it with Command-Q. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**. The shortcut never quits an existing copy.
+From the checkout’s `desktop` folder, run `./"Try Realtime Voice.command" --preflight` for a **free offline check**. It verifies the selected app and files, checks for other running builds and tests the bridge when present. Supported builds also report their Finder permissions. You can use Preview without screen and window access. No microphone opens and no screenshot is taken.
+
+If another copy is running, save your work and quit it with Command-Q. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**. The shortcut identifies local build numbers when the executable and bundle metadata agree and never quits an existing copy.
 
 With the Prime CLI installed via uv and signed in, double-click **Try Realtime Voice.command** and keep Terminal open.
 
@@ -177,6 +181,14 @@ python3 -IB tests/mac_voice_preview.py "$ZIP" --sha256 "$DIGEST" \
 
 The test feeds synthetic speech through WebKit's audio worklet. It checks the two early Calculator previews, a spoken answer, a typed follow-up that refers to the same window and Stop during a proposal. Device capture, audible playback, live controls and online forecasts stay off. A loopback relay limits model requests to the fixture and reports counts. [Results and limits](../../docs/validation.md#build-32-mac-voice-preview)
 
+For Build 33 or later, append `--via-bridge` to include the signed Launch Services path and its panel receipt. This rejects a missing or unmarked bridge. To test abrupt bridge loss during a pending speech connection, run the following offline check on the same test Mac.
+
+```sh
+python3 -IB tests/mac_bridge_disconnect.py "$ZIP" --sha256 "$DIGEST" --clip "$CLIP"
+```
+
+The test accepts one loopback connection without reading its contents, signals only its own extracted bridge and watches for the exact three processes to exit. The preview remains isolated from other app installations.
+
 ## Test the exact ZIP
 
 Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs code from that ZIP. An ad hoc signature alone cannot authenticate the publisher. Supply a SHA-256 digest obtained independently from the builder when accepting a transferred artifact. Run the following from the desktop directory with Python 3 and the Xcode command line tools.
@@ -187,7 +199,7 @@ python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip
 
 The script extracts a private copy with `ditto`. It verifies the signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. It checks that all bundled executables declare macOS 13.0 as their minimum OS and that this agrees with `Info.plist`, even on a newer test Mac. Add `--expect-local-asr` only when testing a build that must include local Whisper. Such a build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model.
 
-Build 32 adds a silent launch check before the previews. The signed bridge starts a windowless AppKit process, verifies its identity and requests shutdown. This check uses no credentials and starts no desktop helper. It tests launch and shutdown only. The audit measures control permission separately.
+Build 32 adds a silent launch check before the previews. The signed bridge starts a windowless AppKit process, verifies its identity and requests shutdown. Build 33 also passes a synthetic loopback configuration through the private channel and requires the app to validate it. This check uses no real credentials and starts no desktop helper. The audit measures control permission separately.
 
 Expect two preview launches in sequence. The first runs the extracted executable directly with an isolated environment. After it exits successfully, the `launch_services` check uses `/usr/bin/open -n -W` with the exact path to the extracted app. This exercises the macOS launch path without asking the system to find an installed copy by name or bundle identifier. Each launch gets 45 seconds. The second launch must write both success markers to its own fresh, private output file. Neither the first run's output nor Launch Services' exit status alone can pass the check.
 
