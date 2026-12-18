@@ -75,6 +75,94 @@ import FoundationNetworking
         }
     }
 
+    static func checkGlobalStop() {
+        var key = GlobalStop()
+        var attempts = 0
+        var lookups = 0
+        var otherCopy = true
+        func register() -> Bool {
+            attempts += 1
+            return attempts == 3
+        }
+        func duplicate() -> Bool {
+            lookups += 1
+            return otherCopy
+        }
+        // In smoke tests or a paused session neither Carbon nor Launch
+        // Services is touched. Never advertise keys before registration.
+        precondition(!key.retry(enabled: false, install: register, duplicate: duplicate))
+        precondition(attempts == 0 && lookups == 0 && key.title == "Stop")
+        precondition(key.retry(enabled: true, install: register, duplicate: duplicate))
+        precondition(!key.registered && key.anotherCopy && key.title == "Stop")
+        precondition(key.status.contains("Quit the other copy"))
+        precondition(key.detail.contains("Use Stop in this toolbar") && key.detail.contains("return here"))
+        precondition(!key.retry(enabled: false, install: register, duplicate: duplicate))
+        otherCopy = false
+        // Registration can still fail after the duplicate exits. Do not
+        // attribute the conflict to a copy that is no longer present.
+        precondition(key.retry(enabled: true, install: register, duplicate: duplicate))
+        precondition(!key.registered && !key.anotherCopy && key.title == "Stop")
+        precondition(!key.detail.lowercased().contains("another copy") && key.detail.contains("Check setup"))
+        precondition(key.retry(enabled: true, install: register, duplicate: duplicate))
+        precondition(key.registered && !key.anotherCopy && key.title == "Stop  ⌃⌘.")
+        precondition(key.detail == "Control + Command + period")
+        for _ in 0..<3 {
+            precondition(!key.retry(enabled: true, install: register, duplicate: duplicate))
+        }
+        precondition(attempts == 3 && lookups == 2 && key.registered)
+    }
+
+    static func checkControlReview() {
+        let current = ControlAccess.settingsPane(macOSMajor: 27)
+        precondition(current == "Device Control and Data Access")
+        precondition(ControlAccess.settingsPane(macOSMajor: 26) == "Accessibility")
+        for app in [false, true] {
+            for helper: Bool? in [nil, false, true] {
+                let access = ControlAccess(application: app, helper: helper)
+                precondition(access.passed == (app && helper == true))
+                precondition(access.summary.contains(app ? "App: Allowed" : "App: Denied"))
+                precondition(access.summary.contains(helper.map { $0 ? "helper: Passed" : "helper: Failed" }
+                    ?? "helper: Not verified"))
+            }
+        }
+        let denied = ControlAccess(application: false, helper: true)
+        let guide = denied.recovery(pane: current)
+        for instruction in [current, "Finder", "another build", "remove only the stale Realtime Desktop entry",
+                            "quit and reopen this copy", "Session settings"] {
+            precondition(guide.contains(instruction))
+        }
+
+        var lifecycle = SessionLifecycle()
+        var review = ControlReview()
+        // App activation alone never launches a probe. Returning from
+        // Settings requests a one-time status refresh, never an Apply.
+        precondition(review.begin(in: lifecycle, diagnostics: false) == nil)
+        review.openedSettings(in: lifecycle)
+        let first = review.begin(in: lifecycle, diagnostics: false)!
+        precondition(!first.diagnostics)
+        precondition(review.begin(in: lifecycle, diagnostics: false) == nil)
+        let explicit = review.begin(in: lifecycle, diagnostics: true)!
+        precondition(explicit.diagnostics)
+        precondition(!review.finish(first, in: lifecycle))
+        precondition(review.finish(explicit, in: lifecycle))
+        precondition(!review.finish(explicit, in: lifecycle)) // timeout raced exit
+        review.openedSettings(in: lifecycle)
+        lifecycle.invalidate() // switched providers before coming back
+        precondition(review.begin(in: lifecycle, diagnostics: false) == nil)
+        review.openedSettings(in: lifecycle)
+        let delayed = review.begin(in: lifecycle, diagnostics: false)!
+        precondition(lifecycle.receive(.sessionDidResignActive))
+        precondition(!review.finish(delayed, in: lifecycle))
+        precondition(review.begin(in: lifecycle, diagnostics: true) == nil)
+        review.openedSettings(in: lifecycle)
+        precondition(!lifecycle.receive(.sessionDidBecomeActive))
+        precondition(lifecycle.restartPreview())
+        precondition(review.begin(in: lifecycle, diagnostics: false) == nil)
+        review.openedSettings(in: lifecycle)
+        let fresh = review.begin(in: lifecycle, diagnostics: false)!
+        precondition(review.finish(fresh, in: lifecycle))
+    }
+
     static func checkHealth() throws {
         let key = "fixture-key-only"
         let server = try RemoteInference(base: "https://gpu.example.test:9443/v1/", token: key, model: "chat")
@@ -565,6 +653,8 @@ import FoundationNetworking
         precondition(ControlAccess(application: true, helper: true).nextStep.contains("passed"))
         checkMailDestination()
         checkWorkspaceLifecycle()
+        checkGlobalStop()
+        checkControlReview()
         checkHelperConfiguration()
         try checkRemote()
         try checkGatewayProfile()

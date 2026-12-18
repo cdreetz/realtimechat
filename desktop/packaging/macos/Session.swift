@@ -557,23 +557,112 @@ struct HelperConfiguration {
     }
 }
 
+/// A successful Carbon registration belongs to the application, not to
+/// any one controller. Retry a conflict only at an explicit lifecycle event.
+struct GlobalStop {
+    private(set) var registered = false
+    private(set) var anotherCopy = false
+
+    mutating func retry(enabled: Bool, install: () -> Bool, duplicate: () -> Bool) -> Bool {
+        guard enabled, !registered else { return false }
+        registered = install()
+        anotherCopy = !registered && duplicate()
+        return true
+    }
+
+    var title: String { registered ? "Stop  ⌃⌘." : "Stop" }
+    var status: String {
+        if registered { return "Global Stop enabled" }
+        return anotherCopy ? "Global Stop unavailable. Quit the other copy and return."
+            : "Global Stop unavailable. Use Stop here."
+    }
+    var detail: String {
+        let keys = "Control + Command + period"
+        if registered { return keys }
+        let recovery = anotherCopy
+            ? "Another copy of Realtime Desktop is running. Quit the other copy and return here to retry."
+            : "Check other apps for a shortcut conflict, then return here or choose Check setup to retry."
+        return "\(keys) unavailable. Use Stop in this toolbar. \(recovery)"
+    }
+}
+
 /// Keep the app's permission separate from the signed helper's check. An
 /// old successful preflight is not evidence for a new process or session.
 struct ControlAccess {
     let application: Bool
     let helper: Bool?
 
+    static func settingsPane(macOSMajor: Int) -> String {
+        macOSMajor >= 27 ? "Device Control and Data Access" : "Accessibility"
+    }
+
+    var passed: Bool { application && helper == true }
+
+    var summary: String {
+        let app = application ? "Allowed" : "Denied"
+        let child = helper.map { $0 ? "Passed" : "Failed" } ?? "Not verified"
+        return "App: \(app) · Bundled helper: \(child)"
+    }
+
     var nextStep: String {
         if !application {
-            return "For window control, allow this copy of Realtime Desktop in Accessibility. Launch only can open apps without it."
+            return "For window control, allow this copy of Realtime Desktop. Another build or launcher may have different access. Launch only can still open apps."
         }
         if helper == false {
-            return "The app has permission, but its helper failed the desktop check. Unlock the Mac and reopen this copy."
+            return "The app has permission, but its helper failed the desktop check. Unlock the Mac, reopen this copy and run Check setup again."
         }
         if helper == nil {
             return "Accessibility is allowed. Apply live control to check the helper."
         }
         return "The app and helper passed the desktop access checks."
+    }
+
+    func recovery(pane: String) -> String {
+        let explain = !application
+            ? "macOS denies window control to this running app. An enabled entry can belong to another build. A successful check in Terminal only tests that launch."
+            : nextStep
+        return """
+        \(summary)
+        \(explain)
+
+        Open Settings selects this app in Finder. In System Settings, go to Privacy & Security → \(pane).
+
+        If access is missing, add the selected app and turn it on. If it’s already on but still denied, remove only the stale Realtime Desktop entry, then add this copy and enable it.
+
+        Return here to recheck. If macOS asks, quit and reopen this copy. To enable Live control, turn off Launch only and apply in Session settings.
+        """
+    }
+}
+
+/// Advisory checks never carry an Apply request or modify a session. A
+/// return from Settings is single use, tied to the controller that opened
+/// it. Reject late results even after another check in the same session.
+struct ControlReview {
+    struct Ticket: Equatable, Sendable {
+        fileprivate let id = UUID()
+        fileprivate let generation: Int
+        let diagnostics: Bool
+    }
+    private var returning: Int?
+    private var pending: Ticket?
+
+    mutating func openedSettings(in session: SessionLifecycle) {
+        pending = nil
+        returning = session.requiresPreview ? nil : session.generation
+    }
+
+    mutating func begin(in session: SessionLifecycle, diagnostics: Bool) -> Ticket? {
+        guard !session.requiresPreview, diagnostics || returning == session.generation else { return nil }
+        returning = nil
+        let ticket = Ticket(generation: session.generation, diagnostics: diagnostics)
+        pending = ticket
+        return ticket
+    }
+
+    mutating func finish(_ ticket: Ticket, in session: SessionLifecycle) -> Bool {
+        guard pending == ticket else { return false }
+        pending = nil
+        return session.accepts(ticket.generation)
     }
 }
 

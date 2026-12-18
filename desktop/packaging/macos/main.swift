@@ -228,10 +228,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private let state = NSTextField(labelWithString: "Starting preview…")
     private lazy var setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
     private lazy var restart = NSButton(title: "Restart preview", target: self, action: #selector(preview))
+    private lazy var stopButton = NSButton(title: "Stop", target: self, action: #selector(stop))
     private lazy var workspace = test ? NotificationCenter() : NSWorkspace.shared.notificationCenter
     private var observers = [NSObjectProtocol]()
     private var cancelSettings: (() -> Void)?
-    private enum SetupAction { case diagnostics, settings, forgetKey }
+    private enum SetupAction { case diagnostics, settings, access, forgetKey }
     private var pendingSetup: SetupAction?
     private var shield: SetupShield?
     private var stopRequests: [UUID: URLSessionTask] = [:]
@@ -242,7 +243,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var input: Pipe?
     private var session: Session?
     private var connection: Panel.Connection = .starting
-    private var shortcut = false
+    private var shortcut = GlobalStop()
     private var remote: RemoteInference?
     private var apiKey: String?
     private var localModel: String?
@@ -257,6 +258,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
     private var exiting = false
     private var helperTrusted: Bool?
+    private var accessReview = ControlReview()
+    private var accessProbe: Process?
+    private let controlPane = ControlAccess.settingsPane(
+        macOSMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
     private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown"
     private var title: String { "Realtime Desktop · Build \(build)" }
     private var controls: ControlAccess { ControlAccess(application: AXIsProcessTrusted(), helper: helperTrusted) }
@@ -265,11 +270,6 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
-        if !test {
-            shortcut = registerPanic({
-                DispatchQueue.main.async { (NSApp.delegate as? Desktop)?.stop() }
-            }) != 0
-        }
         let root = NSView()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 830),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -280,15 +280,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window.isRestorable = false
         window.delegate = self
         window.contentView = root
-        let stop = NSButton(title: shortcut ? "Stop  ⌃⌘." : "Stop", target: self, action: #selector(self.stop))
-        stop.contentTintColor = .systemRed
+        stopButton.contentTintColor = .systemRed
         let check = NSButton(title: "Check setup…", target: self, action: #selector(diagnostics))
         state.lineBreakMode = .byTruncatingTail
         state.font = NSFont.systemFont(ofSize: 12)
         state.textColor = .secondaryLabelColor
         state.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         state.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [setup, restart, state, check, stop])
+        let bar = NSStackView(views: [setup, restart, state, check, stopButton])
         bar.orientation = .horizontal
         bar.spacing = 10
         for view in [area, bar] {
@@ -360,7 +359,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         main.setSubmenu(appMenu, for: appItem)
         appMenu.addItem(withTitle: "Session settings…", action: #selector(settings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Check setup…", action: #selector(diagnostics), keyEquivalent: "").target = self
-        appMenu.addItem(withTitle: "Accessibility settings…", action: #selector(accessibilitySettings), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "\(controlPane)…", action: #selector(accessibilitySettings), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Microphone settings…", action: #selector(microphoneSettings), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Remove saved OpenAI key", action: #selector(forgetKey), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
@@ -377,10 +376,40 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func accessibilitySettings() {
-        if !AXIsProcessTrusted() {
-            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        if !test { requestSetup(.access) }
+    }
+
+    @discardableResult
+    private func showAccessRecovery() -> Bool {
+        let id = generation
+        guard !test, !exiting, lifecycle.accepts(id) else { return false }
+        let dialog = NSAlert()
+        dialog.messageText = "Window control · Build \(build)"
+        dialog.informativeText = controls.recovery(pane: controlPane)
+        // The exact location is visible only in this local dialog. It never
+        // enters the copyable diagnostics report or the helper environment.
+        let location = NSPathControl(frame: NSRect(x: 0, y: 0, width: 410, height: 26))
+        location.url = Bundle.main.bundleURL
+        location.toolTip = Bundle.main.bundleURL.path
+        location.isEditable = false
+        dialog.accessoryView = location
+        dialog.addButton(withTitle: "Open Settings")
+        dialog.addButton(withTitle: "Cancel")
+        let previous = cancelSettings
+        cancelSettings = { [weak dialog] in
+            previous?()
+            if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
         }
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        defer { cancelSettings = previous }
+        guard dialog.runModal() == .alertFirstButtonReturn, !exiting, lifecycle.accepts(id) else { return false }
+        accessReview.openedSettings(in: lifecycle)
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        guard !exiting, lifecycle.accepts(id) else { return false }
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        if !NSWorkspace.shared.open(url) {
+            alert("Open System Settings", "Choose Privacy & Security → \(controlPane). Then return here and choose Check setup.")
+        }
+        return true
     }
 
     @objc private func microphoneSettings() {
@@ -404,14 +433,19 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // foreground work before presenting it. Never resume an old request.
     private func requestSetup(_ action: SetupAction) {
         guard !exiting, !lifecycle.requiresPreview, cancelSettings == nil, pendingSetup == nil else { return }
+        cancelAccessReview()
         guard session != nil else { return presentSetup(action) }
+        holdSetup(action)
+        sendStop(forSetup: true)
+    }
+
+    private func holdSetup(_ action: SetupAction) {
         pendingSetup = action
         let cover = SetupShield(frame: area.bounds)
         cover.autoresizingMask = [.width, .height]
         area.addSubview(cover)
         shield = cover
         window.makeFirstResponder(cover)
-        sendStop(forSetup: true)
     }
 
     private func clearSetupRequest() {
@@ -428,13 +462,83 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             return smokeStopped(true)
         }
         switch action {
-        case .diagnostics: showDiagnostics()
+        case .diagnostics:
+            holdSetup(action)
+            checkAccess(diagnostics: true)
+        case .access: showAccessRecovery()
         case .settings: showSettings()
         case .forgetKey: removeKey()
         }
     }
 
-    private func showDiagnostics() {
+    private func cancelAccessReview() {
+        accessReview = ControlReview()
+        if let check = accessProbe {
+            accessProbe = nil
+            lifetime.finish(check, input: nil)
+        }
+    }
+
+    // Probe independently of the running controller. This path never calls
+    // start(), reads a provider configuration or resumes a pending Apply.
+    private func checkAccess(diagnostics: Bool) {
+        guard !test, !exiting, let ticket = accessReview.begin(in: lifecycle, diagnostics: diagnostics) else { return }
+        let check = desktopProbe(helper)
+        accessProbe = check
+        helperTrusted = nil
+        if diagnostics {
+            state.stringValue = "Checking this app and its helper…"
+            state.toolTip = state.stringValue
+        }
+        check.terminationHandler = { [weak self] child in
+            let passed = child.terminationReason == .exit && child.terminationStatus == 0
+            DispatchQueue.main.async {
+                self?.checkedAccess(ticket, result: passed)
+            }
+        }
+        do { try check.run() }
+        catch { return checkedAccess(ticket, result: nil) }
+        guard accessProbe === check else {
+            lifetime.finish(check, input: nil)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.accessProbe === check else { return }
+            self.lifetime.finish(check, input: nil)
+            self.checkedAccess(ticket, result: nil)
+        }
+    }
+
+    private func checkedAccess(_ ticket: ControlReview.Ticket, result: Bool?) {
+        guard !exiting, accessReview.finish(ticket, in: lifecycle) else { return }
+        accessProbe = nil
+        helperTrusted = result
+        if ticket.diagnostics { retryGlobalStop() }
+        let access = controls
+        let current = session?.panel
+        if current?.live == true, current?.launchOnly == false, !access.application {
+            failed("Window access lost. Open Check setup for this build.")
+            return
+        }
+        let step = result == nil && access.application ? "Helper check unavailable. Try Check setup again." : access.nextStep
+        if current?.live == true && current?.launchOnly == false && access.passed {
+            refreshStatus()
+        } else if !access.application {
+            state.stringValue = "App access denied · Check setup"
+        } else if !access.passed {
+            state.stringValue = "Helper not verified · Check setup"
+        } else {
+            state.stringValue = "Access ready · Apply in Session settings"
+        }
+        state.toolTip = access.summary + ". " + step
+        if ticket.diagnostics {
+            clearSetupRequest()
+            showDiagnostics(access, step: step)
+        }
+    }
+
+    private func showDiagnostics(_ access: ControlAccess, step: String) {
+        let id = generation
         let permission: String
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: permission = "Allowed by macOS"
@@ -444,10 +548,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         @unknown default: permission = "Unknown"
         }
         let env = ProcessInfo.processInfo.environment
-        let access = controls
-        let appAccess = access.application ? "Allowed" : "Needed to move windows and press buttons"
+        let appAccess = access.application ? "Allowed" : "Denied for this build"
         let childAccess = access.helper.map { $0 ? "Passed" : "Failed" }
-            ?? "Checked when enabling live control"
+            ?? "Check unavailable"
         let speech: String
         let voice: String
         let planner: String
@@ -491,9 +594,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         var rows = [
             "App version     " + version + " (Build " + build + ")",
             "Local controller     " + server,
-            "Global stop     " + (shortcut ? "Control + Command + period" : "Unavailable. Use the toolbar."),
-            "Accessibility     " + appAccess,
-            "Helper access     " + childAccess,
+            "Global Stop     " + shortcut.detail,
+            "App Accessibility     " + appAccess,
+            "Bundled helper     " + childAccess,
             "Screen review     " + screen,
             "City forecasts     " + (forecasts.map { $0 ? "National Weather Service" : "Off" } ?? "Unknown"),
             "Microphone     " + permission,
@@ -503,24 +606,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             "Voice replies     " + voice
         ]
         if remote != nil { rows.append("To check availability, use Session settings → Check server.") }
-        if let issue = lastFailure { rows.append("\n" + issue) }
+        if let issue = lastFailure { rows.append("\nPrevious issue: " + issue) }
         let report = NSTextField(wrappingLabelWithString: rows.joined(separator: "\n"))
         report.preferredMaxLayoutWidth = 390
         report.isSelectable = true
         report.frame = NSRect(origin: .zero, size: report.fittingSize)
         let dialog = NSAlert()
         dialog.messageText = "Check setup · Build \(build)"
-        dialog.informativeText = access.nextStep + " Choose Session settings to change modes."
+        dialog.informativeText = step + " Choose Session settings to change modes."
         dialog.accessoryView = report
         dialog.addButton(withTitle: "Done")
-        dialog.addButton(withTitle: "Accessibility…")
+        dialog.addButton(withTitle: "Window access…")
         dialog.addButton(withTitle: "Microphone…")
         cancelSettings = { [weak dialog] in
             if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
         }
         defer { cancelSettings = nil }
-        switch dialog.runModal() {
-        case .alertSecondButtonReturn: accessibilitySettings()
+        let response = dialog.runModal()
+        guard !exiting, lifecycle.accepts(id) else { return }
+        switch response {
+        case .alertSecondButtonReturn: showAccessRecovery()
         case .alertThirdButtonReturn: microphoneSettings()
         default: break
         }
@@ -679,9 +784,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 continue
             }
             if host.state == .on && !AXIsProcessTrusted() {
-                alert("Allow window control for Build \(build)", "I’ll show this copy in Finder and open Accessibility settings. Drag the selected app into the list if missing, switch it on, then reopen Session settings and apply live control.")
-                if current() { accessibilitySettings() }
-                return
+                if showAccessRecovery() { return }
+                // Cancel lets the user correct the mode without losing
+                // provider edits. Suspension invalidates the draft instead.
+                guard current() else { return }
+                continue
             }
             guard tabs.selectedTabViewItem === privateServer else { break }
             do {
@@ -738,6 +845,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private func start() {
         guard !exiting, !lifecycle.requiresPreview else { return }
         shutDown()
+        retryGlobalStop()
         let id = generation
         helperTrusted = nil
         state.stringValue = "Starting " + (live ? "live control…" : "preview…")
@@ -767,12 +875,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         check.terminationHandler = { [weak self] child in
             let allowed = child.terminationReason == .exit && child.terminationStatus == 0
             DispatchQueue.main.async {
-                guard let self, id == self.generation else { return }
+                guard let self, !self.exiting, self.lifecycle.accepts(id), self.service === child else { return }
                 self.service = nil
                 self.helperTrusted = allowed
-                if !allowed {
+                // A grant may have changed while retiring the old session
+                // or probing the helper. Neither check authorizes the other.
+                let access = self.controls
+                if !access.passed {
                     self.live = false
-                    self.lastFailure = self.controls.nextStep
+                    self.lastFailure = access.nextStep
                 }
                 self.launch(id)
             }
@@ -904,21 +1015,45 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
     }
 
+    private func retryGlobalStop() {
+        let eligible = !test && !exiting && !lifecycle.requiresPreview && window != nil
+        guard shortcut.retry(enabled: eligible, install: {
+            registerPanic({
+                DispatchQueue.main.async { (NSApp.delegate as? Desktop)?.stop() }
+            }) != 0
+        }, duplicate: {
+            // Carbon doesn't identify the owner. Only check our own bundle
+            // and only after failure. Never quit or reconfigure another app.
+            guard let bundle = Bundle.main.bundleIdentifier else { return false }
+            let pid = ProcessInfo.processInfo.processIdentifier
+            return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).contains {
+                $0.processIdentifier != pid && !$0.isTerminated && $0.activationPolicy == .regular
+            }
+        }) else { return }
+        stopButton.title = shortcut.title
+        stopButton.toolTip = shortcut.detail
+        stopButton.setAccessibilityLabel("Stop")
+        stopButton.setAccessibilityHelp(shortcut.detail)
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
-        // Recheck after returning from System Settings without asking for access.
+        // An ordinary app switch must not prompt, run a helper or interrupt
+        // capture. Only a return from our explicit settings link gets a probe.
+        retryGlobalStop()
         refreshStatus()
+        checkAccess(diagnostics: false)
     }
 
     private func refreshStatus() {
         guard connection == .ready, let panel = session?.panel else { return }
         window.title = title + " · " + panel.mode
-        if lastFailure != nil {
-            state.stringValue = "Live access failed. Preview only. Check setup."
-        } else if panel.live && !panel.launchOnly && !AXIsProcessTrusted() {
-            failed("Window access lost. Open Check setup → Accessibility.")
+        if panel.live && !panel.launchOnly && !AXIsProcessTrusted() {
+            failed("Window access lost. Open Check setup → Window access.")
             return
-        } else if !shortcut {
-            state.stringValue = "Global shortcut unavailable. Use Stop here."
+        } else if lastFailure != nil {
+            state.stringValue = "Live access failed. Preview only. Check setup."
+        } else if !shortcut.registered {
+            state.stringValue = shortcut.status
         } else if !panel.voice {
             state.stringValue = "Choose Session settings to enable voice."
         } else {
@@ -926,11 +1061,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             case .denied: state.stringValue = "Mic denied. Open Check setup → Microphone."
             case .restricted: state.stringValue = "Mic blocked by system policy. You can still type."
             case .notDetermined: state.stringValue = "Choose Start mic to request access."
-            case .authorized: state.stringValue = panel.remote ? "Private server configured · Global stop enabled" : "Global stop enabled"
+            case .authorized: state.stringValue = (panel.remote ? "Private server configured · " : "") + shortcut.status
             @unknown default: state.stringValue = "Check setup for microphone access."
             }
         }
-        state.toolTip = lastFailure ?? state.stringValue
+        state.toolTip = lastFailure ?? (shortcut.registered ? state.stringValue : shortcut.detail)
     }
 
     @objc private func stop() {
@@ -983,6 +1118,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func retireController() {
         window?.title = title
+        cancelAccessReview()
         helperTrusted = nil
         clearSetupRequest()
         let child = service
