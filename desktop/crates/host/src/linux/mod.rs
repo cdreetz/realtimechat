@@ -467,6 +467,10 @@ impl Display {
     fn execute(&self, action: &Action, guard: &Guard) -> Result<String> {
         let windows = self.windows()?;
         let app = match *action {
+            Action::Chrome { .. } => {
+                return Err("Google Chrome window creation requires the Mac app.".into())
+            }
+            Action::Look { .. } | Action::DesktopFile { .. } => unreachable!(),
             Action::ActivateControl { .. }
             | Action::PressNamedControl { .. }
             | Action::ListWindows

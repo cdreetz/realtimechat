@@ -90,6 +90,25 @@ const WINDOW_REFERENCE_MS: u64 = 30_000;
 /// Opt-in pause threshold for the last speculative voice request.
 pub const VOICE_QUIET_GATE_MS: usize = 100;
 
+/// Bind a standalone launch clause using the same exact final grammar as
+/// the foreground engine. This never extracts a command from a longer turn.
+pub fn chrome_request(text: &str) -> Option<rt_protocol::ChromeMode> {
+    if text.len() > MAX_INPUT_BYTES
+        || !text.split_whitespace().any(|token| {
+            token
+                .trim_end_matches(['.', '?', '!', ','])
+                .eq_ignore_ascii_case("chrome")
+        })
+    {
+        return None;
+    }
+    let request = intent::parse(text.trim(), true, false, None);
+    match request.actions.as_slice() {
+        [Action::Chrome { mode }] if request.complete => Some(*mode),
+        _ => None,
+    }
+}
+
 /// Session counters contain no transcripts, window data or tool arguments.
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -279,7 +298,17 @@ impl Engine {
                         at: now_ms,
                         ok,
                     });
-                self.turn.last_result = Some(detail.chars().take(512).collect());
+                // A consented visual answer is the response itself, not a
+                // short host receipt. Preserve it up to the reply byte limit.
+                self.turn.last_result = Some(
+                    if ok && matches!(self.turn.attempted.last(), Some(Action::Look { .. })) {
+                        let mut detail = detail;
+                        detail.truncate(detail.floor_char_boundary(MAX_OUTPUT_BYTES));
+                        detail
+                    } else {
+                        detail.chars().take(512).collect()
+                    },
+                );
                 // Never continue a dependent sequence after a denied or failed step.
                 self.turn.failed = !ok;
                 self.advance(&mut out);
@@ -305,7 +334,7 @@ impl Engine {
             Input::ModelDone { id, calls } if self.accepts(id) => {
                 let expected = self.turn.plan.as_ref().unwrap().expected_launch;
                 if expected.is_some_and(|app| calls != [Action::OpenApp { app }])
-                    || calls.iter().any(Action::uses_window_session)
+                    || calls.iter().any(Action::local_only)
                 {
                     self.model_error("Rejected a tool call outside the requested scope.".into(), &mut out);
                 } else if calls.len() > MAX_ACTIONS || calls.iter().any(|action|
@@ -378,14 +407,22 @@ impl Engine {
         let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.target);
         let next = intent::parse(text, is_final, self.turn.voice, recent);
         if is_final {
-            self.private_input = matches!(next.question, Some(intent::Question::WindowControls))
-                || next.actions.iter().any(|action| {
-                    action.uses_window_session()
-                        || matches!(
-                            action,
-                            Action::PressNamedControl { .. } | Action::TypeText { .. }
-                        )
-                });
+            self.private_input = matches!(
+                next.question,
+                Some(
+                    intent::Question::WindowControls
+                        | intent::Question::Chrome
+                        | intent::Question::DesktopFile
+                        | intent::Question::Screen
+                        | intent::Question::Workspaces
+                )
+            ) || next.actions.iter().any(|action| {
+                action.local_only()
+                    || matches!(
+                        action,
+                        Action::PressNamedControl { .. } | Action::TypeText { .. }
+                    )
+            });
         }
         // Only early actions can be active while listening. A revision can
         // invalidate one even when the replacement is still incomplete.
@@ -658,13 +695,25 @@ impl Engine {
                     response = "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents.".into();
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
-                    response = format!("I can list visible windows and check focus. I can’t see screen contents. {response}");
+                    response = format!("I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. {response}");
                     if populated {
                         response.push_str(INSPECT_HINT);
                     }
                 }
                 Some(intent::Question::WindowControls) => {
                     response = "Please specify one window or control. Try “Inspect window one” or “Click control two.”".into();
+                }
+                Some(intent::Question::Chrome) => {
+                    response = "Ask me to open Chrome, open a new Chrome window, or open two new Chrome windows side by side.".into();
+                }
+                Some(intent::Question::Workspaces) => {
+                    response = "I can’t switch macOS Spaces or minimize apps. To stay on this desktop, ask me to open two new Chrome windows side by side.".into();
+                }
+                Some(intent::Question::DesktopFile) => {
+                    response = "Name one corner of your desktop. For example, say “Open the file on the top right of my desktop.”".into();
+                }
+                Some(intent::Question::Screen) => {
+                    response = "Ask a separate screen question, like “What am I looking at?” I’ll ask before sharing a screenshot.".into();
                 }
                 Some(intent::Question::WhichApp(layout)) => {
                     response = match self.turn.previous_window {
@@ -707,16 +756,21 @@ impl Engine {
         if response.is_empty() {
             response.push_str("I didn't get a response.");
         }
-        if let Some(action) = self
-            .turn
-            .intent
-            .actions
-            .iter()
-            .find(|a| a.uses_window_session())
-        {
+        if let Some(action) = self.turn.intent.actions.iter().find(|a| {
+            a.uses_window_session()
+                || matches!(a, Action::DesktopFile { .. })
+                || (matches!(a, Action::Look { .. }) && (self.turn.failed || !self.live))
+        }) {
             // Name, number, inventory and diagnostic details are local to
             // the panel. A speech provider sees only a fixed status phrase.
             let spoken = match action {
+                Action::Look { .. } if self.turn.failed => "I couldn’t check the screen.",
+                Action::Look { .. } => "Preview only. No screenshot was shared.",
+                Action::DesktopFile { .. } if self.turn.failed => {
+                    "I couldn’t open that desktop file. Check the panel."
+                }
+                Action::DesktopFile { .. } if !self.live => "Preview only. No file was opened.",
+                Action::DesktopFile { .. } => "Opened the desktop file.",
                 _ if self.turn.failed => {
                     "I couldn’t complete that window request. Check the panel."
                 }
@@ -726,7 +780,7 @@ impl Engine {
                 ) =>
                 {
                     if self.live {
-                        "I can list visible windows and check focus. I can’t see screen contents. The result is in the panel."
+                        "I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. The result is in the panel."
                     } else {
                         "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus."
                     }

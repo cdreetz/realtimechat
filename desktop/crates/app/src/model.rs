@@ -24,6 +24,7 @@ pub struct Planner {
 enum Delivery<'a> {
     Reply { id: u64, tx: &'a Sender<Event> },
     Selection(&'a mut String),
+    Visual(&'a mut String),
 }
 
 fn selection(text: &str, count: usize) -> Result<u8, String> {
@@ -282,6 +283,37 @@ impl Planner {
         selection(&answer, count)
     }
 
+    pub(super) fn image_destination(&self) -> String {
+        let host = reqwest::Url::parse(&self.endpoint)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown host".into());
+        format!("{} ({host})", self.display_label())
+    }
+
+    pub(super) fn accepts_images(&self) -> bool {
+        self.gate.is_none()
+    }
+
+    pub(super) async fn look(&self, question: String, jpeg: String) -> Result<String, String> {
+        if !self.accepts_images() || question.trim().is_empty() || question.len() > 1024 {
+            return Err("Use a short screen question with an image-capable planner.".into());
+        }
+        let messages = crate::vision::messages(question, jpeg)?;
+        let mut answer = String::new();
+        self.stream(
+            messages,
+            Access::Conversation,
+            Delivery::Visual(&mut answer),
+        )
+        .await?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err("The planner returned no visual answer.".into());
+        }
+        Ok(answer.into())
+    }
+
     async fn stream(
         &self,
         messages: Vec<Value>,
@@ -347,6 +379,12 @@ impl Planner {
                                     .await
                                     .map_err(|_| "Cancelled")?;
                             }
+                            Delivery::Visual(answer) => {
+                                if answer.len() + text.len() > 4096 {
+                                    return Err("The screen answer was too long.".into());
+                                }
+                                answer.push_str(&text);
+                            }
                             Delivery::Selection(answer) => {
                                 if answer.len() + text.len() > 32 {
                                     return Err(
@@ -392,7 +430,7 @@ impl Access {
             Self::Conversation => calls.is_empty(),
             Self::Summary => calls.iter().all(|a| matches!(a, Action::DescribeDesktop)),
             Self::Launch(target) => matches!(calls, [Action::OpenApp { app }] if *app == target),
-            Self::Desktop => !calls.iter().any(Action::uses_window_session),
+            Self::Desktop => !calls.iter().any(Action::local_only),
         }
     }
 }
@@ -868,10 +906,19 @@ impl Decoder {
         let choices = chunk["choices"]
             .as_array()
             .ok_or("Missing planner choices.")?;
-        // Prime's hosted gpt-oss includes a separate, empty fingerprint
-        // event after finish_reason. It cannot supply a missing finish.
+        // Prime can send an empty metadata envelope after the finish
+        // marker but before usage, with or without a fingerprint. Never
+        // infer success from this trailer or accept a second answer.
+        let metadata_only = self.reason.as_deref() == Some("stop")
+            && self.calls.is_empty()
+            && chunk["id"].is_string()
+            && chunk["model"].is_string()
+            && chunk["created"].is_u64()
+            && chunk["object"] == "chat.completion.chunk"
+            && chunk.as_object().is_some_and(|fields| fields.len() == 5);
         if choices.is_empty()
             && (chunk["usage"].is_object()
+                || metadata_only
                 || self.reason.is_some() && chunk["system_fingerprint"].is_string())
         {
             return Ok(None);
@@ -971,6 +1018,23 @@ mod tests {
         assert!(selection("17", 17).is_err());
     }
 
+    #[test]
+    fn hosted_vision_metadata_requires_a_complete_answer() {
+        let mut trailer = json!({"choices": [], "object":"chat.completion.chunk","created":42,"model":"fixture","id":"fixture"});
+        let mut decoder = Decoder::default();
+        assert!(decoder.push(&trailer).is_err());
+        let answer =
+            json!({"choices":[{"index":0,"delta":{"content":"OLIVE 748"},"finish_reason":null}]});
+        assert_eq!(decoder.push(&answer).unwrap().as_deref(), Some("OLIVE 748"));
+        assert!(decoder.push(&trailer).is_err());
+        decoder
+            .push(&json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}))
+            .unwrap();
+        assert!(decoder.push(&trailer).unwrap().is_none());
+        trailer["unexpected"] = json!(true);
+        assert!(decoder.push(&trailer).is_err());
+        assert!(decoder.finish().unwrap().is_empty());
+    }
     #[test]
     fn hosted_fingerprint_trailer_requires_a_completed_stream() {
         let trailer = json!({"choices": [], "system_fingerprint":"fp_fixture"});

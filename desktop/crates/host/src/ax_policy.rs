@@ -289,6 +289,60 @@ pub(super) fn unique_frame<T>(
     selected
 }
 
+/// The running executable may be a code-signing clone. This path check
+/// only narrows candidates. Verify the running code with Security as well.
+pub(super) fn chrome_candidate(path: &str) -> bool {
+    if path == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" {
+        return true;
+    }
+    let Some(root) = path
+        .strip_prefix("/private/var/folders/")
+        .and_then(|p| p.strip_suffix("/Google Chrome.app.bundle/Contents/MacOS/Google Chrome"))
+    else {
+        return false;
+    };
+    let mut parts = root.split('/');
+    let component =
+        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    parts.next().is_some_and(component)
+        && parts.next().is_some_and(component)
+        && parts.next() == Some("X")
+        && parts.next() == Some("com.google.Chrome.code_sign_clone")
+        && parts
+            .next()
+            .and_then(|s| s.strip_prefix("code_sign_clone."))
+            .is_some_and(component)
+        && parts.next().is_none()
+}
+
+/// WindowServer numbers and retained Accessibility objects are independent
+/// identities. Require a single addition in each domain. A reordered,
+/// unhidden or restored window is still old, even if it now has focus.
+pub(super) fn new_window_index<T: PartialEq>(
+    before: &[T],
+    now: &[T],
+) -> Result<Option<usize>, &'static str> {
+    let mut fresh = now
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !before.contains(id));
+    let selected = fresh.next().map(|(index, _)| index);
+    if fresh.next().is_some() {
+        return Err("More than one new Chrome window appeared. Check Chrome before retrying.");
+    }
+    Ok(selected)
+}
+
+/// A window manager can accept a move while enforcing a minimum width.
+/// Report a tiled pair only after both distinct windows fit their halves.
+pub(super) fn tiled_pair(area: Frame, left: (u32, Frame), right: (u32, Frame)) -> bool {
+    left.0 != 0
+        && right.0 != 0
+        && left.0 != right.0
+        && left.1.agrees(area.tile(Layout::Left))
+        && right.1.agrees(area.tile(Layout::Right))
+}
+
 /// A background app may lack a focused window while the user approves.
 /// A failed accessibility read must never redirect an operation to another window.
 pub(super) fn select_window<T, E>(
@@ -423,6 +477,65 @@ pub(super) fn agreed_caret(first: (isize, isize), latest: (isize, isize)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chrome_allows_standard_or_designated_clone_candidates_only() {
+        let clone="/private/var/folders/ab/a12_c3/X/com.google.Chrome.code_sign_clone/code_sign_clone.123abc/Google Chrome.app.bundle/Contents/MacOS/Google Chrome";
+        assert!(chrome_candidate(clone));
+        assert!(chrome_candidate(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        ));
+        for bad in [
+            clone.replace("ab/", "../"),
+            clone.replace(".Chrome.", ".Other."),
+            clone.replace("/X/", "/T/"),
+            clone.replace("123abc", ""),
+            format!("{clone} Helper"),
+            clone.replace("ab/", "ab/extra/"),
+        ] {
+            assert!(!chrome_candidate(&bad));
+        }
+    }
+
+    #[test]
+    fn chrome_new_window_ignores_stack_order_and_restored_windows() {
+        // 7 was minimized and 3 was on another Space when the request began.
+        let old = [1, 7, 3];
+        assert_eq!(new_window_index(&old, &[7, 1, 3]), Ok(None));
+        assert_eq!(new_window_index(&old, &[1, 7]), Ok(None));
+        assert_eq!(new_window_index(&old, &[7, 4, 1]), Ok(Some(1)));
+        assert_eq!(new_window_index(&[], &[4]), Ok(Some(0)));
+        assert!(new_window_index(&old, &[1, 4, 5]).is_err());
+        assert!(new_window_index(&old, &[4, 4]).is_err());
+        // The second creation must also exclude the first window.
+        assert_eq!(new_window_index(&[1, 7, 3, 4], &[4, 7, 5]), Ok(Some(2)));
+    }
+
+    #[test]
+    fn chrome_pair_requires_distinct_windows_and_both_actual_halves() {
+        let area = Frame {
+            x: 42.0,
+            y: 25.0,
+            width: 1441.0,
+            height: 870.0,
+        };
+        let left = area.tile(Layout::Left);
+        let right = area.tile(Layout::Right);
+        assert!(tiled_pair(area, (1, left), (2, right)));
+        assert!(!tiled_pair(area, (1, left), (1, right)));
+        assert!(!tiled_pair(area, (1, right), (2, left)));
+        assert!(!tiled_pair(
+            area,
+            (1, left),
+            (
+                2,
+                Frame {
+                    width: right.width + 40.0,
+                    ..right
+                }
+            )
+        ));
+    }
 
     #[test]
     fn native_focus_is_a_fallback_only_when_ax_has_no_pid() {

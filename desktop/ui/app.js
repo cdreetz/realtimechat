@@ -32,7 +32,8 @@ let latestDraft = null, turnActive = false, voiceGeneration = 0;
 // "waiting" flag lets a delayed Start → Stop pair acknowledge and then
 // disconnect a newer capture before its own Start has been acknowledged.
 const micTransitions = [];
-let approvalTimer;
+let approvalTimer, displayedApproval, captured;
+let mayCapture = false;
 const messages = new Map();
 const actions = new Map();
 const approvals = new Map();
@@ -141,7 +142,10 @@ function showPipeline() {
     const state = field === "voice" && name ? (tts ? " · On" : " · Off") : "";
     $("model-" + field).textContent = name ? name + state : "Not configured";
   }
-  $("planner-tools").hidden = !config.planner;
+  $("local-tools").textContent = capabilities.limited
+    ? "Launch only. Opening apps, listing windows and reviewing screen questions are available."
+    : "Local window commands can start as you speak.";
+  $("planner-tools").hidden = !config.planner || !!capabilities.limited;
 }
 
 function clearModelStatus() {
@@ -165,7 +169,8 @@ function inference({ foreground, background }) {
     $(id).dataset.state = state;
     $(id).textContent = label + " " + modelStates.get(state);
   }
-  $("command-hint").textContent = foreground === "ready" ? "" : "Window commands still work.";
+  $("command-hint").textContent = foreground === "ready" ? "" :
+    capabilities.limited ? "You can still open apps." : "Window commands still work.";
 }
 
 const speechHints = new Map([
@@ -231,7 +236,8 @@ function status() {
   else delete connected.dataset.remote;
   connected.textContent = on ? (capabilities.remote ? "Controller connected" : "Connected") : "Disconnected";
   connected.classList.toggle("online", on);
-  $("mode").textContent = !on ? "Offline" : capabilities.live ? "Live control" : "Preview only";
+  $("mode").textContent = !on ? "Offline" : !capabilities.live ? "Preview only" :
+    capabilities.limited ? "Launch only" : "Live control";
   $("mode").parentElement.classList.toggle("live", !!capabilities?.live);
   $("list-windows").hidden = !capabilities?.live || mic !== "off";
   $("list-windows").disabled = approvals.size > 0;
@@ -248,7 +254,9 @@ function status() {
     speechLink === "stopped" ? "Microphone off" :
     voice ? "Ready to listen" : "Keyboard mode";
   $("hint").textContent = !on ? "Open the session link from the desktop app." :
-    (capabilities.live ? "I can move windows and check supported controls. No screenshots." : "Your desktop won’t change.") +
+    (!capabilities.live ? "Your desktop won’t change." :
+      capabilities.limited ? "Launch only. I can open apps and list windows. Screenshots need your approval." :
+      "I can move windows and check controls. Screenshots need your approval.") +
     (capabilities.remote ? " Audio, text and action results go to your inference server." :
       capabilities.local_asr ? " Speech recognition runs locally." :
       voice ? " Mic audio goes to the speech API." : " Speech API is off.");
@@ -471,6 +479,7 @@ function message({ type, text, final }) {
       interruptMessages();
     }
     if (final) {
+      mayCapture = true;
       acceptAudio = true;
       preview([]);
     }
@@ -510,6 +519,10 @@ function describe(action) {
   const app = action.app ? action.app[0].toUpperCase() + action.app.slice(1) : "";
   const target = action.target === "it" ? "the last window" : action.target;
   switch (action.kind) {
+    case "chrome": return action.mode === "pair" ? "Open two new Chrome windows side by side" :
+      action.mode === "new_window" ? "Open a new Chrome window" : "Open Chrome";
+    case "look": return "Answer a screen question";
+    case "desktop_file": return "Open the file at the " + action.corner.replace("_", " ") + " of the desktop";
     case "inspect_window": return action.goal ? "Find a control in " + target : "Inspect " + target;
     case "press_control": return "Press control " + action.number;
     case "list_windows": return "List visible windows";
@@ -535,6 +548,8 @@ function preview(candidates) {
 }
 
 function invalidateApprovals(reason) {
+  mayCapture = false;
+  captured = null;
   if (!approvals.size) return;
   for (const id of approvals.keys()) {
     const row = actions.get(id);
@@ -548,16 +563,85 @@ function invalidateApprovals(reason) {
   status();
 }
 
+// Only one capture prompt per final input. A subsequent prompt needs the
+// receipt from this turn's successful capture and a distinct, fresh id.
+function admitLook(event) {
+  const first = mayCapture;
+  const grant = captured;
+  mayCapture = false;
+  captured = null;
+  const { action, id, detail, frame } = event;
+  if (!capabilities.live || event.early || approvals.size || !Number.isSafeInteger(id) || id <= 0 ||
+      typeof action.question !== "string" || !action.question.trim() ||
+      typeof detail !== "string" || !detail.trim()) return false;
+  if (first) return frame === undefined && !grant;
+  const prefix = "data:image/jpeg;base64,";
+  return grant?.done && id !== grant.id && action.question === grant.question &&
+    typeof frame === "string" && frame.length <= prefix.length + 360 * 1024 * 4 / 3 &&
+    frame.startsWith(prefix) && /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(frame.slice(prefix.length));
+}
+
+// A screenshot is only ever rendered in this transient panel. Keep it out of
+// links, action history, status text and even the detached image after close.
+function reviewImage(panel, pending, accept, valid) {
+  const viewport = element("figure");
+  viewport.id = "screen-review";
+  viewport.tabIndex = 0;
+  const image = element("img");
+  image.alt = "Primary display capture for this question";
+  image.draggable = false;
+  image.oncontextmenu = event => event.preventDefault();
+  viewport.append(image);
+  const expand = element("button", "Expand preview");
+  expand.type = "button";
+  expand.setAttribute("aria-controls", viewport.id);
+  expand.setAttribute("aria-expanded", "false");
+  expand.onclick = () => {
+    if (!valid()) return;
+    const expanded = viewport.classList.toggle("expanded");
+    expand.setAttribute("aria-expanded", String(expanded));
+    expand.textContent = expanded ? "Fit preview" : "Expand preview";
+    viewport.focus();
+  };
+  panel.classList.add("screen");
+  panel.append(viewport, expand);
+  accept.disabled = expand.disabled = true;
+  image.onload = () => {
+    if (image.isConnected && image.naturalWidth && valid()) accept.disabled = expand.disabled = false;
+  };
+  image.onerror = () => {
+    if (!image.isConnected || !valid()) return;
+    image.removeAttribute("src");
+    viewport.textContent = "Can’t display this image. Decline and try again.";
+  };
+  image.src = pending.frame;
+  delete pending.frame;
+}
+
 function showApproval() {
-  clearTimeout(approvalTimer);
   const pending = approvals.values().next().value;
+  if (pending && pending === displayedApproval) return;
+  clearTimeout(approvalTimer);
+  displayedApproval = pending;
   const panel = $("approval");
+  const old = panel.querySelector("img");
+  if (old) {
+    old.onload = old.onerror = null;
+    old.removeAttribute("src");
+  }
+  panel.classList.remove("screen");
   panel.replaceChildren();
   panel.hidden = !pending;
   if (!pending) return;
   const body = element("div");
-  const sharing = pending.action.kind === "inspect_window" && pending.action.goal;
-  body.append(element("strong", sharing ? "Share labels with the planner?" : describe(pending.action) + "?"));
+  const action = pending.action;
+  const sharing = action.kind === "inspect_window" && action.goal;
+  const look = action.kind === "look";
+  const review = look && pending.frame != null;
+  const title = sharing ? "Share labels with the planner?" :
+    review ? "Share this screenshot and question?" :
+    look ? "Capture the primary display locally?" : describe(action) + "?";
+  body.append(element("strong", title));
   const expiry = element("small");
   body.append(expiry);
   const valid = () => {
@@ -576,8 +660,12 @@ function showApproval() {
   countdown();
   if (!panel.isConnected || panel.hidden) return;
   // Render the exact payload, including whitespace, without injecting HTML.
-  const action = pending.action;
-  if (sharing) {
+  if (look) {
+    body.append(element("p", pending.detail));
+    const question = element("pre", action.question);
+    question.tabIndex = 0;
+    body.append(question);
+  } else if (sharing) {
     const rows = pending.controls.map(c => c.number + ". " + c.label + " · " + c.role);
     body.append(element("p", pending.detail));
     const payload = element("pre", [action.goal, "", ...rows].join("\n"));
@@ -591,7 +679,7 @@ function showApproval() {
   } else if (action.kind === "type_text") {
     body.append(element("p", "Check the destination and insertion point. The app may save or sync this text."));
   }
-  if (!sharing && pending.detail && pending.detail !== action.text) body.append(element("p", pending.detail));
+  if (!sharing && !look && pending.detail && pending.detail !== action.text) body.append(element("p", pending.detail));
   if (action.text != null) body.append(element("pre", action.text));
   panel.append(body);
   if (action.kind === "type_text") {
@@ -611,13 +699,16 @@ function showApproval() {
     };
     panel.append(edit);
   }
-  for (const allow of [false, true]) {
-    const accept = sharing ? "Share once" : action.kind === "press_control" ? "Press once" : "Allow once";
-    const button = element("button", allow ? accept : "Decline");
+  const accept = element("button", sharing || review ? "Share once" : look ? "Capture once" :
+    action.kind === "desktop_file" ? "Open once" : action.kind === "press_control" ? "Press once" : "Allow once");
+  if (review) reviewImage(panel, pending, accept, valid);
+  for (const button of [element("button", "Decline"), accept]) {
+    const allow = button === accept;
     button.type = "button";
-    button.onclick = () => {
-      if (!valid()) return;
+    button.onclick = event => {
+      if (!valid() || button.disabled || (review && allow && event.detail > 1)) return;
       if (!send({ type: "approve", id: pending.id, allow })) return;
+      if (look && !review && allow) captured = { id: pending.id, question: action.question };
       approvals.delete(pending.id);
       showApproval();
       status();
@@ -689,17 +780,22 @@ function expireWindowList() {
 function windowList(row, event) {
   const list = element("ol");
   list.className = "window-list";
+  const limited = capabilities.limited;
   const hint = element("p", "Say “Inspect window one” or “Move window one to the left” within 30 seconds.");
-  currentList = { hint, buttons: [], deadline: Date.now() + 30000, timer: setTimeout(expireWindowList, 30000) };
+  if (!limited) currentList = { hint, buttons: [], deadline: Date.now() + 30000, timer: setTimeout(expireWindowList, 30000) };
   for (const item of event.windows) {
     const entry = element("li");
     entry.value = item.number;
     entry.append(element("span", item.owner));
     if (item.focused) entry.append(element("span", "Focused"));
-    listCommand(entry, "Inspect", "Inspect window " + item.number, currentList);
+    if (!limited) listCommand(entry, "Inspect", "Inspect window " + item.number, currentList);
     list.append(entry);
   }
   row.append(list);
+  if (limited) {
+    row.append(element("p", "Launch only. Moving windows and inspecting controls require full live control."));
+    return;
+  }
   if (event.detail?.endsWith("More windows available by app name.")) {
     row.append(element("p", "Only the first windows are numbered."));
   }
@@ -710,6 +806,19 @@ function windowList(row, event) {
 function step(event) {
   const { action, id, detail, ms, early } = event;
   if (event.status === "approval" && !turnActive) return;
+  if (action.kind === "look") {
+    if (captured && captured.id === id) {
+      if (event.status === "done") captured.done = true;
+      if (event.status === "failed" || event.status === "cancelled") captured = null;
+    }
+  }
+  if (event.status === "approval" && (action.kind === "look" ? !admitLook(event) :
+      event.frame != null || approvals.get(id)?.action.kind === "look")) {
+    invalidateApprovals("Review closed");
+    send({ type: "approve", id, allow: false });
+    notice("Screenshot review unavailable. Ask again to take a new capture.");
+    return;
+  }
   dispatched.add(describe(action));
   preview(proposals);
   $("waiting").hidden = true;
@@ -733,14 +842,19 @@ function step(event) {
     const meta = [state];
     if (early) meta.push("Early");
     if (Number.isFinite(ms)) meta.push(Math.round(ms) + " ms");
-    row.replaceChildren(element("small", meta.join(" · ")), element("strong", describe(action)));
+    let label = describe(action);
+    if (action.kind === "look") {
+      if (event.status === "approval") label = event.frame ? "Share screenshot and question" : "Capture primary display locally";
+      else label = row.querySelector("strong")?.textContent || label;
+    }
+    row.replaceChildren(element("small", meta.join(" · ")), element("strong", label));
     expireControls();
     if (action.kind === "list_windows") expireWindowList();
     if (action.kind === "list_windows" && event.status === "done" && capabilities.live &&
         Array.isArray(event.windows) && event.windows.length) windowList(row, event);
-    else if (action.kind === "inspect_window" && event.status === "done" && capabilities.live &&
+    else if (action.kind === "inspect_window" && event.status === "done" && capabilities.live && !capabilities.limited &&
              Array.isArray(event.controls) && event.controls.length) controlList(row, event);
-    else if (detail) row.append(element("p", detail));
+    else if (detail && action.kind !== "look") row.append(element("p", detail));
   });
   if (event.status === "approval") {
     // The server expires unanswered operations after 45 seconds. A tab that
@@ -871,6 +985,7 @@ function receive(event) {
       clearTimeout(handshake);
       clearModelStatus();
       capabilities = m;
+      for (const example of examples) example.hidden = example.hasAttribute("data-launch") !== !!m.limited;
       if (m.heartbeat === true) {
         heartbeat = { next: 0, deadline: performance.now() + ECHO_TIMEOUT_MS, pending: new Map() };
       }
@@ -897,6 +1012,7 @@ function receive(event) {
       }
       phase = m.state;
       if (phase === "hearing") {
+        invalidateApprovals("Superseded");
         turnActive = mic === "active" && !micTransitions.length;
         cutSpeech();
         if (!turnActive && !latestDraft) phase = "idle";

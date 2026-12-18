@@ -63,8 +63,11 @@ class Panel:
         await self.send(type="heartbeat", id=self.serial)
         await self.expect("heartbeat", id=self.serial)
 
-    async def preview_actions(self, words, *expected):
+    async def preview_actions(self, words, *expected, partials=()):
         self.allowed_preview = []
+        for partial in partials:
+            await self.transcript(partial, False)
+            await self.barrier()
         await self.transcript(words, True)
         for action in expected:
             start = await self.expect("action", status="running", action=action, early=False)
@@ -73,12 +76,22 @@ class Panel:
             self.ids.add(ident)
             result = await self.expect("action", status="done", action=action, early=False, id=ident,
                                        detail=PREVIEW)
-            assert not {"windows", "controls", "owner"}.intersection(result)
+            assert not {"windows", "controls", "owner", "file", "path", "image", "screenshot"}.intersection(result)
         while True:
             reply = await self.expect("reply")
             if reply["final"]:
                 assert reply["text"] == PREVIEW
                 break
+        await self.barrier()
+
+    async def refusal(self, words, *fragments):
+        self.allowed_preview = []
+        await self.transcript(words, True)
+        # No preview, execution, approval, or planner round is permitted.
+        answer = await self.expect("reply", final=False)
+        assert all(part in answer["text"].lower() for part in fragments)
+        final = await self.expect("reply", text=answer["text"], final=True)
+        assert not final.get("interrupted")
         await self.barrier()
 
     async def question(self, text, kind, partials=()):
@@ -173,6 +186,54 @@ async def speculate(panel, connections, *, private_terms=()):
     await panel.barrier()
 
 
+async def private_commands(ui, connections):
+    before = len(ui.ids)
+
+    async def check_history():
+        # Inspect history before its six-turn cap can evict a leak. This
+        # isolated session has no earlier, public actions or file commands.
+        await speculate(ui, connections, private_terms=(
+            "chrome", "looking at", "read my screen", "screenshot", "desktop file",
+            "my desktop", "of the desktop", "corner", "spaces", "minimize", "delete it",
+            PREVIEW.lower(),
+        ))
+        await ui.question(HELP, "help")
+        assert connections.empty()
+
+    await ui.preview_actions("Open Chrome.", dict(kind="chrome", mode="open"),
+                             partials=("Open", "Open Chrome"))
+    await ui.preview_actions("Open a new Google Chrome window.", dict(kind="chrome", mode="new_window"),
+                             partials=("Open a new", "Open a new Google Chrome window"))
+    pair = "Open 2 new Chrome windows and put one on each side of the view."
+    await ui.preview_actions(pair, dict(kind="chrome", mode="pair"),
+                             partials=("Open 2 new Chrome windows", pair))
+    for question in ("What am I looking at?", "Read my screen."):
+        await ui.preview_actions(question, dict(kind="look", question=question),
+                                 partials=(question,))
+    await check_history()
+    for corner, words in (
+        ("top_right", "Open the file on the top right of my desktop."),
+        ("top_left", "Open the desktop file in the top left."),
+        ("bottom_right", "Open the file in the bottom-right corner of the desktop."),
+        ("bottom_left", "Open the bottom left desktop file."),
+    ):
+        await ui.preview_actions(words, dict(kind="desktop_file", corner=corner), partials=(words,))
+
+    # Unsupported or mixed commands cannot execute a subset of the request.
+    await ui.refusal("Go to Mac desktop 2, min any apps that are open there, then " + pair,
+                     "spaces", "minimize")
+    await ui.refusal("Open Chrome and minimize all apps.", "spaces", "minimize")
+    await check_history()
+    await ui.refusal("Open Chrome, then open Safari.", "chrome", "side by side")
+    await ui.refusal("Don't open a new Chrome window.", "chrome")
+    await ui.refusal("Open three Chrome windows side by side.", "chrome")
+    await ui.refusal("Open the file on the right.", "corner")
+    await ui.refusal("Open the file on the top right of my desktop and delete it.", "corner")
+    await ui.refusal("What am I looking at and click the button?", "screen", "screenshot")
+    assert len(ui.ids) == before + 9
+    await check_history()
+
+
 async def main(binary):
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
     with socket.socket() as sock:
@@ -217,6 +278,16 @@ async def main(binary):
             await ui.preview_actions("Open Calculator and move it to the top right", launch, corner)
             assert len(ui.ids) == 17
 
+    # An isolated history makes the privacy assertions independent of
+    # unrelated previous turns, even when history has a short retention cap.
+    connections = asyncio.Queue()
+    async with await asyncio.start_server(
+            lambda r, w: connections.put_nowait((r, w)), "127.0.0.1", 0) as server:
+        base = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1"
+        async with preview(binary, RT_CHAT_BASE_URL=base, RT_CHAT_MODEL="fixture") as (ui, ready):
+            assert ready["limited"] is False
+            await private_commands(ui, connections)
+
     # Inspect the API handshake only. There are no saved tasks, model warm-up,
     # mic permissions, voice requests or user turns in this fresh environment.
     async with preview(binary, api=True) as (_, ready):
@@ -234,4 +305,5 @@ if __name__ == "__main__":
         sys.exit("Enable assertions and supply at most one helper path.")
     target = sys.argv[1] if len(sys.argv) == 2 else "target/release/realtime-desktop"
     asyncio.run(asyncio.wait_for(main(Path(target).resolve(strict=True)), 30))
-    print("Preview questions, stale speculation, 7 Calculator actions, 3 window and 3 control commands and API configuration passed.")
+    print("Preview questions, stale speculation, Calculator, windows, controls, Chrome, screen and file "
+          "commands, local refusals, private history and API configuration passed.")

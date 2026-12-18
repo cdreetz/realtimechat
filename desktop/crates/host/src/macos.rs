@@ -30,11 +30,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "macos/desktop_file.rs"]
+pub(crate) mod desktop_file;
+
 #[cfg(test)]
 #[path = "macos_ax_fixture.rs"]
 mod ax_fixture;
 
+#[path = "macos/chrome.rs"]
+mod chrome;
+
 type Result<T> = std::result::Result<T, String>;
+
+pub(super) fn chrome(mode: rt_protocol::ChromeMode, guard: &Guard) -> Result<String> {
+    chrome::run(mode, guard)
+}
 
 fn executable(pid: i32, buffer: &mut [u8]) -> Option<&str> {
     // SAFETY: the writable buffer has the advertised capacity.
@@ -195,9 +205,11 @@ pub fn available() -> Result<()> {
 }
 
 pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
-    let list = windows()?;
     let app = match *action {
-        Action::ListWindows
+        Action::Chrome { mode } => return chrome(mode, guard),
+        Action::Look { .. }
+        | Action::DesktopFile { .. }
+        | Action::ListWindows
         | Action::FocusWindow { .. }
         | Action::PlaceWindow { .. }
         | Action::InspectWindow { .. }
@@ -206,6 +218,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         | Action::PressNamedControl { .. }
         | Action::ActivateControl { .. } => unreachable!(),
         Action::DescribeDesktop => {
+            let list = windows()?;
             let apps = list.supported.iter().map(|&(app, _)| app);
             return Ok(list.foreground.summary(apps, launcher_pid()));
         }
@@ -214,6 +227,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
         | Action::SnapWindow { app, .. }
         | Action::TypeText { app, .. } => app,
     };
+    let list = windows()?;
     let mut matching = list.supported.iter().filter(|&&(a, _)| a == app);
     let Some(&(_, pid)) = matching.next() else {
         if matches!(action, Action::OpenApp { .. }) {

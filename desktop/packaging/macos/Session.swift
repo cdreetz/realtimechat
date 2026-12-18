@@ -484,18 +484,20 @@ struct HelperConfiguration {
         // Match the helper's ready message, including smoke-test overrides.
         var panel: Panel {
             let remote = environment["RT_REMOTE_BASE_URL"] != nil
-            return Panel(live: arguments.contains("--live"),
+            let launchOnly = arguments.contains("--launch-only")
+            return Panel(live: launchOnly || arguments.contains("--live"),
                          voice: remote || arguments.contains("--api") || environment["RT_WHISPER_MODEL"] != nil,
-                         remote: remote)
+                         remote: remote, launchOnly: launchOnly)
         }
     }
 
-    func launch(live: Bool, apiKey: String?, whisper: String?, remote: RemoteInference? = nil) -> Launch? {
+    func launch(live: Bool, launchOnly: Bool = false, apiKey: String?, whisper: String?,
+                remote: RemoteInference? = nil) -> Launch? {
         guard issue == nil, smokeTest || supportsWhisper || whisper == nil else { return nil }
         var arguments = ["--launcher"]
         var environment = inherited
         if !smokeTest {
-            if live { arguments.append("--live") }
+            if live { arguments.append(launchOnly ? "--launch-only" : "--live") }
             if let remote {
                 guard apiKey == nil, whisper == nil else { return nil }
                 environment = inherited.filter { Self.basic.contains($0.key) || $0.key == "RT_STATE_DIR" }
@@ -520,17 +522,19 @@ struct Panel {
     let live: Bool
     let voice: Bool
     let remote: Bool
+    let launchOnly: Bool
+    var mode: String { live ? (launchOnly ? "Launch only" : "Live control") : "Preview only" }
     enum Connection { case starting, ready, disconnected, invalid }
 
-    init(live: Bool, voice: Bool, remote: Bool = false) {
+    init(live: Bool, voice: Bool, remote: Bool = false, launchOnly: Bool = false) {
         self.live = live
         self.voice = voice
         self.remote = remote
+        self.launchOnly = live && launchOnly
     }
 
     func matches(_ controls: [String]?) -> Bool {
-        controls == [live ? "Live control" : "Preview only", voice ? "#mic-icon" : "#keyboard",
-                     remote ? "true" : "false"]
+        controls == [mode, voice ? "#mic-icon" : "#keyboard", remote ? "true" : "false"]
     }
 
     func connection(after prior: Connection, controls: [String]?) -> Connection {

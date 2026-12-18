@@ -127,7 +127,7 @@ async def describe(ui, foreground, expected):
     ordered = [foreground] + [app for app in expected if app != foreground]
     assert details == " · ".join(f"{i}. {classes[name]}" + (" (focused)" if i == 1 else "")
                                  for i, name in enumerate(ordered, 1)), details
-    await completed(ui, "I can list visible windows and check focus. I can’t see screen contents. " +
+    await completed(ui, "I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. " +
                     details + " Say “Inspect window one” to check available controls.")
     await ui.transcript("What's open?", True)
     detail = await receipt(ui, DESCRIBE)

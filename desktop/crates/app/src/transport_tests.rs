@@ -62,6 +62,39 @@ async fn fake_speech(
 
 async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
     assert_eq!(body["stream"], true);
+    let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
+    if last.is_array() || last == "explain gravity" || last == "Why is Earth round?" {
+        assert!(body.get("tools").is_none());
+        let mut finish = "stop";
+        let mut end = "data: [DONE]\n\n";
+        let delta = if last.is_array() {
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                last[1]["image_url"]["url"],
+                "data:image/jpeg;base64,/9j/Af/Z"
+            );
+            match last[0]["text"].as_str().unwrap() {
+                "What am I looking at?" => json!({"content":"A blue test card."}),
+                "truncate" => {
+                    end = "";
+                    json!({"content":"partial"})
+                }
+                "overflow" => json!({"content":"a".repeat(4097)}),
+                "tools" => {
+                    finish = "tool_calls";
+                    json!({"tool_calls":[{"index":0,"function":{"name":"open_app","arguments":"{\"app\":\"terminal\"}"}}]})
+                }
+                other => panic!("unexpected question {other}"),
+            }
+        } else {
+            json!({"content":"Gravity pulls masses together."})
+        };
+        let frame = json!({"choices":[{"delta":delta,"finish_reason":finish}]});
+        return (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            format!("data: {frame}\n\n{end}"),
+        );
+    }
     if let Some(user) = body["messages"]
         .as_array()
         .unwrap()
@@ -187,10 +220,20 @@ pub(super) async fn fixture_with_speech(remote: bool) -> Arc<Config> {
 }
 
 async fn fixture_with_options(remote: bool, voice_quiet_gate: bool) -> Arc<Config> {
+    fixture_with_mode(remote, voice_quiet_gate, false, false).await
+}
+
+pub(super) async fn fixture_with_mode(
+    remote: bool,
+    voice_quiet_gate: bool,
+    live: bool,
+    limited: bool,
+) -> Arc<Config> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let cfg = Config {
-        live: false,
+        live,
+        limited,
         remote,
         voice_quiet_gate,
         piper: None,
@@ -373,7 +416,15 @@ async fn shutdown_closes_controller_and_idle_upgrade_and_refuses_reentry() {
         }
         assert_ne!(event["type"], "error");
     }
-    let flag = cfg.lifetime.active.lock().unwrap().upgrade().unwrap();
+    let flag = cfg
+        .lifetime
+        .active
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .upgrade()
+        .unwrap();
     assert!(!flag.load(Ordering::Acquire));
     // Only revoke the fixture. The process-wide host latch would also
     // disable unrelated tests that happen to share this Rust process.

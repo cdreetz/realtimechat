@@ -1,6 +1,7 @@
 //! One process, one loopback controller, one serialized desktop.
 mod managed;
 mod model;
+mod parallel;
 mod pipeline;
 mod piper;
 mod realtime;
@@ -10,6 +11,7 @@ mod session;
 mod tasks;
 #[cfg(test)]
 mod transport_tests;
+mod vision;
 
 use axum::{
     extract::{
@@ -48,7 +50,7 @@ struct Lifetime {
     revoked: Arc<AtomicBool>,
     wake: watch::Sender<()>,
     host: Arc<Semaphore>,
-    active: Mutex<Weak<AtomicBool>>,
+    active: Mutex<Vec<Weak<AtomicBool>>>,
 }
 
 impl Lifetime {
@@ -70,12 +72,19 @@ impl Lifetime {
         // A racing registration either observes revocation or is cancelled.
         let mut active = self.active.lock().unwrap();
         let flag = Arc::new(AtomicBool::new(self.revoked()));
-        *active = Arc::downgrade(&flag);
+        active.retain(|item| item.strong_count() != 0);
+        active.push(Arc::downgrade(&flag));
         flag
     }
 
     fn cancel_active(&self) {
-        if let Some(flag) = self.active.lock().unwrap().upgrade() {
+        for flag in self
+            .active
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter_map(|flag| flag.upgrade())
+        {
             flag.store(true, Ordering::Release);
         }
     }
@@ -185,6 +194,7 @@ impl Controller {
 
 struct Config {
     live: bool,
+    limited: bool,
     remote: bool,
     voice_quiet_gate: bool,
     #[cfg(feature = "local-asr")]
@@ -237,13 +247,18 @@ impl Config {
     fn new(
         authority: String,
         live: bool,
+        limited: bool,
         api: bool,
         voice_quiet_gate: bool,
         lifetime: Arc<Lifetime>,
     ) -> Result<(Self, Option<managed::Runtime>), String> {
         if live {
             #[cfg(target_os = "macos")]
-            rt_host::accessibility_preflight()?;
+            if limited {
+                rt_host::available()?;
+            } else {
+                rt_host::accessibility_preflight()?;
+            }
             #[cfg(not(target_os = "macos"))]
             rt_host::available()?;
         }
@@ -278,6 +293,7 @@ impl Config {
         };
         let config = Self {
             live,
+            limited,
             remote,
             worker_label: worker.as_ref().map(model::Planner::display_label),
             voice_quiet_gate,
@@ -347,6 +363,7 @@ fn main() -> Result<(), String> {
 
 async fn serve() -> Result<(), String> {
     let (mut live, mut api, mut launcher) = (false, false, false);
+    let mut limited = false;
     let mut warm = false;
     let mut voice_quiet_gate = false;
     for option in env::args().skip(1) {
@@ -362,12 +379,14 @@ async fn serve() -> Result<(), String> {
                 return Ok(());
             }
             "--live" => live = true,
+            "--launch-only" => limited = true,
             "--warm-planner" => warm = true,
             "--voice-quiet-gate" => voice_quiet_gate = true,
             "--launcher" => launcher = true,
             "--api" => api = true,
             "-h" | "--help" => {
                 println!("realtime-desktop [--live] [--api] [--check-host] [--voice-quiet-gate]
+--launch-only explicitly allows launching, listing and reviewed screen questions without moving or editing windows.
 --voice-quiet-gate tests waiting for 100 ms of quiet before the second speculative voice request.
 --warm-planner [--live] submits two short requests to RT_CHAT_BASE_URL and exits without accessing the desktop.
 Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planning and workers.
@@ -377,6 +396,10 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
             _ => return Err(format!("Unknown option {option}. Try --help.")),
         }
     }
+    if limited && (live || warm) {
+        return Err("Choose either --launch-only or --live for this session.".into());
+    }
+    live |= limited;
     if warm {
         if launcher || api || voice_quiet_gate || managed::configured() || remote::configured() {
             return Err("Use --warm-planner separately with RT_CHAT_BASE_URL.".into());
@@ -433,6 +456,7 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
     let (config, runtime) = Config::new(
         listener.local_addr().unwrap().to_string(),
         live,
+        limited,
         api,
         voice_quiet_gate,
         lifetime.clone(),
@@ -571,7 +595,7 @@ async fn protect(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
-        "default-src 'self'; connect-src ws://{}; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",config.authority)).unwrap());
+        "default-src 'self'; img-src 'self' data:; connect-src ws://{}; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",config.authority)).unwrap());
     res
 }
 

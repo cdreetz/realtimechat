@@ -104,6 +104,7 @@ impl TaskCommand {
 }
 
 pub enum Destination {
+    File(Box<rt_host::DesktopFile>),
     Insertion(Box<rt_host::Insertion>),
     Control {
         app: rt_protocol::App,
@@ -112,6 +113,10 @@ pub enum Destination {
 }
 
 pub enum Event {
+    Frame {
+        id: u64,
+        result: Result<String, String>,
+    },
     Transcript {
         generation: u64,
         text: String,
@@ -279,6 +284,8 @@ struct Operation {
     destination: Option<Box<rt_host::Insertion>>,
     press: Option<Box<rt_host::WindowPress>>,
     sharing: bool,
+    file: Option<Box<rt_host::DesktopFile>>,
+    frame: Option<String>,
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -325,6 +332,7 @@ struct Turn {
     first_audio: bool,
     speech_failed: bool,
     first_action: bool,
+    question_only: bool,
     reply_changed: bool,
     inspected: Option<rt_protocol::App>,
 }
@@ -418,6 +426,7 @@ struct Session {
     speech: Option<SpeechWorker>,
     plan: Option<(u64, JoinHandle<()>)>,
     active: Option<Operation>,
+    parallel: Option<Operation>,
     windows: rt_host::WindowSession,
     controls: Option<rt_host::WindowControls>,
     history: Vec<Value>,
@@ -426,6 +435,7 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.active.take();
+        self.parallel.take();
         self.cancel_plan();
         rt_host::clear_controls();
     }
@@ -454,6 +464,7 @@ impl Session {
             speech: None,
             plan: None,
             active: None,
+            parallel: None,
             windows: rt_host::WindowSession::default(),
             controls: None,
             history: Vec::new(),
@@ -483,7 +494,7 @@ pub async fn run(
             }
         }
     });
-    let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
+    let mut ready = json!({"type":"ready","heartbeat":true,"platform":std::env::consts::OS,"live":s.cfg.live,"limited":s.cfg.limited,"local_asr":s.cfg.local_asr(),
         "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|crate::pipeline::identifier(&m.model)).unwrap_or("Local commands"),
         "pipeline":s.cfg.pipeline()});
@@ -573,6 +584,7 @@ impl Session {
     fn disconnect(&mut self) {
         self.disconnected = true;
         self.active.take();
+        self.parallel.take();
         self.cancel_plan();
         self.prepared = None;
         self.mic = None;
@@ -809,7 +821,13 @@ impl Session {
                     if self.active.as_ref().is_some_and(Operation::expired) {
                         self.finish_action(Err("Approval expired.".into()), true)
                     } else if allow {
-                        if self.active.as_ref().is_some_and(|op| op.sharing) {
+                        if self
+                            .active
+                            .as_ref()
+                            .is_some_and(|op| matches!(op.action, Action::Look { .. }))
+                        {
+                            self.run_vision()
+                        } else if self.active.as_ref().is_some_and(|op| op.sharing) {
                             self.choose_control()
                         } else {
                             self.dispatch()
@@ -884,6 +902,18 @@ impl Session {
             }
             Event::Model(input) => self.drive(input),
             Event::TaskError(error) => self.error(&error),
+            Event::Frame { id, result }
+                if self.active.as_ref().is_some_and(|op| {
+                    op.id == id
+                        && op.work.is_some()
+                        && op.frame.is_none()
+                        && matches!(op.action, Action::Look { .. })
+                        && !op.cancelled.load(Ordering::Acquire)
+                }) && self.cfg.live
+                    && !self.stop_pending() =>
+            {
+                self.review_frame(result)
+            }
             Event::Destination { id, result }
                 if self
                     .active
@@ -894,6 +924,11 @@ impl Session {
                 let op = self.active.as_mut().unwrap();
                 let detail = match (result, &op.action) {
                     (Err(error), _) => return self.finish_action(Err(error), false),
+                    (Ok(Destination::File(file)), Action::DesktopFile { .. }) => {
+                        let detail = file.description();
+                        op.file = Some(file);
+                        detail
+                    }
                     (Ok(Destination::Insertion(target)), Action::TypeText { .. }) => {
                         op.destination = Some(target);
                         "Confirm this insertion at the current caret. Editing or switching documents invalidates this request.".to_owned()
@@ -940,6 +975,13 @@ impl Session {
                 self.windows = windows;
                 self.finish_action(Ok(detail), false)
             }
+            Event::Host { id, result }
+                if self.parallel.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
+            {
+                let op = self.parallel.take().unwrap();
+                let status = if result.is_ok() { "done" } else { "failed" };
+                self.emit(op.update(status, &result.unwrap_or_else(|error| error)));
+            }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
             }
@@ -982,6 +1024,21 @@ impl Session {
             }
             return;
         }
+        // Run only the independent question through the model. The local
+        // launch owns its receipt and never contributes tools or history.
+        let text = if done && self.cfg.chat.is_some() && !self.stop_pending() {
+            if let Some((action, question)) = crate::parallel::split(&text) {
+                self.start_parallel(action);
+                self.turn.input.clone_from(&question);
+                self.turn.question_only = true;
+                self.turn.results.clear();
+                question
+            } else {
+                text
+            }
+        } else {
+            text
+        };
         self.drive(Input::Transcript {
             text,
             is_final: done,
@@ -1233,6 +1290,62 @@ impl Session {
         }
     }
 
+    fn start_parallel(&mut self, action: Action) {
+        if !crate::parallel::committed(&action) {
+            return;
+        }
+        // An earlier ASR hypothesis may have already launched the same app.
+        // Never retry a withdrawn or completed early action on finalization.
+        if self.turn.first_action || self.active.is_some() {
+            if self.parallel.is_none()
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|op| op.action == action && op.work.is_some() && op.early)
+            {
+                self.parallel = self.active.take();
+            }
+            return;
+        }
+        let Some(cancelled) = self.cfg.begin_operation() else {
+            return;
+        };
+        let Some(wire_id) = Operation::next_wire_id() else {
+            return self.disconnect();
+        };
+        // Engine IDs count up from 1. Split launches use a disjoint high
+        // range so even a queued result after Stop cannot match a new job.
+        let op = Operation {
+            id: u64::MAX - wire_id,
+            wire_id,
+            action,
+            early: false,
+            start: Instant::now(),
+            work: None,
+            cancelled,
+            destination: None,
+            press: None,
+            sharing: false,
+            file: None,
+            frame: None,
+        };
+        if self.cfg.limited && !launch_only(&op.action) {
+            self.emit(op.update(
+                "failed",
+                "Launch only. Enable live desktop control with Accessibility to use this command.",
+            ));
+        } else if self.parallel.is_some() {
+            self.emit(op.update(
+                "failed",
+                "A launch is still in progress. Try again after it finishes.",
+            ));
+        } else {
+            self.active = Some(op);
+            self.dispatch();
+            self.parallel = self.active.take();
+        }
+    }
+
     fn reset(&mut self) {
         self.cancel_plan();
         self.drop_voice();
@@ -1273,6 +1386,26 @@ impl Session {
             }
             match effect {
                 Effect::Reset { .. } => {
+                    // Keep a final, directly requested launch independent of
+                    // the next question. Never detach an approval or a tool.
+                    if self.parallel.is_none()
+                        && self.active.as_ref().is_some_and(|op| {
+                            op.work.is_some()
+                                && !op.early
+                                && match op.action {
+                                    Action::Chrome { mode } => {
+                                        rt_engine::chrome_request(&self.turn.input) == Some(mode)
+                                    }
+                                    Action::OpenApp { app } => {
+                                        model::access(&self.turn.input)
+                                            == model::Access::Launch(app)
+                                    }
+                                    _ => false,
+                                }
+                        })
+                    {
+                        self.parallel = self.active.take();
+                    }
                     self.reset();
                     self.state("hearing");
                     // Overlap TLS and the voice handshake with incoming speech.
@@ -1280,6 +1413,13 @@ impl Session {
                     self.prepare_voice();
                 }
                 Effect::Interrupted => {
+                    if let Some(op) = self.parallel.take() {
+                        op.cancelled.store(true, Ordering::Release);
+                        self.emit(op.update(
+                            "cancelled",
+                            "Stopped waiting. An action already sent to the OS may finish.",
+                        ));
+                    }
                     self.controls = None;
                     self.windows = rt_host::WindowSession::default();
                     if self.turn.voice && self.mic.is_some() {
@@ -1305,7 +1445,11 @@ impl Session {
                     let Some(model) = self.cfg.chat.clone() else {
                         continue;
                     };
-                    let access = model::access(&text);
+                    let access = if self.turn.question_only {
+                        model::Access::Conversation
+                    } else {
+                        model::access(&text)
+                    };
                     if let model::Access::Launch(app) = access {
                         self.engine.bind_launch(id, app);
                     }
@@ -1341,6 +1485,13 @@ impl Session {
                         return;
                     };
                     let approval = match &action {
+                        Action::Look{question} if self.cfg.live => {
+                            if question.len() > 1024 || !self.cfg.chat.as_ref().is_some_and(model::Planner::accepts_images) {
+                                Some(Err("Configure a vision-capable planner and ask a short screen question.".into()))
+                            } else {
+                                Some(Ok("Capture the main display once for local review? Check for private information. A separate approval is required to share the image.".into()))
+                            }
+                        }
                         Action::TypeText{..} => Some(Ok("Confirm this exact insertion.".to_string())),
                         Action::PressNamedControl {app, label, role} => {
                             Some(Ok(format!("Preview only. Requested {app:?} · {} “{label}”. No controls were read.",
@@ -1368,17 +1519,23 @@ impl Session {
                         destination: None,
                         press: None,
                         sharing: false,
+                        file: None,
+                        frame: None,
                     };
-                    let reserve = match &op.action {
-                        Action::TypeText { app, .. } => Some((*app, None)),
-                        Action::PressNamedControl { app, label, role } => {
-                            Some((*app, Some((label.clone(), role.clone()))))
-                        }
-                        _ => None,
-                    };
+                    let reserve = matches!(
+                        op.action,
+                        Action::TypeText { .. }
+                            | Action::PressNamedControl { .. }
+                            | Action::DesktopFile { .. }
+                    );
                     let invalid_window =
-                        op.action.uses_window_session() && (early || !self.engine.private_input());
+                        op.action.local_only() && (early || !self.engine.private_input());
+                    let prohibited = self.cfg.limited && !launch_only(&op.action);
                     self.active = Some(op);
+                    if prohibited {
+                        self.finish_action(Err("Launch only. Enable live desktop control with Accessibility to use this command.".into()),false);
+                        continue;
+                    }
                     if invalid_window {
                         self.finish_action(
                             Err("Window commands require an explicit final request.".into()),
@@ -1390,8 +1547,8 @@ impl Session {
                         self.review_press(number, false);
                         continue;
                     }
-                    if let Some((app, control)) = reserve.filter(|_| self.cfg.live && !early) {
-                        self.prepare_target(app, control);
+                    if reserve && self.cfg.live && !early {
+                        self.prepare_target();
                         continue;
                     }
                     match approval {
@@ -1454,13 +1611,14 @@ impl Session {
     /// Resolve the exact control or editable target before showing consent. Waiting
     /// for the serialized host never blocks mic or Stop. A late result is
     /// fenced by its operation ID, even across immediate barge-in.
-    fn prepare_target(&mut self, app: rt_protocol::App, control: Option<(String, Option<String>)>) {
+    fn prepare_target(&mut self) {
         if !self.controller_live() {
             return;
         }
         let heartbeat = self.heartbeat.clone();
         let op = self.active.as_mut().unwrap();
         let id = op.id;
+        let target = op.action.clone();
         let cancel = op.cancelled.clone();
         let gate = self.cfg.lifetime.host.clone();
         let tx = self.tx.clone();
@@ -1476,14 +1634,20 @@ impl Session {
                     if flag.load(Ordering::Acquire) || heartbeat.expired() {
                         return Err("Operation cancelled.".into());
                     }
-                    match control {
-                        Some((label, role)) => {
+                    match target {
+                        Action::DesktopFile { corner } => {
+                            rt_host::DesktopFile::reserve(corner, &flag)
+                                .map(Box::new)
+                                .map(Destination::File)
+                        }
+                        Action::PressNamedControl { app, label, role } => {
                             rt_host::prepare_control(app, &label, role.as_deref(), &flag)
                                 .map(|handle| Destination::Control { app, handle })
                         }
-                        None => rt_host::prepare_insertion(app, &flag)
+                        Action::TypeText { app, .. } => rt_host::prepare_insertion(app, &flag)
                             .map(Box::new)
                             .map(Destination::Insertion),
+                        _ => Err("Unsupported review target.".into()),
                     }
                 })
                 .await
@@ -1633,6 +1797,77 @@ impl Session {
         self.emit(update);
     }
 
+    fn run_vision(&mut self) {
+        if !self.cfg.live || self.stop_pending() || !self.controller_live() {
+            return;
+        }
+        let Some(planner) = self.cfg.chat.clone() else {
+            return;
+        };
+        let Some(op) = &mut self.active else { return };
+        let Action::Look { question } = &op.action else {
+            return;
+        };
+        if op.cancelled.load(Ordering::Acquire) || op.work.is_some() {
+            return;
+        }
+        let question = question.clone();
+        let id = op.id;
+        let frame = op.frame.take();
+        let review = frame.is_none();
+        let tx = self.tx.clone();
+        let cancelled = op.cancelled.clone();
+        let heartbeat = self.heartbeat.clone();
+        op.work = Some(self.cfg.lifetime.spawn(async move {
+            if cancelled.load(Ordering::Acquire) || heartbeat.expired() {
+                return;
+            }
+            let event = match frame {
+                Some(jpeg) => Event::Host {
+                    id,
+                    result: planner.look(question, jpeg).await,
+                },
+                None => Event::Frame {
+                    id,
+                    result: crate::vision::capture().await,
+                },
+            };
+            let _ = tx.send(event).await;
+        }));
+        let message = op.update(
+            "running",
+            if review {
+                "Preparing a local preview."
+            } else {
+                "Asking about the reviewed image."
+            },
+        );
+        self.emit(message);
+    }
+
+    fn review_frame(&mut self, result: Result<String, String>) {
+        let frame = match result {
+            Ok(frame) => frame,
+            Err(error) => return self.finish_action(Err(error), false),
+        };
+        let Some(wire_id) = Operation::next_wire_id() else {
+            return self.disconnect();
+        };
+        let Some(planner) = self.cfg.chat.as_ref() else {
+            return self.finish_action(Err("Planner unavailable.".into()), false);
+        };
+        let op = self.active.as_mut().unwrap();
+        let captured = op.update("done", "Captured for local review.");
+        op.wire_id = wire_id;
+        op.work = None;
+        op.start = Instant::now();
+        let mut message=op.update("approval",&format!("Share this image and your question once with {}? If AI voice is on, the answer may also go to the speech provider.",planner.image_destination()));
+        message["frame"] = json!(&frame);
+        op.frame = Some(frame);
+        self.emit(captured);
+        self.emit(message);
+    }
+
     fn dispatch(&mut self) {
         if !self.controller_live() {
             return;
@@ -1642,6 +1877,7 @@ impl Session {
             return;
         }
         let target = op.destination.take();
+        let file = op.file.take();
         let press = op.press.take();
         let action = op.action.clone();
         let id = op.id;
@@ -1702,7 +1938,9 @@ impl Session {
                                 (detail, Some(Observation::Windows(state)))
                             });
                         }
-                        if matches!(action, Action::TypeText { .. }) {
+                        if matches!(action, Action::DesktopFile { .. }) {
+                            file.ok_or("File was not reviewed.")?.open(&flag)
+                        } else if matches!(action, Action::TypeText { .. }) {
                             let target = target.ok_or("Insertion point was not verified.")?;
                             rt_host::insert_approved(&action, *target, &flag)
                         } else {
@@ -1780,7 +2018,7 @@ impl Session {
             }
         }
         self.emit(update);
-        if !self.engine.private_input() && !op.action.uses_window_session() {
+        if !self.engine.private_input() && !op.action.local_only() {
             self.turn
                 .results
                 .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
@@ -1801,13 +2039,26 @@ pub(crate) fn valid_task(data: &Value) -> bool {
     )
 }
 
+fn launch_only(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::OpenApp { .. }
+            | Action::Chrome {
+                mode: rt_protocol::ChromeMode::Open
+            }
+            | Action::ListWindows
+            | Action::DescribeDesktop
+            | Action::Look { .. }
+    )
+}
+
 fn approved_sequence(inspected: Option<rt_protocol::App>, calls: &[Action]) -> bool {
     if let Some(expected) = inspected {
         return calls.is_empty()
             || matches!(calls,[Action::ActivateControl{app,..}] if *app==expected);
     }
     calls.iter().enumerate().all(|(i, call)| match call {
-        action if action.uses_window_session() => false,
+        action if action.local_only() => false,
         Action::InspectUi { .. } => i + 1 == calls.len(),
         Action::ActivateControl { .. } | Action::PressNamedControl { .. } => false,
         _ => true,
@@ -1818,6 +2069,155 @@ mod tests {
     use super::*;
     use rt_protocol::App;
 
+    async fn live_fixture(
+        limited: bool,
+    ) -> (Session, mpsc::Receiver<Event>, mpsc::Receiver<Message>) {
+        let cfg = crate::transport_tests::fixture_with_mode(false, false, true, limited).await;
+        let (tx, rx) = mpsc::channel(64);
+        let (outbound, out) = mpsc::channel(128);
+        (Session::new(cfg, tx, outbound), rx, out)
+    }
+    fn ask(s: &mut Session, text: &str) {
+        s.client(Client::Text {
+            text: text.to_owned(),
+            done: true,
+        });
+    }
+    async fn pump(s: &mut Session, rx: &mut mpsc::Receiver<Event>) {
+        s.handle(
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn reviewed_frame_is_single_use_private_and_revocable() {
+        for scenario in ["share", "stop", "decline", "barge", "disconnect", "expire"] {
+            let (mut s, mut rx, _out) = live_fixture(true).await;
+            s.history
+                .push(json!({"role":"user","content":"never submit this history"}));
+            ask(&mut s, "What am I looking at?");
+            let id = s.active.as_ref().unwrap().wire_id;
+            assert!(s.active.as_ref().unwrap().work.is_none());
+            s.client(Client::Approve { id, allow: true });
+            pump(&mut s, &mut rx).await;
+            let share = s.active.as_ref().unwrap().wire_id;
+            assert_ne!(share, id);
+            s.client(Client::Approve { id, allow: true });
+            assert!(s.active.as_ref().unwrap().work.is_none());
+            assert!(s.active.as_ref().unwrap().frame.is_some());
+            match scenario {
+                "share" => {
+                    s.client(Client::Approve {
+                        id: share,
+                        allow: true,
+                    });
+                    pump(&mut s, &mut rx).await;
+                    assert_eq!(s.turn.output, "A blue test card.");
+                }
+                "stop" => s.client(Client::Stop),
+                "barge" => s.drive(Input::SpeechStart),
+                "disconnect" => s.disconnect(),
+                "expire" => {
+                    s.active.as_mut().unwrap().start -= Duration::from_secs(50);
+                    s.tick();
+                }
+                _ => s.client(Client::Approve {
+                    id: share,
+                    allow: false,
+                }),
+            }
+            s.client(Client::Approve {
+                id: share,
+                allow: true,
+            });
+            assert!(s.active.is_none());
+            assert!(rx.try_recv().is_err());
+            assert_eq!(s.history.len(), 1);
+            assert!(s.turn.results.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn vision_rejects_incomplete_oversized_and_tool_responses() {
+        let (s, _rx, _out) = live_fixture(true).await;
+        for text in ["truncate", "tools", "overflow"] {
+            let result = s
+                .cfg
+                .chat
+                .as_ref()
+                .unwrap()
+                .look(text.into(), crate::vision::capture().await.unwrap())
+                .await;
+            assert!(result.is_err(), "{text} {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn conversation_finishes_with_native_lane_held_and_stop_revokes_both() {
+        for combined in [true, false] {
+            let (mut s, mut rx, _out) = live_fixture(false).await;
+            // Hold the real semaphore the entire test. No desktop launch
+            // is allowed to reach a native API, even on assertion failure.
+            let gate = s.cfg.lifetime.host.clone();
+            let guard = gate.clone().acquire_owned().await.unwrap();
+            if combined {
+                ask(&mut s, "Open Chrome and explain gravity");
+            } else {
+                ask(&mut s, "Open Chrome");
+                ask(&mut s, "Why is Earth round?");
+            }
+            let op = s
+                .parallel
+                .as_ref()
+                .expect("launch is running independently");
+            let id = op.id;
+            let flag = op.cancelled.clone();
+            assert!(!flag.load(Ordering::Acquire));
+            pump(&mut s, &mut rx).await;
+            pump(&mut s, &mut rx).await;
+            assert_eq!(s.turn.output, "Gravity pulls masses together.");
+            assert_eq!(s.history.len(), 2);
+            assert!(!json!(&s.history).to_string().contains("Chrome"));
+            assert!(s.parallel.is_some());
+            if combined {
+                s.client(Client::Stop);
+                assert!(flag.load(Ordering::Acquire));
+            }
+            s.handle(Event::Host {
+                id,
+                result: Ok("late launch".into()),
+            });
+            assert!(s.parallel.is_none());
+            assert!(!s.turn.output.contains("launch"));
+            gate.close();
+            drop(guard);
+        }
+    }
+    #[tokio::test]
+    async fn launch_only_denies_creation_movement_and_file_lookup_before_dispatch() {
+        let (mut s, _rx, _out) = live_fixture(true).await;
+        let gate = s.cfg.lifetime.host.clone();
+        gate.close();
+        for text in [
+            "Open a new Chrome window",
+            "Open two Chrome windows side by side",
+            "Open the file on the top right of my desktop",
+            "Move Calculator left",
+        ] {
+            ask(&mut s, text);
+            assert!(s.active.is_none(), "{text}");
+            assert!(
+                s.turn.output.contains("Launch only."),
+                "{text} {}",
+                s.turn.output
+            );
+        }
+        ask(&mut s, "Open a new Chrome window and explain gravity");
+        assert!(s.parallel.is_none());
+    }
     async fn session() -> (Session, mpsc::Receiver<Message>) {
         session_with_speech(false).await
     }

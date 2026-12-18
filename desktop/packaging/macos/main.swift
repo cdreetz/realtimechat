@@ -217,7 +217,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var apiKey: String?
     private var localModel: String?
     private weak var modelField: NSTextField?
-    private var live = false
+    private var live = false {
+        didSet { if !live { launchOnly = false } }
+    }
+    private var launchOnly = false
     private var lifecycle = SessionLifecycle()
     private var generation: Int { lifecycle.generation }
     private let lifetime = ChildLifetime()
@@ -405,7 +408,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         @unknown default: permission = "Unknown"
         }
         let env = ProcessInfo.processInfo.environment
-        let appAccess = AXIsProcessTrusted() ? "Allowed" : "Required for live control"
+        let appAccess = AXIsProcessTrusted() ? "Allowed" : "Needed to move windows and press buttons"
         let childAccess = helperTrusted.map { $0 ? "Passed" : "Failed. Reopen the installed app after granting access." }
             ?? "Checked when enabling live control"
         let speech: String
@@ -432,7 +435,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let server: String
         switch connection {
         case .starting: server = session == nil ? "Not connected" : "Connecting"
-        case .ready: server = live ? "Live control" : "Preview only"
+        case .ready: server = session?.panel.mode ?? "Disconnected"
         case .disconnected, .invalid: server = "Disconnected"
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
@@ -522,7 +525,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let key = openAI.key
         let save = NSButton(checkboxWithTitle: "Store the new key in this Mac’s Keychain", target: nil, action: nil)
         let host = NSButton(checkboxWithTitle: "Enable live desktop control for this session", target: nil, action: nil)
-        host.state = live ? .on : .off
+        host.state = live && !launchOnly ? .on : .off
+        let limited = NSButton(checkboxWithTitle: "Launch only · Open apps, list windows and review screen questions", target: nil, action: nil)
+        limited.state = live && launchOnly ? .on : .off
         let model = NSTextField(string: localModel ?? "")
         model.placeholderString = "Optional absolute path to a local Whisper GGML model"
         modelField = model
@@ -552,10 +557,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         fields.append(note(disclosure))
         let server = RemoteFields(current: remote)
-        cancelSettings = { [weak dialog, weak server, weak host, weak openAI] in
+        cancelSettings = { [weak dialog, weak server, weak host, weak limited, weak openAI] in
             server?.invalidate()
             openAI?.invalidate()
             host?.state = .off
+            limited?.state = .off
             dialog?.buttons.first?.isEnabled = false
             if let dialog, NSApp.modalWindow === dialog.window {
                 NSApp.stopModal(withCode: .cancel)
@@ -598,7 +604,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         tabs.selectTabViewItem(remote == nil ? standard : privateServer)
         tabs.widthAnchor.constraint(equalToConstant: 430).isActive = true
         tabs.heightAnchor.constraint(equalToConstant: contentHeight + 76).isActive = true
-        let form = NSStackView(views: [host, tabs])
+        let form = NSStackView(views: [host, limited, tabs])
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 10
@@ -611,6 +617,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             let response = dialog.runModal()
             openAI.reset()
             guard response == .alertFirstButtonReturn, current() else { return }
+            if host.state == .on && limited.state == .on {
+                alert("Choose one control mode", "Choose either launch only or full desktop control. Leave both off for preview.")
+                continue
+            }
             if host.state == .on && !AXIsProcessTrusted() {
                 alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
                 if current() { accessibilitySettings() }
@@ -623,7 +633,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 remote = selected
                 apiKey = nil
                 localModel = nil
-                live = host.state == .on
+                launchOnly = limited.state == .on
+                live = host.state == .on || launchOnly
                 start()
                 return
             } catch {
@@ -653,7 +664,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             if current() { alert("Keychain unavailable", error.localizedDescription) }
             return
         }
-        live = host.state == .on
+        launchOnly = limited.state == .on
+        live = host.state == .on || launchOnly
         localModel = path.isEmpty ? nil : path
         remote = nil
         start()
@@ -682,7 +694,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         // Even rapid restarts wait for the old task-store owner to exit.
         lifetime.retiring.notify(queue: .main) {
             guard !self.exiting, self.lifecycle.accepts(id) else { return }
-            if self.live { self.checkHost(id) }
+            if self.live && !self.launchOnly { self.checkHost(id) }
             else { self.launch(id) }
         }
     }
@@ -732,7 +744,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func launch(_ id: Int) {
         guard !exiting, lifecycle.accepts(id) else { return }
-        guard let launch = helperConfig.launch(live: live, apiKey: apiKey, whisper: localModel, remote: remote) else {
+        guard let launch = helperConfig.launch(live: live, launchOnly: launchOnly, apiKey: apiKey,
+                                               whisper: localModel, remote: remote) else {
             failed(helperConfig.issue ?? StartupIssue.managed.rawValue)
             return
         }
@@ -1187,6 +1200,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 @main
 struct DesktopApplication {
     @MainActor static func main() {
+        if Array(CommandLine.arguments.dropFirst()) == ["--reviewed-frame"] { VisionFrame.run() }
         let application = NSApplication.shared
         let desktop = Desktop()
         _ = application.setActivationPolicy(.regular)

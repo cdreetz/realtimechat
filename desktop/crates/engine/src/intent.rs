@@ -2,6 +2,7 @@
 //! the beginning of the utterance and stop at the first unknown clause. Never
 //! search arbitrary text for embedded commands.
 use rt_protocol::{Action, App, Layout};
+mod requests;
 
 #[derive(Default, Debug)]
 pub(crate) struct Intent {
@@ -19,6 +20,10 @@ pub(crate) enum Question {
     Visibility,
     WhichApp(Option<Layout>),
     WindowControls,
+    Chrome,
+    Workspaces,
+    DesktopFile,
+    Screen,
 }
 
 /// The host keeps native identity. No window name or list index survives
@@ -233,6 +238,9 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
             }
         }
         return result;
+    }
+    if let Some(request) = requests::parse(text, is_final) {
+        return request;
     }
     // Most hypotheses are ordinary conversation. Reject those before
     // normalizing or allocating a word list for the full transcript.

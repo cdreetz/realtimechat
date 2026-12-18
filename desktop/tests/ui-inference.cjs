@@ -40,6 +40,10 @@ async function testInference(browser, url) {
     detail: "Example · button “<i>Undo</i>”", remaining_ms: 30000 };
   const disclose = { ...found, id: 13, status: "approval", action: { ...scan, goal: "find undo." },
     detail: "Share with Test Planner?", remaining_ms: 25000 };
+  const look = { kind: "look", question: "What is on my screen?" };
+  const file = { type: "action", status: "approval", id: 18, action: { kind: "desktop_file", corner: "top_right" },
+    detail: "Open “<i>Demo</i>.txt” from the desktop?" };
+  let capture, review;
   await page.routeWebSocket("**/*", socket => {
     wire = socket;
     socket.onMessage(raw => {
@@ -55,6 +59,8 @@ async function testInference(browser, url) {
         else if (m.text === "Inspect window 1") send(found);
         else if (m.text === "Click control 1") send(press);
         else if (m.text === "In window 1, find undo.") send(disclose);
+        else if (m.text === look.question) send(capture);
+        else if (m.text === "Open the file on the top right of my desktop") send(file);
         else send({ type: "action", status: "done", id: 1, action: { kind: "open_app", app: "calculator" } });
       } else if (m.type === "approve") {
         decisions.push(m);
@@ -62,6 +68,13 @@ async function testInference(browser, url) {
           send({ type: "action", id: m.id, status: "running", action: disclose.action });
           send({ type: "action", id: m.id, status: "done", action: disclose.action });
           send({ ...press, id: 14 });
+        } else if (m.id === file.id) {
+          send({ ...file, status: m.allow ? "done" : "cancelled" });
+        } else if (m.id === capture?.id || m.id === review?.id) {
+          const step = { type: "action", id: m.id, action: look };
+          if (m.allow) send({ ...step, status: "running" });
+          send({ ...step, status: m.allow ? "done" : "cancelled" });
+          if (m.id === capture.id && m.allow) send(review);
         } else send({ ...press, id: m.id, status: m.allow ? "done" : "cancelled" });
       } else if (m.type === "stop" && settings.remote) {
         stops++;
@@ -212,14 +225,25 @@ async function testInference(browser, url) {
     await badge.click();
     assert.equal(await page.locator("#planner-tools").isVisible(), false);
     assert.deepEqual(await details.locator("dd[id]").allTextContents(), Array(4).fill("Not configured"));
+    await reconnect("local", {live: true, limited: true, remote: true});
+    assert.equal(await page.locator("#mode").textContent(), "Launch only");
+    assert.match(await page.locator("#hint").innerText(), /Launch only/);
+    assert.deepEqual(await page.locator("#examples button:not([hidden])").allTextContents(),
+      ["Open Chrome", "List my windows", "What’s on my screen?"]);
+    await page.locator("#list-windows").click();
+    await page.locator(".window-list").waitFor();
+    assert.equal(await page.locator(".window-list button").count(), 0);
+    assert.doesNotMatch(await page.locator("#steps").innerText(), /Inspect window|Move window|In window/);
     await reconnect("local", {live: true, remote: true});
+    assert.equal(await page.locator("#mode").textContent(), "Live control");
+    assert.doesNotMatch(await page.locator("#hint").innerText(), /Launch only|No screenshots/);
     assert.match(await page.locator("#waiting").innerText(), /List my windows/);
     send({ type: "action", status: "failed", id: 8, action: {kind: "open_app", app: "calculator"},
       detail: "Could not verify focus." });
     await page.getByText("Could not verify focus.").waitFor();
     await page.locator("#list-windows").click();
     const list = page.locator(".window-list:not(.control-list)");
-    await list.waitFor();
+    await list.getByRole("button", { name: "Inspect window 1" }).waitFor();
     assert.equal(await list.locator("i").count(), 0);
     assert.deepEqual(await list.locator("li").allTextContents(), ["<i>Slack</i>FocusedInspect", "NotesInspect"]);
     await list.getByRole("button", { name: "Inspect window 1" }).click();
@@ -233,7 +257,7 @@ async function testInference(browser, url) {
     assert.equal(await page.locator("#list-windows").isDisabled(), true);
     assert.equal(await buttons.locator("button").count(), 0);
     assert.deepEqual(decisions, []);
-    await approval.getByText("Decline").click();
+    await approval.getByRole("button", { name: "Decline", exact: true }).click();
     await page.locator("#steps .cancelled").last().waitFor();
     assert.deepEqual(decisions, [{type: "approve", id: 12, allow: false}]);
     await page.locator("#text").fill("In window 1, find undo.");
@@ -260,17 +284,157 @@ async function testInference(browser, url) {
     send({ type: "tasks", items: [] });
     assert.equal(await approval.isVisible(), false);
     assert.equal(await list.locator("button").count(), 0);
+    for (const [id, mode, label] of [
+      [20, "open", "Open Chrome"], [21, "new_window", "Open a new Chrome window"],
+      [22, "pair", "Open two new Chrome windows side by side"]
+    ]) {
+      send({ type: "action", status: "done", id, action: { kind: "chrome", mode } });
+      await page.locator("#steps").getByText(label, { exact: true }).waitFor();
+    }
+    async function submit(text) {
+      await page.locator("#text").fill(text);
+      await page.locator("#text").press("Enter");
+    }
+    await submit("Open the file on the top right of my desktop");
+    await approval.getByText("Open once").waitFor();
+    assert.match(await approval.innerText(), /top right of the desktop/);
+    assert.match(await approval.innerText(), /<i>Demo<\/i>\.txt/);
+    assert.equal(await approval.locator("i").count(), 0);
+    await approval.getByText("Open once").click();
+    await page.locator("#steps .done").filter({ hasText: "top right of the desktop" }).waitFor();
+    assert.deepEqual(decisions.slice(3), [{ type: "approve", id: file.id, allow: true }]);
+
+    // Entirely synthetic. The reviewed image never enters a screenshot, log,
+    // network request or assertion message, even when the test fails.
+    const frame = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1200;
+      canvas.height = 700;
+      return canvas.toDataURL("image/jpeg");
+    });
+    const approved = decisions.slice();
+    let sequence = 30;
+    async function ask() {
+      capture = { type: "action", id: sequence++, status: "approval", action: look, detail: "Local capture only." };
+      review = { ...capture, id: sequence++, frame, detail: "Send once to Test Vision. AI voice may use the speech provider." };
+      await submit(look.question);
+      await approval.getByText("Capture once").waitFor();
+      assert.match(await approval.innerText(), /primary display locally/);
+      assert.equal(await approval.locator("img").count(), 0);
+      assert.equal(await approval.getByText("Share once").count(), 0);
+      assert.deepEqual(decisions, approved);
+    }
+    async function captureOnce() {
+      await approval.getByText("Capture once").click();
+      approved.push({ type: "approve", id: capture.id, allow: true });
+    }
+    async function openReview() {
+      await ask();
+      await captureOnce();
+      await approval.locator("button:enabled").filter({ hasText: "Share once" }).waitFor();
+      assert.deepEqual(decisions, approved);
+      assert.match(await approval.innerText(), /Test Vision.*speech provider/);
+      assert.equal(await approval.locator("pre").textContent(), look.question);
+      assert.equal(await page.evaluate(() => {
+        const image = document.querySelector("#approval img");
+        window.oldImage = image;
+        window.oldShare = document.querySelector("#approval button:last-child");
+        return image.naturalWidth === 1200 && document.images.length === 1 &&
+          !document.querySelector(".workspace").outerHTML.includes("data:image/");
+      }), true);
+    }
+    async function cleared() {
+      await approval.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => {
+        window.oldShare?.click();
+        return !window.oldImage?.hasAttribute("src") && !document.images.length &&
+          !document.body.outerHTML.includes("data:image/") &&
+          !JSON.stringify([localStorage, sessionStorage, history.state]).includes("data:image/");
+      }), true);
+      assert.deepEqual(decisions, approved);
+    }
+    await ask();
+    await approval.getByRole("button", { name: "Decline", exact: true }).click();
+    approved.push({ type: "approve", id: capture.id, allow: false });
+    await page.locator("#steps .cancelled").filter({ hasText: "Capture primary display locally" }).waitFor();
+    await cleared();
+    await openReview();
+    await approval.getByText("Expand preview").click();
+    assert.equal(await approval.locator("figure").evaluate(el => el.scrollWidth > el.clientWidth &&
+      document.documentElement.scrollWidth <= innerWidth), true);
+    await approval.getByText("Fit preview").click();
+    await approval.getByRole("button", { name: "Decline", exact: true }).click();
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#steps .cancelled").filter({ hasText: "Share screenshot and question" }).waitFor();
+    await page.locator("#steps .done").filter({ hasText: "Capture primary display locally" }).waitFor();
+    await cleared();
+    await openReview();
+    await approval.getByText("Share once").click();
+    approved.push({ type: "approve", id: review.id, allow: true });
+    await page.locator("#steps li:last-child.done").waitFor();
+    await cleared();
+    await openReview();
+    await page.locator("#stop").click();
+    send(review);
+    await cleared();
+    await ask();
+    review.id = capture.id;
+    await captureOnce();
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#notice").filter({ hasText: "Screenshot review unavailable" }).waitFor();
+    await page.locator("#steps li:last-child.cancelled").waitFor();
+    await cleared();
+    await ask();
+    review.frame = "https://example.invalid/never-request";
+    await captureOnce();
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#steps li:last-child.cancelled").waitFor();
+    await cleared();
+    await ask();
+    review.action = { ...look, question: "A different question?" };
+    await captureOnce();
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#steps li:last-child.cancelled").waitFor();
+    await cleared();
+    await ask();
+    review.frame = "data:image/jpeg;base64,/9j/AQID/9k=";
+    await captureOnce();
+    await approval.getByText(/Can’t display this image/).waitFor();
+    assert.equal(await approval.getByText("Share once").isDisabled(), true);
+    await approval.getByRole("button", { name: "Decline", exact: true }).click();
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#steps li:last-child.cancelled").waitFor();
+    await cleared();
+    await ask();
+    review.remaining_ms = 0;
+    await captureOnce();
+    await page.locator("#notice").filter({ hasText: "Review expired" }).waitFor();
+    await cleared();
+    await openReview();
+    // Dropping the frame on a repeated review must not turn Capture once
+    // into a way to share without the user seeing the image.
+    send({ ...review, frame: undefined });
+    approved.push({ type: "approve", id: review.id, allow: false });
+    await page.locator("#notice").filter({ hasText: "Screenshot review unavailable" }).waitFor();
+    await page.locator("#steps li:last-child.cancelled small").filter({ hasText: "Cancelled" }).waitFor();
+    await cleared();
+    await openReview();
+    send({ type: "action", id: review.id, action: look, status: "cancelled" });
+    await cleared();
+    await openReview();
     await reconnect("local");
+    assert.equal(await page.locator("#mode").textContent(), "Preview only");
+    await cleared();
     assert.equal(await page.locator("#list-windows").isVisible(), false);
     send(listing);
     send(found);
     await page.getByText("List visible windows").waitFor();
     assert.equal(await list.count(), 0);
     assert.equal(await buttons.count(), 0);
-    assert.equal(decisions.length, 3);
+    assert.deepEqual(decisions, approved);
     assert.equal(await page.evaluate(() => window.captureAttempts), 0);
     assert.deepEqual(errors, []);
-    console.log("Chromium model details, planner and worker status, narrow layout, keyboard fallback and reconnect passed.");
+    console.log("Chromium model details, launch-only, screenshot consent, desktop file review, narrow layout and reconnect passed.");
   } finally {
     await page.close();
   }

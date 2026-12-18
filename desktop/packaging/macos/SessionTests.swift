@@ -221,6 +221,15 @@ import FoundationNetworking
         let api = standard.launch(live: false, apiKey: "active", whisper: nil)!
         precondition(api.arguments == ["--launcher", "--api"] && api.environment == ["OPENAI_API_KEY": "active"])
         precondition(api.panel.matches(["Preview only", "#mic-icon", "false"]))
+        let limited = standard.launch(live: true, launchOnly: true, apiKey: "active", whisper: nil)!
+        precondition(limited.arguments == ["--launcher", "--launch-only", "--api"])
+        precondition(limited.panel.live && limited.panel.launchOnly)
+        precondition(limited.panel.matches(["Launch only", "#mic-icon", "false"]))
+        precondition(!limited.panel.matches(["Live control", "#mic-icon", "false"]))
+        precondition(!limited.panel.matches(["Preview only", "#mic-icon", "false"]))
+        let reset = standard.launch(live: false, launchOnly: true, apiKey: nil, whisper: nil)!
+        precondition(reset.arguments == ["--launcher"] && !reset.panel.live && !reset.panel.launchOnly)
+        precondition(reset.panel.matches(["Preview only", "#keyboard", "false"]))
 
         var all = managed.merging(custom) { _, new in new }.merging(ambient) { _, new in new }
         all["RT_PRIME_TEAM_ID"] = "private-team"
@@ -246,6 +255,10 @@ import FoundationNetworking
         precondition(preview.panel.matches(["Preview only", "#keyboard", "false"]))
         precondition(!preview.panel.matches(["Preview only", "#mic-icon", "false"]))
         precondition(!preview.panel.matches(["Live control", "#keyboard", "false"]))
+        let isolated = smoke.launch(live: true, launchOnly: true, apiKey: "active", whisper: "/current")!
+        precondition(isolated.arguments == preview.arguments && isolated.environment == preview.environment)
+        precondition(isolated.panel.matches(["Preview only", "#keyboard", "false"]))
+        precondition(!isolated.panel.matches(["Launch only", "#keyboard", "false"]))
     }
 
     static func checkGatewayProfile() throws {
@@ -407,6 +420,13 @@ import FoundationNetworking
         let launch = explicit.launch(live: true, apiKey: nil, whisper: nil, remote: explicit.initialRemote)!
         precondition(launch.environment == env && launch.arguments == ["--launcher", "--live"])
         precondition(launch.panel.matches(["Live control", "#mic-icon", "true"]))
+        precondition(!launch.panel.matches(["Launch only", "#mic-icon", "true"]))
+        let limited = explicit.launch(live: true, launchOnly: true, apiKey: nil, whisper: nil,
+                                      remote: explicit.initialRemote)!
+        precondition(limited.environment == env && limited.arguments == ["--launcher", "--launch-only"])
+        precondition(limited.panel.matches(["Launch only", "#mic-icon", "true"]))
+        precondition(!limited.panel.matches(["Launch only", "#mic-icon", "false"]))
+        precondition(limited.panel.connection(after: .ready, controls: ["Live control", "#mic-icon", "true"]) == .invalid)
         precondition(!launch.panel.matches(["Live control", "#mic-icon", "false"]))
         precondition(!launch.panel.matches(["Live control", "#mic-icon"]))
         precondition(explicit.launch(live: true, apiKey: "mixed", whisper: nil, remote: remote) == nil)

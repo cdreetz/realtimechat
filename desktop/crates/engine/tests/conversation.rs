@@ -1,5 +1,5 @@
 use rt_engine::{Effect, Engine, Input};
-use rt_protocol::{Action, App, Layout};
+use rt_protocol::{Action, App, ChromeMode, Corner, Layout};
 
 fn listening(online: bool) -> Engine {
     let mut e = Engine::new(online);
@@ -2139,4 +2139,230 @@ fn noisy_window_goals_stay_private_until_a_strict_final() {
         &e.push(commit("Why is there condensation in the window frame?"), 1),
         false,
     );
+}
+
+fn hold_every_prefix(e: &mut Engine, text: &str) {
+    e.mark_voice();
+    for (i, end) in text
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .enumerate()
+    {
+        let prefix = &text[..end];
+        let at = i as u64 * 1000;
+        assert!(e.push(partial(prefix), at).is_empty(), "{prefix}");
+        assert!(e.push(partial(prefix), at + 250).is_empty(), "{prefix}");
+        assert!(e.push(Input::Tick, at + 900).is_empty(), "{prefix}");
+    }
+}
+
+#[test]
+fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
+    for (text, mode) in [
+        ("Open Chrome.", ChromeMode::Open),
+        ("Please launch Google Chrome", ChromeMode::Open),
+        ("Open a NEW Chrome window.", ChromeMode::NewWindow),
+        ("Open a new window in Google Chrome.", ChromeMode::NewWindow),
+        (
+            "Open two new Chrome windows side by side.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open 2 new chrome windows, and put one on each side of the view",
+            ChromeMode::Pair,
+        ),
+        (
+            "Can you open two Google Chrome windows and put them side by side?",
+            ChromeMode::Pair,
+        ),
+    ] {
+        assert_eq!(rt_engine::chrome_request(text), Some(mode), "{text}");
+        let mut e = listening(true);
+        hold_every_prefix(&mut e, text);
+        let events = e.push(commit(text), 40_000);
+        let id = dispatch(&events, Action::Chrome { mode }, false);
+        assert_eq!(events.len(), 1);
+        assert!(e.private_input());
+        assert!(e.push(result(id), 40_001).contains(&Effect::Done));
+        assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+    }
+    for text in ["Open Safari", "Open the browser"] {
+        assert_eq!(rt_engine::chrome_request(text), None);
+        dispatch(
+            &listening(true).push(commit(text), 1),
+            Action::OpenApp { app: App::Browser },
+            false,
+        );
+    }
+}
+
+#[test]
+fn unsupported_spaces_minimize_or_mixed_requests_do_not_run_a_subset() {
+    let full = "Go to mac desktop 2, min any apps that are open there, then open 2 new chrome windows, and put one on each side of the view";
+    for text in [
+        full,
+        "Open Chrome and minimize all apps.",
+        "Open Chrome, then open Safari.",
+        "Open the browser and open a new Chrome window.",
+        "Open two Chrome windows on separate Spaces.",
+        "Open 3 new Chrome windows side by side.",
+        "Don't open Chrome.",
+        "“Open Chrome” is what she said.",
+        "Open a new Chrome window if I ask you.",
+        "Open Chrome, actually cancel.",
+        "Open the file on the top right of my desktop and delete it.",
+        "Open the file on the right.",
+        "Open the file on the top right or bottom left of my desktop.",
+        "Do not open the top right desktop file.",
+    ] {
+        assert_eq!(rt_engine::chrome_request(text), None);
+        let mut e = listening(true);
+        if text == full {
+            hold_every_prefix(&mut e, text);
+        }
+        let events = e.push(commit(text), 40_000);
+        assert!(events.contains(&Effect::Done), "{text}: {events:?}");
+        assert!(e.private_input());
+        assert_eq!(
+            (e.stats().actions, e.stats().speculations, e.stats().rounds),
+            (0, 0, 0)
+        );
+        if text == full {
+            assert!(events
+                .iter()
+                .any(|event| matches!(event, Effect::Reply { text }
+                if text.contains("Spaces") && text.contains("minimize"))));
+        }
+    }
+}
+
+#[test]
+fn visual_answers_wait_for_a_successful_live_share_and_stay_out_of_history() {
+    for text in [
+        "What am I looking at?",
+        "What’s on my screen?",
+        "What does this say?",
+        "Describe my screen.",
+        "Can you read what's on my screen?",
+        "What does the error on my screen say?",
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        hold_every_prefix(&mut e, text);
+        let events = e.push(commit(text), 40_000);
+        let id = dispatch(
+            &events,
+            Action::Look {
+                question: text.into(),
+            },
+            false,
+        );
+        assert_eq!(events.len(), 1);
+        assert!(e.private_input());
+        let answer = "The highlighted value is twenty. ".repeat(18);
+        let reply = e.push(
+            Input::ActionResult {
+                id,
+                ok: true,
+                detail: answer.clone(),
+            },
+            40_100,
+        );
+        assert!(reply.contains(&Effect::Reply { text: answer }));
+        assert!(reply
+            .iter()
+            .any(|event| matches!(event, Effect::Speak { text } if text.contains("twenty"))));
+        assert!(reply.contains(&Effect::Done));
+        assert!(e.private_input());
+        assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+    }
+    for (live, ok) in [(true, false), (false, true)] {
+        let mut e = listening(true).with_live_guidance(live);
+        let question = "What am I looking at?";
+        let id = dispatch(
+            &e.push(commit(question), 1),
+            Action::Look {
+                question: question.into(),
+            },
+            false,
+        );
+        let events = e.push(
+            Input::ActionResult {
+                id,
+                ok,
+                detail: "Private detail".into(),
+            },
+            2,
+        );
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Effect::Speak { text } if text.contains("Private"))));
+        assert!(e.private_input());
+    }
+}
+
+#[test]
+fn only_an_explicit_desktop_file_and_one_corner_can_reach_review() {
+    for (text, corner) in [
+        (
+            "Open the file on the top right of my desktop.",
+            Corner::TopRight,
+        ),
+        ("Open the desktop file in the top left.", Corner::TopLeft),
+        (
+            "Open the file in the bottom-right corner of the desktop.",
+            Corner::BottomRight,
+        ),
+        ("Open the bottom left desktop file.", Corner::BottomLeft),
+        ("Open top right desktop file.", Corner::TopRight),
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        hold_every_prefix(&mut e, text);
+        let events = e.push(commit(text), 40_000);
+        let id = dispatch(&events, Action::DesktopFile { corner }, false);
+        assert!(e.private_input());
+        let events = e.push(
+            Input::ActionResult {
+                id,
+                ok: true,
+                detail: "Private filename".into(),
+            },
+            40_001,
+        );
+        assert!(events.contains(&Effect::Done));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Effect::Speak { text } if text.contains("Private"))));
+        assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+    }
+}
+
+#[test]
+fn model_calls_cannot_trigger_chrome_screenshot_or_desktop_file() {
+    for action in [
+        Action::Chrome {
+            mode: ChromeMode::Open,
+        },
+        Action::Look {
+            question: "What does this say?".into(),
+        },
+        Action::DesktopFile {
+            corner: Corner::TopRight,
+        },
+    ] {
+        assert!(serde_json::from_value::<Action>(serde_json::to_value(&action).unwrap()).is_err());
+        let mut e = listening(true);
+        let id = plan(&e.push(commit("What is snow?"), 1), false);
+        let events = e.push(
+            Input::ModelDone {
+                id,
+                calls: vec![OPEN, action],
+            },
+            2,
+        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, Effect::Error { .. })));
+        assert_eq!(e.stats().actions, 0);
+    }
 }

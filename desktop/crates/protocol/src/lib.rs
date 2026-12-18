@@ -25,9 +25,38 @@ pub enum Layout {
     BottomRight,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeMode {
+    Open,
+    NewWindow,
+    Pair,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    #[serde(skip_deserializing)]
+    Chrome {
+        mode: ChromeMode,
+    },
+    #[serde(skip_deserializing)]
+    Look {
+        question: String,
+    },
+    #[serde(skip_deserializing)]
+    DesktopFile {
+        corner: Corner,
+    },
     OpenApp {
         app: App,
     },
@@ -84,6 +113,14 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn local_only(&self) -> bool {
+        self.uses_window_session()
+            || matches!(
+                self,
+                Self::Look { .. } | Self::DesktopFile { .. } | Self::Chrome { .. }
+            )
+    }
+
     pub fn uses_window_controls(&self) -> bool {
         matches!(self, Self::InspectWindow { .. } | Self::PressControl { .. })
     }

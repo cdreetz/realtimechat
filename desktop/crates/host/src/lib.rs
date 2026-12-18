@@ -4,6 +4,8 @@
 #[cfg(any(target_os = "macos", test))]
 mod ax_policy;
 mod controls;
+mod desktop_file;
+pub use desktop_file::DesktopFile;
 mod insertion;
 mod lifetime;
 mod windows;
@@ -150,11 +152,18 @@ pub fn execute(action: &Action) -> Result<String, String> {
 pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<String, String> {
     let guard = Guard {
         cancelled,
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline: Instant::now()
+            + Duration::from_secs(if matches!(action, Action::Chrome { .. }) {
+                6
+            } else {
+                3
+            }),
     };
     guard.check()?;
     match action {
-        Action::ListWindows
+        Action::Look { .. }
+        | Action::DesktopFile { .. }
+        | Action::ListWindows
         | Action::FocusWindow { .. }
         | Action::PlaceWindow { .. }
         | Action::InspectWindow { .. }
