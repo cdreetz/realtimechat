@@ -18,64 +18,130 @@ fn polite<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
     }
 }
 
+// Keep voice greetings out of the window-control, file and screen grammars.
+fn chrome_words<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
+    let words = match words {
+        ["hey" | "okay" | "ok", ",", rest @ ..] | ["hey" | "okay" | "ok", rest @ ..] => rest,
+        _ => words,
+    };
+    let words = match words {
+        ["please", ",", rest @ ..] | ["please", rest @ ..] => rest,
+        _ => words,
+    };
+    polite(words)
+}
+
+fn chrome_name<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    let words = words.strip_prefix(&["google"]).unwrap_or(words);
+    let rest = words.strip_prefix(&["chrome"])?;
+    Some(rest.strip_prefix(&["browser"]).unwrap_or(rest))
+}
+
+fn chrome_windows<'a, 'b>(words: &'a [&'b str], noun: &'static str) -> Option<&'a [&'b str]> {
+    match words {
+        [window, "in" | "of", name @ ..] if *window == noun => chrome_name(name),
+        _ => chrome_name(words)?.strip_prefix(&[noun]),
+    }
+}
+
 fn chrome(words: &[&str]) -> Option<ChromeMode> {
+    // This exact trailing reassurance never conditions the operation on
+    // browser state. All other "if" clauses and corrections remain vetoed.
+    let words = match words {
+        [cmd @ .., "even", "if", "it" | "chrome", "is", "already", "open" | "running"]
+        | [cmd @ .., "even", "if", "it's" | "chrome's", "already", "open" | "running"]
+        | [cmd @ .., "even", "if", "google", "chrome", "is", "already", "open" | "running"] => {
+            cmd.strip_suffix(&[","]).unwrap_or(cmd)
+        }
+        _ => words,
+    };
+    if veto(words) {
+        return None;
+    }
     let words = match words {
         ["open" | "launch" | "start", "up", rest @ ..]
         | ["open" | "launch" | "start", rest @ ..] => rest,
         _ => return None,
     };
     let words = words.strip_prefix(&["the"]).unwrap_or(words);
-    if matches!(
-        words,
-        ["chrome"] | ["google", "chrome"] | ["chrome", "browser"] | ["google", "chrome", "browser"]
-    ) {
-        return Some(ChromeMode::Open);
+    if let Some(rest) = chrome_name(words) {
+        return match rest {
+            [] => Some(ChromeMode::Open),
+            ["in", "a", "new" | "fresh", "window"] | ["in", "new" | "another", "window"] => {
+                Some(ChromeMode::NewWindow)
+            }
+            _ => None,
+        };
     }
-    let words = words.strip_prefix(&["a"]).unwrap_or(words);
-    if matches!(
-        words,
-        ["new", "chrome", "window"]
-            | ["new", "google", "chrome", "window"]
-            | ["new", "window", "in", "chrome"]
-            | ["new", "window", "in", "google", "chrome"]
-    ) {
-        return Some(ChromeMode::NewWindow);
+    if let ["a", "new" | "fresh" | "brand-new", rest @ ..]
+    | ["a", "brand", "new", rest @ ..]
+    | ["new" | "another" | "fresh", rest @ ..] = words
+    {
+        return chrome_windows(rest, "window")?
+            .is_empty()
+            .then_some(ChromeMode::NewWindow);
     }
-    let ["two" | "2", rest @ ..] = words else {
-        return None;
-    };
-    let rest = rest.strip_prefix(&["new"]).unwrap_or(rest);
-    let rest = match rest {
-        ["chrome", "windows", rest @ ..]
-        | ["google", "chrome", "windows", rest @ ..]
-        | ["windows", "in", "chrome", rest @ ..]
-        | ["windows", "in", "google", "chrome", rest @ ..] => rest,
+    let rest = match words {
+        ["two" | "2", rest @ ..] | ["a", "pair", "of", rest @ ..] => rest,
         _ => return None,
     };
+    let rest = rest.strip_prefix(&["new"]).unwrap_or(rest);
+    if let ["side-by-side", pair @ ..] | ["side", "by", "side", pair @ ..] = rest {
+        return chrome_windows(pair, "windows")?
+            .is_empty()
+            .then_some(ChromeMode::Pair);
+    }
+    let rest = chrome_windows(rest, "windows")?;
     let rest = rest.strip_prefix(&[","]).unwrap_or(rest);
     let layout = match rest {
-        ["and" | "then", "put" | "place" | "arrange", rest @ ..] => rest,
+        ["and", "then", "put" | "place" | "arrange" | "tile", rest @ ..]
+        | ["and" | "then", "put" | "place" | "arrange" | "tile", rest @ ..] => rest,
         _ => rest,
     };
+    let layout = layout.strip_prefix(&["them"]).unwrap_or(layout);
+    let tiled = match layout {
+        ["side", "by", "side", tail @ ..]
+        | ["side-by-side", tail @ ..]
+        | ["next", "to", "each", "other", tail @ ..] => {
+            matches!(
+                tail,
+                [] | ["on", "the" | "my", "screen" | "display" | "monitor"]
+            )
+        }
+        ["one", "on", "each" | "either", "side", tail @ ..] => screen_tail(tail),
+        ["one", rest @ ..] => {
+            let and = rest.iter().position(|word| *word == "and")?;
+            let first = rest[..and].strip_suffix(&[","]).unwrap_or(&rest[..and]);
+            let second = match &rest[and + 1..] {
+                ["one", tail @ ..] | ["the", "other", tail @ ..] => tail,
+                _ => return None,
+            };
+            side(first, "left") && side(second, "right")
+                || side(first, "right") && side(second, "left")
+        }
+        _ => false,
+    };
+    tiled.then_some(ChromeMode::Pair)
+}
+
+fn side(words: &[&str], direction: &str) -> bool {
+    let words = words.strip_prefix(&["on"]).unwrap_or(words);
+    let words = words.strip_prefix(&["the"]).unwrap_or(words);
+    let Some(tail) = words.strip_prefix(&[direction]) else {
+        return false;
+    };
+    screen_tail(tail.strip_prefix(&["side"]).unwrap_or(tail))
+}
+
+fn screen_tail(tail: &[&str]) -> bool {
     matches!(
-        layout,
-        ["side", "by", "side"]
-            | ["side-by-side"]
-            | ["them", "side", "by", "side"]
-            | ["them", "side-by-side"]
-            | ["one", "on", "each", "side"]
-            | [
-                "one",
-                "on",
-                "each",
-                "side",
-                "of",
-                "the" | "my",
-                "view" | "screen" | "display"
-            ]
-            | ["one", "on", "the", "left", "and", "one", "on", "the", "right"]
+        tail,
+        [] | [
+            "of",
+            "the" | "my",
+            "view" | "screen" | "display" | "monitor"
+        ]
     )
-    .then_some(ChromeMode::Pair)
 }
 
 fn corner(words: &[&str]) -> Option<Corner> {
@@ -241,12 +307,14 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
         .unwrap_or(&normalized);
     let tokens: Vec<_> = normalized.split_whitespace().collect();
     let words = polite(&tokens);
+    let spoken = chrome_words(&tokens);
     // This loose scan can only block execution. Do not strip quotes,
     // arbitrary punctuation or clause boundaries from a real command.
     let mut has_chrome = false;
     let mut has_open = false;
     let mut has_file = false;
     let mut minimize = false;
+    let mut workspace = false;
     let mut chrome_command = false;
     for word in normalized.split(|c: char| !c.is_alphanumeric()) {
         match word {
@@ -254,6 +322,9 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
             "open" => has_open = true,
             "file" => has_file = true,
             "minimize" | "minimise" | "min" => minimize = true,
+            "desktop" | "desktops" | "space" | "spaces" | "workspace" | "workspaces" => {
+                workspace = true
+            }
             "new" | "launch" | "start" | "create" | "put" | "move" | "arrange" | "switch"
             | "focus" | "bring" | "maximize" | "snap" | "press" | "click" => chrome_command = true,
             _ => {}
@@ -267,24 +338,44 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
                     "windows" | "window" | "apps" | "app" | "applications" | "everything"
                 )
             })))
+        || (has_chrome && workspace && (has_open || chrome_command))
+        || (!is_final
+            && matches!(
+                spoken,
+                ["minimize" | "minimise" | "min", ..]
+                    | ["go" | "switch"]
+                    | ["go" | "switch", "to", "mac" | "the" | "my"]
+                    | ["go" | "switch", "to"]
+            ))
         || matches!(
-            words,
-            ["go" | "switch", "to", "desktop" | "space", ..]
-                | ["go" | "switch", "to", "mac", "desktop" | "space", ..]
+            spoken,
+            ["go" | "switch", "to", "desktop" | "space" | "workspace", ..]
+                | [
+                    "go" | "switch",
+                    "to",
+                    "mac" | "the" | "my",
+                    "desktop" | "space" | "workspace",
+                    ..
+                ]
                 | ["switch", "spaces", ..]
         )
     {
         return Some(held(Question::Workspaces, None, is_final));
     }
     if has_chrome && (has_open || chrome_command) {
-        let action = if is_final && !veto(words) {
-            chrome(words)
+        let action = if is_final && !text.chars().any(char::is_control) {
+            chrome(spoken)
                 .map(|mode| Action::Chrome { mode })
                 .or_else(|| {
-                    native_window(words).filter(|action| matches!(
-                    action, Action::FocusWindow { target } | Action::PlaceWindow { target, .. }
-                        if matches!(target.as_str(), "chrome" | "google chrome")
-                ))
+                    if veto(words) {
+                        return None;
+                    }
+                    native_window(words).filter(|action| {
+                        matches!(
+                            action, Action::FocusWindow { target } | Action::PlaceWindow { target, .. }
+                                if matches!(target.as_str(), "chrome" | "google chrome")
+                        )
+                    })
                 })
         } else {
             None
@@ -304,7 +395,7 @@ pub(super) fn parse(text: &str, is_final: bool) -> Option<Intent> {
             is_final,
         ));
     }
-    if (!is_final && prefix(words))
+    if (!is_final && (prefix(words) || matches!(spoken, [] | ["can" | "could" | "would" | "will"])))
         || matches!(
             words,
             ["what", "am", "i", "looking", "at", ..]

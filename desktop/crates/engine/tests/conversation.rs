@@ -2289,8 +2289,21 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
     for (text, mode) in [
         ("Open Chrome.", ChromeMode::Open),
         ("Please launch Google Chrome", ChromeMode::Open),
+        ("Hey, can you please open up Google Chrome?", ChromeMode::Open),
+        ("Please, open Chrome.", ChromeMode::Open),
         ("Open a NEW Chrome window.", ChromeMode::NewWindow),
         ("Open a new window in Google Chrome.", ChromeMode::NewWindow),
+        ("Open Chrome in a new window.", ChromeMode::NewWindow),
+        ("Open another Google Chrome window.", ChromeMode::NewWindow),
+        ("Open a brand new Google Chrome window.", ChromeMode::NewWindow),
+        (
+            "Okay, could you open a new Chrome browser window, even if Chrome is already open?",
+            ChromeMode::NewWindow,
+        ),
+        (
+            "Open a fresh window in Google Chrome even if it’s already running.",
+            ChromeMode::NewWindow,
+        ),
         (
             "Open two new Chrome windows side by side.",
             ChromeMode::Pair,
@@ -2301,6 +2314,30 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
         ),
         (
             "Can you open two Google Chrome windows and put them side by side?",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open two new side-by-side windows in Chrome.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open a pair of Chrome windows next to each other.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open two new windows in Google Chrome and then put one on either side of my screen.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open two Chrome windows, one on the left side of the screen, and the other on the right.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open two new Chrome windows and tile them side by side on my monitor.",
+            ChromeMode::Pair,
+        ),
+        (
+            "Open two Chrome windows and put one on the right and one on the left.",
             ChromeMode::Pair,
         ),
     ] {
@@ -2325,15 +2362,97 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
 }
 
 #[test]
+fn chrome_mixed_requests_require_a_separately_validated_question() {
+    // The app can split a final and pass only this exact launch clause
+    // to chrome_request. The engine alone cannot execute a subset.
+    for (launch, mode, suffix) in [
+        (
+            "Hey can you open Chrome",
+            ChromeMode::Open,
+            "and tell me a joke",
+        ),
+        (
+            "Open Chrome in a new window",
+            ChromeMode::NewWindow,
+            "and explain gravity",
+        ),
+        (
+            "Open a new Chrome window even if it's already open",
+            ChromeMode::NewWindow,
+            "and check the weather in Austin tomorrow",
+        ),
+        (
+            "Open two Chrome windows, one on the left and the other on the right",
+            ChromeMode::Pair,
+            "and tell me about Mars",
+        ),
+    ] {
+        let mixed = format!("{launch} {suffix}");
+        assert_eq!(rt_engine::chrome_request(launch), Some(mode));
+        assert_eq!(rt_engine::chrome_request(&mixed), None);
+        let mut e = listening(true);
+        hold_every_prefix(&mut e, &mixed);
+        let events = e.push(commit(&mixed), 40_000);
+        assert!(events.contains(&Effect::Done));
+        assert!(e.private_input());
+        assert_eq!(
+            (e.stats().actions, e.stats().speculations, e.stats().rounds),
+            (0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn chrome_partial_launch_does_not_survive_a_space_change_or_cancel() {
+    for final_text in [
+        "Open Chrome in a new window on desktop two.",
+        "Open two Chrome windows on different Spaces and explain gravity.",
+        "Open Chrome, minimize every window, and check the weather in Austin.",
+        "Hey, open a new Chrome window, scratch that.",
+        "Open Chrome in a new window if Chrome is already open.",
+        "Open Chrome in a new window even if it's already open, then read my inbox.",
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        for (at, partial_text) in [
+            (100, "Open Chrome."),
+            (1200, "Open Chrome in a new window."),
+            (2300, final_text),
+        ] {
+            assert!(e.push(partial(partial_text), at).is_empty());
+            assert!(e.push(Input::Tick, at + 900).is_empty());
+        }
+        assert_eq!(rt_engine::chrome_request(final_text), None);
+        let events = e.push(commit(final_text), 3400);
+        assert!(events.contains(&Effect::Done), "{final_text}: {events:?}");
+        assert!(e.private_input());
+        assert_eq!(
+            (e.stats().actions, e.stats().speculations, e.stats().rounds),
+            (0, 0, 0)
+        );
+    }
+}
+
+#[test]
 fn unsupported_spaces_minimize_or_mixed_requests_do_not_run_a_subset() {
     let full = "Go to mac desktop 2, min any apps that are open there, then open 2 new chrome windows, and put one on each side of the view";
+    let minimize = "Hey, could you minimize all apps then open a new Google Chrome window?";
+    let spaces = "Hey, can you go to desktop two and open two new Chrome windows side by side?";
     for text in [
         full,
+        minimize,
+        spaces,
         "Open Chrome and minimize all apps.",
         "Open Chrome, then open Safari.",
         "Open the browser and open a new Chrome window.",
         "Open two Chrome windows on separate Spaces.",
         "Open 3 new Chrome windows side by side.",
+        "Open two Chrome windows, one left and one left.",
+        "Open two Chrome windows, one on each side of different monitors.",
+        "Open Chrome in a new tab.",
+        "Open Chrome and a new window.",
+        "Open Chrome in a new\nwindow.",
+        "She said open a new Chrome window, even if Chrome is already running.",
         "Don't open Chrome.",
         "“Open Chrome” is what she said.",
         "Open a new Chrome window if I ask you.",
@@ -2345,7 +2464,7 @@ fn unsupported_spaces_minimize_or_mixed_requests_do_not_run_a_subset() {
     ] {
         assert_eq!(rt_engine::chrome_request(text), None);
         let mut e = listening(true);
-        if text == full {
+        if [full, minimize, spaces].contains(&text) {
             hold_every_prefix(&mut e, text);
         }
         let events = e.push(commit(text), 40_000);
@@ -2355,7 +2474,7 @@ fn unsupported_spaces_minimize_or_mixed_requests_do_not_run_a_subset() {
             (e.stats().actions, e.stats().speculations, e.stats().rounds),
             (0, 0, 0)
         );
-        if text == full {
+        if [full, minimize, spaces].contains(&text) {
             assert!(events
                 .iter()
                 .any(|event| matches!(event, Effect::Reply { text }
