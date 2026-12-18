@@ -154,6 +154,10 @@ async def exercise(ui, connections, env, wm, scenario):
                         timings["question_to_" + key] = round(timings[key] - timings["question_sent_ms"], 2)
             # Panel rejects any extra model start, action or reply before the
             # heartbeat echo. The host cannot have verified activation yet.
+            if scenario == "slow_launch":
+                # Model a slow cold start past the old 350 ms geometry limit.
+                # A premature failure or a replay fails the heartbeat barrier.
+                await asyncio.sleep(0.45)
             await ui.barrier()
             assert stopped(wm) and not visible(env, "XCalc")
     finally:
@@ -204,7 +208,7 @@ async def main(binary):
     assert Path("/usr/bin/xcalc").is_file() and not Path("/usr/bin/gnome-calculator").exists(), \
         "Use a disposable XCalc-only test image"
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
-    for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn"):
+    for scenario in ("finish", "stop", "next_turn", "early_same_turn", "early_next_turn", "slow_launch"):
         await asyncio.wait_for(trial(binary, scenario), 25)
 
 

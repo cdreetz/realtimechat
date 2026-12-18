@@ -372,10 +372,22 @@ impl Display {
         self.ready(guard, || Ok(self.active()? == Some(id)))
     }
 
-    fn ready(&self, guard: &Guard, mut probe: impl FnMut() -> Result<bool>) -> Result<()> {
-        let limit = Instant::now() + Duration::from_millis(350);
-        while !probe()? {
+    fn ready(&self, guard: &Guard, probe: impl FnMut() -> Result<bool>) -> Result<()> {
+        self.verify_until(guard, Duration::from_millis(350), probe)
+    }
+
+    fn verify_until(
+        &self,
+        guard: &Guard,
+        budget: Duration,
+        mut probe: impl FnMut() -> Result<bool>,
+    ) -> Result<()> {
+        let limit = (Instant::now() + budget).min(guard.deadline);
+        loop {
             guard.check()?;
+            if probe()? {
+                return Ok(());
+            }
             if Instant::now() >= limit {
                 return Err(
                     "Could not verify the requested window change in time, check the desktop"
@@ -384,7 +396,6 @@ impl Display {
             }
             thread::sleep(Duration::from_millis(5));
         }
-        Ok(())
     }
 
     fn snap(
@@ -499,7 +510,9 @@ impl Display {
                 // Openbox publishes the stacking list before it maps and
                 // activates the new client. Returning on list membership alone
                 // lets a following focus action race the launch's late focus.
-                self.ready(guard, || {
+                // A cold process can take longer than focus or geometry
+                // changes. Observe immediately and never repeat the launch.
+                self.verify_until(guard, Duration::from_millis(1500), || {
                     let Some(active) = self.active()? else {
                         return Ok(false);
                     };
