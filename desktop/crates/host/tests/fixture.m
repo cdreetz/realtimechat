@@ -38,10 +38,29 @@
 }
 @end
 
+// Act like a user selecting the emoji between AXSelectedTextRange and
+// AXSelectedTextRanges. Keep the same focused text area and document.
+@interface SelectionEditor : NSTextView
+@property NSUInteger readsUntilSelection;
+@end
+
+@implementation SelectionEditor
+- (NSRange)accessibilitySelectedTextRange {
+    return self.selectedRange;
+}
+- (NSArray<NSValue *> *)accessibilitySelectedTextRanges {
+    if (self.readsUntilSelection > 0) {
+        self.readsUntilSelection -= 1;
+        if (self.readsUntilSelection == 0) self.selectedRange = NSMakeRange(1, 2);
+    }
+    return self.selectedRanges;
+}
+@end
+
 @interface Fixture : NSObject <NSApplicationDelegate>
 @property(strong) DocumentWindow *window;
-@property(strong) NSTextView *first;
-@property(strong) NSTextView *other;
+@property(strong) SelectionEditor *first;
+@property(strong) SelectionEditor *other;
 @property NSUInteger presses;
 @end
 
@@ -50,8 +69,8 @@
     self.presses++;
 }
 
-- (NSTextView *)editorAt:(CGFloat)y {
-    NSTextView *view = [[NSTextView alloc] initWithFrame:NSMakeRect(10, y, 360, 50)];
+- (SelectionEditor *)editorAt:(CGFloat)y {
+    SelectionEditor *view = [[SelectionEditor alloc] initWithFrame:NSMakeRect(10, y, 360, 50)];
     view.richText = NO;
     view.editable = YES;
     view.selectable = YES;
@@ -62,6 +81,7 @@
 
 - (void)command:(NSString *)op {
     if ([op isEqual:@"reset"]) {
+        self.first.readsUntilSelection = 0;
         self.window.armAfterDocumentRead = NO;
         self.window.switchOnButtonCheck = NO;
         self.window.documentID = @"file:///rt-ax-test/A";
@@ -74,6 +94,10 @@
         self.window.documentID = @"file:///rt-ax-test/B";
     } else if ([op isEqual:@"switch-on-check"]) {
         self.window.armAfterDocumentRead = YES;
+    } else if ([op isEqual:@"select-on-check"]) {
+        // The first read is commit's reservation check, the second is
+        // its last caret check just before setting AXSelectedText.
+        self.first.readsUntilSelection = 2;
     } else if ([op isEqual:@"caret"]) {
         self.first.selectedRange = NSMakeRange(1, 0);
     } else if ([op isEqual:@"select"]) {

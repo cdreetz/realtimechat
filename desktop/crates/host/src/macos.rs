@@ -403,27 +403,41 @@ impl Element {
         )
     }
 
-    fn caret(&self) -> Result<CFIndex> {
-        let value = self.attribute("AXSelectedTextRange")?;
+    fn decode_range(value: &CFType) -> Result<(CFIndex, CFIndex)> {
         let mut range = CFRange::init(0, 0);
         // SAFETY: check runtime type before decoding kAXValueTypeCFRange (4).
         let decoded = unsafe {
             value.type_of() == AXValueGetTypeID()
                 && AXValueGetValue(value.as_CFTypeRef(), 4, ptr::from_mut(&mut range).cast()) != 0
         };
-        if !decoded || range.location < 0 {
+        if !decoded {
             return Err("Cannot verify the text insertion point".into());
         }
-        if range.length != 0 {
-            return Err("Clear the selection first".into());
-        }
+        Ok((range.location, range.length))
+    }
+
+    fn caret(&self) -> Result<CFIndex> {
+        let single = || Self::decode_range(&self.attribute("AXSelectedTextRange")?);
+        let first = single()?;
         if let Some(raw) = self.optional_attribute("AXSelectedTextRanges")? {
             let ranges = raw.downcast::<CFArray>().ok_or("Unknown selection")?;
             if ranges.len() > 1 {
                 return Err("Clear the selection first".into());
             }
+            if let Some(item) = ranges.get(0) {
+                if item.is_null() {
+                    return Err("Unknown selection".into());
+                }
+                // SAFETY: AXSelectedTextRanges contains CF objects. Retain
+                // the element while its array lives and verify its AX type.
+                let value = unsafe { CFType::wrap_under_get_rule(*item) };
+                return ax_policy::agreed_caret(first, Self::decode_range(&value)?)
+                    .ok_or_else(|| "Selection changed".into());
+            }
         }
-        Ok(range.location)
+        // Some editors omit the optional list or return an empty array
+        // for an insertion point. Recheck the required primary range.
+        ax_policy::agreed_caret(first, single()?).ok_or_else(|| "Selection changed".into())
     }
 }
 

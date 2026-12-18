@@ -76,6 +76,13 @@ pub(super) fn belongs_to<T: PartialEq>(
     pid > 0 && owner == pid && window == expected && top_level == expected
 }
 
+/// AX reports the primary selection and the complete list in separate
+/// calls. A single range in the latter can already be a new selection.
+pub(super) fn agreed_caret(first: (isize, isize), latest: (isize, isize)) -> Option<isize> {
+    let (location, length) = first;
+    (location >= 0 && length == 0 && first == latest).then_some(location)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +159,19 @@ mod tests {
         assert!(!belongs_to(0, 0, &window, &window, &window));
         assert!(!belongs_to(pid, pid, &window, &3, &window));
         assert!(!belongs_to(pid, pid, &window, &window, &sheet));
+    }
+
+    #[test]
+    fn one_reported_range_can_still_invalidate_a_caret() {
+        // UTF-16 offsets in A🙂B. Reading the list after the primary
+        // range can reveal a selected emoji, a selected B or a moved caret.
+        assert_eq!(agreed_caret((3, 0), (3, 0)), Some(3));
+        assert_eq!(agreed_caret((0, 0), (0, 0)), Some(0));
+        for changed in [(1, 2), (3, 1), (1, 0), (-1, 0), (3, -1)] {
+            assert_eq!(agreed_caret((3, 0), changed), None);
+            assert_eq!(agreed_caret(changed, (3, 0)), None);
+        }
+        assert_eq!(agreed_caret((1, 2), (1, 2)), None);
+        assert_eq!(agreed_caret((-1, 0), (-1, 0)), None);
     }
 }

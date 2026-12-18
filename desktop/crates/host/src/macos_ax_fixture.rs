@@ -268,6 +268,16 @@ fn document_and_caret() {
         assert_eq!(fixture.call("read"), changed, "{op}");
     }
 
+    // The primary range still reports the reviewed caret. The final
+    // AXSelectedTextRanges reads a single, newly selected emoji instead.
+    let mut selected = fixture.call("reset");
+    let approved = prepare_insertion(app, &cancelled).unwrap();
+    assert_eq!(fixture.call("select-on-check"), selected);
+    let error = insert_approved(&insert, approved, &cancelled).unwrap_err();
+    assert!(error.starts_with("Destination changed"));
+    selected["range"] = json!([1, 2]);
+    assert_eq!(fixture.call("read"), selected);
+
     fixture.call("reset");
     let approved = prepare_insertion(app, &cancelled).unwrap();
     insert_approved(&insert, approved, &cancelled).unwrap();
