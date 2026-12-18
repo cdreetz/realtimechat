@@ -1,0 +1,4 @@
+{"host":"b","order":1,"mode":"mmap","role":"fg","n":47,"peak_mib":{"Rss":4022.04,"Pss":3331.16,"Private_Clean":411.42,"Private_Dirty":2258.84}}
+{"host":"b","order":1,"mode":"mmap","role":"bg","n":47,"peak_mib":{"Rss":2764.4,"Pss":1880.24,"Private_Clean":0.03,"Private_Dirty":1001.29}}
+{"host":"b","order":2,"mode":"none","role":"fg","n":40,"peak_mib":{"Rss":3842.79,"Pss":3830.93,"Private_Clean":0.39,"Private_Dirty":3823.77}}
+{"host":"b","order":2,"mode":"none","role":"bg","n":40,"peak_mib":{"Rss":2737.51,"Pss":2725.72,"Private_Clean":0.23,"Private_Dirty":2718.78}}

@@ -18,6 +18,21 @@ To instrument a repeat use `python3 tests/piper_retention.py session --managed -
 
 The worker now releases per-frame audio, resampling arrays and the serialized PCM before generating the next frame. Tests check object lifetimes and byte-exact output with native, resampled and empty frames. The synthetic Piper input corpus kept the same SHA-256 digest. The [30-turn package retest](managed-30-final.jsonl) used SHA-256 `43251e911cc2ada1f82cbed42276d44b9ca49241314a17835c728b9760482209`. Its default arena remained enabled. It passed all 24 numeric answers, six interruptions and six background tasks in 78.2 s of paced input. Three interruptions had estimated audio remaining. Combined app and Piper growth was 38.20 MiB. Final transcript to first PCM measured 258 ms at the median and 1,118 ms at p95. Panel authentication took 126 ms. Both models became ready 22.55 s after launch. The different reply lengths and prior repeats preclude attributing the entire memory difference to buffer lifetimes.
 
+### Comparing how the two servers load the weights
+
+Two 12-vCPU Prime Linux hosts ran the same `3ab5aef` packaged executable, Whisper base.en, Piper and Qwen3 1.7B. Each ran two 20-turn sessions, reversing the order between hosts. Both arms used a test-only executable wrapper at `RT_LLAMA_SERVER` to replace the value after `--load-mode` and exec the same absolute llama-server binary. No other server flag changed. The app ships with `none`. Each run passed 12 direct answers, four follow-ups, four interruptions and four worker jobs.
+
+| Host and order | Load mode | Both roles ready | Median final to first PCM | p95 |
+| --- | --- | ---: | ---: | ---: |
+| [A, first](loader-a.jsonl) | none | 25.83 s | 294 ms | 1,240 ms |
+| A, second | mmap | 6.81 s | 289 ms | 1,298 ms |
+| [B, first](loader-b.jsonl) | mmap | 18.45 s | 304 ms | 1,308 ms |
+| B, second | none | 16.63 s | 328 ms | 1,352 ms |
+
+Both second launches were faster than the preceding launch on the same host. Cache state was uncontrolled. With only 16 replies per session the p95 is the maximum. There is no clear startup winner here.
+
+The separate [host A memory samples](loader-memory-a.jsonl) and [host B memory samples](loader-memory-b.jsonl) read Linux proportional set size (PSS) every 500 ms for part of each session. PSS divides shared pages among mapping processes. Summing the two observed per-role maxima gave about 6.63 and 6.40 GiB with `none`, versus 4.70 and 5.09 GiB with `mmap` on A and B respectively. Other local model processes could share pages. The sampling windows differ and these sums do not measure simultaneous peaks. Test both memory pressure and time to first answer on the target hardware before changing the default.
+
 ## Running the test
 
 Run this test on an isolated Linux model host with a release build of the desktop service, Python 3 with `websockets`, eSpeak NG, SoX and a readable `/proc`. Use the [local inference setup](inference.md) for Whisper tiny.en or base.en, Piper and two local Qwen servers. Keep both model servers running across the entire session. They should serve the weights directly, with no network forwarding.
