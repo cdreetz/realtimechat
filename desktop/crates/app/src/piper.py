@@ -26,14 +26,26 @@ with open(model + ".json", encoding="utf8") as config:
 
 loaded = perf_counter()
 if "--warm" in sys.argv[3:]:
-    for _ in voice.synthesize("Ready."):
-        pass
+    for preview in voice.synthesize("Ready."):
+        del preview
 if "--profile" in sys.argv[3:]:
     elapsed = perf_counter()
     print("PIPER " + json.dumps({
         "load_ms": round((loaded - started) * 1000, 1),
         "warmup_ms": round((elapsed - loaded) * 1000, 1),
     }), file=sys.stderr, flush=True)
+
+
+def encode_pcm(audio):
+    # Scope interpolation arrays to one frame, including during pipe backpressure.
+    samples = audio.audio_int16_array
+    if not len(samples):
+        return b""
+    if audio.sample_rate != 24000:
+        positions = np.arange(0, len(samples), audio.sample_rate / 24000)
+        samples = np.interp(positions, np.arange(len(samples)), samples)
+    return samples.astype("<i2", copy=False).tobytes()
+
 
 # Python -u leaves stdin buffered and exposes a raw stdout. Buffer a raw
 # stream exactly once. An outer reader around a buffered reader could wait
@@ -54,15 +66,16 @@ while header := source.read(4):
     if len(phrase) != size:
         raise EOFError("Incomplete phrase")
     for audio in voice.synthesize(phrase.decode("utf8")):
-        samples = audio.audio_int16_array
-        if not len(samples):
+        pcm = encode_pcm(audio)
+        # A for-loop keeps the previous item alive while asking for the
+        # next one. Drop it before the worker can start another inference.
+        del audio
+        if not pcm:
             continue
-        if audio.sample_rate != 24000:
-            positions = np.arange(0, len(samples), audio.sample_rate / 24000)
-            samples = np.interp(positions, np.arange(len(samples)), samples)
-        pcm = samples.astype("<i2", copy=False).tobytes()
         sink.write(struct.pack("<I", len(pcm)))
         sink.write(pcm)
         sink.flush()
+        del pcm
+    del phrase
     sink.write(bytes(4))
     sink.flush()

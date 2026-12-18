@@ -374,6 +374,97 @@ builtins.open = mock_open(read_data="{}")
     }
 
     #[tokio::test]
+    async fn python_releases_each_frame_and_preserves_pcm_across_sample_rates() {
+        // Track ownership without NumPy, a model or noisy process RSS checks.
+        // The generator checks before yielding another frame and before returning.
+        const MODEL: &str = r#"
+import builtins, struct, sys, weakref
+from types import SimpleNamespace
+from unittest.mock import MagicMock, mock_open
+
+refs = []
+def track(item):
+    refs.append(weakref.ref(item))
+    return item
+
+class Packet(bytearray):
+    pass
+
+class Samples(list):
+    def astype(self, dtype, copy):
+        assert dtype == "<i2" and not copy
+        return self
+
+    def tobytes(self):
+        return track(Packet(struct.pack("<" + "h" * len(self), *map(int, self))))
+
+def arange(*args):
+    if len(args) == 1:
+        return track(Samples(range(args[0])))
+    assert args == (0, 3, 0.5)
+    return track(Samples(i / 2 for i in range(6)))
+
+def interp(x, xp, values):
+    assert xp == [0, 1, 2]
+    # Linear interpolation with a constant right edge, as in numpy.interp.
+    def at(pos):
+        i = int(pos)
+        return values[i] + (pos - i) * (values[min(i + 1, 2)] - values[i])
+    return track(Samples(at(pos) for pos in x))
+
+class Audio:
+    def __init__(self, rate, values):
+        self.sample_rate = rate
+        self.audio_int16_array = track(Samples(values))
+
+class Voice:
+    def __init__(self, **kwargs):
+        pass
+
+    def synthesize(self, phrase):
+        empty = (24000, [])
+        native = (24000, [-32768, -1, 0, 1, 32767])
+        half = (12000, [-4, 6, -8])
+        frames = {"native": [native], "half": [half], "empty": [empty],
+                  "mixed": [empty, native, empty, half, empty]}
+        for rate, values in frames[phrase]:
+            yield track(Audio(rate, values))
+            assert all(ref() is None for ref in refs), "retained frame"
+            refs.clear()
+
+sys.modules["numpy"] = SimpleNamespace(arange=arange, interp=interp)
+sys.modules["onnxruntime"] = MagicMock()
+sys.modules["piper_tts"] = SimpleNamespace(PiperConfig=MagicMock(), PiperVoice=Voice)
+builtins.open = mock_open(read_data="{}")
+"#;
+        let script = format!("{MODEL}\n{}", include_str!("piper.py"));
+        let mut command = Command::new("python3");
+        command.args(["-I", "-u", "-c", &script, "fixture", "4"]);
+        let piper = Piper::start(command, false).unwrap();
+        let native = vec![0u8, 128, 255, 255, 0, 0, 1, 0, 255, 127];
+        let half = vec![252u8, 255, 1, 0, 6, 0, 255, 255, 248, 255, 248, 255];
+        for (phrase, expected) in [
+            ("native", vec![native.clone()]),
+            ("half", vec![half.clone()]),
+            ("mixed", vec![native, half]),
+        ] {
+            let mut rx = piper.request(phrase.into()).await.unwrap();
+            for bytes in expected {
+                let Response::Pcm(chunk) = next(&mut rx).await else {
+                    panic!("Missing PCM for {phrase}")
+                };
+                assert_eq!(chunk, bytes);
+            }
+            assert!(matches!(next(&mut rx).await, Response::End(Ok(()))));
+        }
+        let mut empty = piper.request("empty".into()).await.unwrap();
+        assert!(matches!(
+            next(&mut empty).await,
+            Response::End(Err(error)) if error == "No audio from local voice."
+        ));
+    }
+
+    #[tokio::test]
     async fn small_first_packet_then_bulk_pcm_preserves_generation_and_byte_count() {
         let piper = fixture();
         let (input, phrases) = mpsc::channel(1);
