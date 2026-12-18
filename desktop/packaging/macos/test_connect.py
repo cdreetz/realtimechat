@@ -101,9 +101,72 @@ class Transport(unittest.TestCase):
         self.assertEqual(kill.call_args_list, [call(101, signal.SIGTERM), call(101, signal.SIGKILL)])
 
 
+class BridgeHandshake(unittest.TestCase):
+    """Drive the real handshake with a deterministic clock and fake descriptors."""
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.app = Mock()
+        self.app.poll.return_value = None
+        self.app.stdout.fileno.return_value = 15
+        self.ssh, self.events = Mock(), 16
+        self.stop = Mock()
+        self.check = stack.enter_context(patch.object(connect, "require_tunnel"))
+        self.clock = stack.enter_context(patch.object(connect.time, "monotonic", return_value=100))
+        self.select = stack.enter_context(patch.object(connect.select, "select"))
+        self.select.return_value = ([self.app.stdout], [], [])
+        self.read = stack.enter_context(patch.object(os, "read"))
+
+    def confirm(self):
+        connect.confirm_launch(self.app, self.ssh, self.events, None, self.stop)
+
+    def test_fragmented_ready_and_unrelated_child_exit(self):
+        self.select.side_effect = [([self.app.stdout], [], []), ([self.events], [], []),
+                                   ([self.app.stdout], [], [])]
+        self.read.side_effect = [b"REA", b"signal", b"DY\n"]
+        self.confirm()
+        self.assertEqual(self.read.call_args_list, [call(15, 32), call(16, 4096), call(15, 32)])
+        self.assertGreaterEqual(self.check.call_count, 3)
+
+    def test_no_eof_prefix_banner_extra_or_dead_process_counts_as_ready(self):
+        for chunks in ([b""], [b"READ", b""], [b"READY\r\n"], [b"READY\nREADY\n"],
+                       [b"unexpected " + TOKEN], [b"READY\n" + TOKEN]):
+            self.read.side_effect = chunks
+            with self.assertRaises(connect.Failure) as error:
+                self.confirm()
+            self.assertNotIn(KEY, str(error.exception))
+        self.app.poll.return_value = 4
+        self.read.side_effect = [b"READY\n"]
+        with self.assertRaisesRegex(connect.Failure, "closed"):
+            self.confirm()
+
+    def test_total_deadline_even_if_progress_was_made(self):
+        self.clock.side_effect = [100, 113.95, 114]
+        self.read.side_effect = [b"READ"]
+        with self.assertRaisesRegex(connect.Failure, "timed out"):
+            self.confirm()
+        self.assertEqual(self.select.call_count, 1)
+        self.assertAlmostEqual(self.select.call_args.args[-1], 0.05)
+
+    def test_disconnect_or_stop_wins_over_simultaneous_ready(self):
+        self.select.return_value = ([self.app.stdout, self.ssh.stdout], [], [])
+        self.read.return_value = b"READY\n"
+        self.check.side_effect = [None, connect.Failure(connect.CLOSED)]
+        with self.assertRaisesRegex(connect.Failure, "tunnel closed"):
+            self.confirm()
+        self.read.assert_not_called()
+        self.check.side_effect = None
+        self.select.return_value = ([self.app.stdout, self.events], [], [])
+        self.stop.side_effect = [None, KeyboardInterrupt]
+        with self.assertRaises(KeyboardInterrupt):
+            self.confirm()
+        self.read.assert_called_once_with(self.events, 4096)
+
+
 class Launcher(unittest.TestCase):
     def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
-                platform="darwin", monitor_error=False, provisioned_profile=None, forecasts=None):
+                platform="darwin", monitor_error=False, provisioned_profile=None, forecasts=None,
+                bridge_reply=None, invalid_build=False):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -114,6 +177,21 @@ class Launcher(unittest.TestCase):
             self.ssh.poll.return_value = None
             self.app = Mock(pid=102, stdin=None, stdout=None, returncode=0)
             self.app.poll.return_value = None if action else 0
+            self.bridge = None
+            self.order = []
+            if bridge_reply is not None:
+                self.bridge = connect.APP.parents[1] / "Helpers/LaunchBridge"
+                reply, send = os.pipe()
+                with os.fdopen(send, "wb") as out:
+                    out.write(bridge_reply)
+                self.app.stdin = io.BytesIO()
+                self.app.stdout = stack.enter_context(os.fdopen(reply, "rb", buffering=0))
+
+                def bridge_wait(timeout):
+                    self.order.append((self.app.stdin.closed, self.ssh.stdin.closed, timeout))
+                    return self.app.returncode
+
+                self.app.wait.side_effect = bridge_wait
             self.blocks = 0
             self.woke = False
             real_select = connect.select.select
@@ -140,6 +218,9 @@ class Launcher(unittest.TestCase):
                 return check
 
             self.watch = stack.enter_context(patch.object(connect, "watch_ssh", side_effect=mock_watch))
+            self.package = stack.enter_context(patch.object(connect, "bridge_for", return_value=self.bridge))
+            if invalid_build:
+                self.package.side_effect = connect.Failure("Invalid signed package")
             self.spawn = stack.enter_context(patch.object(subprocess, "Popen", side_effect=[self.ssh, self.app]))
             self.kill = stack.enter_context(patch.object(os, "killpg"))
             sock = stack.enter_context(patch.object(connect.socket, "socket"))
@@ -171,6 +252,7 @@ class Launcher(unittest.TestCase):
 
     def test_check_only(self):
         self.assertEqual(self.run_cli("box", "--check-only"), 0)
+        self.package.assert_not_called()
         self.assertEqual(self.spawn.call_count, 1)
         (args,), opts = self.spawn.call_args
         self.assertEqual(args[:7], ["prime", "--plain", "sandbox", "ssh", "box", "--", "-T"])
@@ -206,6 +288,52 @@ class Launcher(unittest.TestCase):
                          "RT_REMOTE_MODEL": "custom", "RT_REMOTE_API_KEY": KEY})
         for stream in ("stdin", "stdout", "stderr"):
             self.assertEqual(opts[stream], subprocess.DEVNULL)
+
+    def test_signed_bridge_launch_uses_only_selected_bundle_and_verified_environment(self):
+        profile = "prime-vision-small-en-v1"
+        body = json.dumps(dict(status="ready", model="qwen", profile=profile, server_tasks=True)).encode()
+
+        def finish(_remote):
+            self.app.poll.return_value = 0
+            signal.raise_signal(signal.SIGCHLD)
+
+        app = Path("/private/Test Bundle/Mac Build 32/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop")
+        with patch.object(connect, "APP", app):
+            self.assertEqual(self.run_cli("box", "--server-tasks", body=body, forecasts="invalid",
+                                          action=finish, bridge_reply=b"READY\n"), 0)
+        self.package.assert_called_once_with(app)
+        (argv,), options = self.spawn.call_args
+        self.assertEqual(argv, [str(app.parents[1] / "Helpers/LaunchBridge"), str(app.parents[2])])
+        self.assertEqual(options["env"], {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                         "RT_REMOTE_BASE_URL": "http://127.0.0.1:43210/v1", "RT_REMOTE_API_KEY": KEY,
+                         "RT_REMOTE_MODEL": "qwen", "RT_REMOTE_PROFILE": profile,
+                         "RT_REMOTE_TASKS": "server", "RT_FORECASTS": "0"})
+        self.assertTrue(options["start_new_session"])
+        self.assertEqual(options["stdin"], subprocess.PIPE)
+        self.assertEqual(options["stdout"], subprocess.PIPE)
+        self.assertEqual(options["stderr"], subprocess.DEVNULL)
+        self.assertIn("Opening preview", self.output)
+        self.assertEqual(self.order, [(True, False, 8)])
+        self.kill.assert_not_called()
+
+    def test_bad_signature_or_launch_failure_never_falls_back_to_direct_exec(self):
+        self.assertEqual(self.run_cli("box", invalid_build=True), 1)
+        self.assertEqual(self.spawn.call_count, 1)
+        for reply in (b"", TOKEN, b"READY\nextra", b"READY\n"):
+            # With no action the process has already exited, even if it printed READY.
+            self.assertEqual(self.run_cli("box", bridge_reply=reply), 1)
+            self.assertEqual(self.spawn.call_count, 2)
+            self.assertNotIn("Opening preview", self.output)
+            self.assertEqual(self.order, [(True, False, 8)])
+            self.kill.assert_not_called()
+
+    def test_bridge_eof_precedes_ssh_cleanup_on_disconnect_and_interrupt(self):
+        for action, expected in ((lambda remote: remote.close(), 1),
+                                 (lambda _: signal.raise_signal(signal.SIGINT), 130)):
+            self.assertEqual(self.run_cli("box", action=action, bridge_reply=b"READY\n"), expected)
+            self.assertEqual(self.order, [(True, False, 8)])
+            self.assertTrue(self.app.stdout.closed)
+            self.kill.assert_not_called()
 
     def test_forecast_preference_is_local_and_fails_closed(self):
         # Remote metadata must never turn on the separate city lookup.

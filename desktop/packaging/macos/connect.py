@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import select
 import shlex
@@ -13,6 +14,8 @@ import socket
 import subprocess
 import sys
 import time
+
+import signing
 
 APP = Path(__file__).resolve().parents[2] / "dist/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
 HOST = "127.0.0.1"
@@ -185,7 +188,62 @@ def health(process, monitor, port, key, model, server_tasks=False):
     raise Failure("The gateway is unavailable or the token or model did not match.")
 
 
-def launch(port, key, model, server_tasks=False, profile=None):
+def bridge_for(app):
+    """Never downgrade a marked package to a direct Terminal launch."""
+    contents = app.parents[1]
+    path = contents / "Helpers/LaunchBridge"
+    info = contents / "Info.plist"
+    broken = "The Mac app or its Launch Services helper failed verification. Rebuild the entire package."
+    try:
+        if info.is_symlink() or info.stat().st_size > 65536:
+            raise Failure(broken)
+        metadata = plistlib.loads(info.read_bytes())
+        number = metadata.get("CFBundleVersion", "")
+        if (not re.fullmatch("[0-9]{1,12}", number)
+                or metadata.get("CFBundleIdentifier") != signing.APP_ID
+                or metadata.get("CFBundleExecutable") != app.name
+                or metadata.get("CFBundlePackageType") != "APPL"):
+            raise Failure(broken)
+        if ("RTLaunchBridge" not in metadata and int(number) < 32
+                and not path.exists() and not path.is_symlink()):
+            return None
+        if (metadata.get("RTLaunchBridge") is not True or not path.is_file()
+                or not os.access(path, os.X_OK) or path.resolve() != path or app.resolve() != app
+                or not signing.verify(contents.parent)):
+            raise Failure(broken)
+        return path
+    except (TypeError, AttributeError, OSError, ValueError, plistlib.InvalidFileException):
+        raise Failure(broken) from None
+
+
+def confirm_launch(app, ssh, events, monitor, interrupted):
+    # The bridge only confirms a verified new process, not permission or mic
+    # readiness. Watch transport loss and user cancellation during launch.
+    deadline = time.monotonic() + 14
+    reply = b""
+    while True:
+        interrupted()
+        require_tunnel(ssh, monitor)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Failure("Launch Services timed out. Check for another copy of Realtime Desktop.")
+        ready, _, _ = select.select([app.stdout, ssh.stdout, events], [], [], min(0.2, left))
+        if events in ready:
+            os.read(events, 4096)
+        interrupted()
+        require_tunnel(ssh, monitor)
+        if app.stdout in ready:
+            data = os.read(app.stdout.fileno(), 32)
+            reply += data
+            if not data or not b"READY\n".startswith(reply):
+                raise Failure("Mac launch was not confirmed. Quit other copies and run Check setup.")
+            if reply == b"READY\n" and app.poll() is None:
+                return
+        if app.poll() is not None:
+            raise Failure("The Mac app closed before Launch Services confirmed the selected build.")
+
+
+def launch(port, key, model, server_tasks=False, profile=None, *, bridge=None):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", RT_REMOTE_BASE_URL=f"http://{HOST}:{port}/v1",
                RT_REMOTE_API_KEY=key, RT_REMOTE_MODEL=model)
@@ -198,6 +256,10 @@ def launch(port, key, model, server_tasks=False, profile=None):
         env["RT_REMOTE_TASKS"] = "server"
     if known_profile(profile, model):
         env["RT_REMOTE_PROFILE"] = profile
+    if bridge is not None:
+        return subprocess.Popen([str(bridge), str(APP.parents[2])], env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
     return subprocess.Popen([str(APP)], env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -207,9 +269,9 @@ def close(process):
         return
     if process.stdin:
         with suppress(BrokenPipeError):
-            process.stdin.close()  # EOF releases the remote cat and its forward.
+            process.stdin.close()  # EOF releases the bridge or the remote cat.
         try:
-            # Allow Prime to revoke its ephemeral session and remove its key.
+            # Allow a normal Mac quit or Prime's ephemeral key removal.
             process.wait(timeout=8)
             return
         except subprocess.TimeoutExpired:
@@ -275,9 +337,15 @@ def main(argv, *, provisioned_profile=None):
         if args.check_only:
             print("Private gateway ready. Model matched.")
             return 0
-        app = launch(port, key, args.model, args.server_tasks, profile)
+        bridge = bridge_for(APP)
+        require_tunnel(ssh, monitor)
+        interrupted()
+        app = launch(port, key, args.model, args.server_tasks, profile, bridge=bridge)
         del key
-        print("Connected in preview. Quit the app or press Control+C to disconnect.", flush=True)
+        if bridge is not None:
+            confirm_launch(app, ssh, events, monitor, interrupted)
+        print("Opening preview. Wait for Controller connected. Quit the app or press Control+C to disconnect.",
+              flush=True)
         while True:
             interrupted()
             if app.poll() is not None:
@@ -302,4 +370,15 @@ def main(argv, *, provisioned_profile=None):
 
 
 if __name__ == "__main__":
+    if sys.platform == "darwin" and "--check-only" not in sys.argv and "--help" not in sys.argv:
+        # The command-line and double-click paths must select the same app.
+        import try_voice
+        try:
+            selected = try_voice.selected_build()
+            if selected is not None:
+                APP = try_voice.DIST / f"Mac Build {selected}" / "Realtime Desktop.app/Contents/MacOS/RealtimeDesktop"
+            try_voice.connect.APP = APP
+            try_voice.preflight()
+        except try_voice.provision.Failure as exc:
+            sys.exit(str(exc))
     sys.exit(main(sys.argv[1:]))

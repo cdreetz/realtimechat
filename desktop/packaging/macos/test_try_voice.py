@@ -154,9 +154,11 @@ class Bundle(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        contents = Path(work.name) / "Realtime Desktop.app/Contents"
+        root = Path(work.name).resolve()
+        contents = root / "Realtime Desktop.app/Contents"
         self.app = contents / "MacOS/RealtimeDesktop"
         self.helper = contents / "Helpers/realtime-desktop"
+        self.bridge = contents / "Helpers/LaunchBridge"
         for file in (self.app, self.helper):
             file.parent.mkdir(parents=True)
             file.write_bytes(b"stub")
@@ -170,7 +172,10 @@ class Bundle(unittest.TestCase):
         self.signed = True
         self.pgrep = 1
         self.pids = b"123\n456\n"
-        for change in (patch.object(voice, "DIST", Path(work.name)),
+        signed = patch.object(voice.connect.signing, "verify", return_value=True)
+        self.verify = signed.start()
+        self.addCleanup(signed.stop)
+        for change in (patch.object(voice, "DIST", root),
                        patch.object(voice.connect, "APP", self.app),
                        patch.object(voice.connect.select, "kqueue", create=True),
                        patch.object(voice.shutil, "which", return_value="/mock"),
@@ -185,6 +190,106 @@ class Bundle(unittest.TestCase):
         self.assertEqual(args[0], "/usr/bin/codesign")
         return subprocess.CompletedProcess(args, 0 if self.signed else 1,
                                            plistlib.dumps({"com.apple.security.device.audio-input": self.entitled}))
+
+    def enable_bridge(self):
+        self.metadata.update(CFBundleVersion="32", RTLaunchBridge=True)
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.bridge.write_bytes(b"synthetic")
+        self.bridge.chmod(0o700)
+
+    def test_legacy_only_when_both_marker_and_executable_are_absent(self):
+        self.assertIsNone(voice.connect.bridge_for(self.app))
+        self.assertEqual(len(voice.preflight()[1]), 3)
+        self.verify.assert_not_called()
+        self.bridge.write_bytes(b"unmarked")
+        self.bridge.chmod(0o700)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.bridge.unlink()
+        self.bridge.symlink_to(self.helper.with_name("missing"))
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.bridge.unlink()
+        self.plist.write_bytes(plistlib.dumps({**self.metadata, "RTLaunchBridge": True}))
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+
+    def test_signed_bridge_identity_and_build_boundary(self):
+        self.enable_bridge()
+        before = voice.preflight()
+        self.assertEqual((before[0], len(before[1])), ("32", 4))
+        self.verify.assert_called_once_with(self.app.parents[2])
+        self.assertEqual(voice.connect.bridge_for(self.app), self.bridge)
+        self.bridge.unlink()
+        for number in ("32", "33", "1024"):
+            metadata = {**self.metadata, "CFBundleVersion": number}
+            metadata.pop("RTLaunchBridge")
+            self.plist.write_bytes(plistlib.dumps(metadata))
+            with self.assertRaises(voice.provision.Failure):
+                voice.preflight()
+        # Marker type is strict even though Python considers True equal to 1.
+        self.bridge.write_bytes(b"synthetic")
+        self.bridge.chmod(0o700)
+        for marker in (False, 0, 1, "true", ["yes"]):
+            self.plist.write_bytes(plistlib.dumps({**self.metadata, "RTLaunchBridge": marker}))
+            with self.assertRaises(voice.provision.Failure):
+                voice.preflight()
+
+    def test_bridge_refuses_malformed_metadata_and_redirects(self):
+        self.enable_bridge()
+        for raw in (b"bad", b"x" * 65537, plistlib.dumps([self.metadata]),
+                    plistlib.dumps({**self.metadata, "CFBundleVersion": 32})):
+            self.plist.write_bytes(raw)
+            with self.assertRaises(voice.connect.Failure):
+                voice.connect.bridge_for(self.app)
+        self.plist.write_bytes(plistlib.dumps(self.metadata))
+        self.bridge.chmod(0o600)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.bridge.unlink()
+        self.bridge.symlink_to(self.helper)
+        with self.assertRaises(voice.provision.Failure):
+            voice.preflight()
+        self.verify.assert_not_called()
+
+    def test_bad_bridge_signature_blocks_allocation_and_redacts_errors(self):
+        self.enable_bridge()
+        client = Mock()
+        with patch.object(voice, "create") as create, patch.object(voice.connect, "main") as connect:
+            self.verify.return_value = False
+            with self.assertRaises(voice.provision.Failure):
+                voice.run(client)
+            self.verify.side_effect = RuntimeError("private certificate name")
+            with self.assertRaises(voice.provision.Failure) as error:
+                voice.run(client)
+            self.assertNotIn("private", str(error.exception))
+            create.assert_not_called()
+            connect.assert_not_called()
+        client.delete.assert_not_called()
+
+    def test_replacing_only_bridge_during_setup_prevents_launch(self):
+        self.enable_bridge()
+        before = voice.preflight()
+        client = Mock()
+        server = "a" * 24
+
+        def replace(_server):
+            # Preserve contents, mode and timestamps. Only the inode changes.
+            old = self.bridge.stat()
+            fresh = self.bridge.with_name("replacement")
+            fresh.write_bytes(self.bridge.read_bytes())
+            fresh.chmod(0o700)
+            os.utime(fresh, ns=(old.st_atime_ns, old.st_mtime_ns))
+            fresh.replace(self.bridge)
+
+        with patch.object(voice, "ready", side_effect=replace), patch.object(voice.connect, "main") as connect:
+            with self.assertRaisesRegex(voice.provision.Failure, "build changed"):
+                voice.run(client, server, identity=before)
+            connect.assert_not_called()
+        after = voice.preflight()
+        self.assertEqual(before[1][:3], after[1][:3])
+        self.assertNotEqual(before[1][3], after[1][3])
+        client.delete.assert_not_called()
 
     def test_device_check_and_duplicate_detection(self):
         self.assertEqual(voice.preflight()[0], "23")

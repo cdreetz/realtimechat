@@ -114,8 +114,10 @@ def app_identity():
         if rights.returncode or plistlib.loads(rights.stdout).get("com.apple.security.device.audio-input") is not True:
             raise provision.Failure("The signed launcher lacks microphone access. Rebuild the Mac app.")
         # A new build may have replaced the bundle during a long model install.
+        bridge = connect.bridge_for(app)
+        files = [info, app, helper] + ([bridge] if bridge is not None else [])
         return build, tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) for s in
-                            (info.stat(), app.stat(), helper.stat()))
+                            (file.stat() for file in files))
     except provision.Failure:
         raise
     except Exception:
