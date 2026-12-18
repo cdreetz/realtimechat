@@ -357,7 +357,7 @@ struct Snapshot {
 
 fn visible_row(
     item: &CFDictionary<CFString, CFType>,
-    screens: &[CGRect],
+    screens: Option<&[CGRect]>,
 ) -> Option<(u32, i32, Frame)> {
     let number = |key: CFStringRef| item.find(key)?.downcast::<CFNumber>()?.to_i32();
     // SAFETY: these are immutable CoreGraphics dictionary keys. All values
@@ -388,8 +388,10 @@ fn visible_row(
         width: rect.size.width,
         height: rect.size.height,
     };
-    (id != 0 && frame.valid() && screens.iter().any(|screen| screen.is_intersects(&rect)))
-        .then_some((id, pid, frame))
+    (id != 0
+        && frame.valid()
+        && screens.is_none_or(|all| all.iter().any(|screen| screen.is_intersects(&rect))))
+    .then_some((id, pid, frame))
 }
 
 fn display_bounds() -> Result<Vec<CGRect>> {
@@ -403,8 +405,18 @@ fn display_bounds() -> Result<Vec<CGRect>> {
 /// Collect all eligible windows in front-to-back order. A clipped list
 /// must never make an ambiguous name or frame look unique.
 fn snapshot(guard: &Guard, only: Option<u32>) -> Result<Vec<Snapshot>> {
+    window_rows(guard, only, Some(&display_bounds()?))
+}
+
+// During a Space transition the WindowServer may mark a window on-screen
+// while its animated frame is still completely outside all display bounds.
+// The unfiltered rows can pin an identity, never authorize a write.
+fn window_rows(
+    guard: &Guard,
+    only: Option<u32>,
+    screens: Option<&[CGRect]>,
+) -> Result<Vec<Snapshot>> {
     guard.check()?;
-    let screens = display_bounds()?;
     let list = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         0,
@@ -422,7 +434,7 @@ fn snapshot(guard: &Guard, only: Option<u32>) -> Result<Vec<Snapshot>> {
         // SAFETY: CGWindowListCopyWindowInfo returns dictionaries containing
         // CFString keys and CFType values. The list outlives this lookup.
         let item = unsafe { CFDictionary::wrap_under_get_rule((*entry).cast()) };
-        let Some((id, pid, frame)) = visible_row(&item, &screens) else {
+        let Some((id, pid, frame)) = visible_row(&item, screens) else {
             continue;
         };
         if pid <= 1 || only.is_some_and(|expected| pid as u32 != expected) {
@@ -675,12 +687,13 @@ fn work_area() -> Result<Frame> {
 /// it. Pin its WindowServer number first. Never switch to a new PID,
 /// another window or a different AX object while waiting for readiness.
 fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
-    let cutoff = (Instant::now() + Duration::from_millis(400)).min(guard.deadline);
-    let initial = snapshot(guard, Some(pid as u32))?;
+    let cutoff = (Instant::now() + Duration::from_millis(850)).min(guard.deadline);
+    let initial = window_rows(guard, Some(pid as u32), None)?;
     let [selected] = initial.as_slice() else {
         return Err(WINDOW_CHANGED.into());
     };
     let target = &selected.window;
+    let mut observed = selected.frame;
     let mut retained = None;
     loop {
         guard.check()?;
@@ -698,25 +711,35 @@ fn place_calculator(owner: &Element, pid: i32, layout: Layout, guard: &Guard) ->
         if let Some(window) = &retained {
             window.require_standard(pid)?;
             guard.check()?;
-            if window.read_frame()?.is_some() {
-                let verify = |after_write| {
-                    if identify(pid) != Some(App::Calculator) {
+            if let Some(frame) = window.read_frame()? {
+                // AX already reports the final position while the compositor
+                // slides this window into view. Wait for agreement on the
+                // pinned pair. place_checked still performs a fresh, strictly
+                // on-display verification before the sole position write.
+                if !ax_policy::placement_ready(frame, observed).ok_or(WINDOW_CHANGED)? {
+                    if foreground_pid() != Some(pid) {
                         return Err(WINDOW_CHANGED.into());
                     }
-                    verify_visible(window, target, guard, after_write)
-                };
-                return place_checked(window, layout, guard, true, "Calculator", &verify);
+                } else {
+                    let verify = |after_write| {
+                        if identify(pid) != Some(App::Calculator) {
+                            return Err(WINDOW_CHANGED.into());
+                        }
+                        verify_visible(window, target, guard, after_write)
+                    };
+                    return place_checked(window, layout, guard, true, "Calculator", &verify);
+                }
             }
         }
         if Instant::now() >= cutoff {
             return Err("Calculator is visible but its window is not ready. Try again.".into());
         }
         thread::sleep(Duration::from_millis(15));
-        let current = snapshot(guard, Some(pid as u32))?;
+        let current = window_rows(guard, Some(pid as u32), None)?;
         if current.len() != 1 {
             return Err(WINDOW_CHANGED.into());
         }
-        selected_frame(&current, target)?;
+        observed = selected_frame(&current, target)?;
     }
 }
 

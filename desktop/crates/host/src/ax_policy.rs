@@ -260,6 +260,21 @@ impl Frame {
     }
 }
 
+/// Allow observation to continue during horizontal Spaces animation. Never
+/// treat a different size or vertical offset as evidence of a transition.
+pub(super) fn placement_ready(ax: Frame, observed: Frame) -> Option<bool> {
+    if !ax.valid()
+        || !observed.valid()
+        || !ax.agrees(Frame {
+            x: ax.x,
+            ..observed
+        })
+    {
+        return None;
+    }
+    Some(ax.agrees(observed))
+}
+
 /// Window numbers are session-unique. The owner's name is for display and
 /// may not substitute for either numeric identifier when resolving a target.
 pub(super) fn eligible_owner(pid: i32, helper: u32, launcher: Option<i32>, name: &str) -> bool {
@@ -503,6 +518,31 @@ pub(super) fn agreed_caret(first: (isize, isize), latest: (isize, isize)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_waits_for_space_animation_but_refuses_a_different_frame() {
+        let ax = Frame {
+            x: 306.,
+            y: 492.,
+            width: 230.,
+            height: 408.,
+        };
+        // Recorded on a 1512-point Mac display. The launch was confirmed
+        // before the first two WindowServer samples.
+        for x in [1871., 1850., 1400., 317., -60.] {
+            assert_eq!(placement_ready(ax, Frame { x, ..ax }), Some(false));
+        }
+        for x in [306.5, 306.] {
+            assert_eq!(placement_ready(ax, Frame { x, ..ax }), Some(true));
+        }
+        for wrong in [
+            Frame { y: 460., ..ax },
+            Frame { height: 413., ..ax },
+            Frame { x: f64::NAN, ..ax },
+        ] {
+            assert_eq!(placement_ready(ax, wrong), None);
+        }
+    }
 
     #[test]
     fn chrome_allows_standard_or_designated_clone_candidates_only() {
