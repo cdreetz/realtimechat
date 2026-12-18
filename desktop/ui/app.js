@@ -426,7 +426,16 @@ function sendDraft(final) {
     notice("Request too long. Use up to 16,384 UTF-8 bytes.");
     return;
   }
-  if (mic !== "off") stopAll();
+  // Moving from a completed spoken turn to typing is a change of input.
+  // The Stop command deliberately forgets the last verified window. Release
+  // capture first and wait for the ordered mic-off acknowledgement below
+  // before accepting the typed echo. Unfinished turns still need full Stop.
+  if (mic === "active" && !micTransitions.length && !speechLink &&
+      phase === "listening" && turnActive && !messages.size) {
+    stopMic();
+  } else if (mic !== "off") {
+    stopAll();
+  }
   if (!typedPartial) {
     turnActive = false;
     invalidateApprovals("Superseded");

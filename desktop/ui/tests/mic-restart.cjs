@@ -590,6 +590,7 @@ async function test() {
     await hint.filter({ hasText: "Reconnecting" }).waitFor();
     assert.equal(await page.locator("#tentative").isVisible(), false);
     assert.equal(await page.locator(".user.cut").filter({ hasText: "Unfinished voice" }).count(), 1);
+    const duringOutage = commands.length;
     await page.locator("#text").fill("Typed during outage");
     await page.locator("#text").press("Enter");
     // A delayed recognition matching the typed repeat byte for byte can
@@ -611,6 +612,9 @@ async function test() {
     await page.getByText("Typed during outage", { exact: true }).waitFor();
     assert.equal(await hint.textContent(), "");
     assert.equal((await tracks()).at(-1), "ended");
+    assert.deepEqual(commands.slice(duringOutage), [
+      { type: "stop" }, { type: "text", text: "Typed during outage", final: true }
+    ]);
     await start();
     ack(true);
     link("reconnecting");
@@ -810,6 +814,108 @@ async function test() {
     stopped();
     await release();
     assert.deepEqual((await log()).slice(-2), ["permission", { type: "ack_stop", id: 79 }]);
+
+    // Completed speech can hand off its verified window to typed input.
+    // Stop would clear that context. Exercise both first-send paths, with
+    // output still queued and the mic-off acknowledgement held back.
+    await page.setViewportSize({ width: 1280, height: 840 });
+    if (await speaker.getAttribute("aria-pressed") !== "true") await speaker.click();
+    const draft = page.locator("#text");
+    const streaming = page.locator("#stream");
+    async function fence(label) {
+      send({ type: "metric", label, ms: 1 });
+      await page.getByText(label, { exact: true }).waitFor();
+    }
+    function receipt(id, layout) {
+      const action = { kind: "snap_window", app: "calculator", layout };
+      send({ type: "action", id, action, status: "running", ms: 1 });
+      send({ type: "action", id, action, status: "done", ms: 2, detail: "Preview only. No desktop changes." });
+    }
+    for (const [stream, layout, id] of [[false, "right", 110], [true, "top_right", 112]]) {
+      await streaming.setChecked(stream);
+      await start();
+      ack(true);
+      speak("Move Calculator to the left.");
+      receipt(id, "left");
+      send({ type: "reply", text: "Calculator on the left.", final: true });
+      send({ type: "state", state: "listening" });
+      await page.evaluate(() => { window.longSourceStopped = false; });
+      wire.send(Buffer.alloc(240000, 32));
+      await fence("Queued answer " + id);
+      const count = await page.evaluate(() => window.sourceStarts);
+      const offset = (await log()).length;
+      const side = layout.replace("_", " ");
+      const text = "Move it to the " + side + ".";
+      const first = { type: "text", text, final: !stream };
+      const expected = [{ type: "mic", enabled: false }, first];
+      await draft.fill(text);
+      if (!stream) await draft.press("Enter");
+      await page.waitForFunction(n => window.preflight.length >= n + 2, offset);
+      assert.deepEqual((await log()).slice(offset), expected);
+      assert.equal((await tracks()).at(-1), "ended");
+      assert.equal(await page.evaluate(() => window.longSourceStopped), true);
+
+      // A delayed ASR frame may match the exact keyboard draft. Neither
+      // that frame nor its queued answer belongs to the new typed turn.
+      send({ type: "transcript", text, final: !stream });
+      send({ type: "reply", text: "Obsolete queued reply", final: false });
+      wire.send(Buffer.alloc(960, 32));
+      await fence("Delayed speech " + id);
+      const user = page.locator("#messages .user").filter({ hasText: text });
+      assert.equal(await user.count(), 0);
+      assert.equal(await page.getByText("Obsolete queued reply").count(), 0);
+      assert.equal(await page.evaluate(() => window.sourceStarts), count);
+
+      ack(false);
+      send({ type: "state", state: "idle" });
+      send({ type: "clear_audio" });
+      send({ type: "state", state: "hearing" });
+      if (stream) {
+        send({ type: "transcript", text, final: false });
+        await user.waitFor();
+        await draft.press("Enter");
+        expected.push({ ...first, final: true });
+      }
+      assert.deepEqual((await log()).slice(offset), expected);
+      send({ type: "transcript", text, final: true });
+      receipt(id + 1, layout);
+      send({ type: "reply", text: "Calculator on the " + side + ".", final: true });
+      send({ type: "state", state: "idle" });
+      await page.getByText("Calculator on the " + side + ".", { exact: true }).waitFor();
+      assert.equal(await user.count(), 1);
+      assert.equal(await page.locator("#steps .done")
+        .getByText("Move Calculator to the " + side, { exact: true }).count(), 1);
+    }
+
+    // No handoff during voice work, even if the helper reports listening
+    // while a reply is still partial or a restarted grant is unconfirmed.
+    await streaming.uncheck();
+    for (const state of ["hearing", "thinking", "partial", "restarting"]) {
+      await start();
+      ack(true);
+      speak("Unfinished " + state);
+      if (state === "partial" || state === "restarting") {
+        send({ type: "reply", text: "Answer " + state, final: state !== "partial" });
+        send({ type: "state", state: "listening" });
+      } else if (state === "thinking") send({ type: "state", state });
+      await fence("Voice state " + state);
+      if (state === "restarting") {
+        await mic.click();
+        await start();
+      }
+      const offset = (await log()).length;
+      const text = "Override " + state;
+      await draft.fill(text);
+      await draft.press("Enter");
+      assert.deepEqual((await log()).slice(offset), [
+        { type: "stop" }, { type: "text", text, final: true }
+      ]);
+      if (state === "restarting") { ack(false); ack(true); }
+      stopped();
+      await fence("Stopped " + state);
+      assert.equal((await tracks()).at(-1), "ended");
+    }
+
     assert.deepEqual(commands.slice(prepared), (await log()).filter(item => item !== "permission"));
     const disconnect = commands.length;
     const lost = await pending();
@@ -822,7 +928,7 @@ async function test() {
     assert.deepEqual(commands.slice(disconnect), [{ type: "mic_prepare", id: lost }, { type: "ack_stop", id: 80 }]);
     assert.ok((await tracks()).every(state => state === "ended"));
     assert.deepEqual(errors, []);
-    console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat, private preflight and speech recovery passed.");
+    console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat, private preflight, speech recovery and typed follow-ups passed.");
   } finally {
     await browser.close();
     server.closeAllConnections();
