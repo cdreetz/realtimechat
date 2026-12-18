@@ -179,7 +179,9 @@ Build 30 and newer also drive the visible preview controls from a WebKit test. A
 
 The embedded WebKit page loads the bundled `/mic.js` AudioWorklet from its own loopback server. A zero-valued source feeds the processor with no connection to playback. The test checks consecutive 960-byte silent packets and acknowledges the first two. It then withholds acknowledgements and expects exactly twelve further packets before the processor reports an overrun. This exercises the queue limit and the return path for acknowledgements. Missing worklet support, incorrect packets or a five-second timeout fail the check. No microphone, camera or user input is involved.
 
-The installer verifies the signature and copies the app into `~/Applications`. Quit a previous installation and use `packaging/macos/install.sh --replace` to update it. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
+The installer verifies the signature and copies the app into `~/Applications`. The commands above assume no numbered voice selection. If `dist/.voice-build` selects a numbered build, the installer stops and prints the command for the selected copy. For example, use `packaging/macos/install.sh --selected 28` when the voice shortcut selects Build 28. A mismatch or a changed source stops installation. Quit a previous installation and add `--replace` to update it.
+
+Installation leaves the development shortcuts pointing at their original copy under `dist`. Check permissions in the copy you launch. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
 
 ## Replay speech through the packaged Mac panel
 
