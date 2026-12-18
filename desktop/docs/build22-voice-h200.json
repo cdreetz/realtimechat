@@ -1,0 +1,109 @@
+{
+  "date_utc": "2026-12-18",
+  "hardware": "Prime Linux H200",
+  "test": "tests/forecast_voice.py --extended --live-weather with synthetic Piper input, Whisper small.en and Piper output on loopback. Sender search stopped at review. Repeat interrupted with synthetic Stop. Two gateways on one GPU, some overlap with Mac tests.",
+  "runs": {
+    "default": {
+      "pairs": [
+        {
+          "asr_commit_to_asr_final_ms": 595.88,
+          "speak_to_gateway_pcm_ms": 280.57,
+          "first_padding_sent_to_helper_pcm_ms": 1217.08,
+          "repeat_stop_clear_ms": 603.71,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 585.28,
+          "speak_to_gateway_pcm_ms": 271.21,
+          "first_padding_sent_to_helper_pcm_ms": 1205.5,
+          "repeat_stop_clear_ms": 605.25,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 577.76,
+          "speak_to_gateway_pcm_ms": 271.67,
+          "first_padding_sent_to_helper_pcm_ms": 1220.25,
+          "repeat_stop_clear_ms": 607.7,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 588.73,
+          "speak_to_gateway_pcm_ms": 271.72,
+          "first_padding_sent_to_helper_pcm_ms": 1229.47,
+          "repeat_stop_clear_ms": 604.45,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 585.99,
+          "speak_to_gateway_pcm_ms": 272.32,
+          "first_padding_sent_to_helper_pcm_ms": 1231.53,
+          "repeat_stop_clear_ms": 617.6,
+          "model_starts": 0,
+          "passed": true
+        }
+      ],
+      "medians": {
+        "asr_commit_to_asr_final_ms": 585.99,
+        "speak_to_gateway_pcm_ms": 271.72,
+        "first_padding_sent_to_helper_pcm_ms": 1220.25,
+        "repeat_stop_clear_ms": 605.25
+      }
+    },
+    "RT_ASR_LONG_FINAL=no_timestamps": {
+      "pairs": [
+        {
+          "asr_commit_to_asr_final_ms": 536.01,
+          "speak_to_gateway_pcm_ms": 275.71,
+          "first_padding_sent_to_helper_pcm_ms": 1182.0,
+          "repeat_stop_clear_ms": 604.26,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 536.36,
+          "speak_to_gateway_pcm_ms": 269.6,
+          "first_padding_sent_to_helper_pcm_ms": 1162.59,
+          "repeat_stop_clear_ms": 604.1,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 523.77,
+          "speak_to_gateway_pcm_ms": 269.88,
+          "first_padding_sent_to_helper_pcm_ms": 1133.27,
+          "repeat_stop_clear_ms": 604.58,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 544.13,
+          "speak_to_gateway_pcm_ms": 273.52,
+          "first_padding_sent_to_helper_pcm_ms": 1178.23,
+          "repeat_stop_clear_ms": 605.55,
+          "model_starts": 0,
+          "passed": true
+        },
+        {
+          "asr_commit_to_asr_final_ms": 524.05,
+          "speak_to_gateway_pcm_ms": 270.72,
+          "first_padding_sent_to_helper_pcm_ms": 1162.44,
+          "repeat_stop_clear_ms": 605.54,
+          "model_starts": 0,
+          "passed": true
+        }
+      ],
+      "medians": {
+        "asr_commit_to_asr_final_ms": 536.01,
+        "speak_to_gateway_pcm_ms": 270.72,
+        "first_padding_sent_to_helper_pcm_ms": 1162.59,
+        "repeat_stop_clear_ms": 604.58
+      }
+    }
+  },
+  "input_sha256": "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff",
+  "input_ms": 9320
+}

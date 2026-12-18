@@ -28,13 +28,13 @@ Choose **Inspect** beside a window for a local list of supported native buttons.
 
 ## Current release status
 
-**Build 21 is a development build.** Its packaged helper activated Calculator and Chrome on Apple Silicon and found both in the Mac window list in response to “Can you see my desktop?” It answered a real forecast during a sender-search review. The test declined the search. Placement, fresh Chrome windows, Finder icon selection, sharing an actual screen and successful Gmail navigation still need native validation. See [the test record](docs/validation.md#build-21-on-apple-silicon).
+**Build 22 is a development build.** On Apple Silicon, the app opened Calculator in Launch only. A separate test process with Accessibility ran the packaged helper and verified movement to the left and top right across a desktop switch. The Finder-launched app still reported missing access on this Mac even with its switch on. Check **Accessibility** and **Helper access** in the exact app you intend to use. Full control from that app, fresh Chrome windows, Finder icon selection, sharing an actual screen and successful Gmail navigation still need verification. See [the test record](docs/validation.md#build-22-on-apple-silicon).
 
 The Apple Silicon development ZIP passed native preview, silent audio processing, Stop and simulated suspend and restart. On the private Prime H200 route, eight synthetic speech trials completed 24 preview actions in order. The first completed a median 2.21 seconds before the final transcript and about 1.45 seconds before the estimated end of speech in the recording. All 40 intentional spoken Stops cleared audio, with a median of 792 ms from the first input frame. A separate [hosted planner option](crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) passed a Mac preview with speech, a tool call and background work. The default remains private.
 
 In a continuous Linux speech test, the recognizer mistook “Never move…” for “Never mind” and turned off capture. The panel now shows the Stop phrase and explains how to restart the mic. Follow-up accuracy and slow responses on some hosted requests remain open.
 
-Physical sleep, the Mac microphone and speakers, live Accessibility actions, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
+Physical sleep, the Mac microphone and speakers, direct OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
 
 The Mac app ends its session when the computer or displays sleep, or when your login session becomes inactive. After returning, choose **Restart preview**. Check the provider connection and explicitly re-enable the microphone or live control when ready. Accepted server tasks continue on the gateway while it remains running.
 

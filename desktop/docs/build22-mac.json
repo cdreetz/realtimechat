@@ -1,0 +1,330 @@
+{
+  "date_utc": "2026-12-18",
+  "macos": "27.2.1",
+  "build_source": "f83d2b4",
+  "signature": "ad hoc",
+  "build_jobs": 2,
+  "build_seconds": 67.71,
+  "peak_rss_bytes": 922271744,
+  "archive_audit": {
+    "architecture": "arm64",
+    "build": "22",
+    "checks": {
+      "app_access": "unavailable",
+      "architecture": "passed",
+      "archive": "passed",
+      "bundle": "passed",
+      "calculator": "not_requested",
+      "cleanup": "passed",
+      "deployment": "passed",
+      "entitlements": "passed",
+      "extract": "passed",
+      "host": "passed",
+      "launch_services": "passed",
+      "notarization": "not_requested",
+      "notices": "passed",
+      "platform": "passed",
+      "recognition": "passed",
+      "restart": "passed",
+      "signature": "passed",
+      "smoke": "passed"
+    },
+    "hint": "Check this build in System Settings → Privacy & Security → Device Control and Data Access (Accessibility on older systems). Open this copy from Finder and verify Check setup. A different copy or signature can have a different permission.",
+    "inventory": {
+      "dependencies": 138,
+      "files": 249,
+      "without_notice_files": 0
+    },
+    "launch_services_access": {
+      "application": "needed",
+      "helper": "unavailable"
+    },
+    "local_asr": false,
+    "minimum_macos": "13.0",
+    "sha256": "566ead8857fb5762d97c0743276ca77be5ea857367d69b49b3b61c15e4654c0c",
+    "status": "preview_passed",
+    "version": "0.1.0"
+  },
+  "installed_app": {
+    "launch": "Launch Services",
+    "accessibility": "needed",
+    "helper": "unavailable",
+    "mode": "Launch only",
+    "input": "typed",
+    "open_calculator_ms": 75,
+    "move_it_top_right": "blocked by mode"
+  },
+  "direct_helper": {
+    "launch": "test process with Accessibility",
+    "calculator_control_inspection": "passed",
+    "display_width_points": 1512,
+    "work_area_top_points": 33,
+    "calculator_size_points": [
+      230,
+      408
+    ],
+    "same_window": true,
+    "observations": [
+      {
+        "request": "Open Calculator and move it left.",
+        "focus_ms": 119,
+        "in_transition_x": 2800,
+        "placement_ms": 301,
+        "elapsed_ms": 421.18,
+        "origin_points": [
+          0,
+          33
+        ]
+      },
+      {
+        "request": "Move it to the top right.",
+        "placement_ms": 24,
+        "elapsed_ms": 24.5,
+        "origin_points": [
+          1282,
+          33
+        ]
+      }
+    ]
+  },
+  "voice": {
+    "test": "Synthetic Piper audio in 20 ms frames through Whisper small.en on Prime H200 over SSH to the local Mac helper under the test process. No microphone or speaker. Calculator already running. Early open confirmed focus. Independent window observations in points.",
+    "runs": [
+      {
+        "source": "f83d2b4",
+        "packaged": true,
+        "turns": [
+          {
+            "input_sha256": "2981f34517cf0e911b8a3869e5fda5c8d8d5641bd363083bc6136a4592e03a50",
+            "input_ms": 1260,
+            "actions": [
+              {
+                "action": [
+                  "open_app",
+                  null
+                ],
+                "early": false,
+                "ms": 1765.39,
+                "host_ms": 1,
+                "status": "done"
+              }
+            ],
+            "first_ms": 758.78,
+            "final_ms": 1764.2,
+            "text": "Open the calculator.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "998bb5ede7178bdec058fecb2f45576eb74214d3b4c701602ce2b56409905865",
+            "input_ms": 1560,
+            "actions": [
+              {
+                "action": [
+                  "snap_window",
+                  "top_right"
+                ],
+                "early": false,
+                "ms": 2134.57,
+                "host_ms": 10,
+                "status": "done"
+              }
+            ],
+            "first_ms": 578.85,
+            "final_ms": 2123.93,
+            "text": "Move it to the top right.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "b0d1b707b3ccd9dde080c3391d12698d4b511f1636a3467dc68408f7dc736189",
+            "input_ms": 2500,
+            "actions": [
+              {
+                "action": [
+                  "open_app",
+                  null
+                ],
+                "early": true,
+                "ms": 1731.54,
+                "host_ms": 2,
+                "status": "done"
+              },
+              {
+                "action": [
+                  "snap_window",
+                  "left"
+                ],
+                "early": false,
+                "ms": 3167.42,
+                "host_ms": 36,
+                "status": "done"
+              }
+            ],
+            "first_ms": 581.07,
+            "unwanted_planner": [
+              2014.85
+            ],
+            "final_ms": 3131.23,
+            "text": "Open calculator and move it left.",
+            "bounds": {
+              "X": 0,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "998bb5ede7178bdec058fecb2f45576eb74214d3b4c701602ce2b56409905865",
+            "input_ms": 1560,
+            "actions": [
+              {
+                "action": [
+                  "snap_window",
+                  "top_right"
+                ],
+                "early": false,
+                "ms": 2265.77,
+                "host_ms": 40,
+                "status": "done"
+              }
+            ],
+            "first_ms": 767.13,
+            "final_ms": 2224.86,
+            "text": "Move it to the top right.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          }
+        ]
+      },
+      {
+        "source": "3a4b422",
+        "packaged": false,
+        "turns": [
+          {
+            "input_sha256": "2981f34517cf0e911b8a3869e5fda5c8d8d5641bd363083bc6136a4592e03a50",
+            "input_ms": 1260,
+            "actions": [
+              {
+                "action": [
+                  "open_app",
+                  null
+                ],
+                "early": false,
+                "ms": 1932.37,
+                "host_ms": 1,
+                "status": "done"
+              }
+            ],
+            "first_ms": 778.93,
+            "final_ms": 1930.43,
+            "text": "Open the calculator.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "998bb5ede7178bdec058fecb2f45576eb74214d3b4c701602ce2b56409905865",
+            "input_ms": 1560,
+            "actions": [
+              {
+                "action": [
+                  "snap_window",
+                  "top_right"
+                ],
+                "early": false,
+                "ms": 2143.66,
+                "host_ms": 11,
+                "status": "done"
+              }
+            ],
+            "first_ms": 535.69,
+            "final_ms": 2132.43,
+            "text": "Move it to the top right.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "b0d1b707b3ccd9dde080c3391d12698d4b511f1636a3467dc68408f7dc736189",
+            "input_ms": 2500,
+            "actions": [
+              {
+                "action": [
+                  "open_app",
+                  null
+                ],
+                "early": true,
+                "ms": 1801.1,
+                "host_ms": 2,
+                "status": "done"
+              },
+              {
+                "action": [
+                  "snap_window",
+                  "left"
+                ],
+                "early": false,
+                "ms": 3120.06,
+                "host_ms": 26,
+                "status": "done"
+              }
+            ],
+            "first_ms": 493.21,
+            "final_ms": 3093.7,
+            "text": "Open calculator and move it left.",
+            "bounds": {
+              "X": 0,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          },
+          {
+            "input_sha256": "998bb5ede7178bdec058fecb2f45576eb74214d3b4c701602ce2b56409905865",
+            "input_ms": 1560,
+            "actions": [
+              {
+                "action": [
+                  "snap_window",
+                  "top_right"
+                ],
+                "early": false,
+                "ms": 2281.01,
+                "host_ms": 40,
+                "status": "done"
+              }
+            ],
+            "first_ms": 518.99,
+            "final_ms": 2240.22,
+            "text": "Move it to the top right.",
+            "bounds": {
+              "X": 1282,
+              "Height": 408,
+              "Y": 33,
+              "Width": 230
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

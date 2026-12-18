@@ -14,7 +14,7 @@ Choose **Details** beside the planner name to see the configured transcription, 
 
 On an unlocked Mac, open **Session settings**, select **Launch only**, leave full live control off and choose **Apply and restart**. Try “Open Calculator” and “Open Chrome” by typing. These use the local helper. No API key is needed. With a planner connected, try “Open Calculator and explain gravity.” The action receipt and answer arrive independently.
 
-For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. Real movement on this Mac still needs validation.
+For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. [Build 22 measurements](../../docs/validation.md#build-22-on-apple-silicon) distinguish real movement by the test helper from access through the installed app.
 
 For a second test, ask “Find the latest email from Jeff and check the weather in Texas this weekend.” The forecast can finish while the search waits for your approval. Choose **Decline** to leave Gmail closed. See [the review walkthrough](../../docs/ui.md#try-a-question-during-a-review).
 
@@ -106,7 +106,7 @@ With **Save and run background tasks on this server** or `RT_REMOTE_TASKS=server
 
 ## Enable live control
 
-1. Select **Enable live desktop control for this session** in **Session settings**. Keep the intended provider tab selected. Grant the installed app access in **System Settings → Privacy & Security → Accessibility**. Add the app with the plus button if it is missing. Return to session settings and apply the change again. Reopen the app if macOS requires it.
+1. Open **Check setup → Accessibility…** in the intended build. This opens **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). If the app lacks access, Finder selects the bundle. Add that copy if missing. If an older development build is already enabled but the app still reports access needed, remove only the Realtime Desktop entry, add the selected copy and enable it. Reopen the app if macOS requires it. In **Session settings**, keep the intended provider tab selected, turn off **Launch only**, select **Enable live desktop control for this session** and apply. Verify **Accessibility — Allowed** and **Helper access — Passed** in **Check setup**.
 2. The launcher checks the bundled helper with `--check-host`. If the helper lacks access, the app falls back to preview. Confirm **Live control** in the panel before expecting real actions.
 3. Say “Open Calculator”. In live control, actions can begin while you speak. Review control labels and destinations before approving inspection, activation or dictation.
 4. Choose **Stop** in the toolbar or press Control+Command+period to stop the foreground turn, microphone, voice replies and pending approvals. The toolbar reports shortcut conflicts. Escape works in the panel. Actions already handed to macOS may finish. Cancel independent background work from its own **Tasks** row.
@@ -154,7 +154,7 @@ On each launch, AppKit must authenticate to its own server, remove the token fro
 
 The audit discards the temporary output files and excludes paths and raw diagnostics from its JSON report. If Launch Services fails or times out, cleanup looks for processes using the two extracted executables and verifies the executable path before signaling a process. It skips other installations. A failed check still requires attention if the test account prevents the audit from identifying or stopping a remaining test process.
 
-The audit also runs the extracted helper's non-prompting `--check-host`. A normal Accessibility denial is reported as `unavailable` during preview. Add `--require-host` to fail on denial. Other preflight errors always fail.
+For Build 22 and newer the audit launches the extracted app through Launch Services with `--check-access`. It verifies the build number, the app's Accessibility decision and the bundled helper's preflight under that app. It also checks the helper separately with `--check-host` under the command-line launcher. During preview, `app_access` or `host` can be `unavailable`. Both `--require-host` and `--live-calculator` require both checks to pass. A missing or malformed access report always fails. Older archives require their matching audit script and a separate manual app permission check.
 
 For a release check, use the final stapled ZIP and configure Accessibility on the isolated test host first. This next command **opens or focuses Calculator** and inspects supported buttons. It leaves Calculator open, presses no buttons and never sends labels to a model. It also requires Developer ID signatures, stapling and Gatekeeper acceptance. The system tools may contact Apple to validate trust. For an ad hoc live test, omit `--require-notarized`.
 

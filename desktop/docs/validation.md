@@ -1,5 +1,25 @@
 # Desktop validation
 
+## Build 22 on Apple Silicon
+
+**The Finder-launched app opened Calculator in Launch only. Full control from the app remains blocked.** On macOS 27.2.1 the switch for Realtime Desktop was on, yet a fresh Launch Services check returned `Build 22 | Accessibility needed | Helper unavailable`. The same packaged helper passed under the test process. The cause of the permission discrepancy is unconfirmed. The [Mac results](build22-mac.json) separate those launch paths.
+
+- **App opened from Finder.** A typed “Open the calculator” completed in 75 ms. “Move it to the top right” explained that movement requires full control. No microphone recording or screen sharing was involved.
+- **Test process with Accessibility.** Build 21 could report Calculator in front during a Space transition and fail immediate placement. Build 22 waited for the same window to settle. “Open Calculator and move it left” took 421 ms, including 119 ms for focus. The follow-up moved it to the top right in 24 ms. Independent WindowServer observations confirmed the same 230 × 408 point window at (0, 33) and (1282, 33) on a 1512-point-wide display.
+- **Package.** The two-job build from `f83d2b4` took 67.71 seconds. The ad hoc arm64 archive passed preview, silent WebKit audio, Stop and simulated restart. A separate direct helper probe inspected Calculator controls without pressing them. The revised [archive audit](../packaging/macos/README.md) checks the app and its child through Launch Services before allowing a live pass. The archive still qualifies only for preview here. The 18 offline audit tests passed on Prime Linux.
+
+### Speech with the Mac helper
+
+Four synthetic requests went through Whisper small.en on a Prime H200 and the real Mac helper under the test process. Calculator was already running. On the 2.50-second combined command, the packaged helper confirmed focus at 1.732 seconds, received the final transcript at 3.131 seconds and finished moving left at 3.167 seconds. Only focus completed early. The next command moved the same window back to the top right.
+
+The packaged version also started an unnecessary planner request on an unfinished movement phrase. The test planner endpoint could not answer. A separately compiled helper from `3a4b422` repeated all five actions across four requests with zero planner starts. That routing change is outside the Build 22 ZIP.
+
+### Linux speech and interruption checks
+
+The [H200 comparison](build22-voice-h200.json) used one 9.32-second synthetic sender-search and forecast request on loopback. All ten trials passed, including review without accessing mail, a real forecast, and interruption of a repeated weather request. Five trials per setting yielded median commit-to-final recognition times of 586 ms by default and 536 ms with `RT_ASR_LONG_FINAL=no_timestamps`. Median silence-to-first-audio packet times were 1220 and 1163 ms. Some Mac tests shared the GPU. The optional decoder needs more voices and accuracy checks before wider use.
+
+The final [Prime CPU suite](../tests/verify.sh) took 229.926 seconds. It passed 335 Rust release tests plus ten in the timing configuration, 23 Node tests and Chromium checks. Across 500 scripted interruptions there were no stale model or approval actions. Median and p95 Stop-to-audio-clear event times were 0.158 and 0.235 ms for the native endpoint and 0.068 and 0.084 ms for the panel. These timings exclude spoken recognition and physical playback.
+
 ## Build 21 on Apple Silicon
 
 **The test launcher reported Accessibility denied.** Launch only still brought Calculator and Chrome to the front and returned both app names for the original desktop question. This describes window metadata. Reading the pixels requires a separate capture and sharing decision.
