@@ -1,5 +1,35 @@
 # Desktop validation
 
+## Two spoken requests on real Chrome
+
+**Build 42 created a new window on the left and moved that same window right after hearing a second recording.** One guarded Mac trial passed. The [record](build42-spoken-followup.json) also includes a restricted rehearsal, three unfiltered previews and their failure details. This used the same signed helper as the [earlier trials](#build-42-on-macos).
+
+The first recording asked for a new Chrome window on the left and an explanation of gravity. Placement completed 1,117 ms before the last audible input frame. The planner received just the explanation request after the final transcript. First text took 160 ms from that transcript and the first nonsilent reply audio took 546 ms.
+
+Once all first-reply audio reached the client, a second recording said “Move it right.” The same recognition connection stayed open. No second chat call was made. From the last audible input frame to the movement receipt took 694 ms.
+
+| Follow-up interval | Elapsed time |
+| --- | ---: |
+| Last audible input frame to sending the speech commit | 380 ms |
+| Commit to the client receiving the final, including the window recheck | 251 ms |
+| Final transcript to verified movement receipt | 64 ms |
+
+Individual intervals are rounded. The observer independently checked both placements, rechecked the original window identity and focus before the second action, closed only the verified new blank and confirmed the original windows and focus. Both replies reached the client with matching audio digests. Stop and a subsequent heartbeat passed.
+
+The [test relay](../tests/two_turn_relay.py) allowed only the two fixed recordings, forwarded three matching opening updates and withheld 21 other interim transcripts, including every follow-up partial. It required the exact second final and a native check before allowing movement. The guard applies to this test. The interaction did not use the microphone, speakers, screenshots or a normal Finder session. For reproduction on an idle test Mac, use the [driver](../tests/mac_chrome_voice.py) with `--early-test --spoken-followup PATH`, the pinned opening clip and a private server. Start with `--preview`. The separate live mode can leave the new window open if safety checks fail.
+
+### Timing without the relay filter
+
+Two of three additional [unfiltered previews](../tests/chrome_conversation.py) passed all checks. All three completed both simulated actions and both audio responses. One failed the opening timing check because the panel lacked evidence of two growing question prefixes at dispatch. The exact interim wording was discarded. Its cause remains unknown. A separate replay confirmed the expected growth, with a typed follow-up. The failed run remains in the record.
+
+In all three unfiltered runs the panel saw three exact matches for “Move it right” before commit. Another result arrived at the relay after commit. The app waited for the final transcript. The median interval from the last audible input frame to commit was 381 ms. These fixed examples do not establish that acting on partials would be safe for corrected requests.
+
+### Installation and release checks
+
+An isolated Mac home held Build 42 in Applications. Setup and private voice resolved the same app. The Launch Services probe passed. Replacing it with a valid Build 41 caused setup to refuse the change. Restoring Build 42 succeeded and switching back restored the prior Build 28 selection. The test checkout could not identify two running copies from outside its own directory. The original checkout still identifies them. The isolated app lacked window and screen grants. See [installed selection](../packaging/macos/README.md#keep-setup-and-voice-on-one-installed-app).
+
+Prime Linux verification took 291 seconds. The suite passed 450 Rust release tests, 11 timing checks and 23 panel tests. No stale action occurred across 500 interruptions. A separate Python run passed 106 launcher and installer checks and 29 speech checks. These overlap with the main suite. The H200 reached its first successful authenticated check 142 seconds after the request. Both sandboxes were released.
+
 ## Build 42 on macOS
 
 **Three previews delivered two complete spoken replies apiece using one recognition connection per run.** The [measurements](build42-conversation.json) separate this preview from the real Chrome check. These are development results from an Apple silicon Mac and a private Prime H200. The ad hoc signed Mac app passed packaged preview, streamed interaction and restart checks. Its Finder permission check still required window access.

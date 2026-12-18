@@ -4,7 +4,9 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-**[Build 42](docs/validation.md#build-42-on-macos) understood “Move it right” as a second spoken request.** In three Mac previews, the same private speech connection carried both recordings. The client received two complete audio replies per run. A separate live test moved a new Chrome window during the first recording and used a typed follow-up. The test archives leave the selected voice app and its permissions alone.
+**[Build 42 moved the same real Chrome window twice from recorded speech](docs/validation.md#two-spoken-requests-on-real-chrome).** The first request opened a new window on the left while the recording was still playing. “Move it right” reused that window and the same speech connection. This was a guarded test on an idle Mac with synthetic inputs. The test archives leave the selected voice app and its permissions alone.
+
+[Use one installed Mac app for voice and setup](packaging/macos/README.md#keep-setup-and-voice-on-one-installed-app). This optional selection prevents a different checkout build from taking its place. The app must already be installed and trusted.
 
 **[Build 41](docs/validation.md#build-41-on-macos) placed a new Chrome window while the speaker was still talking.** In three Mac tests, placement finished a median 1.20 seconds before the last audible frame of a fixed recording. The test used a private speech server and a separately launched helper. The Finder app needs its own window access.
 

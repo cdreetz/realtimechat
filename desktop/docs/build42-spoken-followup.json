@@ -1,0 +1,756 @@
+{
+  "date": "2026-12-18",
+  "status": "development",
+  "code": "69a64a1",
+  "archive": "Build 42 arm64, ad hoc signed. No change to the installed app or real voice selection.",
+  "mac_selection": {
+    "isolated_home": true,
+    "previous_selection": "28",
+    "selected_installed": "42",
+    "launch_services_probe": "passed",
+    "app_access": "needed",
+    "screen_access": "needed",
+    "replaced_with_valid_build_41": "refused",
+    "restored_42": "accepted",
+    "previous_selection_restored": true,
+    "cross_checkout_comparison": "Could not identify the two running copies outside the fixture checkout. The single-copy check and the actual checkout comparison were run separately."
+  },
+  "input": {
+    "first": "Open a new Chrome window on the left and explain how gravity works on planet Earth.",
+    "second": "Move it right.",
+    "first_sha256": "ecb03d541b23d602fbdbcbce3a19cb473a3b8138317ec564318f6326ca8fb9f9",
+    "second_sha256": "5980be15842c6a59d16f601622e330db98a904335bf404031b49c7131ea3a490",
+    "audio": "Synthetic 24 kHz s16le mono. No mic, personal screen image or speaker playback."
+  },
+  "server": {
+    "type": "Prime H200",
+    "request_to_first_successful_check_ms": 141664,
+    "sha256": "fe531cda12df90f3f3f62423fa9fc88b374d9266efbe108e415eab5e784718cf"
+  },
+  "notes": [
+    "Times start at the first scheduled frame of each clip. Audio end is the send time of its last audible frame. A positive lead means dispatch or completion before that time.",
+    "The preview forwards all transcript updates. The restricted relay suppresses interim transcripts outside the permitted opening prefix and all interim follow-up transcripts. The second final must match the exact request.",
+    "Crossed commit is relative to the local relay. The native movement measurement includes verifying window identity before delivering the final. Complete means the client received all audio bytes and the digest matched."
+  ],
+  "unfiltered_previews": [
+    {
+      "passed": false,
+      "error": "Missing two growing question partials.",
+      "opening": {
+        "first_growth_ms": null,
+        "recognized": true,
+        "growth_before_dispatch": false,
+        "done_before_audio_end_ms": 1448.12,
+        "panel_partials": 18,
+        "gateway_partials": 19,
+        "complete": true
+      },
+      "follow": {
+        "input_ms": 960,
+        "last_audible_sample_ms": 922.29,
+        "max_send_lag_ms": 2.22,
+        "panel_trace": [
+          {
+            "elapsed_ms": 511.47,
+            "exact": false
+          },
+          {
+            "elapsed_ms": 726.89,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 934.9,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 1134.26,
+            "exact": true
+          }
+        ],
+        "panel_partials": 4,
+        "last_audible_sent_ms": 922.11,
+        "last_input_sent_ms": 941.38,
+        "final_ms": 1523.95,
+        "gateway_trace": [
+          {
+            "elapsed_ms": 511.12,
+            "exact": false,
+            "decoded_samples": 14400,
+            "advance_samples": 14400,
+            "sent_samples": 18240,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 726.69,
+            "exact": true,
+            "decoded_samples": 19200,
+            "advance_samples": 4800,
+            "sent_samples": 23520,
+            "lag_ms": 180,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 934.72,
+            "exact": true,
+            "decoded_samples": 24000,
+            "advance_samples": 4800,
+            "sent_samples": 28320,
+            "lag_ms": 180,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1134.08,
+            "exact": true,
+            "decoded_samples": 28800,
+            "advance_samples": 4800,
+            "sent_samples": 33120,
+            "lag_ms": 180,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1331.65,
+            "exact": true,
+            "decoded_samples": 33600,
+            "advance_samples": 4800,
+            "sent_samples": 37440,
+            "lag_ms": 160,
+            "crossed_commit": true
+          }
+        ],
+        "commit_ms": 1302.3,
+        "audio_end_to_commit_ms": 380.19,
+        "preroll_ms": 240,
+        "dispatch_ms": 1524.45,
+        "done_ms": 1524.5,
+        "final_to_dispatch_ms": 0.5,
+        "dispatch_before_final_ms": -0.5,
+        "dispatch_before_audio_end_ms": -602.34,
+        "dispatch_before_input_end_ms": -583.07,
+        "final_to_done_ms": 0.55,
+        "done_before_final_ms": -0.55,
+        "done_before_audio_end_ms": -602.39,
+        "done_before_input_end_ms": -583.12,
+        "complete": true,
+        "gateway_partials": 5,
+        "commit_to_final_ms": 221.23,
+        "phrases": 2,
+        "audio_ms": 2577.42,
+        "pcm_start_ms": 1852.3,
+        "pcm_end_ms": 2236.38
+      },
+      "gateway": {
+        "asr_connections": 1,
+        "asr_bytes": 328320,
+        "asr_partials": 24,
+        "asr_commits": 2,
+        "withheld": 0,
+        "asr_finals": 2,
+        "tts_speaks": 6,
+        "tts_bytes": 1174190,
+        "tts_done": 6,
+        "chat_requests": 1,
+        "rejected": 0,
+        "tts_upgrades": 2
+      },
+      "stop_clear_ms": 0.46
+    },
+    {
+      "passed": true,
+      "opening": {
+        "first_growth_ms": 3508.82,
+        "recognized": true,
+        "growth_before_dispatch": true,
+        "done_before_audio_end_ms": 1472.71,
+        "panel_partials": 19,
+        "gateway_partials": 19,
+        "complete": true
+      },
+      "follow": {
+        "input_ms": 960,
+        "last_audible_sample_ms": 922.29,
+        "max_send_lag_ms": 2.37,
+        "panel_trace": [
+          {
+            "elapsed_ms": 509.14,
+            "exact": false
+          },
+          {
+            "elapsed_ms": 715.02,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 916.57,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 1116.15,
+            "exact": true
+          }
+        ],
+        "panel_partials": 4,
+        "last_audible_sent_ms": 920.74,
+        "last_input_sent_ms": 942.25,
+        "final_ms": 1506.98,
+        "gateway_trace": [
+          {
+            "elapsed_ms": 508.56,
+            "exact": false,
+            "decoded_samples": 14400,
+            "advance_samples": 14400,
+            "sent_samples": 18240,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 714.71,
+            "exact": true,
+            "decoded_samples": 19200,
+            "advance_samples": 4800,
+            "sent_samples": 23040,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 916.15,
+            "exact": true,
+            "decoded_samples": 24000,
+            "advance_samples": 4800,
+            "sent_samples": 27840,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1115.86,
+            "exact": true,
+            "decoded_samples": 28800,
+            "advance_samples": 4800,
+            "sent_samples": 32640,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1316.28,
+            "exact": true,
+            "decoded_samples": 33600,
+            "advance_samples": 4800,
+            "sent_samples": 37440,
+            "lag_ms": 160,
+            "crossed_commit": true
+          }
+        ],
+        "commit_ms": 1302.61,
+        "audio_end_to_commit_ms": 381.87,
+        "preroll_ms": 240,
+        "dispatch_ms": 1507.56,
+        "done_ms": 1507.61,
+        "final_to_dispatch_ms": 0.58,
+        "dispatch_before_final_ms": -0.58,
+        "dispatch_before_audio_end_ms": -586.82,
+        "dispatch_before_input_end_ms": -565.31,
+        "final_to_done_ms": 0.63,
+        "done_before_final_ms": -0.63,
+        "done_before_audio_end_ms": -586.87,
+        "done_before_input_end_ms": -565.36,
+        "complete": true,
+        "gateway_partials": 5,
+        "commit_to_final_ms": 203.89,
+        "phrases": 2,
+        "audio_ms": 2565.83,
+        "pcm_start_ms": 1831.44,
+        "pcm_end_ms": 2157.33
+      },
+      "gateway": {
+        "asr_connections": 1,
+        "asr_bytes": 328320,
+        "asr_partials": 24,
+        "asr_commits": 2,
+        "withheld": 0,
+        "asr_finals": 2,
+        "tts_speaks": 7,
+        "tts_bytes": 1375372,
+        "tts_done": 7,
+        "chat_requests": 1,
+        "rejected": 0,
+        "tts_upgrades": 2
+      },
+      "stop_clear_ms": 0.25
+    },
+    {
+      "passed": true,
+      "opening": {
+        "first_growth_ms": 3509.07,
+        "recognized": true,
+        "growth_before_dispatch": true,
+        "done_before_audio_end_ms": 1471.14,
+        "panel_partials": 19,
+        "gateway_partials": 19,
+        "complete": true
+      },
+      "follow": {
+        "input_ms": 960,
+        "last_audible_sample_ms": 922.29,
+        "max_send_lag_ms": 2.28,
+        "panel_trace": [
+          {
+            "elapsed_ms": 512.03,
+            "exact": false
+          },
+          {
+            "elapsed_ms": 716.68,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 917.05,
+            "exact": true
+          },
+          {
+            "elapsed_ms": 1113.77,
+            "exact": true
+          }
+        ],
+        "panel_partials": 4,
+        "last_audible_sent_ms": 920.9,
+        "last_input_sent_ms": 940.75,
+        "final_ms": 1508.59,
+        "gateway_trace": [
+          {
+            "elapsed_ms": 511.46,
+            "exact": false,
+            "decoded_samples": 14400,
+            "advance_samples": 14400,
+            "sent_samples": 18240,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 716.15,
+            "exact": true,
+            "decoded_samples": 19200,
+            "advance_samples": 4800,
+            "sent_samples": 23040,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 916.68,
+            "exact": true,
+            "decoded_samples": 24000,
+            "advance_samples": 4800,
+            "sent_samples": 27840,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1113.39,
+            "exact": true,
+            "decoded_samples": 28800,
+            "advance_samples": 4800,
+            "sent_samples": 32640,
+            "lag_ms": 160,
+            "crossed_commit": false
+          },
+          {
+            "elapsed_ms": 1316.25,
+            "exact": true,
+            "decoded_samples": 33600,
+            "advance_samples": 4800,
+            "sent_samples": 37440,
+            "lag_ms": 160,
+            "crossed_commit": true
+          }
+        ],
+        "commit_ms": 1302.33,
+        "audio_end_to_commit_ms": 381.43,
+        "preroll_ms": 240,
+        "dispatch_ms": 1508.98,
+        "done_ms": 1509.01,
+        "final_to_dispatch_ms": 0.39,
+        "dispatch_before_final_ms": -0.39,
+        "dispatch_before_audio_end_ms": -588.08,
+        "dispatch_before_input_end_ms": -568.23,
+        "final_to_done_ms": 0.42,
+        "done_before_final_ms": -0.42,
+        "done_before_audio_end_ms": -588.11,
+        "done_before_input_end_ms": -568.26,
+        "complete": true,
+        "gateway_partials": 5,
+        "commit_to_final_ms": 205.91,
+        "phrases": 2,
+        "audio_ms": 2554.21,
+        "pcm_start_ms": 2142.06,
+        "pcm_end_ms": 2659.38
+      },
+      "gateway": {
+        "asr_connections": 1,
+        "asr_bytes": 328320,
+        "asr_partials": 24,
+        "asr_commits": 2,
+        "withheld": 0,
+        "asr_finals": 2,
+        "tts_speaks": 6,
+        "tts_bytes": 1346392,
+        "tts_done": 6,
+        "chat_requests": 1,
+        "rejected": 0,
+        "tts_upgrades": 2
+      },
+      "stop_clear_ms": 0.52
+    }
+  ],
+  "additional_opening_check": {
+    "passed": true,
+    "recognized": true,
+    "growth_before_dispatch": true,
+    "dispatch_ms": 3505.3,
+    "done_before_audio_end_ms": 1476.76,
+    "followup": "typed"
+  },
+  "native_preflight": {
+    "passed": true,
+    "stage": "complete",
+    "live": false,
+    "archive_sha256": "9b302206839598d7648c5ef1a662dafbde9046d4446357d82fa5423d4b2fb357",
+    "build": "42",
+    "helper_sha256": "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a",
+    "preflight_verified": true
+  },
+  "restricted_preview": {
+    "passed": true,
+    "stage": "complete",
+    "live": false,
+    "early_test": true,
+    "partials": [],
+    "spoken_followup": true,
+    "input_sha256": "ecb03d541b23d602fbdbcbce3a19cb473a3b8138317ec564318f6326ca8fb9f9",
+    "input_ms": 5020,
+    "archive_sha256": "9b302206839598d7648c5ef1a662dafbde9046d4446357d82fa5423d4b2fb357",
+    "build": "42",
+    "helper_sha256": "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a",
+    "profile": "prime-vision-small-en-v1",
+    "first": {
+      "input_ms": 5020,
+      "last_audible_sample_ms": 4993.04,
+      "max_send_lag_ms": 2.39,
+      "hearing_ms": 62.41,
+      "first_partial_ms": 3072.02,
+      "first_growth_ms": 3506.12,
+      "dispatch_ms": 3506.16,
+      "early": true,
+      "partials_at_dispatch": 3,
+      "growth_before_dispatch": true,
+      "done_ms": 3506.2,
+      "last_audible_sent_ms": 4982.26,
+      "last_input_sent_ms": 5000.58,
+      "final_ms": 5686.13,
+      "recognized": true,
+      "model_ms": 5686.27,
+      "answer_ms": 5842.87,
+      "reply_done_ms": 5973.69,
+      "on_topic": true,
+      "answer_chars": 306,
+      "first_pcm_ms": 6222.69,
+      "audible_pcm_ms": 6222.69,
+      "final_to_dispatch_ms": -2179.97,
+      "dispatch_before_final_ms": 2179.97,
+      "dispatch_before_audio_end_ms": 1476.1,
+      "dispatch_before_input_end_ms": 1494.42,
+      "final_to_done_ms": -2179.93,
+      "done_before_final_ms": 2179.93,
+      "done_before_audio_end_ms": 1476.06,
+      "done_before_input_end_ms": 1494.38,
+      "final_to_model_ms": 0.14,
+      "final_to_answer_ms": 156.74,
+      "final_to_reply_done_ms": 287.56,
+      "final_to_first_pcm_ms": 536.56,
+      "final_to_audible_pcm_ms": 536.56,
+      "panel_partials": 3,
+      "complete": true,
+      "gateway_partials": 19,
+      "commit_to_final_ms": 422.89,
+      "phrases": 3,
+      "audio_ms": 19922.79,
+      "pcm_start_ms": 6222.69,
+      "pcm_end_ms": 7254.08
+    },
+    "admitted": true,
+    "follow": {
+      "input_ms": 960,
+      "last_audible_sample_ms": 922.29,
+      "max_send_lag_ms": 2.31,
+      "panel_trace": [],
+      "last_audible_sent_ms": 920.63,
+      "last_input_sent_ms": 942.31,
+      "final_ms": 1504.37,
+      "gateway_trace": [
+        {
+          "elapsed_ms": 505.32,
+          "exact": false,
+          "decoded_samples": 14400,
+          "advance_samples": 14400,
+          "sent_samples": 18240,
+          "lag_ms": 160,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 713.84,
+          "exact": true,
+          "decoded_samples": 19200,
+          "advance_samples": 4800,
+          "sent_samples": 23040,
+          "lag_ms": 160,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 913.43,
+          "exact": true,
+          "decoded_samples": 24000,
+          "advance_samples": 4800,
+          "sent_samples": 27840,
+          "lag_ms": 160,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 1112.87,
+          "exact": true,
+          "decoded_samples": 28800,
+          "advance_samples": 4800,
+          "sent_samples": 32640,
+          "lag_ms": 160,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 1314.26,
+          "exact": true,
+          "decoded_samples": 33600,
+          "advance_samples": 4800,
+          "sent_samples": 37440,
+          "lag_ms": 160,
+          "crossed_commit": true
+        }
+      ],
+      "commit_ms": 1302.33,
+      "audio_end_to_commit_ms": 381.7,
+      "preroll_ms": 240,
+      "dispatch_ms": 1504.78,
+      "done_ms": 1504.83,
+      "final_to_dispatch_ms": 0.41,
+      "dispatch_before_final_ms": -0.41,
+      "dispatch_before_audio_end_ms": -584.15,
+      "dispatch_before_input_end_ms": -562.47,
+      "final_to_done_ms": 0.46,
+      "done_before_final_ms": -0.46,
+      "done_before_audio_end_ms": -584.2,
+      "done_before_input_end_ms": -562.52,
+      "complete": true,
+      "gateway_partials": 5,
+      "commit_to_final_ms": 201.38,
+      "phrases": 2,
+      "audio_ms": 2531,
+      "pcm_start_ms": 1827.78,
+      "pcm_end_ms": 2153.01
+    },
+    "move_admitted": true,
+    "stop_clear_ms": 0.53,
+    "stop_confirmed": true,
+    "relay": {
+      "asr_connections": 1,
+      "asr_bytes": 328320,
+      "asr_partials": 3,
+      "asr_commits": 2,
+      "withheld": 21,
+      "asr_finals": 2,
+      "tts_speaks": 5,
+      "tts_bytes": 1077782,
+      "tts_done": 5,
+      "chat_requests": 1,
+      "rejected": 0,
+      "tts_upgrades": 2
+    }
+  },
+  "guarded_window_trial": {
+    "passed": true,
+    "stage": "complete",
+    "live": true,
+    "early_test": true,
+    "partials": [],
+    "spoken_followup": true,
+    "input_sha256": "ecb03d541b23d602fbdbcbce3a19cb473a3b8138317ec564318f6326ca8fb9f9",
+    "input_ms": 5020,
+    "archive_sha256": "9b302206839598d7648c5ef1a662dafbde9046d4446357d82fa5423d4b2fb357",
+    "build": "42",
+    "helper_sha256": "4696b978ca6bcb2bb03956abb475e94e6de031956a11b2786a416d2db0a9dd5a",
+    "profile": "prime-vision-small-en-v1",
+    "first": {
+      "input_ms": 5020,
+      "last_audible_sample_ms": 4993.04,
+      "max_send_lag_ms": 3.09,
+      "hearing_ms": 62.65,
+      "first_partial_ms": 3081.32,
+      "first_growth_ms": 3540.57,
+      "dispatch_ms": 3540.64,
+      "early": true,
+      "partials_at_dispatch": 3,
+      "growth_before_dispatch": true,
+      "done_ms": 3863.99,
+      "last_audible_sent_ms": 4981.14,
+      "last_input_sent_ms": 5002.34,
+      "final_ms": 5740.04,
+      "recognized": true,
+      "model_ms": 5740.15,
+      "answer_ms": 5900.18,
+      "reply_done_ms": 6028.34,
+      "on_topic": true,
+      "answer_chars": 280,
+      "first_pcm_ms": 6285.92,
+      "audible_pcm_ms": 6285.92,
+      "final_to_dispatch_ms": -2199.4,
+      "dispatch_before_final_ms": 2199.4,
+      "dispatch_before_audio_end_ms": 1440.5,
+      "dispatch_before_input_end_ms": 1461.7,
+      "final_to_done_ms": -1876.05,
+      "done_before_final_ms": 1876.05,
+      "done_before_audio_end_ms": 1117.15,
+      "done_before_input_end_ms": 1138.35,
+      "final_to_model_ms": 0.11,
+      "final_to_answer_ms": 160.14,
+      "final_to_reply_done_ms": 288.3,
+      "final_to_first_pcm_ms": 545.88,
+      "final_to_audible_pcm_ms": 545.88,
+      "panel_partials": 3,
+      "complete": true,
+      "gateway_partials": 19,
+      "commit_to_final_ms": 478.49,
+      "phrases": 3,
+      "audio_ms": 20038.88,
+      "pcm_start_ms": 6285.94,
+      "pcm_end_ms": 7232.94
+    },
+    "admitted": true,
+    "left_verified": true,
+    "follow": {
+      "input_ms": 960,
+      "last_audible_sample_ms": 922.29,
+      "max_send_lag_ms": 3.37,
+      "panel_trace": [],
+      "last_audible_sent_ms": 922.21,
+      "last_input_sent_ms": 940.63,
+      "final_ms": 1552.53,
+      "gateway_trace": [
+        {
+          "elapsed_ms": 492.33,
+          "exact": false,
+          "decoded_samples": 14400,
+          "advance_samples": 14400,
+          "sent_samples": 17760,
+          "lag_ms": 140,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 737.49,
+          "exact": true,
+          "decoded_samples": 19200,
+          "advance_samples": 4800,
+          "sent_samples": 23520,
+          "lag_ms": 180,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 938.29,
+          "exact": true,
+          "decoded_samples": 24000,
+          "advance_samples": 4800,
+          "sent_samples": 28320,
+          "lag_ms": 180,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 1137.28,
+          "exact": true,
+          "decoded_samples": 28800,
+          "advance_samples": 4800,
+          "sent_samples": 33120,
+          "lag_ms": 180,
+          "crossed_commit": false
+        },
+        {
+          "elapsed_ms": 1336.16,
+          "exact": true,
+          "decoded_samples": 33600,
+          "advance_samples": 4800,
+          "sent_samples": 37440,
+          "lag_ms": 160,
+          "crossed_commit": true
+        }
+      ],
+      "commit_ms": 1302,
+      "audio_end_to_commit_ms": 379.79,
+      "preroll_ms": 240,
+      "dispatch_ms": 1552.76,
+      "done_ms": 1616.51,
+      "final_to_dispatch_ms": 0.23,
+      "dispatch_before_final_ms": -0.23,
+      "dispatch_before_audio_end_ms": -630.55,
+      "dispatch_before_input_end_ms": -612.13,
+      "final_to_done_ms": 63.98,
+      "done_before_final_ms": -63.98,
+      "done_before_audio_end_ms": -694.3,
+      "done_before_input_end_ms": -675.88,
+      "complete": true,
+      "gateway_partials": 5,
+      "commit_to_final_ms": 250.05,
+      "phrases": 1,
+      "audio_ms": 1985.33,
+      "pcm_start_ms": 2107.73,
+      "pcm_end_ms": 2107.85
+    },
+    "left_rechecked": true,
+    "move_admitted": true,
+    "right_verified": true,
+    "originals_and_focus_restored": true,
+    "stop_clear_ms": 0.57,
+    "stop_confirmed": true,
+    "relay": {
+      "asr_connections": 1,
+      "asr_bytes": 328320,
+      "asr_partials": 3,
+      "asr_commits": 2,
+      "withheld": 21,
+      "asr_finals": 2,
+      "tts_speaks": 4,
+      "tts_bytes": 1057162,
+      "tts_done": 4,
+      "chat_requests": 1,
+      "rejected": 0,
+      "tts_upgrades": 2
+    }
+  },
+  "linux_cpu": {
+    "verify_seconds": 291.143,
+    "release_tests": 450,
+    "timing_tests": 11,
+    "ui_tests": 23,
+    "separate_python_regressions": {
+      "mac_launch_setup_and_install": 106,
+      "conversation": 9,
+      "guarded_relay": 9,
+      "early_movement": 7,
+      "early_relay": 4
+    },
+    "interruption_trials": 500,
+    "stale_actions": 0,
+    "native_clear_ms": {
+      "n": 250,
+      "median": 0.145,
+      "p95": 0.223,
+      "max": 1.224
+    },
+    "panel_clear_ms": {
+      "n": 250,
+      "median": 0.063,
+      "p95": 0.081,
+      "max": 0.169
+    },
+    "synthetic_voice_barge_in_ms": 40.5
+  }
+}
