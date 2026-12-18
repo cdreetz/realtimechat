@@ -177,6 +177,7 @@ struct Turn {
 pub struct Engine {
     online: bool,
     live: bool,
+    limited: bool,
     next_id: u64,
     stats: Stats,
     turn: Turn,
@@ -189,6 +190,7 @@ impl Engine {
         Self {
             online,
             live: false,
+            limited: false,
             next_id: 0,
             stats: Stats::default(),
             turn: Turn::default(),
@@ -200,6 +202,12 @@ impl Engine {
     /// Inform spoken guidance only. Host authority remains with the driver.
     pub fn with_live_guidance(mut self, live: bool) -> Self {
         self.live = live;
+        self
+    }
+
+    /// Reflect the launcher restriction in both text and speech.
+    pub fn with_launch_guidance(mut self, limited: bool) -> Self {
+        self.limited = self.live && limited;
         self
     }
 
@@ -681,7 +689,9 @@ impl Engine {
         if !self.turn.failed {
             match self.turn.intent.question {
                 Some(intent::Question::Help) => {
-                    response = if self.live {
+                    response = if self.limited {
+                        "Launch only is on. I can open apps and list windows. For moving windows, typing or pressing buttons, enable live desktop control with Accessibility."
+                    } else if self.live {
                         "I can check open windows, launch and arrange supported apps, and ask before typing or pressing buttons. Try “List my windows” or “Open Calculator.”"
                     } else {
                         "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “List my windows” to see visible apps."
@@ -696,9 +706,20 @@ impl Engine {
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
                     response = format!("I can list visible windows and check focus. I can’t see screen contents unless you approve a screenshot. {response}");
-                    if populated {
+                    if populated && !self.limited {
                         response.push_str(INSPECT_HINT);
                     }
+                }
+                Some(intent::Question::WindowControls | intent::Question::DesktopFile)
+                    if self.limited =>
+                {
+                    response = "Launch only is on. Enable live desktop control with Accessibility for that request.".into();
+                }
+                Some(intent::Question::Chrome) if self.limited => {
+                    response = "Ask me to open Chrome or open a new Chrome window. Arranging windows requires live desktop control.".into();
+                }
+                Some(intent::Question::Workspaces) if self.limited => {
+                    response = "I can’t switch macOS Spaces or minimize apps. Launch only can open Chrome on this desktop.".into();
                 }
                 Some(intent::Question::WindowControls) => {
                     response = "Please specify one window or control. Try “Inspect window one” or “Click control two.”".into();
@@ -750,8 +771,11 @@ impl Engine {
             if !response.is_empty() {
                 response.push(' ');
             }
-            response
-                .push_str("I only know desktop commands offline. Try “open Notes on the left”.");
+            response.push_str(if self.limited {
+                "Launch only is on. Try “Open Chrome” or “List my windows”."
+            } else {
+                "I only know desktop commands offline. Try “open Notes on the left”."
+            });
         }
         if response.is_empty() {
             response.push_str("I didn't get a response.");
@@ -789,6 +813,9 @@ impl Engine {
                 Action::ListWindows if response == "No visible app windows found." => {
                     "No visible app windows found."
                 }
+                Action::ListWindows if self.limited => {
+                    "The visible windows are listed in the panel."
+                }
                 Action::ListWindows => {
                     "I listed the visible windows. Choose one by name or number."
                 }
@@ -805,6 +832,7 @@ impl Engine {
             let mut speech = spoken.to_owned();
             if !self.turn.failed
                 && self.live
+                && !self.limited
                 && populated
                 && matches!(
                     self.turn.intent.question,

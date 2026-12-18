@@ -419,6 +419,9 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
     let lifetime = Arc::new(Lifetime::new());
     #[cfg(target_os = "macos")]
     {
+        if live {
+            rt_host::interactive_session()?;
+        }
         // Establish a baseline before any startup work. The host repeats
         // this check immediately before a native operation as well.
         if rt_host::process_revoked() {
@@ -429,6 +432,13 @@ Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planni
         lifetime.spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
+                if live {
+                    if let Err(message) = rt_host::interactive_session() {
+                        eprintln!("{message}");
+                        monitor.shutdown_process();
+                        return;
+                    }
+                }
                 if rt_host::process_revoked() {
                     monitor.shutdown_process();
                     return;

@@ -95,7 +95,7 @@ pub(crate) mod policy {
             || name.trim() != name
             || name
                 .chars()
-                .any(|c| !c.is_alphanumeric() && !" _-.,()[]+&'’".contains(c))
+                .any(|c| !c.is_alphanumeric() && !" \u{202f}\u{a0}_-.,()[]+&'’".contains(c))
         {
             return None;
         }
@@ -190,7 +190,13 @@ pub(crate) mod policy {
         fn filenames_never_choose_an_arbitrary_handler() {
             assert_eq!(viewer("Notes (2).TXT"), Some(Viewer::TextEdit));
             assert_eq!(viewer("Picture 1.heic"), Some(Viewer::Preview));
+            assert_eq!(
+                viewer("Screenshot 2026-12-18 at 1.23.45\u{202f}PM.png"),
+                Some(Viewer::Preview)
+            );
+            assert_eq!(viewer("Photo\u{a0}123.jpg"), Some(Viewer::Preview));
             for name in [
+                "\u{202f}secret.txt",
                 "report.pdf.app",
                 "file.command",
                 "launch.webloc",

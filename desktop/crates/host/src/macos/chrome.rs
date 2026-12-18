@@ -13,6 +13,8 @@ const MULTIPLE: &str = "Use one running copy of Google Chrome in Applications.";
 #[link(name = "Security", kind = "framework")]
 extern "C" {
     static kSecGuestAttributePid: CFStringRef;
+    fn SecStaticCodeCreateWithPath(url: CFTypeRef, flags: u32, code: *mut CFTypeRef) -> i32;
+    fn SecStaticCodeCheckValidity(code: CFTypeRef, flags: u32, requirement: CFTypeRef) -> i32;
     fn SecCodeCopyGuestWithAttributes(
         host: CFTypeRef,
         attributes: CFTypeRef,
@@ -27,6 +29,49 @@ extern "C" {
     fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, requirement: CFTypeRef) -> i32;
 }
 
+fn chrome_requirement() -> Option<CFType> {
+    let condition = CFString::new(
+        r#"identifier "com.google.Chrome" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = EQHXZ8M8AV"#,
+    );
+    // SAFETY: the condition is a live CFString, a successful Create
+    // returns a retained requirement and ownership transfers to CFType.
+    unsafe {
+        let mut requirement = ptr::null();
+        if SecRequirementCreateWithString(condition.as_concrete_TypeRef(), 0, &mut requirement) != 0
+            || requirement.is_null()
+        {
+            return None;
+        }
+        Some(CFType::wrap_under_create_rule(requirement))
+    }
+}
+
+fn installed_chrome() -> bool {
+    let Some(url) = core_foundation::url::CFURL::from_path(APP, true) else {
+        return false;
+    };
+    let Some(requirement) = chrome_requirement() else {
+        return false;
+    };
+    // Check the executable, signing identity and sealed Info.plist just
+    // before launch. Avoid hashing all of Chrome's resources on every open.
+    const SKIP_RESOURCES: u32 = 1 << 2; // kSecCSDoNotValidateResources
+                                        // SAFETY: owned URL and requirement remain live through the call.
+                                        // Create transfers one reference, released automatically by CFType.
+    unsafe {
+        let mut code = ptr::null();
+        if SecStaticCodeCreateWithPath(url.as_CFTypeRef(), 0, &mut code) != 0 || code.is_null() {
+            return false;
+        }
+        let code = CFType::wrap_under_create_rule(code);
+        SecStaticCodeCheckValidity(
+            code.as_CFTypeRef(),
+            SKIP_RESOURCES,
+            requirement.as_CFTypeRef(),
+        ) == 0
+    }
+}
+
 fn is_chrome(pid: i32) -> bool {
     let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     if pid <= 1 || !executable(pid, &mut buffer).is_some_and(ax_policy::chrome_candidate) {
@@ -34,9 +79,9 @@ fn is_chrome(pid: i32) -> bool {
     }
     // Chrome can execute from a per-user code-signing clone. A matching
     // filename alone could identify an unrelated process in that folder.
-    let condition = CFString::new(
-        r#"identifier "com.google.Chrome" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = EQHXZ8M8AV"#,
-    );
+    let Some(requirement) = chrome_requirement() else {
+        return false;
+    };
     // SAFETY: the PID key is an immutable Security framework constant.
     // Both Create/Copy calls return owned CF objects on success, held
     // through the validation call and released on every exit path.
@@ -50,13 +95,6 @@ fn is_chrome(pid: i32) -> bool {
             return false;
         }
         let guest = CFType::wrap_under_create_rule(guest);
-        let mut requirement = ptr::null();
-        if SecRequirementCreateWithString(condition.as_concrete_TypeRef(), 0, &mut requirement) != 0
-            || requirement.is_null()
-        {
-            return false;
-        }
-        let requirement = CFType::wrap_under_create_rule(requirement);
         SecCodeCheckValidity(guest.as_CFTypeRef(), 0, requirement.as_CFTypeRef()) == 0
     }
 }
@@ -108,12 +146,18 @@ fn running() -> Result<Option<i32>> {
 }
 
 fn launch(new: bool, guard: &Guard) -> Result<()> {
+    guard.check()?;
+    if !installed_chrome() {
+        return Err("Cannot verify the installed Google Chrome signature.".into());
+    }
     let mut open = Command::new("/usr/bin/open");
     if new {
         // Launch Services forwards --args only to a new process. Chrome's
-        // single-instance handoff requests a new, ordinary blank window in
+        // single-instance handoff requests a new, ordinary window in
         // an existing profile. Exit status is never proof of creation.
-        open.args(["-n", "-a", APP, "--args", "--new-window", "about:blank"]);
+        // Sending a URL can be handled as a tab in an existing window.
+        // There is no navigation request, only a window request.
+        open.args(["-n", "-a", APP, "--args", "--new-window"]);
     } else {
         open.arg(APP);
     }
@@ -173,6 +217,76 @@ struct Before {
     windows: Vec<CFType>,
 }
 
+fn all_window_ids(guard: &Guard) -> Result<Vec<u32>> {
+    guard.check()?;
+    // No OnScreenOnly flag. Include every Space and minimized windows.
+    // Keep only opaque numbers. An incomplete list cannot prove novelty.
+    let entries = copy_window_info(kCGWindowListExcludeDesktopElements, 0).ok_or(CHANGED)?;
+    if entries.len() > 8192 {
+        return Err(TOO_MANY_WINDOWS.into());
+    }
+    let mut ids = Vec::with_capacity(entries.len() as usize);
+    for entry in entries.iter() {
+        // SAFETY: WindowServer supplies dictionaries and the immutable
+        // window-number key. Check the value type before reading it.
+        let id = unsafe {
+            let row: CFDictionary<CFString, CFType> =
+                CFDictionary::wrap_under_get_rule((*entry).cast());
+            let number = row.find(kCGWindowNumber).ok_or(CHANGED)?;
+            number.downcast::<CFNumber>().and_then(|n| n.to_i32())
+        };
+        ids.push(u32::try_from(id.ok_or(CHANGED)?).map_err(|_| CHANGED)?);
+    }
+    guard.check()?;
+    Ok(ids)
+}
+
+// Launch Services can create a window without Accessibility. A
+// limited session never gets a target it can move or edit. Require one
+// new front window of the signed browser, stable across two observations.
+// Neither the old visible set nor a previously minimized ID can qualify.
+fn new_untiled_window(expected: Option<i32>, guard: &Guard) -> Result<String> {
+    let before = all_window_ids(guard)?;
+    launch(true, guard)?;
+    let deadline = (Instant::now() + Duration::from_millis(3000)).min(guard.deadline);
+    let mut seen = None;
+    let mut diagnostic = "Chrome did not take focus.";
+    loop {
+        guard.check()?;
+        let mut current = None;
+        if let Some(pid) =
+            foreground_pid().filter(|p| expected.is_none_or(|old| *p == old) && is_chrome(*p))
+        {
+            let rows = snapshot(guard, Some(pid as u32))?;
+            // Tiny floating overlays can precede the main browser in the
+            // normal layer. They never count as a browser window.
+            let ids: Vec<_> = rows
+                .iter()
+                .filter(|r| r.frame.width >= 320. && r.frame.height >= 180.)
+                .map(|r| r.window.id)
+                .collect();
+            diagnostic = match ax_policy::new_window_index(&before, &ids)? {
+                Some(0) => {
+                    current = Some((pid, ids[0]));
+                    "The new Chrome window did not remain visible."
+                }
+                Some(_) => "A new Chrome window appeared behind another window.",
+                None if ids.is_empty() => "No visible Chrome window was large enough to verify.",
+                None => "Only existing Chrome windows were visible.",
+            };
+        }
+        if current.is_some() && current == seen {
+            guard.check()?;
+            return Ok("Opened a new Google Chrome window.".into());
+        }
+        seen = current;
+        if Instant::now() >= deadline {
+            return Err(format!("{diagnostic} Check Chrome before retrying."));
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
 impl Before {
     fn capture(pid: Option<i32>, guard: &Guard) -> Result<Self> {
         guard.check()?;
@@ -181,25 +295,7 @@ impl Before {
             Some(_) => return Err(CHANGED.into()),
             None => Vec::new(),
         };
-        // No OnScreenOnly flag. Include every Space and minimized windows.
-        // Keep only opaque numbers. An incomplete list cannot prove novelty.
-        let entries = copy_window_info(kCGWindowListExcludeDesktopElements, 0).ok_or(CHANGED)?;
-        if entries.len() > 8192 {
-            return Err(TOO_MANY_WINDOWS.into());
-        }
-        let mut ids = Vec::with_capacity(entries.len() as usize);
-        for entry in entries.iter() {
-            // SAFETY: WindowServer supplies dictionaries and the immutable
-            // window-number key. Check the value type before reading it.
-            let id = unsafe {
-                let row: CFDictionary<CFString, CFType> =
-                    CFDictionary::wrap_under_get_rule((*entry).cast());
-                let number = row.find(kCGWindowNumber).ok_or(CHANGED)?;
-                number.downcast::<CFNumber>().and_then(|n| n.to_i32())
-            };
-            ids.push(u32::try_from(id.ok_or(CHANGED)?).map_err(|_| CHANGED)?);
-        }
-        guard.check()?;
+        let ids = all_window_ids(guard)?;
         Ok(Self { pid, ids, windows })
     }
 
@@ -347,6 +443,7 @@ pub(super) fn run(mode: ChromeMode, guard: &Guard) -> Result<String> {
             }
             return Ok("Google Chrome is in front.".into());
         }
+        ChromeMode::NewWindow if !trusted() => return new_untiled_window(pid, guard),
         ChromeMode::NewWindow => false,
         ChromeMode::Pair => true,
     };

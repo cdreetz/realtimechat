@@ -444,7 +444,9 @@ impl Drop for Session {
 impl Session {
     fn new(cfg: Arc<Config>, tx: Sender<Event>, outbound: Sender<Message>) -> Self {
         Self {
-            engine: Engine::new(cfg.chat.is_some()).with_live_guidance(cfg.live),
+            engine: Engine::new(cfg.chat.is_some())
+                .with_live_guidance(cfg.live)
+                .with_launch_guidance(cfg.limited),
             cfg,
             tx,
             outbound,
@@ -1801,6 +1803,10 @@ impl Session {
         if !self.cfg.live || self.stop_pending() || !self.controller_live() {
             return;
         }
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Err(error) = rt_host::interactive_session() {
+            return self.finish_action(Err(error), true);
+        }
         let Some(planner) = self.cfg.chat.clone() else {
             return;
         };
@@ -2044,7 +2050,7 @@ fn launch_only(action: &Action) -> bool {
         action,
         Action::OpenApp { .. }
             | Action::Chrome {
-                mode: rt_protocol::ChromeMode::Open
+                mode: rt_protocol::ChromeMode::Open | rt_protocol::ChromeMode::NewWindow
             }
             | Action::ListWindows
             | Action::DescribeDesktop
@@ -2115,7 +2121,8 @@ mod tests {
                         allow: true,
                     });
                     pump(&mut s, &mut rx).await;
-                    assert_eq!(s.turn.output, "A blue test card.");
+                    assert!(s.turn.output.contains("OLIVE 748"));
+                    assert!(s.turn.output.contains("Review card"));
                 }
                 "stop" => s.client(Client::Stop),
                 "barge" => s.drive(Input::SpeechStart),
@@ -2197,12 +2204,23 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn launch_only_denies_creation_movement_and_file_lookup_before_dispatch() {
+    async fn guidance_describes_the_mode_that_is_actually_running() {
+        let (mut s, _rx, _out) = live_fixture(true).await;
+        ask(&mut s, "What can you help me with?");
+        assert!(
+            s.turn.output.starts_with("Launch only is on."),
+            "{}",
+            s.turn.output
+        );
+        assert!(!s.turn.output.contains("arrange supported apps"));
+    }
+
+    #[tokio::test]
+    async fn launch_only_denies_tiling_movement_and_file_lookup_before_dispatch() {
         let (mut s, _rx, _out) = live_fixture(true).await;
         let gate = s.cfg.lifetime.host.clone();
         gate.close();
         for text in [
-            "Open a new Chrome window",
             "Open two Chrome windows side by side",
             "Open the file on the top right of my desktop",
             "Move Calculator left",
@@ -2215,7 +2233,13 @@ mod tests {
                 s.turn.output
             );
         }
-        ask(&mut s, "Open a new Chrome window and explain gravity");
+        assert!(launch_only(&Action::Chrome {
+            mode: rt_protocol::ChromeMode::NewWindow
+        }));
+        ask(
+            &mut s,
+            "Open two Chrome windows side by side and explain gravity",
+        );
         assert!(s.parallel.is_none());
     }
     async fn session() -> (Session, mpsc::Receiver<Message>) {

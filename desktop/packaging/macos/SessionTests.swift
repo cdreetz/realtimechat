@@ -560,6 +560,7 @@ import FoundationNetworking
         }
         let confidential = "/Users/private/customer.pdf?token=" + key
         let issues: [(String, StartupIssue)] = [
+            ("Mac is locked or inactive.", .locked),
             ("Another process owns the task store.", .conflict),
             ("Cannot create task directory.", .storage),
             ("Loading speech model failed", .model),

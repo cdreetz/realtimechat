@@ -30,6 +30,22 @@ impl Guard<'_> {
         if self.cancelled.load(Ordering::Acquire) || process_revoked() {
             return Err("Desktop request cancelled".into());
         }
+        #[cfg(target_os = "macos")]
+        {
+            // AX scans can perform thousands of guard checks. Sample the
+            // console at most once per 8 ms on each blocking host thread.
+            thread_local! {static LAST: std::cell::Cell<Option<Instant>>=const { std::cell::Cell::new(None) };}
+            if LAST
+                .get()
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(8))
+            {
+                if let Err(error) = interactive_session() {
+                    revoke_process();
+                    return Err(error);
+                }
+                LAST.set(Some(Instant::now()));
+            }
+        }
         if Instant::now() >= self.deadline {
             return Err("Desktop request timed out. Check the app before retrying".into());
         }
@@ -117,6 +133,8 @@ mod platform {
 
 /// Check for a desktop session without prompting for permissions or launching apps.
 pub use platform::available;
+#[cfg(target_os = "macos")]
+pub use platform::interactive_session;
 
 /// Check native session and accessibility availability without launching apps,
 /// prompting for permissions, or disclosing any window data.

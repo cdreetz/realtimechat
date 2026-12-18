@@ -1,0 +1,186 @@
+"""Hold a real XCalc launch while the packaged assistant answers a question.
+
+From desktop/ on Linux run python3 tests/overlap.py [target/release/realtime-desktop].
+Requires python3-websockets, xvfb-run, xauth, dbus-run-session, openbox, xprop,
+xdotool and xcalc (without gnome-calculator). Each trial owns its X server, bus,
+home, window manager and unauthenticated loopback SSE fixture. No real desktop,
+provider, credentials, microphone or model are used.
+"""
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+from email.parser import BytesHeaderParser
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import tempfile
+from time import perf_counter
+
+import websockets
+
+from awareness_live import (
+    OPEN, active, child, completed, managed_desktop, query, receipt, visible, wait_for,
+)
+from desktop_awareness import DESCRIBE, Panel
+
+
+COMMAND = "Open Calculator and explain gravity"
+MODEL = "overlap-fixture"
+FIRST = "Gravity"
+REST = " pulls masses together."
+HTTP = (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+        b"Connection: close\r\n\r\n")
+
+
+def delta(text, final=False):
+    choice = {"delta": {"content": text}, "finish_reason": "stop" if final else None}
+    line = "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+    return (line + ("data: [DONE]\n\n" if final else "")).encode()
+
+
+@asynccontextmanager
+async def question(connections):
+    reader, writer = await asyncio.wait_for(connections.get(), 3)
+    try:
+        assert await reader.readline() == b"POST /v1/chat/completions HTTP/1.1\r\n"
+        headers = BytesHeaderParser().parsebytes(await reader.readuntil(b"\r\n\r\n"))
+        assert "Authorization" not in headers and "X-Prime-Team-Id" not in headers
+        size = int(headers["Content-Length"])
+        assert 0 < size < 8192
+        request = json.loads(await reader.readexactly(size))
+        assert set(request) == {"messages", "model", "stream", "max_completion_tokens"}
+        assert request["model"] == MODEL and request["stream"] is True
+        system, user = request["messages"]
+        assert set(system) == {"role", "content"} and system["role"] == "system"
+        assert "no tools" in system["content"] and "calculator" not in json.dumps(request).lower()
+        assert user == {"role": "user", "content": "explain gravity"}
+        yield reader, writer
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except ConnectionError:
+            pass  # An interrupted SSE stream can be reset by the helper.
+
+
+def stopped(wm):
+    assert wm.returncode is None
+    return Path(f"/proc/{wm.pid}/stat").read_text().rsplit(") ", 1)[1].startswith("T ")
+
+
+async def exercise(ui, connections, env, wm, stop):
+    assert not visible(env, "XCalc")
+    # Only signal the Openbox child on this disposable display. Its absence
+    # from the event loop prevents focus verification, not X client creation.
+    wm.send_signal(signal.SIGSTOP)
+    try:
+        await wait_for(lambda: stopped(wm), "Openbox did not pause")
+        start = perf_counter()
+        timings = {}
+
+        def mark(label):
+            timings[label] = round(1000 * (perf_counter() - start), 2)
+
+        await ui.transcript(COMMAND, True)
+        running = await ui.expect("action", action=OPEN, status="running", early=False)
+        ident = running["id"]
+        assert type(ident) is int and ident > 0
+        ui.ids.add(ident)
+        mark("running_ms")
+        await ui.expect("metric", label="Model start")
+        async with question(connections) as (reader, writer):
+            mark("request_ms")
+            # Require an actual pending OS launch, not just the running event.
+            # Search unmapped windows too. Openbox has not handled MapRequest.
+            ids = await wait_for(lambda: query(env, "xdotool", "search", "--class", "^XCalc$"),
+                                 "No XCalc client during the held launch")
+            assert not visible(env, "XCalc") and stopped(wm)
+            mark("unmapped_ms")
+            writer.write(HTTP + delta(FIRST))
+            await writer.drain()
+            await ui.expect("reply", text=FIRST, final=False)
+            mark("first_reply_ms")
+            if stop:
+                await ui.send(type="stop")
+                await ui.expect("mic", enabled=False)
+                await ui.expect("action", id=ident, action=OPEN, status="cancelled", early=False)
+                mark("cancelled_ms")
+                # The provider never sent [DONE]. Stop must actually drop the
+                # HTTP stream, not leave it running and mask the final answer.
+                try:
+                    assert await asyncio.wait_for(reader.read(1), 2) == b""
+                except ConnectionResetError:
+                    pass
+            else:
+                writer.write(delta(REST, final=True))
+                await writer.drain()
+                answer = await ui.expect("reply", text=FIRST + REST)
+                if not answer["final"]:  # A panel refresh may flush a cumulative delta.
+                    answer = await ui.expect("reply", text=FIRST + REST, final=True)
+                assert not answer.get("interrupted")
+                mark("final_reply_ms")
+            # Panel rejects any extra model start, action or reply before the
+            # heartbeat echo. The host cannot have verified activation yet.
+            await ui.barrier()
+            assert stopped(wm) and not visible(env, "XCalc")
+    finally:
+        wm.send_signal(signal.SIGCONT)
+    mark("released_ms")
+    if not stop:
+        await ui.expect("action", id=ident, action=OPEN, status="done", early=False,
+                        detail="Opened Calculator")
+        mark("receipt_ms")
+    # Stop cannot undo a MapRequest that has reached X11. A late window
+    # must not cause another receipt, an answer or a second launch.
+    assert await active(env, "XCalc") in ids.splitlines()
+    await ui.barrier()
+    await ui.transcript("What's open?", True)
+    detail = await receipt(ui, DESCRIBE)  # Cross the serialized host lane.
+    assert detail == "Supported windows [Calculator]. Foreground Calculator."
+    await completed(ui, detail)
+    assert await active(env, "XCalc") in ids.splitlines()
+    return timings
+
+
+async def trial(binary, stop):
+    connections = asyncio.Queue()
+    server = await asyncio.start_server(lambda r, w: connections.put_nowait((r, w)), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    with tempfile.TemporaryDirectory() as folder:
+        async with server, managed_desktop(Path(folder).resolve()) as (env, wm):
+            config = dict(env, RT_CHAT_BASE_URL=f"http://127.0.0.1:{port}/v1", RT_CHAT_MODEL=MODEL)
+            async with child(config, binary, "--launcher", "--live", pipes=True) as helper:
+                line = await asyncio.wait_for(helper.stdout.readline(), 6)
+                match = re.fullmatch(rb"(http://127\.0\.0\.1:\d+)/#token=([A-Za-z0-9]{32,128})\n", line)
+                assert match, "No private launcher URL"
+                origin, token = (part.decode() for part in match.groups())
+                async with websockets.connect("ws" + origin[4:] + "/ws", origin=origin,
+                                              open_timeout=3, close_timeout=1) as ws:
+                    ui = Panel(ws)
+                    await ui.send(type="auth", token=token)
+                    await ui.expect("ready", live=True, limited=False, model=MODEL, agent=True,
+                                    remote=False, voice=False, tts=False)
+                    timings = await exercise(ui, connections, env, wm, stop)
+                helper.stdin.close()
+                assert await asyncio.wait_for(helper.wait(), 5) == 0
+            assert connections.empty(), "Unexpected additional planner request"
+    print(json.dumps({"trial": "stop" if stop else "finish", **timings}), flush=True)
+
+
+async def main(binary):
+    assert Path("/usr/bin/xcalc").is_file() and not Path("/usr/bin/gnome-calculator").exists(), \
+        "Use a disposable XCalc-only test image"
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
+    for stop in (False, True):
+        await asyncio.wait_for(trial(binary, stop), 25)
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.platform != "linux":
+        sys.exit("Use an isolated Linux host with assertions enabled.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, nargs="?", default=Path("target/release/realtime-desktop"))
+    asyncio.run(main(parser.parse_args().binary.resolve(strict=True)))

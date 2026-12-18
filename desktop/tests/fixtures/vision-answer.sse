@@ -1,0 +1,79 @@
+data: {"choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "You"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " are"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " looking"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " at"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " a"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " graphic"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " that"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " says"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " \""}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "Review"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " card"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "\""}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " at"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " the"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " top"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " and"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " has"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " the"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " text"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " \""}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "OL"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "IVE"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " "}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "7"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "4"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "8"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "\""}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " in"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " a"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " white"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " box"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " in"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " the"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": " center"}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {"content": "."}, "finish_reason": null}]}
+
+data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+data: {"choices": [], "id": "fixture", "model": "fixture", "object": "chat.completion.chunk", "created": 42}
+
+data: {"choices": [], "usage": {"total_tokens": 388}}
+
+data: [DONE]

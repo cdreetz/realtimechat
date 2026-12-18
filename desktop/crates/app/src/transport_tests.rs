@@ -69,12 +69,16 @@ async fn fake_chat(Json(body): Json<Value>) -> impl IntoResponse {
         let mut end = "data: [DONE]\n\n";
         let delta = if last.is_array() {
             assert_eq!(body["messages"].as_array().unwrap().len(), 2);
-            assert_eq!(
-                last[1]["image_url"]["url"],
-                "data:image/jpeg;base64,/9j/Af/Z"
-            );
+            assert!(last[1]["image_url"]["url"] == crate::vision::capture().await.unwrap());
             match last[0]["text"].as_str().unwrap() {
-                "What am I looking at?" => json!({"content":"A blue test card."}),
+                "What am I looking at?" => {
+                    // Sanitized hosted response, including the extra empty
+                    // metadata envelope between finish and the usage trailer.
+                    return (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        include_str!("../../../tests/fixtures/vision-answer.sse").to_owned(),
+                    );
+                }
                 "truncate" => {
                     end = "";
                     json!({"content":"partial"})

@@ -5,6 +5,12 @@ import ScreenCaptureKit
 // One frame, only on an explicit request from the bundled Rust helper.
 // Return a bounded JPEG over its private pipe. No screen data goes to disk.
 enum VisionFrame {
+    static func unlocked() -> Bool {
+        guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
+              state["kCGSSessionOnConsoleKey"] as? Bool == true else { return false }
+        return state["CGSSessionScreenIsLocked"] == nil ||
+            state["CGSSessionScreenIsLocked"] as? Bool == false
+    }
     static func launchedByHelper() -> Bool {
         let parent = getppid()
         var path = [CChar](repeating: 0, count: 4096)
@@ -42,12 +48,13 @@ enum VisionFrame {
     enum CaptureError: Error { case unavailable }
 
     @MainActor static func run() -> Never {
-        guard launchedByHelper() else { exit(4) }
+        guard launchedByHelper(), unlocked() else { exit(4) }
         guard #available(macOS 14, *) else { exit(3) }
         guard CGPreflightScreenCaptureAccess() else { exit(2) }
         Task {
             do {
                 let bytes = try await image()
+                guard unlocked() else { exit(4) }
                 try FileHandle.standardOutput.write(contentsOf: bytes)
                 exit(0)
             } catch { exit(1) }

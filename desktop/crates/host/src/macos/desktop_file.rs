@@ -6,7 +6,9 @@ use super::{
     CGDisplay, Command, Duration, Element, Frame, Guard, Instant, Result, Stdio, TCFType,
 };
 use crate::desktop_file::policy::{nearest, stamp, viewer, Stamp, Viewer, UNSAFE};
-use core_foundation::url::{kCFURLIsAliasFileKey, CFURLCreateFileReferenceURL, CFURLRef, CFURL};
+use core_foundation::url::{
+    kCFURLIsAliasFileKey, CFURLCreateFilePathURL, CFURLCreateFileReferenceURL, CFURLRef, CFURL,
+};
 use rt_protocol::Corner;
 use std::{
     ffi::{CStr, OsStr},
@@ -24,6 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    fn CFURLIsFileReferenceURL(url: CFURLRef) -> u8;
     fn CFURLCopyResourcePropertyForKey(
         url: CFURLRef,
         key: CFStringRef,
@@ -136,31 +139,44 @@ fn icon(pid: i32, corner: Corner, screen: Frame, guard: &Guard) -> Result<(Eleme
 }
 
 fn icon_path(item: &Element, root: &Path) -> Result<PathBuf> {
-    let title = item.metadata("AXTitle")?.filter(|s| !s.is_empty());
-    if let Some(value) = item.optional_attribute("AXURL")? {
-        let url = value.downcast::<CFURL>().ok_or(UNSAFE)?;
-        let text = url.get_string().to_string();
-        if !(text.starts_with("file:///") || text.starts_with("file://localhost/"))
-            || text.contains(['?', '#'])
-        {
+    // A hidden extension or stack can make a display label coincide with a
+    // different file. Never construct a path from AXTitle.
+    let url = item
+        .optional_attribute("AXURL")?
+        .and_then(|v| v.downcast::<CFURL>())
+        .ok_or("Finder did not provide a file URL for that icon.")?;
+    let text = url.get_string().to_string();
+    if !(text.starts_with("file:///") || text.starts_with("file://localhost/"))
+        || text.contains(['?', '#'])
+    {
+        return Err(UNSAFE.into());
+    }
+    // SAFETY: AXURL was type checked. A file reference URL needs the current
+    // path of its resource. A missing resource cannot use an earlier path.
+    let url = if unsafe { CFURLIsFileReferenceURL(url.as_concrete_TypeRef()) } != 0 {
+        let raw = unsafe {
+            CFURLCreateFilePathURL(ptr::null(), url.as_concrete_TypeRef(), ptr::null_mut())
+        };
+        if raw.is_null() {
+            return Err(CHANGED.into());
+        }
+        // SAFETY: a non-null Create result transfers ownership.
+        unsafe { CFURL::wrap_under_create_rule(raw) }
+    } else {
+        url
+    };
+    let path = url.to_path().ok_or(UNSAFE)?;
+    if path.parent() != Some(root) {
+        return Err(UNSAFE.into());
+    }
+    // A known extension can be hidden, but an unrelated title is not valid.
+    if let Some(label) = item.metadata("AXTitle")?.filter(|s| !s.is_empty()) {
+        let shown = Some(OsStr::new(&label));
+        if path.file_name() != shown && path.file_stem() != shown {
             return Err(UNSAFE.into());
         }
-        let path = url.to_path().ok_or(UNSAFE)?;
-        // Finder can hide a known extension, but a different displayed name
-        // must not redirect the user to another file.
-        if let Some(label) = title {
-            let shown = Some(OsStr::new(&label));
-            if path.file_name() != shown && path.file_stem() != shown {
-                return Err(UNSAFE.into());
-            }
-        }
-        return Ok(path);
     }
-    // Some Finder versions only expose the filename as an AX title. Never
-    // guess a hidden extension, enumerate the folder, or fuzzy-match a name.
-    let label = title.ok_or(NO_DESKTOP)?;
-    viewer(&label).ok_or(UNSAFE)?;
-    Ok(root.join(label))
+    Ok(path)
 }
 
 fn reference(path: &Path) -> Result<String> {

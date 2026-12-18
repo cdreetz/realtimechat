@@ -590,6 +590,7 @@ struct Session {
 /// Only fixed descriptions may reach the panel. A provider or model loader
 /// can write a private path, URL, credential or transcript to stderr.
 enum StartupIssue: String {
+    case locked = "Mac locked or inactive. Unlock it, restart preview and choose a new session."
     case remote = "Remote inference could not start. Check the private server address, token and chat model in Session settings."
     case conflict = "Another session owns the task store. Close the other session and restart preview."
     case storage = "Task storage is unavailable. Check the app’s data folder permissions and free space."
@@ -603,6 +604,7 @@ enum StartupIssue: String {
 
     static func classify(_ diagnostic: String) -> Self {
         let text = diagnostic.lowercased()
+        if text.contains("mac is locked or inactive") { return .locked }
         if text.contains("rt_remote") || text.contains("remote inference") || text.contains("inference url") {
             return .remote
         }

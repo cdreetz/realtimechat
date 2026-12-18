@@ -200,6 +200,34 @@ fn open(app: App, pid: Option<i32>, guard: &Guard) -> Result<String> {
     }
 }
 
+/// A login can still own a WindowServer connection while the system lock
+/// screen has focus. Do not start desktop work for an inactive session.
+pub fn interactive_session() -> Result<()> {
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+    }
+    const LOCKED: &str = "Mac is locked or inactive. Unlock it and start a new session.";
+    // SAFETY: Copy returns a retained dictionary, including a nullable
+    // result for a process outside a login session. Check CF types first.
+    let info: CFDictionary<CFString, CFType> = unsafe {
+        let raw = CGSessionCopyCurrentDictionary();
+        if raw.is_null() {
+            return Err(LOCKED.into());
+        }
+        CFDictionary::wrap_under_create_rule(raw)
+    };
+    let flag = |name: &str| {
+        info.find(CFString::new(name))
+            .map(|value| value.downcast::<CFBoolean>().map(bool::from))
+    };
+    if flag("kCGSSessionOnConsoleKey") != Some(Some(true))
+        || !matches!(flag("CGSSessionScreenIsLocked"), None | Some(Some(false)))
+    {
+        return Err(LOCKED.into());
+    }
+    Ok(())
+}
+
 pub fn available() -> Result<()> {
     windows().map(|_| ())
 }

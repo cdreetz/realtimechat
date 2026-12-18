@@ -30,7 +30,7 @@ pub fn messages(question: String, jpeg: String) -> Result<Vec<Value>, String> {
 
 #[cfg(test)]
 pub async fn capture() -> Result<String, String> {
-    image_uri(&[255, 216, 255, 1, 255, 217])
+    image_uri(include_bytes!("../../../tests/fixtures/olive-card.jpg"))
 }
 
 #[cfg(all(not(test), not(target_os = "macos")))]
