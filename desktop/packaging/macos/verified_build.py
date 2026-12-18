@@ -16,6 +16,7 @@ import try_voice as voice
 ARCHIVES = {
     "42": "9b302206839598d7648c5ef1a662dafbde9046d4446357d82fa5423d4b2fb357",
     "43": "323ba6ad0ee34e3304354836258b5342cb056a99bc1356371dd5752406c0c7e2",
+    "46": "96cbbe765c529c65ef89b1f9a05273ceca0f1921deea5df4be366502053eaf8c",
 }
 ROLLBACK = {
     "Info.plist": "fda891df04a2c1f6202e046655bfb146d99d4803da216eb0cd8a212c07403c7f",
