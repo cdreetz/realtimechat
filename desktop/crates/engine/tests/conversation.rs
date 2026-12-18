@@ -1158,6 +1158,80 @@ fn spoken_local_suffix_hold_ends_on_a_question_or_interruption() {
 }
 
 #[test]
+fn short_spoken_revisions_after_settled_actions_hold_only_the_planner() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Open calculator"), 1);
+    let prefix = "Open calculator and move it left";
+    let launch = dispatch(
+        &e.push(partial(&format!("{prefix}.")), 100),
+        CALCULATOR,
+        true,
+    );
+    e.push(result(launch), 110);
+    let placement = dispatch(
+        &e.push(partial(&format!("{prefix} and back.")), 200),
+        position(App::Calculator, Layout::Left),
+        true,
+    );
+    e.push(result(placement), 210);
+    assert!(e.push(Input::Tick, 900).is_empty());
+    for (at, suffix) in [
+        (1000, "explained."),
+        (2000, "something else?"),
+        (3000, "something, else."),
+    ] {
+        let text = format!("{prefix} and {suffix}");
+        no_effects_except_preview(&e.push(partial(&text), at));
+        assert!(e.push(partial(&text), at + 400).is_empty());
+        assert!(e.push(Input::Tick, at + 800).is_empty(), "{text}");
+    }
+    assert_eq!((e.stats().early_actions, e.stats().speculations), (2, 0));
+    let question = format!("{prefix} and who won?");
+    no_effects_except_preview(&e.push(partial(&question), 4000));
+    plan(&e.push(Input::Tick, 4800), true);
+    assert_eq!(e.stats().actions, 2);
+}
+
+#[test]
+fn spoken_single_word_guess_after_launch_waits_for_more_information() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Open Calculator."), 1);
+    let launch = dispatch(
+        &e.push(partial("Open calculator and"), 100),
+        CALCULATOR,
+        true,
+    );
+    e.push(result(launch), 120);
+    no_effects_except_preview(&e.push(partial("Open calculator and view."), 200));
+    assert!(e.push(Input::Tick, 1000).is_empty());
+    no_effects_except_preview(&e.push(partial("Open calculator and who won?"), 1100));
+    plan(&e.push(Input::Tick, 1900), true);
+    assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
+fn short_suffix_hold_does_not_change_typing_single_action_questions_or_final_routing() {
+    let text = "Open editor and move it left and another word.";
+    for (voice, request) in [(false, text), (true, "Open editor and another word.")] {
+        let mut e = listening(true);
+        if voice {
+            e.mark_voice();
+        }
+        no_effects_except_preview(&e.push(partial(request), 1));
+        plan(&e.push(Input::Tick, 800), true);
+    }
+    let mut e = listening(true);
+    e.mark_voice();
+    no_effects_except_preview(&e.push(partial(text), 1));
+    assert!(e.push(Input::Tick, 800).is_empty());
+    let launch = dispatch(&e.push(commit(text), 900), OPEN, false);
+    let placement = dispatch(&e.push(result(launch), 910), LEFT, false);
+    plan(&e.push(result(placement), 920), false);
+}
+
+#[test]
 fn failed_calculator_is_only_a_hint_without_any_followup_authority() {
     for request in ["Open the calculator.", "Open calculator and move it left."] {
         let mut e = listening(true);

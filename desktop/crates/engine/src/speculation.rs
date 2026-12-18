@@ -4,6 +4,38 @@
 const FAST_MS: u64 = 120;
 const MAX_DELAY_MS: u64 = 380;
 
+// ASR can briefly invent a word or two after a settled command sequence.
+// Do not send that fragment and the local steps to the planner. A short
+// question with an actual topic can still start at the usual cadence.
+pub(super) fn dangling_suffix(suffix: &[&str], settled: usize) -> bool {
+    let mut words = suffix.iter().copied().filter(|&word| word != "|");
+    let Some(head) = words.next() else {
+        return true;
+    };
+    if words.next().is_none() {
+        return true;
+    }
+    settled >= 2
+        && words.next().is_none()
+        && !matches!(
+            head,
+            "what"
+                | "what's"
+                | "what’s"
+                | "why"
+                | "when"
+                | "where"
+                | "who"
+                | "which"
+                | "how"
+                | "explain"
+                | "define"
+                | "describe"
+                | "summarize"
+                | "compare"
+        )
+}
+
 #[derive(Default)]
 pub(super) struct Timing {
     #[cfg(test)]

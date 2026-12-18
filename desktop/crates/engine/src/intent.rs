@@ -1288,13 +1288,6 @@ fn clauses(
             words = rest;
         }
         let while_clause = words.first() == Some(&"while");
-        if voice && !is_final {
-            // A settled launch can coexist with an unfinished local clause
-            // ("and move it"). Hold only planner speculation. Recompute at
-            // every boundary so a later question can still start in parallel.
-            let suffix = words.strip_prefix(&["while"]).unwrap_or(words);
-            result.complete = suffix.is_empty() || control_tokens(suffix.iter().copied(), true);
-        }
         confirm_previous = false;
         if voice && !connector && !while_clause {
             confirm_previous = true;
@@ -1311,6 +1304,16 @@ fn clauses(
             result.settled = result.actions.len() - 1;
         } else {
             result.settled = result.actions.len();
+        }
+        if voice && !is_final {
+            // A settled launch can coexist with an unfinished local clause
+            // ("and move it"). Hold only planner speculation. Recompute at
+            // every boundary so a later question can still start in parallel.
+            let suffix = words.strip_prefix(&["while"]).unwrap_or(words);
+            result.complete = suffix.is_empty()
+                || control_tokens(suffix.iter().copied(), true)
+                || (result.settled > 0
+                    && super::speculation::dangling_suffix(suffix, result.settled));
         }
         if while_clause {
             break;
