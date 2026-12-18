@@ -86,7 +86,7 @@ def validate_transcript(item, sent_samples):
             and type(item["final"]) is bool and isinstance(item["text"], str))
 
 
-def validate_chat(raw):
+def validate_chat(raw, *, question="explain gravity"):
     body = message(raw)
     require(set(body) == {"model", "stream", "max_completion_tokens", "messages"}
             and body["model"] == "qwen" and body["stream"] is True
@@ -96,7 +96,7 @@ def validate_chat(raw):
     require(system == {"role": "system", "content": SYSTEM}
             and type(user) is dict and set(user) == {"role", "content"} and user["role"] == "user"
             and type(user["content"]) is str
-            and re.fullmatch(r"explain gravity[.!?]?", user["content"], re.ASCII | re.I), "chat_scope")
+            and re.fullmatch(re.escape(question) + r"[.!?]?", user["content"], re.ASCII | re.I), "chat_scope")
 
 
 async def headers(reader):
@@ -114,6 +114,8 @@ async def headers(reader):
 
 
 class Relay:
+    _question = "explain gravity"
+
     def __init__(self, port, token, *, verify_tunnel, before_action=None, preview=False):
         require(type(preview) is bool and (not preview or before_action is None), "config")
         self._preview = preview
@@ -199,7 +201,7 @@ class Relay:
                     and re.fullmatch("[1-9][0-9]{0,3}", fields.get("content-length", "")))
             self._chat_claimed = True
             body = await asyncio.wait_for(reader.readexactly(int(fields["content-length"])), 3)
-            validate_chat(body)
+            validate_chat(body, question=self._question)
             extra = f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close"
         else:
             require(line in {f"GET {ASR} HTTP/1.1", f"GET {VOICE} HTTP/1.1"}, "route")

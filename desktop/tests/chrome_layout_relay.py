@@ -1,4 +1,4 @@
-"""Single-use, final-only gate for the pinned synthetic Chrome placement.
+"""Single-use gate for pinned synthetic Chrome placement. Final only by default.
 
 The caller owns the private SSH tunnel, observer and helper. Reuse the
 Calculator relay's exact HTTP routes, one-use credentials, chat envelope,
@@ -19,10 +19,15 @@ FINAL = re.compile(r"Open a new Chrome window on the left[,.]? and explain gravi
 
 
 class Relay(base.Relay):
+    @staticmethod
+    def _check_clip(pcm):
+        require(sha256(pcm).hexdigest() == CLIP_SHA, "clip")
+
     def __init__(self, port, token, pcm, *, verify_tunnel, before_action):
         require(PROMPT == COMMAND and callable(before_action), "config")
         require(type(pcm) is bytes and 48000 <= len(pcm) <= 6 * 48000
-                and len(pcm) % 960 == 0 and sha256(pcm).hexdigest() == CLIP_SHA, "clip")
+                and len(pcm) % 960 == 0, "clip")
+        self._check_clip(pcm)
         super().__init__(port, token, verify_tunnel=verify_tunnel, before_action=before_action)
         self._size = len(pcm)
         self._audio = pcm + bytes(60 * 960)
@@ -52,13 +57,16 @@ class Relay(base.Relay):
             return False  # Even a perfect partial has no authority.
         require(m["asr_commits"] == 1, "asr_order")
         require(FINAL.fullmatch(item["text"]), "asr_mismatch")
+        await self._admit()
+        m["asr_finals"] += 1
+        # _pump forwards the original frame verbatim.
+
+    async def _admit(self):
         try:
             result = await asyncio.wait_for(self._before(), 1)
             require(result is None or result is True)
         except Exception:
             raise Rejected("observer") from None
-        m["asr_finals"] += 1
-        # _pump forwards the original frame verbatim.
 
     async def _answer(self, source, writer, status, fields):
         # Track only actual assistant deltas, in order, before each write.
