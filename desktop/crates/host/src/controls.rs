@@ -11,6 +11,8 @@ use std::{
 };
 
 pub(super) const LIMIT: usize = 24;
+const NODE_LIMIT: usize = 256;
+const INCOMPLETE: &str = "Could not check all controls. Narrow the view and try again.";
 const LIFETIME: Duration = Duration::from_secs(45);
 const STALE: &str = "Control unavailable or changed. Inspect the app again.";
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -20,6 +22,44 @@ pub(super) struct Control {
     pub label: String,
     pub role: &'static str,
     pub identity: Identity,
+}
+
+/// Inspection may return a bounded prefix. A name alone cannot identify
+/// a unique target if any of the supported tree was skipped for budget.
+pub(super) struct Scan<T = Control> {
+    pub items: Vec<T>,
+    pub truncated: bool,
+}
+
+impl<T> Scan<T> {
+    pub fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    /// Called only with a pending node. Finishing exactly at a limit is
+    /// fine if the queue drained. A clipped branch remains clipped even
+    /// as inspection continues over the rest of the retained queue.
+    pub fn stop_before_node(&mut self, visited: usize, expired: bool) -> bool {
+        let stop = expired || visited >= NODE_LIMIT || self.items.len() >= LIMIT;
+        self.truncated |= stop;
+        stop
+    }
+
+    pub fn queue_capacity(&mut self, queued: usize, incoming: usize) -> usize {
+        let room = NODE_LIMIT.saturating_sub(queued);
+        self.truncated |= incoming > room;
+        room
+    }
+
+    fn for_named_lookup(self) -> Result<Vec<T>, String> {
+        if self.truncated || self.items.len() > LIMIT {
+            return Err(INCOMPLETE.into());
+        }
+        Ok(self.items)
+    }
 }
 
 struct Snapshot {
@@ -108,9 +148,11 @@ pub fn prepare_control(
             }
             let scan = super::platform::scan(app, &guard);
             guard.check()?;
-            let mut controls = scan.map_err(|_| {
-                "Could not inspect controls. Check accessibility and use one visible window."
-            })?;
+            let mut controls = scan
+                .map_err(|_| {
+                    "Could not inspect controls. Check accessibility and use one visible window."
+                })?
+                .for_named_lookup()?;
             let index = unique_match(
                 app,
                 label,
@@ -129,15 +171,25 @@ pub fn prepare_control(
 pub(super) fn inspect(
     app: App,
     guard: &Guard,
-    scan: impl FnOnce() -> Result<Vec<Control>, String>,
+    scan: impl FnOnce() -> Result<Scan, String>,
 ) -> Result<String, String> {
-    snapshot(app, guard, scan, |entries| {
-        let exposed: Vec<_> = entries
-            .iter()
-            .map(|(handle, item)| json!({"handle":handle, "role":item.role, "label":item.label}))
-            .collect();
-        Ok(json!({"app":app,"controls":exposed,"expires_seconds":LIFETIME.as_secs()}).to_string())
-    })
+    snapshot(
+        app,
+        guard,
+        || Ok(scan()?.items),
+        |entries| {
+            let exposed: Vec<_> = entries
+                .iter()
+                .map(
+                    |(handle, item)| json!({"handle":handle, "role":item.role, "label":item.label}),
+                )
+                .collect();
+            Ok(
+                json!({"app":app,"controls":exposed,"expires_seconds":LIFETIME.as_secs()})
+                    .to_string(),
+            )
+        },
+    )
 }
 
 fn snapshot<T>(
@@ -254,6 +306,63 @@ pub(super) fn expire_test_snapshot() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn full_page() -> Scan<(&'static str, &'static str)> {
+        let mut scan = Scan::new();
+        for i in 0..LIMIT {
+            assert!(!scan.stop_before_node(i, false));
+            let label = if i == 0 { "File" } else { "Other" };
+            scan.items.push((label, "menu"));
+        }
+        scan
+    }
+
+    fn find_file(scan: Scan<(&'static str, &'static str)>) -> Result<usize, String> {
+        let entries = scan.for_named_lookup()?;
+        unique_match(App::Notes, "File", Some("menu"), entries.into_iter())
+    }
+
+    #[test]
+    fn exact_limit_is_complete_only_without_another_pending_node() {
+        assert_eq!(find_file(full_page()), Ok(0));
+        let mut duplicate = full_page();
+        duplicate.items[LIMIT - 1] = ("FILE", "menu");
+        assert_eq!(
+            find_file(duplicate).unwrap_err(),
+            "More than one control matched. Be more specific."
+        );
+
+        let mut clipped = full_page();
+        assert!(clipped.stop_before_node(LIMIT, false));
+        // Inspection still sees the original prefix. The next control
+        // could be a second File menu, so no name-only approval is safe.
+        assert_eq!(clipped.items.len(), LIMIT);
+        assert_eq!(find_file(clipped).unwrap_err(), INCOMPLETE);
+    }
+
+    #[test]
+    fn a_single_match_before_the_node_time_or_queue_cutoff_is_inconclusive() {
+        let one = || {
+            let mut scan = Scan::new();
+            scan.items.push(("File", "menu"));
+            scan
+        };
+        let mut exact = one();
+        assert!(!exact.stop_before_node(NODE_LIMIT - 1, false));
+        assert_eq!(exact.queue_capacity(NODE_LIMIT - 1, 1), 1);
+        assert_eq!(find_file(exact), Ok(0));
+
+        let mut nodes = one();
+        assert!(nodes.stop_before_node(NODE_LIMIT, false));
+        let mut expired = one();
+        assert!(expired.stop_before_node(1, true));
+        let mut queue = one();
+        assert_eq!(queue.queue_capacity(NODE_LIMIT - 1, 2), 1);
+        assert!(!queue.stop_before_node(1, false));
+        for partial in [nodes, expired, queue] {
+            assert_eq!(find_file(partial).unwrap_err(), INCOMPLETE);
+        }
+    }
 
     #[test]
     fn named_control_requires_a_unique_exact_label_and_role() {

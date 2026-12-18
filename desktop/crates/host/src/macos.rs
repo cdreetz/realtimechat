@@ -2,7 +2,7 @@
 //! These APIs work from the action thread without running a Cocoa event loop.
 use super::{
     ax_policy,
-    controls::{safe_label, Control, LIMIT},
+    controls::{safe_label, Control, Scan},
     Guard,
 };
 use super::{span, Action, App, APPS};
@@ -552,16 +552,23 @@ impl Element {
         })
     }
 
-    fn children(&self, attribute: &str) -> Result<Option<Vec<Element>>> {
+    fn children(
+        &self,
+        attribute: &str,
+        truncated: Option<&mut bool>,
+    ) -> Result<Option<Vec<Element>>> {
         let key = CFString::new(attribute);
         let mut raw = ptr::null();
+        // During the scan probe one extra reference to distinguish a full
+        // page from a clipped one. Never traverse or expose the 65th child.
+        let count = if truncated.is_some() { 65 } else { 64 };
         // SAFETY: key and element are valid and the output is owned on success.
         let status = unsafe {
             AXUIElementCopyAttributeValues(
                 self.0.as_CFTypeRef(),
                 key.as_concrete_TypeRef(),
                 0,
-                64,
+                count,
                 &mut raw,
             )
         };
@@ -578,6 +585,9 @@ impl Element {
         // SAFETY: the Create/Copy rule transfers the array and its elements
         // remain alive while the iterator takes its own retained references.
         let array: CFArray = unsafe { CFArray::wrap_under_create_rule(raw) };
+        if let Some(truncated) = truncated {
+            *truncated |= array.len() > 64;
+        }
         Ok(Some(
             array
                 .iter()
@@ -651,21 +661,21 @@ impl Element {
     }
 }
 
-pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
+pub(super) fn scan(app: App, guard: &Guard) -> Result<Scan> {
     let (pid, window) = target(app)?;
     let key = RandomState::new();
     let initial = context(app, pid, &window, &key)?;
     let mut queue = std::collections::VecDeque::from([(window.clone(), Vec::new())]);
-    let mut out = Vec::new();
+    let mut out = Scan::new();
     let deadline = Instant::now() + Duration::from_millis(650);
-    for _ in 0..256 {
+    for visited in 0.. {
         guard.check()?;
-        if Instant::now() >= deadline || out.len() >= LIMIT {
-            break;
-        }
         let Some((node, path)) = queue.pop_front() else {
             break;
         };
+        if out.stop_before_node(visited, Instant::now() >= deadline) {
+            break;
+        }
         let Ok(Some(native_role)) = node.metadata("AXRole") else {
             continue;
         };
@@ -688,26 +698,28 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
                 key: key.clone(),
                 context: initial.clone(),
             };
-            out.push(Control {
+            out.items.push(Control {
                 label,
                 role,
                 identity,
             });
         } else if let Ok(Some((attribute, children))) =
-            ax_policy::children_for(&native_role, |k| node.children(k))
+            ax_policy::children_for(&native_role, |k| node.children(k, Some(&mut out.truncated)))
         {
             if children.is_empty() {
                 continue;
             }
             let scoped = attribute != "AXChildren" || !path.is_empty();
-            if scoped
-                && (path.len() >= 12
-                    || node.require_member(pid, &window).is_err()
-                    || node.optional_flag("AXHidden").unwrap_or(true))
-            {
-                continue;
-            }
             let binding = if scoped {
+                if path.len() >= 12 {
+                    out.truncated = true;
+                    continue;
+                }
+                if node.require_member(pid, &window).is_err()
+                    || node.optional_flag("AXHidden").unwrap_or(true)
+                {
+                    continue;
+                }
                 let Ok(binding) = node.item_binding(&key, &native_role) else {
                     continue;
                 };
@@ -715,7 +727,7 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
             } else {
                 None
             };
-            let capacity = 256usize.saturating_sub(queue.len());
+            let capacity = out.queue_capacity(queue.len(), children.len());
             for child in children.into_iter().take(capacity) {
                 let mut branch = path.clone();
                 if let Some(binding) = binding {
@@ -745,7 +757,7 @@ impl Identity {
             if edge.parent.optional_flag("AXHidden")?
                 || !edge
                     .parent
-                    .children(edge.key)?
+                    .children(edge.key, None)?
                     .is_some_and(|nodes| nodes.iter().any(|n| n.0 == edge.child.0))
             {
                 return Err("Control no longer visible. Inspect again".into());

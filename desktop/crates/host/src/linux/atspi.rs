@@ -1,6 +1,6 @@
 //! Target the document object directly. Global key events could land in a
 //! terminal or browser if focus changed while the user approved a proposal.
-use super::{safe_label, App, Control, Guard, Result, Window, LIMIT};
+use super::{safe_label, App, Control, Guard, Result, Scan, Window};
 use dbus::{
     blocking::{stdintf::org_freedesktop_dbus::Properties, Connection, Proxy},
     Path,
@@ -257,19 +257,19 @@ fn button(
     Ok(Some((role, name, act)))
 }
 
-pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<Vec<Control>> {
+pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<Scan> {
     let conn = bus()?;
     let (owner, root) = app_node(&conn, pid)?;
     let key = RandomState::new();
     let initial = context(&conn, app, window, pid, &key)
         .map_err(|_| "Could not verify the active document")?;
-    let mut out = Vec::new();
+    let mut out = Scan::new();
     let mut queue = std::collections::VecDeque::from([root]);
     let mut visited = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_millis(650);
     while let Some(path) = queue.pop_front() {
         guard.check()?;
-        if Instant::now() > deadline || visited.len() >= 256 || out.len() >= LIMIT {
+        if out.stop_before_node(visited.len(), Instant::now() >= deadline) {
             break;
         }
         if !visited.insert(path.clone()) {
@@ -291,7 +291,7 @@ pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<
                 key: key.clone(),
                 context: initial,
             };
-            out.push(Control {
+            out.items.push(Control {
                 label,
                 role,
                 identity,
@@ -303,10 +303,8 @@ pub(super) fn scan(app: App, window: Window, pid: u32, guard: &Guard) -> Result<
         else {
             continue;
         };
-        for (name, child) in children
-            .into_iter()
-            .take(256usize.saturating_sub(queue.len()))
-        {
+        let capacity = out.queue_capacity(queue.len(), children.len());
+        for (name, child) in children.into_iter().take(capacity) {
             if name == owner {
                 queue.push_back(child);
             }
@@ -431,7 +429,7 @@ mod tests {
                 !entries.is_empty(),
                 "No controls found in a real Mousepad window"
             );
-            assert!(entries.len() <= LIMIT && !detail.contains("one, two"));
+            assert!(entries.len() <= crate::controls::LIMIT && !detail.contains("one, two"));
             let entry = entries
                 .iter()
                 .find(|e| e["role"] == "menu")

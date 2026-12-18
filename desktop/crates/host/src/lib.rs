@@ -72,11 +72,8 @@ mod platform {
     ) -> Result<(), String> {
         available()
     }
-    pub(super) fn scan(
-        _: super::App,
-        _: &super::Guard,
-    ) -> Result<Vec<super::controls::Control>, String> {
-        available().map(|_| vec![])
+    pub(super) fn scan(_: super::App, _: &super::Guard) -> Result<super::controls::Scan, String> {
+        available().map(|_| super::controls::Scan::new())
     }
     pub(super) fn execute(_: &super::Action, _: &super::Guard) -> Result<String, String> {
         available().map(|_| String::new())

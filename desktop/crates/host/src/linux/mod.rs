@@ -2,7 +2,7 @@
 mod atspi;
 
 use super::{
-    controls::{safe_label, Control, LIMIT},
+    controls::{safe_label, Control, Scan},
     Guard,
 };
 use super::{describe, span, Action, App, Layout, APPS};
@@ -402,7 +402,7 @@ pub(super) fn commit(
     atspi::commit(app, text, expected, key, guard).map_err(|e| e.to_string())
 }
 
-pub(super) fn scan(app: App, guard: &Guard) -> std::result::Result<Vec<Control>, String> {
+pub(super) fn scan(app: App, guard: &Guard) -> std::result::Result<Scan, String> {
     let (window, pid) = target(app).map_err(|e| e.to_string())?;
     atspi::scan(app, window, pid, guard).map_err(|e| e.to_string())
 }
