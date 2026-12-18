@@ -4,10 +4,16 @@ Pass two files per pair. One must use --voice-quiet-gate. Positive latency
 deltas mean slower with the gate. First token is the helper marker and PCM is
 the first actual packet, both from receipt of the final transcript. All
 dialogue turns count, including wrong answers (6 corrected, 12 held-out).
-Same-final pairs can still have
-different partials, history and response lengths. Starts are client events,
+Same-final pairs can still have different partials, history and response
+lengths. Starts are client events,
 not charges or proof of provider-side work. Only dialogue turns with one
 winning request have an observable reuse outcome.
+
+timing_by_turn separates dialogue, negative and revision turns. Interrupted
+inputs have no final. A negative last_start_minus_final_ms means the last
+observed attempt started before the final, even if it was later discarded.
+Null means unavailable. The interval from token to PCM includes reply
+buffering, synthesis and transport. It does not isolate any one service.
 
 Exit 0 requires strict passes, 1 indicates quality misses in a complete pair,
 2 indicates an incomplete or invalid pair. Never pool aborted prefixes.
@@ -121,6 +127,33 @@ def matched(pairs):
                 delta_ms={k: stats(round(y[k] - x[k], 2) for x, y in pairs) for k in LATENCY})
 
 
+def timing_by_turn(pairs, grade):
+    def side(row):
+        starts = row["planner_starts_ms"]
+        token, pcm = row.get("final_to_token_ms"), row.get("final_to_pcm_ms")
+        check(all(t is None or millis(t) for t in (token, pcm)), "invalid turn timing")
+        gap = None
+        if token is not None and pcm is not None:
+            check(pcm >= token, "audio before first token")
+            gap = round(pcm - token, 2)
+        return dict(hit=row[grade], plan_reused=row.get("plan_reused"),
+                    last_start_minus_final_ms=round(starts[-1] - row["final_ms"], 2) if starts else None,
+                    final_to_token_ms=token, token_to_pcm_ms=gap, final_to_pcm_ms=pcm)
+
+    groups = dict(dialogue=[], negative=[], revision=[])
+    for x, y in pairs:
+        kind = x["kind"]
+        if kind == "restart":
+            continue
+        a, b = side(x), side(y)
+        delta = {k: round(b[k] - a[k], 2) if None not in (a[k], b[k]) else None
+                 for k in ("last_start_minus_final_ms", "final_to_token_ms", "token_to_pcm_ms", "final_to_pcm_ms")}
+        groups["dialogue" if kind in DIALOGUE else kind].append(
+            dict(turn=x["turn"], kind=kind, same_final=x["heard"] == y["heard"],
+                 baseline=a, gated=b, delta_ms=delta))
+    return groups
+
+
 def compare(first, second):
     h, rows, hashes, a = audit(first)
     other, candidates, other_hashes, b = audit(second)
@@ -147,6 +180,7 @@ def compare(first, second):
         dialogue = [(x, y) for x, y in pairs if x["kind"] in DIALOGUE]
         result["all_dialogue"] = matched(dialogue)
         result["same_final"] = matched([(x, y) for x, y in dialogue if x["heard"] == y["heard"]])
+        result["timing_by_turn"] = timing_by_turn(pairs, grade)
     return result
 
 

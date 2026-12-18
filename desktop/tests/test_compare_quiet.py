@@ -91,6 +91,30 @@ class HeldoutTests(unittest.TestCase):
         self.assertEqual(result["gated"]["final_to_pcm_ms"]["n"], 12)
         self.assertEqual(len(result["gated"]["actions"]), 5)
         self.assertTrue(result["same_ordered_actions"])
+        timing = result["timing_by_turn"]
+        self.assertEqual({k: len(v) for k, v in timing.items()}, dict(dialogue=12, negative=2, revision=5))
+        self.assertFalse(timing["dialogue"][1]["gated"]["hit"])
+        self.assertFalse(next(t for t in timing["dialogue"] if t["turn"] == 7)["same_final"])
+
+    def test_command_breakdown_separates_post_token_delay_and_preserves_nulls(self):
+        base, gated = wide(False), wide(True)
+        base[17].update(final_to_token_ms=.11, final_to_pcm_ms=265.82)
+        gated[17].update(final_to_token_ms=.17, final_to_pcm_ms=372.91)
+        gated[15].update(final_to_pcm_ms=None)
+        result = compare(base, gated)
+        self.assertEqual(result["all_dialogue"]["delta_ms"]["final_to_pcm_ms"]["median"], 0)
+        row = result["timing_by_turn"]["revision"][0]
+        self.assertEqual(row["turn"], 17)
+        self.assertIsNone(row["baseline"]["plan_reused"])
+        self.assertEqual(row["baseline"]["token_to_pcm_ms"], 265.71)
+        self.assertEqual(row["delta_ms"], dict(last_start_minus_final_ms=None, final_to_token_ms=.06,
+                                               token_to_pcm_ms=107.03, final_to_pcm_ms=107.09))
+        negative = result["timing_by_turn"]["negative"][0]
+        self.assertIsNone(negative["delta_ms"]["token_to_pcm_ms"])
+        self.assertIsNone(negative["delta_ms"]["final_to_pcm_ms"])
+        gated[17]["final_to_pcm_ms"] = .13
+        with self.assertRaises(Invalid):
+            compare(base, gated)
 
     def test_incomplete_wide_run_cannot_hide_different_unsent_audio(self):
         candidate = wide(True)
@@ -153,6 +177,17 @@ class QuietTests(unittest.TestCase):
         self.assertEqual(result["same_final"]["delta_ms"]["final_to_pcm_ms"]["median"], 1)
         self.assertEqual(result["same_final"]["gated"]["final_to_token_ms"]["n"], 6)
         self.assertTrue(result["same_ordered_actions"])
+        timing = result["timing_by_turn"]
+        self.assertEqual({k: len(v) for k, v in timing.items()}, dict(dialogue=6, negative=2, revision=2))
+        row = timing["dialogue"][-1]
+        self.assertEqual(row["turn"], 10)
+        self.assertFalse(row["gated"]["hit"])
+        self.assertFalse(row["baseline"]["plan_reused"])
+        self.assertTrue(row["gated"]["plan_reused"])
+        self.assertEqual(row["baseline"]["last_start_minus_final_ms"], 1)
+        self.assertEqual(row["gated"]["last_start_minus_final_ms"], -200)
+        self.assertEqual(row["delta_ms"], dict(last_start_minus_final_ms=-201, final_to_token_ms=1,
+                                               token_to_pcm_ms=0, final_to_pcm_ms=1))
 
     def test_transcript_changes_are_distinct_from_partial_changes(self):
         candidate = recording(True)
@@ -175,6 +210,7 @@ class QuietTests(unittest.TestCase):
             self.assertFalse(result["comparable"])
             self.assertNotIn("same_final", result)
             self.assertNotIn("all_dialogue", result)
+            self.assertNotIn("timing_by_turn", result)
             self.assertIsNone(result["same_ordered_actions"])
             self.assertEqual(result["gated"]["unscored"], [11, 12])
             if tail:
