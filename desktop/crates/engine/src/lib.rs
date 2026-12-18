@@ -148,6 +148,7 @@ pub struct Engine {
     next_id: u64,
     stats: Stats,
     turn: Turn,
+    private_input: bool,
 }
 
 impl Engine {
@@ -157,11 +158,19 @@ impl Engine {
             next_id: 0,
             stats: Stats::default(),
             turn: Turn::default(),
+            private_input: false,
         }
     }
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// A locally recognized final with a control label or dictation payload
+    /// must stay out of planner history. Remains valid through Done until the
+    /// next SpeechStart, even if an earlier failure prevented dispatch.
+    pub fn private_input(&self) -> bool {
+        self.private_input
     }
 
     /// Bind a model request to a single named launch. Only the host can
@@ -203,6 +212,7 @@ impl Engine {
         match input {
             Input::SpeechStart => {
                 self.cancel_plan(&mut out);
+                self.private_input = false;
                 self.turn = Turn {
                     phase: Phase::Listening,
                     ..Turn::default()
@@ -324,6 +334,14 @@ impl Engine {
             self.turn.text.push_str(text);
         }
         let next = intent::parse(text, is_final, self.turn.voice);
+        if is_final {
+            self.private_input = next.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    Action::PressNamedControl { .. } | Action::TypeText { .. }
+                )
+            });
+        }
         // Only early actions can be active while listening. A revision can
         // invalidate one even when the replacement is still incomplete.
         if let Some(id) = self.turn.active {

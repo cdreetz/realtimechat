@@ -192,7 +192,9 @@ pub fn available() -> Result<()> {
 pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let list = windows()?;
     let app = match *action {
-        Action::InspectUi { .. } | Action::ActivateControl { .. } => unreachable!(),
+        Action::InspectUi { .. }
+        | Action::PressNamedControl { .. }
+        | Action::ActivateControl { .. } => unreachable!(),
         Action::DescribeDesktop => {
             let apps = list.supported.iter().map(|&(app, _)| app);
             return Ok(list.foreground.summary(apps, launcher_pid()));
@@ -480,6 +482,7 @@ pub(super) struct Identity {
     pid: i32,
     window: Element,
     node: Element,
+    binding: u64,
     checked: Option<i32>,
     path: Vec<VisibleEdge>,
     key: RandomState,
@@ -670,10 +673,16 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
             let Ok((label, checked)) = node.button(pid, &window, role) else {
                 continue;
             };
+            // A standalone button can be rebound without replacing its AX
+            // object or changing its label. An absent AXIdentifier is valid.
+            let Ok(binding) = node.item_binding(&key, &native_role) else {
+                continue;
+            };
             let identity = Identity {
                 pid,
                 window: window.clone(),
                 node,
+                binding,
                 checked,
                 path,
                 key: key.clone(),
@@ -777,6 +786,10 @@ pub(super) fn press(app: App, control: &Control, verify: &dyn Fn() -> Result<()>
     // reads in button(). Recheck the active document before dispatch, with
     // cancellation and expiration checks on both sides of the last IPCs.
     id.verify_path(verify)?;
+    verify()?;
+    if id.node.item_binding(&id.key, &native_role)? != id.binding {
+        return Err("Control changed. Inspect again".into());
+    }
     verify()?;
     id.verify_target(app)?;
     verify()?;

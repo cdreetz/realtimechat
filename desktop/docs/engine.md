@@ -42,6 +42,12 @@ The grammar, local classifier and planner share a check for reported speech and 
 
 The [scope regression](../tests/launch_scope.py) runs a real preview helper against a local model fixture. It tests invalid responses before and after the final transcript and checks that a subsequent valid request succeeds in the same session.
 
+## Reviewed local commands
+
+A direct request such as “Click the File menu in Notes” waits for the final transcript. While a request starts with “click” or “press”, the scheduler suppresses speculative planning, including common fillers and quoted labels. This extra check only delays planning. It cannot authorize a press. The final must still pass the [strict local grammar](host.md#inspecting-and-activating-controls) for direct lookup.
+
+The engine marks recognized local control and dictation requests private as soon as it parses the final. The flag survives completion and resets at the next speech onset. This keeps labels and dictated text out of planner history even when an earlier failure prevents execution. A model cannot supply a local named-control request. The host resolves a live request once, retains the exact control for review and rechecks it before pressing.
+
 ## Local action model
 
 When a final transcript misses the grammar and has no queued clause, the Rust classifier can still handle phrases such as “Please fire up my editor” and “Bring the browser to the front”. It learns multinomial naïve Bayes weights once per process from [108 labeled examples](../crates/engine/data/intent-train.tsv). Each example uses a placeholder for exactly one app or omits the target for desktop queries. Training uses uniform class priors and additive smoothing of 0.12. A decision needs a 4-to-1 likelihood margin over the runner-up. The margin is a rejection threshold, not a probability of correctness.

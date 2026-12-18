@@ -5,11 +5,17 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import websockets
 
 STALE_MESSAGE = "Document changed. Inspect again"
 LOST_APP = "App has no AT-SPI accessibility tree. Enable accessibility and try again"
+MISSING = "No matching control found."
+LOCAL_SECRET = "CanaryMarble"
+LATE_MENU = "MarigoldEmber"
+LATE_DICTATION = "JuniperStone"
+MENU_REQUEST = "Use a menu in Notes."
 
 
 async def editor_window(original):
@@ -36,7 +42,7 @@ def read_editor():
     # A new AT-SPI client avoids stale objects after the process exits.
     import pyatspi as at
 
-    menus, focused = [], []
+    menus, focused, opened = [], [], []
     for app in at.Registry.getDesktop(0):
         if app.name.lower() != "mousepad":
             continue
@@ -47,9 +53,11 @@ def read_editor():
             if obj.getRoleName() == "menu":
                 if not states.contains(at.STATE_SELECTED) and not states.contains(at.STATE_EXPANDED):
                     menus.append(obj.name)
+                else:
+                    opened.append(obj.name)
             elif states.contains(at.STATE_FOCUSED) and states.contains(at.STATE_MULTI_LINE):
                 focused.append(obj.queryText().getText(0, -1))
-    print(json.dumps([sorted(menus), focused]))
+    print(json.dumps([sorted(menus), focused, sorted(opened)]))
 
 
 class Editor:
@@ -76,9 +84,26 @@ class Editor:
                 process.kill()
                 await process.wait()
 
-    def snapshot(self):
+    def snapshot(self, *, opened=False):
         raw = subprocess.check_output([sys.executable, __file__, "--read"], timeout=4)
-        return json.loads(raw)
+        data = json.loads(raw)
+        return data[2] if opened else data[:2]
+
+    async def baseline(self, expected=None):
+        for _ in range(20):
+            current = self.snapshot()
+            if ("File" in current[0] and current[1] == ["private-control-content"]
+                    and (expected is None or expected == current)):
+                return current
+            await asyncio.sleep(0.05)
+        raise AssertionError("Expected closed File menu and original focused document")
+
+    async def confirm_open(self, label):
+        for _ in range(20):
+            if label in self.snapshot(opened=True):
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("AT-SPI did not observe the approved menu opening")
 
     async def replace(self, label):
         original = await editor_window(True)
@@ -111,11 +136,20 @@ class Planner:
         self.target = None
         self.old_handle = None
         self.failure = None
+        self.after_local = None
 
     def respond(self, body):
         assert "private-control-" not in json.dumps(body), "document metadata reached planner"
+        for secret in (LOCAL_SECRET, LATE_MENU, LATE_DICTATION):
+            assert secret.lower() not in json.dumps(body).lower(), "private request reached planner"
         self.request_count += 1
         messages = body["messages"]
+        if self.after_local is not None:
+            # The only completed non-private exchange so far was Open Notes.
+            # Check the entire history, including any assistant/tool messages.
+            assert messages[0]["role"] == "system"
+            assert messages[1:] == self.after_local, "local control data reached the next request"
+            self.after_local = None
         latest = max(i for i, msg in enumerate(messages) if msg["role"] == "user")
         # Labels and handles are scoped to this turn's tool exchange.
         assert not any(c["handle"] in json.dumps(messages[:latest]) for c in self.controls)
@@ -180,12 +214,134 @@ class Session:
             if event["type"] == kind and fields.items() <= event.items():
                 return event
 
+    async def replay(self, obsolete):
+        await self.send(type="approve", id=obsolete, allow=True)
+        # A harmless ordered round trip proves the old approval was processed.
+        await self.send(type="mic", enabled=False)
+        await self.wait("mic", enabled=False)
+
+    async def revised_after_failure(self, command, secret, baseline):
+        # Calculator is absent in this isolated display. Force the host failure
+        # to finish first, so the final cannot simply cancel a pending focus.
+        self.events.clear()
+        await self.send(type="text", text="Focus Calculator", final=False)
+        await self.send(type="text", text="Focus Calculator and", final=False)
+        start = await self.wait("action")
+        assert start["status"] == "running" and start["early"] is True
+        assert start["action"] == {"kind": "focus_app", "app": "calculator"}
+        failure = await self.wait("action")
+        assert failure["status"] == "failed" and failure["early"] is True
+        assert failure["id"] == start["id"] and failure["action"] == start["action"]
+        assert failure["detail"] == "No Calculator window found"
+        assert not any(e["type"] == "reply" for e in self.events)
+
+        # The scheduler summarizes the old failure without dispatching the
+        # new command. Its private transcript still must stay out of history.
+        await self.send(type="text", text=command, final=True)
+        transcript = await self.wait("transcript", final=True)
+        assert transcript["text"] == command
+        reply = await self.wait("reply", final=True)
+        assert reply["text"] == failure["detail"] and not reply.get("interrupted")
+        await self.replay(start["id"])
+        assert self.actions() == ["running", "failed"]
+        assert self.planner.request_count == 0
+        for event in self.events:
+            if event is not transcript:
+                assert secret.lower() not in json.dumps(event).lower(), "private revision leaked"
+        assert self.editor.snapshot() == baseline, "private revision acted on the document"
+
+    async def named(self, mode, baseline, stopped=None):
+        self.events.clear()
+        count = self.planner.request_count
+        command = "Click the File menu in Notes"
+        if mode == "missing":
+            command = f"Click the {LOCAL_SECRET} menu in Notes"
+        elif mode == "wrong-role":
+            command = "Press the File button in Notes"
+        start = time.monotonic_ns()
+        await self.send(type="text", text=command, final=True)
+        first = await self.wait("action")
+        consent = time.monotonic_ns()
+        assert self.planner.request_count == count, "named request reached planner"
+        assert first["action"] == {"kind": "activate_control", "app": "notes"}
+        assert first["early"] is False
+        identifier = first["id"]
+        if mode in ("missing", "wrong-role"):
+            expected, detail = ["failed"], MISSING
+            terminal = first
+        else:
+            assert first["status"] == "approval" and first["detail"] == "Notes · menu “File”"
+            if stopped is not None:
+                assert identifier != stopped
+                await self.replay(stopped)
+                assert self.actions() == ["approval"], "stale approval affected fresh request"
+            assert self.editor.snapshot() == baseline, "desktop changed before consent"
+            if mode == "tab-switch":
+                window = await editor_window(True)
+                key("ctrl+n")
+                assert await editor_window(False) == window
+            approval = time.monotonic_ns()
+            if mode == "stop":
+                await self.send(type="stop")
+                expected, detail = ["approval", "cancelled"], "Approval cancelled."
+            else:
+                await self.send(type="approve", id=identifier, allow=mode != "decline")
+                if mode == "decline":
+                    expected, detail = ["approval", "cancelled"], "Declined."
+                elif mode == "tab-switch":
+                    expected, detail = ["approval", "running", "failed"], STALE_MESSAGE
+                else:
+                    assert mode == "allow"
+                    expected, detail = ["approval", "running", "done"], "Activated a menu in Notes"
+            terminal = await self.wait("action", id=identifier, status=expected[-1])
+            completed = time.monotonic_ns()
+        assert terminal["status"] == expected[-1] and terminal["detail"] == detail
+        if mode == "stop":
+            await self.wait("clear_audio")
+        else:
+            reply = await self.wait("reply", final=True)
+            assert reply["text"] == detail, "incorrect local result"
+        await self.replay(identifier)
+        assert self.actions() == expected
+        assert self.planner.request_count == count, "unexpected model follow-up"
+        for event in self.events:
+            public = dict(event)
+            if event["type"] == "action":
+                assert event["action"] == first["action"] and event["id"] == identifier
+                assert event["early"] is False
+                if event is first and event["status"] == "approval":
+                    del public["detail"]  # Exact human-readable approval checked above.
+                elif event is terminal and mode == "tab-switch":
+                    del public["detail"]  # Exact fixed Document error checked above.
+            elif event["type"] == "transcript":
+                assert public.pop("text") == command and event["final"] is True
+            elif event["type"] == "reply":
+                assert mode != "stop" and event["text"] == detail
+                if mode == "tab-switch":
+                    del public["text"]
+            wire = json.dumps(public)
+            assert LOCAL_SECRET.lower() not in wire.lower() and "press_named_control" not in wire
+            assert not any(label in wire for label in baseline[0]), "unapproved label in event"
+        if mode == "tab-switch":
+            key("ctrl+w")
+            assert await editor_window(True) == window
+        if mode == "allow":
+            await self.editor.confirm_open("File")
+            key("Escape")
+            print("local File menu", json.dumps({
+                "command_to_consent_ms": round((consent - start) / 1e6, 3),
+                "approval_to_completion_ms": round((completed - approval) / 1e6, 3),
+            }), flush=True)
+        await self.editor.baseline(baseline)
+        print("local", mode, "passed", flush=True)
+        return identifier
+
     async def case(self, mode, old_id):
         p = self.planner
         p.case = mode
         self.events.clear()
         count = p.request_count
-        await self.send(type="text", text="Use a menu in Notes.", final=True)
+        await self.send(type="text", text=MENU_REQUEST, final=True)
         first = await self.wait("action")
         assert first["action"] == {"kind": "inspect_ui", "app": "notes"}
         assert first["status"] == "approval" and p.request_count == count + 1
@@ -274,10 +430,24 @@ async def run(ws, token, planner, editor):
     await editor.start()
     await s.send(type="text", text="Open Notes", final=True)
     await s.wait("action", status="done")
-    await s.wait("reply", final=True)
+    opening = await s.wait("reply", final=True)
+    baseline = await editor.baseline()
+    for mode in ["missing", "wrong-role", "decline", "tab-switch"]:
+        await s.named(mode, baseline)
+    stopped = await s.named("stop", baseline)
+    await s.named("allow", baseline, stopped)
+    await s.revised_after_failure(f"Click the {LATE_MENU} menu in Notes", LATE_MENU, baseline)
+    await s.revised_after_failure(f"Type into Notes: {LATE_DICTATION}", LATE_DICTATION, baseline)
+    assert planner.request_count == 0
+    planner.after_local = [
+        {"role": "user", "content": "Open Notes"},
+        {"role": "assistant", "content": opening["text"]},
+        {"role": "user", "content": MENU_REQUEST},
+    ]
     old_id = None
     for mode in ["deny-read", "deny-press", "expired", "injection", "tab-switch", "replace-app", "allow"]:
         old_id = await s.case(mode, old_id)
+    assert planner.after_local is None
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True).lower()
     assert "mousepad" in windows and "xcalc" not in windows and "gnome-calculator" not in windows
     print("Passed live Mousepad control approvals, stale references and disclosure checks")

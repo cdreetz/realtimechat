@@ -92,6 +92,7 @@
 @property(strong) DocumentWindow *window;
 @property(strong) SelectionEditor *first;
 @property(strong) SelectionEditor *other;
+@property(strong) ToolbarButton *toolbar;
 @property(strong) Viewport *list;
 @property NSUInteger presses;
 @property NSUInteger menuPresses;
@@ -173,6 +174,8 @@
     } else if ([op isEqual:@"rebind"]) {
         // Reuse the same views and label for the next item in the data source.
         self.list.button.superview.accessibilityIdentifier = @"private row B";
+    } else if ([op isEqual:@"rebind-button"]) {
+        self.toolbar.accessibilityIdentifier = @"private button B";
     } else if ([op isEqual:@"popup"]) {
         self.list.button.popup = YES;
         NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
@@ -214,6 +217,8 @@
     self.first = [self editorAt:135];
     self.other = [self editorAt:75];
     ToolbarButton *button = [[ToolbarButton alloc] initWithFrame:NSMakeRect(10, 15, 160, 32)];
+    self.toolbar = button;
+    button.accessibilityIdentifier = @"private button A";
     button.title = @"Count press";
     button.target = self;
     button.action = @selector(pressed:);

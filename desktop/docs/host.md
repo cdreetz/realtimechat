@@ -33,7 +33,11 @@ The backend batches WM_CLASS reads, sends EWMH messages and checks the resulting
 
 ## Inspecting and activating controls
 
-With one Calculator window open, try “Press the seven button in Calculator.” A planner that supports the tools can request two separate approvals.
+**If you know the label**, try “Press the seven button in Calculator.” On Linux with Mousepad, try “Click the File menu in Notes.” Wait for the final transcript. Preview displays the request without reading the desktop. Live mode scans the target app locally, keeps one matching control and asks for **Allow once** before pressing it. A missing label, a different role or multiple matches within the scan cancel the request. The scan is bounded. A second match outside it can go undetected, so check the app and label before approving.
+
+Use “press” or “click”, a label of one to six ASCII words or numbers, an optional role and “in” followed by a supported app. Matching ignores ASCII case. Only Calculator treats a digit and its spoken name as equivalents. A recognized command needs no planner call. The local scan stays on the computer and the helper omits the command from later planner history, even after a failed earlier action. Remote speech recognition still receives audio. Other phrasing and incorrect transcripts may reach a configured planner.
+
+**If you need help finding a control**, try “Inspect the available controls in Calculator.” A planner that supports these tools can request two separate approvals.
 
 1. **Inspect** lets the planner see accessible button labels in the named app. The host returns up to 24 entries, each with a role, label of at most 96 UTF-8 bytes, and a random handle. Labels may include private or adversarial content. Decline if the app is sensitive. The host does not send screenshots or editable field values.
 2. **Activate** shows the app, role and exact label from the host's cached inspection. Check the proposed control and the actual app before approving. A button may commit a change, submit a form or initiate an external action. Deny ambiguous or unexpected requests.
@@ -44,7 +48,7 @@ On macOS, inspection also includes switches and in-window menu and pop-up button
 
 Tables and outlines prefer visible rows. Lists, scroll areas and browsers prefer visible children. When a visibility attribute is unsupported the scan falls back to the next supported attribute, ultimately inspecting up to 64 ordinary children. An empty viewport or failed read stops that branch. For controls found through a visible collection, the host tracks up to 12 steps beneath that collection and rechecks membership before pressing. If the row has scrolled out or the control has changed role, inspect again.
 
-Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label, toggle state and native object before the press. macOS retains the AX object and Linux uses the accessibility bus owner and object path.
+Each inspection supersedes the previous one. Handles expire after 45 seconds and the session invalidates them on interruption or turn completion. An attempted activation consumes the inspection. The worker rechecks the app, window, role, label, toggle state and native object before the press. macOS retains the AX object and checks a keyed fingerprint of its role and optional Accessibility identifier, plus the visible path and available row identifiers or indices. Linux uses the accessibility bus owner and object path.
 
 Some toolbars and menus survive a tab switch. The host compares document context before and after inspection and again before activation. A change requires another inspection. The comparison uses a fresh keyed fingerprint per inspection. On X11 it includes both window captions, capped at 4 KiB each. On macOS it includes the Accessibility title and document identifier when available, capped at 4,096 UTF-16 units each. Editor and Notes also require a unique visible editable document object on Linux or a focused element in the target window on macOS. The comparison stays local and does not read document text. Only approved control labels, roles and opaque handles go to the planner.
 

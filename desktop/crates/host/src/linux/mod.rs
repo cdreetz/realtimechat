@@ -229,12 +229,10 @@ impl Display {
             .unwrap_or(0) as usize;
         let areas = self.values(self.root, a._NET_WORKAREA, AtomEnum::CARDINAL)?;
         let [left, top, width, height] = areas
-            .chunks_exact(4)
-            .nth(index)
-            .ok_or("No desktop work area available")?
-        else {
-            unreachable!()
-        };
+            .as_chunks::<4>()
+            .0
+            .get(index)
+            .ok_or("No desktop work area available")?;
         let (offset, cols) = span(*width, layout);
         let x = left.saturating_add(offset);
         let y = *top;
@@ -289,7 +287,9 @@ impl Display {
     fn execute(&self, action: &Action, guard: &Guard) -> Result<String> {
         let windows = self.windows()?;
         let app = match *action {
-            Action::ActivateControl { .. } | Action::InspectUi { .. } => unreachable!(),
+            Action::ActivateControl { .. }
+            | Action::PressNamedControl { .. }
+            | Action::InspectUi { .. } => unreachable!(),
             Action::DescribeDesktop => {
                 let active = self.active()?;
                 let foreground = windows

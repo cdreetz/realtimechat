@@ -6,7 +6,7 @@ mod ax_policy;
 mod controls;
 mod insertion;
 mod lifetime;
-pub use controls::{clear_controls, describe_control, summarize_inspection};
+pub use controls::{clear_controls, describe_control, prepare_control, summarize_inspection};
 pub use insertion::{insert_approved, prepare_insertion, Insertion};
 pub use lifetime::{process_revoked, revoke_process};
 use std::{
@@ -128,6 +128,9 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
             return controls::inspect(*app, &guard, || platform::scan(*app, &guard))
         }
         Action::ActivateControl { app, handle } => return controls::activate(*app, handle, &guard),
+        Action::PressNamedControl { .. } => {
+            return Err("Select and approve a specific control first.".into())
+        }
         Action::DescribeDesktop => (),
         _ => clear_controls(),
     }

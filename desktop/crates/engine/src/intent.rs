@@ -123,6 +123,12 @@ pub fn blocks_command(token: &str) -> bool {
 
 pub(crate) fn parse(text: &str, is_final: bool, voice: bool) -> Intent {
     let mut intent = grammar(text, is_final, voice);
+    // Quotes and ASR fillers can make a direct request fail the strict
+    // grammar. Withhold that partial from the planner without ever using
+    // the relaxed prefix to authorize a command or change a final.
+    if !is_final && !intent.complete && intent.actions.is_empty() && control_prefix(text) {
+        intent.complete = true;
+    }
     // Statistical inference has no authority during speech. Keep the
     // current command's exact grammar and any existing clause queue intact.
     if is_final && !intent.complete && intent.actions.is_empty() {
@@ -132,6 +138,35 @@ pub(crate) fn parse(text: &str, is_final: bool, voice: bool) -> Intent {
         }
     }
     intent
+}
+
+fn control_prefix(text: &str) -> bool {
+    let one_of = |word: &str, choices: &[&str]| {
+        choices
+            .iter()
+            .any(|choice| word.eq_ignore_ascii_case(choice))
+    };
+    // Scan from the start only. Ordinary questions containing a later
+    // reference to a click should still be eligible for speculation.
+    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| {
+        !word.is_empty()
+            && !one_of(
+                word,
+                &[
+                    "please", "hey", "ok", "okay", "uh", "um", "er", "ah", "hmm", "well",
+                ],
+            )
+    });
+    let mut next = || words.next().unwrap_or_default();
+    let first = next();
+    let prefixed = (one_of(first, &["can", "could", "would", "will"])
+        && next().eq_ignore_ascii_case("you"))
+        || (first.eq_ignore_ascii_case("i")
+            && one_of(next(), &["want", "need"])
+            && next().eq_ignore_ascii_case("you")
+            && next().eq_ignore_ascii_case("to"));
+    let verb = if prefixed { next() } else { first };
+    one_of(verb, &["click", "press"])
 }
 
 fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
@@ -156,7 +191,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         .trim_end_matches(['.', '!', '?', ',']);
     if ![
         "please", "can", "could", "would", "describe", "show", "what", "what's", "what’s", "list",
-        "switch", "open", "launch", "focus", "snap", "move", "put", "maximize",
+        "switch", "open", "launch", "focus", "snap", "move", "put", "maximize", "press", "click",
     ]
     .iter()
     .any(|word| first.eq_ignore_ascii_case(word))
@@ -181,6 +216,19 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
     if let Some(rest) = words.strip_suffix(&["|"]) {
         words = rest;
     }
+    if let ["click" | "press", request @ ..] = words {
+        // Never speculate on a possible control label. A partial can change
+        // the requested button or application right up to the final word.
+        if !is_final {
+            result.complete = true;
+        } else if !veto(words) {
+            if let Some(action) = named_control(request) {
+                result.complete = true;
+                result.actions.push(action);
+            }
+        }
+        return result;
+    }
     if matches!(
         words,
         ["describe" | "show", "desktop"]
@@ -200,6 +248,44 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         return result;
     }
     clauses(words, None, voice, is_final, tokens.last() == Some(&"|"))
+}
+
+// A single name, an optional role and a mandatory destination. No substring
+// search, coordinates, inferred destination, compound actions or pronouns.
+fn named_control(words: &[&str]) -> Option<Action> {
+    let (prefix, app_name) = match words {
+        [prefix @ .., "in", "the", name] | [prefix @ .., "in", name] => (prefix, *name),
+        _ => return None,
+    };
+    let app = app(app_name)?;
+    let prefix = prefix.strip_prefix(&["the"]).unwrap_or(prefix);
+    let (label, role) = match prefix {
+        [name @ .., "menu", "button"] => (name, Some("menu button")),
+        [name @ .., "pop-up", "button"] => (name, Some("pop-up button")),
+        [name @ .., "radio", "button"] => (name, Some("radio")),
+        [name @ .., role @ ("button" | "menu" | "checkbox" | "switch" | "toggle")] => {
+            (name, Some(*role))
+        }
+        [name @ .., "control"] => (name, None),
+        _ => (prefix, None),
+    };
+    if !(1..=6).contains(&label.len())
+        || label.iter().any(|word| {
+            !word.bytes().all(|b| b.is_ascii_alphanumeric())
+                || matches!(
+                    *word,
+                    "and" | "then" | "in" | "it" | "this" | "that" | "while" | "click" | "press"
+                )
+        })
+    {
+        return None;
+    }
+    let label = label.join(" ");
+    (label.len() <= 96).then(|| Action::PressNamedControl {
+        app,
+        label,
+        role: role.map(str::to_owned),
+    })
 }
 
 fn veto(words: &[&str]) -> bool {

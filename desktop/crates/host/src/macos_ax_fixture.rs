@@ -219,6 +219,7 @@ fn inspected() -> Vec<Value> {
         "private selection",
         "private offscreen",
         "private row",
+        "private button",
     ] {
         assert!(!scan.contains(private));
     }
@@ -385,6 +386,23 @@ fn document_and_caret() {
     assert!(execute(&press).is_err());
     assert_eq!(fixture.call("read"), before);
 
+    // Reuse the standalone object with the same role, title and document.
+    // Only the actionable node's private AXIdentifier changes after review.
+    let handle = crate::prepare_control(app, "Count press", Some("button"), &cancelled).unwrap();
+    assert_eq!(
+        crate::describe_control(app, &handle).unwrap(),
+        "Editor · button “Count press”"
+    );
+    let press = Action::ActivateControl { app, handle };
+    assert_eq!(fixture.call("rebind-button"), before);
+    assert_eq!(
+        execute(&press).unwrap_err(),
+        "Control changed. Inspect again"
+    );
+    assert!(execute(&press).is_err());
+    assert_eq!(fixture.call("read"), before);
+
+    // A new inspection can approve the rebound button exactly once.
     let press = button();
     execute(&press).unwrap();
     assert!(execute(&press).is_err());

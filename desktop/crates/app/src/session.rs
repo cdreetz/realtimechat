@@ -94,6 +94,14 @@ impl TaskCommand {
     }
 }
 
+pub enum Destination {
+    Insertion(Box<rt_host::Insertion>),
+    Control {
+        app: rt_protocol::App,
+        handle: String,
+    },
+}
+
 pub enum Event {
     Transcript {
         generation: u64,
@@ -121,7 +129,7 @@ pub enum Event {
     Model(Input),
     Destination {
         id: u64,
-        result: Result<Box<rt_host::Insertion>, String>,
+        result: Result<Destination, String>,
     },
     TaskError(String),
     Host {
@@ -254,7 +262,9 @@ impl Drop for Operation {
 impl Operation {
     fn update(&self, status: &str, detail: &str) -> Value {
         let action = match &self.action {
-            Action::ActivateControl { app, .. } => json!({"kind":"activate_control","app":app}),
+            Action::ActivateControl { app, .. } | Action::PressNamedControl { app, .. } => {
+                json!({"kind":"activate_control","app":app})
+            }
             other => json!(other),
         };
         json!({"type":"action","id":self.wire_id,"action":action,"early":self.early,
@@ -788,19 +798,38 @@ impl Session {
             Event::Model(input) => self.drive(input),
             Event::TaskError(error) => self.error(&error),
             Event::Destination { id, result }
-                if self.active.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|op| op.id == id && op.work.is_some())
+                    && !self.stop_pending() =>
             {
-                match result {
-                    Err(error) => self.finish_action(Err(error), false),
-                    Ok(target) => {
-                        let op = self.active.as_mut().unwrap();
+                let op = self.active.as_mut().unwrap();
+                let detail = match (result, &op.action) {
+                    (Err(error), _) => return self.finish_action(Err(error), false),
+                    (Ok(Destination::Insertion(target)), Action::TypeText { .. }) => {
                         op.destination = Some(target);
-                        op.work = None;
-                        op.start = Instant::now();
-                        let message=op.update("approval","Confirm this insertion at the current caret. Editing or switching documents invalidates this request.");
-                        self.emit(message);
+                        "Confirm this insertion at the current caret. Editing or switching documents invalidates this request.".to_owned()
                     }
-                }
+                    (
+                        Ok(Destination::Control { app, handle }),
+                        Action::PressNamedControl { app: expected, .. },
+                    ) if app == *expected => {
+                        let detail = match rt_host::describe_control(app, &handle) {
+                            Ok(detail) => detail,
+                            Err(error) => return self.finish_action(Err(error), false),
+                        };
+                        // Only the retained native target can be approved. No
+                        // second name lookup after the user reviews the label.
+                        op.action = Action::ActivateControl { app, handle };
+                        detail
+                    }
+                    _ => return self.finish_action(Err("Target changed.".into()), false),
+                };
+                op.work = None;
+                op.start = Instant::now();
+                let message = op.update("approval", &detail);
+                self.emit(message);
             }
             Event::Host { id, result } if self.active.as_ref().is_some_and(|op| op.id == id) => {
                 self.finish_action(result, false)
@@ -972,8 +1001,8 @@ impl Session {
             return;
         }
         let mut frame = [0i16; FRAME_SAMPLES];
-        for (sample, bytes) in frame.iter_mut().zip(bytes.chunks_exact(2)) {
-            *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
+        for (sample, bytes) in frame.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *sample = i16::from_le_bytes(*bytes);
         }
         if matches!(self.recovery.link, SpeechLink::Waiting { .. }) {
             // A frame and the controller tick can become ready together.
@@ -1191,6 +1220,10 @@ impl Session {
                     };
                     let approval = match &action {
                         Action::TypeText{..} => Some(Ok("Confirm this exact insertion.".to_string())),
+                        Action::PressNamedControl {app, label, role} => {
+                            Some(Ok(format!("Preview only. Requested {app:?} · {} “{label}”. No controls were read.",
+                                role.as_deref().unwrap_or("control"))))
+                        }
                         Action::InspectUi{app} => Some(Ok(format!("Share visible control labels from {app:?} with the configured planner for this turn?"))),
                         Action::ActivateControl{app,handle} => Some(rt_host::describe_control(*app,handle)),
                         _ => None,
@@ -1205,14 +1238,16 @@ impl Session {
                         cancelled,
                         destination: None,
                     };
-                    let reserve = if let Action::TypeText { app, .. } = &op.action {
-                        Some(*app)
-                    } else {
-                        None
+                    let reserve = match &op.action {
+                        Action::TypeText { app, .. } => Some((*app, None)),
+                        Action::PressNamedControl { app, label, role } => {
+                            Some((*app, Some((label.clone(), role.clone()))))
+                        }
+                        _ => None,
                     };
                     self.active = Some(op);
-                    if let Some(app) = reserve.filter(|_| self.cfg.live && !early) {
-                        self.prepare_insertion(app);
+                    if let Some((app, control)) = reserve.filter(|_| self.cfg.live && !early) {
+                        self.prepare_target(app, control);
                         continue;
                     }
                     match approval {
@@ -1257,7 +1292,7 @@ impl Session {
                     self.turn.results.clear();
                     rt_host::clear_controls();
                     self.emit(json!({"type":"reply","text":self.turn.output,"final":true}));
-                    if !self.turn.output.is_empty() {
+                    if !self.turn.output.is_empty() && !self.engine.private_input() {
                         // Keep only completed turns. Cancelled speculative tokens
                         // and speech that never arrived do not become user history.
                         self.history.push(json!({"role":"user","content":self.turn.input.chars().take(2048).collect::<String>()}));
@@ -1272,10 +1307,10 @@ impl Session {
         }
     }
 
-    /// Resolve the exact editable target before showing consent. Waiting
+    /// Resolve the exact control or editable target before showing consent. Waiting
     /// for the serialized host never blocks mic or Stop. A late result is
     /// fenced by its operation ID, even across immediate barge-in.
-    fn prepare_insertion(&mut self, app: rt_protocol::App) {
+    fn prepare_target(&mut self, app: rt_protocol::App, control: Option<(String, Option<String>)>) {
         if !self.controller_live() {
             return;
         }
@@ -1297,7 +1332,15 @@ impl Session {
                     if flag.load(Ordering::Acquire) || heartbeat.expired() {
                         return Err("Operation cancelled.".into());
                     }
-                    rt_host::prepare_insertion(app, &flag).map(Box::new)
+                    match control {
+                        Some((label, role)) => {
+                            rt_host::prepare_control(app, &label, role.as_deref(), &flag)
+                                .map(|handle| Destination::Control { app, handle })
+                        }
+                        None => rt_host::prepare_insertion(app, &flag)
+                            .map(Box::new)
+                            .map(Destination::Insertion),
+                    }
                 })
                 .await
                 .map_err(|_| "Desktop worker failed.")?
@@ -1306,7 +1349,7 @@ impl Session {
                 Ok(result) => result,
                 Err(_) => {
                     cancel.store(true, Ordering::Release);
-                    Err("Timed out checking the insertion point.".into())
+                    Err("Timed out checking the target.".into())
                 }
             };
             let _ = tx.send(Event::Destination { id, result }).await;
@@ -1411,9 +1454,11 @@ impl Session {
             },
             &detail,
         ));
-        self.turn
-            .results
-            .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
+        if !self.engine.private_input() {
+            self.turn
+                .results
+                .push(json!({"action":op.action,"result":{"ok":ok,"detail":raw}}));
+        }
         self.drive(Input::ActionResult {
             id: op.id,
             ok,
@@ -1437,7 +1482,7 @@ fn approved_sequence(inspected: Option<rt_protocol::App>, calls: &[Action]) -> b
     }
     calls.iter().enumerate().all(|(i, call)| match call {
         Action::InspectUi { .. } => i + 1 == calls.len(),
-        Action::ActivateControl { .. } => false,
+        Action::ActivateControl { .. } | Action::PressNamedControl { .. } => false,
         _ => true,
     })
 }

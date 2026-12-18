@@ -54,7 +54,8 @@ These modes assume no model overrides. For `--api`, set `OPENAI_API_KEY` in the 
 1. Start in preview. Toggle **Stream while typing** and enter “Open the calculator” followed by “ and open the editor on the left”. Pause before pressing Enter. Watch the first action show **Early**.
 2. With speech enabled, click **Start mic** and say the same sentence continuously. In live mode, Calculator should appear while you finish the second instruction. The editor then opens and moves left. “What’s open?” reports supported app names and current focus.
 3. With one editable document in Notes, try “Type in notes, hello from the desktop”. Check the proposed app and text. **Allow once** authorizes just that insertion. **Decline** cancels it. Avoid changing documents or caret positions during review.
-4. Talk over a reply to interrupt it. **Stop** or Escape in the panel stops capture, cancels the active turn and clears playback. The shortcut works while the panel has focus. An action already sent to the OS can complete. There is no rollback.
+4. Try “Press the seven button in Calculator.” In preview, review the requested button without opening an app. In live mode, open one Calculator window first. Check the matched label before you choose **Allow once**. See [how control lookup works](docs/host.md#inspecting-and-activating-controls).
+5. Talk over a reply to interrupt it. **Stop** or Escape in the panel stops capture, cancels the active turn and clears playback. The shortcut works while the panel has focus. An action already sent to the OS can complete. There is no rollback.
 
 Streaming keyboard input starts disabled because an early app launch can take focus away from the text field. The [control guide](docs/ui.md) explains the timing readouts and microphone behavior.
 

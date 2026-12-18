@@ -69,6 +69,172 @@ fn no_effects_except_preview(effects: &[Effect]) {
     );
 }
 
+#[test]
+fn named_controls_never_speculate_or_dispatch_from_partials() {
+    for (text, app, label, role) in [
+        (
+            "Press the seven button in Calculator.",
+            App::Calculator,
+            "seven",
+            Some("button"),
+        ),
+        (
+            "Please click the File menu in Notes",
+            App::Notes,
+            "file",
+            Some("menu"),
+        ),
+        (
+            "Could you press Page Setup in the editor?",
+            App::Editor,
+            "page setup",
+            None,
+        ),
+        (
+            "Click the Show Sidebar menu button in Safari",
+            App::Browser,
+            "show sidebar",
+            Some("menu button"),
+        ),
+    ] {
+        for online in [true, false] {
+            let mut e = listening(online);
+            e.mark_voice();
+            for prefix in ["Press", "Press the one button in Calculator", text] {
+                assert!(e.push(partial(prefix), 100).is_empty());
+                assert!(e.push(Input::Tick, 900).is_empty());
+            }
+            let effects = e.push(commit(text), 1000);
+            let id = dispatch(
+                &effects,
+                Action::PressNamedControl {
+                    app,
+                    label: label.into(),
+                    role: role.map(str::to_string),
+                },
+                false,
+            );
+            assert_eq!(effects.len(), 1);
+            assert!(e.push(result(id), 1100).contains(&Effect::Done));
+            assert_eq!((e.stats().speculations, e.stats().rounds), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn noisy_control_prefixes_hold_labels_until_the_strict_final() {
+    let mut e = listening(true);
+    e.mark_voice();
+    let mut now = 0;
+    for prefix in [
+        "Press the “Payroll” button",
+        "Um, press Payroll",
+        "Please, click Payroll",
+        "Okay click Payroll",
+        "Could you, please press Payroll",
+        "“Click the Payroll menu”",
+        "HEY, will you uh, CLICK 'Payroll' in Notes",
+        "I need you to press Payroll",
+    ] {
+        assert!(e.push(partial(prefix), now).is_empty(), "{prefix}");
+        assert!(e.push(partial(prefix), now + 200).is_empty(), "{prefix}");
+        assert!(e.push(Input::Tick, now + 800).is_empty(), "{prefix}");
+        now += 1000;
+    }
+    let effects = e.push(commit("Press seven in Calculator"), now);
+    dispatch(
+        &effects,
+        Action::PressNamedControl {
+            app: App::Calculator,
+            label: "seven".into(),
+            role: None,
+        },
+        false,
+    );
+    assert_eq!(effects.len(), 1);
+    assert_eq!(e.stats().speculations, 0);
+}
+
+#[test]
+fn control_prefix_suppression_is_partial_only_and_anchored() {
+    let mut e = listening(true);
+    e.mark_voice();
+    e.push(partial("Why does my keyboard click"), 10);
+    let old = plan(&e.push(Input::Tick, 500), true);
+    let quote = "“Press seven in Calculator” is what she said. Can you translate that?";
+    assert_eq!(
+        e.push(partial(quote), 510),
+        [Effect::CancelPlan { id: old }]
+    );
+    assert!(e.push(Input::Tick, 1100).is_empty());
+    let effects = e.push(commit(quote), 1200);
+    assert_eq!(effects.len(), 1);
+    plan(&effects, false);
+    assert_eq!(e.stats().speculations, 1);
+}
+
+#[test]
+fn named_controls_require_an_unambiguous_user_command() {
+    for text in [
+        "Click File",
+        "Click File in the app",
+        "Click the menu in Notes",
+        "Click it in Notes",
+        "Click the red or green button in Calculator",
+        "Click Open and Save in Notes",
+        "Press the seven button in Calculator later",
+        "Click the File menu in Notes, actually wait",
+        "Press seven, then eight in Calculator",
+        "Press the seven button in Calculator is what she said",
+        "Don't press the seven button in Calculator",
+        "If you click seven in Calculator",
+        "Press \"confirm\" in Notes",
+        "Click Stop in Files",
+        "Press 7 in Calculator and open Notes",
+    ] {
+        let mut e = listening(false);
+        assert!(
+            !e.push(commit(text), 1)
+                .iter()
+                .any(|effect| matches!(effect, Effect::Execute { .. })),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn local_control_resolution_is_unavailable_to_models() {
+    assert!(serde_json::from_str::<Action>(
+        r#"{"kind":"press_named_control","app":"calculator","label":"7","role":"button"}"#
+    )
+    .is_err());
+    let mut e = listening(true);
+    e.push(partial("Could you tell me about this photo"), 20);
+    let old = plan(&e.push(Input::Tick, 1000), true);
+    let effects = e.push(commit("Click the File menu in Notes"), 1010);
+    assert!(effects.contains(&Effect::CancelPlan { id: old }));
+    let id = dispatch(
+        &effects,
+        Action::PressNamedControl {
+            app: App::Notes,
+            label: "file".into(),
+            role: Some("menu".into()),
+        },
+        false,
+    );
+    assert!(e
+        .push(
+            Input::ModelDone {
+                id: old,
+                calls: vec![OPEN]
+            },
+            1011
+        )
+        .is_empty());
+    e.push(Input::Interrupt, 1012);
+    assert!(e.push(result(id), 1013).is_empty());
+}
+
 const OPEN: Action = Action::OpenApp { app: App::Editor };
 const NOTES: Action = Action::OpenApp { app: App::Notes };
 const LEFT: Action = Action::SnapWindow {
