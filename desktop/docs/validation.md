@@ -1,5 +1,40 @@
 # Desktop validation
 
+## Build 49 on macOS
+
+**A real Calculator window moved left 1,835 ms before the transcript was final.** A typed “Move it to the top right.” moved the same window. A separate observer checked the window identity, focus and geometry, then verified restoration to its starting position and focus. This was one successful run with recorded speech on Apple Silicon. [Run data and hashes](build49-mac.json) · [Mac setup](../packaging/macos/README.md#choose-a-verified-development-build)
+
+### Three different Mac checks
+
+| Path | What happened | Limit |
+| --- | --- | --- |
+| Finder-launched Build 49, keyboard | Cancel left Preview active. After applying Launch only, Chrome came forward in 114 ms, Calculator took focus in 52 ms and a repeat found it already in front in 5 ms. Listing visible apps took 4 ms. | The app correctly declined movement in Launch only. Its window permission was missing. This query read app names and focus only. |
+| [Guarded WebKit controller](../tests/mac_calculator_panel.py), signed helper | A fixed clip requested Calculator, left placement and a gravity explanation. The existing focused window was verified at 1,591 ms, moved at 2,847 ms and transcription finished at 4,682 ms. Text arrived at 4,873 ms and nonsilent audio was scheduled at 5,319 ms. | The controller used a separate launch context with window access. The relay withheld four partials outside the allowed phrases. Hardware audio was disabled. |
+| [Signed app preview](../tests/mac_voice_preview.py), three trials | Median first transcript 779 ms, simulated launch 1,745 ms, simulated placement 2,799 ms and final transcript 4,651 ms. Median time from final to text was 161 ms and to scheduled audio 558 ms. | All partials passed through. Desktop changes were simulated. The three trials interrupted playback and passed the follow-up and Stop checks. |
+
+The first real-window probe found Calculator running with no accessible window. A background open left the window count at zero. The signed helper's foreground check reopened Calculator and found supported controls without pressing a button. Returning focus after this setup step was unconfirmed. The second probe found one focused window. The movement trial began and ended with Calculator focused. Its left and top-right readbacks took 17.19 and 17.51 ms, respectively.
+
+The fresh Finder checks found working window access for Build 22. Builds 43 and 49 still required access. The selection remained on 43. In an isolated directory the selector accepted 43 → 49 → 49 → 43 and rejected a mismatched ZIP. Use the [comparison command](../packaging/macos/README.md#choose-a-verified-development-build) before changing any grants.
+
+### Private inference and simultaneous work
+
+The two fresh H200s authenticated about 80 seconds after each request. Each ran Whisper small.en, Qwen3-1.7B Q8_0, Piper LJSpeech medium and Qwen3-VL-4B-Instruct Q4_K_M. Two earlier whole-file download attempts were stopped after transfers slowed. The [new downloader](../packaging/prime/transfer.py) uses up to eight 16 MiB ranges at once. Full-file SHA-256 verification still precedes publication. Network conditions varied between runs.
+
+| Fresh server | Downloads | Remaining verification | All weights ready | Concurrent CUDA voice setup |
+| --- | ---: | ---: | ---: | ---: |
+| Panel, background work and vision | 36.22 s | 1.92 s | 38.19 s | 41.90 s |
+| Calculator movement | 31.70 s | 1.93 s | 33.68 s | 41.90 s |
+
+- **Vision** — The [Mac Rust check](../tests/mac_visual_button.py) with compiled images read the card in 3/3 trials. Median share to answer was 444 ms. It located the requested button in 3/3 trials in a median 577 ms. Six absent targets yielded no usable point. Each review sequence produced one simulated press. This left the actual screen untouched.
+- **Mail and weather** — With a 9.32-second recording, the simulated Chrome action began 5,218 ms before the last input frame. A real forecast covered three cities and six periods. Text arrived 95 ms after the final transcript and audio 443 ms after it. The mail step was simulated and the inbox stayed closed.
+- **Background task** — The submitting helper exited after acknowledgement. The server finished the job while detached. A new helper verified the answer and removed the test item. This one run took 159 ms to acknowledge, 879 ms to observe completion including polling and 312 ms to reattach. The gateway and its storage must survive.
+
+### Release evidence
+
+The Prime Linux suite took 305.099 seconds with 472 Rust release passes, 11 separate gateway timing passes, 23 Node passes and 16 GTK trials. In the delayed launch trial the first reply arrived in 38.61 ms and the action receipt in 496.61 ms. Across 500 interruptions no stale action was observed. Median Stop to clear-audio event was 0.145 ms for native input and 0.060 ms for panel input. Speech interruption took 41.1 ms. These are software event times. Separate checks passed 138 launcher tests, 6 offline transfer tests and 9 bootstrap tests.
+
+The Mac ZIP passed ad hoc signing and preview acceptance. An OpenAI key check in Build 43 returned HTTP 401. The private GPU runs used their own authenticated service. Developer ID signing, notarization and a Finder session with window control, hardware audio and reviewed screen capture remain open.
+
 ## Build 48 on macOS
 
 **Private voice preview passed three times on Apple Silicon.** The signed development app received recorded audio through its WebKit panel. A Prime H200 ran Whisper small.en, Qwen3-1.7B Q8_0 and Piper. The app simulated Calculator actions, answered the gravity question, interrupted playback, handled a typed follow-up and passed Stop. The preview blocked hardware audio and desktop writes. [Run data, checks and hashes](build48-startup.json) · [Mac setup](../packaging/macos/README.md#choose-a-verified-development-build)

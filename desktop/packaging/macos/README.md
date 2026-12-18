@@ -12,7 +12,7 @@ Choose **Details** beside the planner name to see the configured transcription, 
 
 ### Try an app launch
 
-On an unlocked Mac, open **Session settings**, select **Launch only**, leave full live control off and choose **Apply and restart**. Try “Open Calculator” and “Open Chrome” by typing. These use the local helper. No API key is needed. With a planner connected, try “Open Calculator and explain gravity.” The action receipt and answer arrive independently.
+On an unlocked Mac, open **Session settings**, select **Launch only** and choose **Apply and restart**. In Build 49 a connected preview without window access offers **Set up Launch only…**. It preselects the mode. Cancel keeps the preview active. Try typing “Open Calculator” and “Open Chrome” without a provider. A receipt distinguishes starting a new process, focusing a running app and finding it already in front. With a planner connected, try “Open Calculator and explain gravity.” The action receipt and answer arrive independently.
 
 For movement, enable **Accessibility** for the installed app and choose full live control with **Launch only** off. After a successful “Open the calculator.” try “Move it to the top right.” Check the action receipt. If confirmation failed, identify the window explicitly. [Mac measurements](../../docs/validation.md#build-23-on-apple-silicon) include the retest in the Finder-launched app.
 
@@ -66,7 +66,9 @@ The two shortcuts share a selection. A new ZIP alone does not change it. From th
 ./"Set Up Realtime Desktop.command" --compare-running
 ```
 
-The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46 and 48.
+The first command requires the original `dist/RealtimeDesktop-43-macOS.zip`. It verifies a private copy against the digest in [verified_build.py](verified_build.py), checks its signature and build number, then stages it under `dist/Mac Build 43`. If the folder already exists, the signed app must match. No app is replaced. The selection applies to the next launch. An active voice session locks the selection. The supported numbers are 28, 42, 43, 46, 48 and 49.
+
+To select [Build 49](../../docs/validation.md#build-49-on-macos) for voice, run `./"Set Up Realtime Desktop.command" --use-verified 49` with its original ZIP. Run `./"Set Up Realtime Desktop.command" --compare-running` to check whether the new selection has window access. A previous grant can remain attached to an older copy. The voice shortcut prints elapsed time every 30 seconds while waiting for a new private server in an interactive terminal. If startup fails, the shortcut reports the stage it could identify.
 
 To try [Build 48](../../docs/validation.md#build-48-on-macos), use `./"Set Up Realtime Desktop.command" --use-verified 48` with its original ZIP. From a verified private preview without window access, **Set up Launch only…** opens Session settings. Choose **Launch only → Apply and restart**. This leaves the microphone off. Select **Start mic** when ready. The three modes are exclusive. Selecting a different build can require a separate window grant.
 
@@ -259,6 +261,14 @@ The first command checks access and window identity without moving anything. The
 Device capture and audible playback stay disabled. The controller can only feed the pinned clip. The relay forwards only literal command prefixes, drops known unstable fragments and rejects other mismatches. Adding `--silence-ms 60` inserts three silent audio frames before speech. Keep failures when comparing offsets. A late move fails the run even if the positions are correct. Timing starts at the first outgoing audio frame. Each evidence row records milliseconds since the relay saw audio, a fixed phrase category, delivery status, time spent checking it in milliseconds and whether the recognizer had received a commit.
 
 An app launched from Finder can have different permissions from the directly tested helper. Verify Finder access separately using **Check setup**.
+
+### Check private vision without screen access
+
+For a synthetic visual check, build the Mac Rust tests with `cargo test --release --locked -p realtime-desktop --no-run`. Use the executable path printed for the app test in the command below. An authenticated private vision sandbox is required. The test uses compiled images, checks the reviewed answer, verifies the label and position of the requested button and checks two missing targets. It simulates the three review decisions and a press. It cannot test actual screen capture or native button activation.
+
+```sh
+python3 -IB tests/mac_visual_button.py "$SANDBOX_ID" --app-test "$APP_TEST" --synthetic-only --repeat 3
+```
 
 ## Test the exact ZIP
 
