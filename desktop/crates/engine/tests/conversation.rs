@@ -2094,6 +2094,26 @@ fn locally_classifiable_partial_does_not_start_planner_or_release_action() {
 }
 
 #[test]
+fn clipped_launch_and_search_requests_wait_for_a_target() {
+    for text in [
+        "Hey can you open?",
+        "Can you launch?",
+        "Find the last.",
+        "Find the last team.",
+        "Find the latest",
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        e.push(partial(text), 1);
+        let effects = e.push(Input::Tick, 1000);
+        assert!(effects.is_empty(), "{text}: {effects:?}");
+        assert_eq!(e.stats().speculations, 0);
+        let effects = e.push(commit("How do clouds form?"), 1100);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Plan { .. })));
+    }
+}
+
+#[test]
 fn noisy_window_goals_stay_private_until_a_strict_final() {
     for text in [
         "In uh window one, find Private",

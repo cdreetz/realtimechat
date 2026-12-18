@@ -155,7 +155,7 @@ pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<Wind
     // Quotes and ASR fillers can make a direct request fail the strict
     // grammar. Withhold that partial from the planner without ever using
     // the relaxed prefix to authorize a command or change a final.
-    if !is_final && !intent.complete && intent.actions.is_empty() && control_prefix(text) {
+    if !is_final && !intent.complete && intent.actions.is_empty() && control_prefix(text, voice) {
         intent.complete = true;
     }
     // Statistical inference has no authority during speech. Keep the
@@ -169,7 +169,7 @@ pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<Wind
     intent
 }
 
-fn control_prefix(text: &str) -> bool {
+fn control_prefix(text: &str, voice: bool) -> bool {
     let one_of = |word: &str, choices: &[&str]| {
         choices
             .iter()
@@ -195,6 +195,12 @@ fn control_prefix(text: &str) -> bool {
             && next().eq_ignore_ascii_case("you")
             && next().eq_ignore_ascii_case("to"));
     let verb = if prefixed { next() } else { first };
+    // Short microphone snapshots may sound like finished questions before
+    // an app or a private search target is audible. Hold speculation only.
+    // An already recognized launch still follows the early action grammar.
+    if voice && one_of(verb, &["open", "launch", "find", "search", "locate"]) {
+        return true;
+    }
     // "Bring up …" belongs to the launch classifier. Let it suppress an
     // exact launch at dispatch time and release conversational revisions.
     if verb.eq_ignore_ascii_case("bring") {
