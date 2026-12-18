@@ -100,6 +100,22 @@ sh tests/controls.sh
 sh tests/insert.sh
 ```
 
+### Optional Linux keypad test
+
+This test runs the release helper in live mode on a private Xvfb display and D-Bus session. It installs a Python GTK 3 plugin in a temporary Gedit profile, uses a private settings store and contacts only a loopback planner. The window belongs to the real `/usr/bin/gedit` process, so the normal executable and AT-SPI identity checks apply. Run the wrapper from `desktop/` in an isolated Linux environment. These packages cover the fixture on Debian 12 with Gedit 44.2. Building the helper also requires Rust and a C compiler.
+
+```sh
+apt-get install -y xvfb xauth x11-utils xfonts-base openbox xdotool dbus-x11 at-spi2-core \
+    gedit python3-gi python3-websockets gir1.2-gtk-3.0 gir1.2-peas-1.0 libpeas-1.0-0 \
+    libglib2.0-bin gsettings-desktop-schemas
+cargo build --locked --release -p realtime-desktop
+sh tests/controls-keypad.sh target/release/realtime-desktop
+```
+
+The test checks that the planner sees 24 controls including **Amber** and excluding **Cobalt**. Local lookup then finds **Cobalt** beyond that list. Its GTK click handler records the press and renames the key **Amber**. The next named request must reject the duplicate without offering approval. A fresh request must work, and replaying earlier approvals must cause no extra clicks.
+
+### Mac diagnostics
+
 To run the diagnostics from a Mac source checkout instead of the installed binary, use the example below. The second command explicitly opens or focuses Calculator.
 
 ```sh
