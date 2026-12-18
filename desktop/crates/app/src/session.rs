@@ -577,16 +577,37 @@ impl Session {
         self.drive(Input::Tick);
     }
 
+    // A selected event can reach admission before the Stop watch is polled.
+    // Order admission against the HTTP handler. Never hold this lock while
+    // spawning a task, publishing a result or awaiting a worker.
+    fn stop_pending(&self) -> bool {
+        self.awaiting_stop.is_some() || self.cfg.controller.lock().unwrap().pending.is_some()
+    }
+
     fn task(&mut self, command: TaskCommand) {
         if !self.controller_live() {
             return;
         }
-        let (request, revision) = command.into_request();
-        let Some(tasks) = &self.cfg.tasks else {
-            self.error("Background tasks require a configured planner.");
-            return;
+        // Serialize a nonblocking queue insertion with Stop. Cancelling an
+        // existing job remains legal throughout the input barrier.
+        let guard = if matches!(command, TaskCommand::Cancel { .. }) {
+            None
+        } else {
+            let state = self.cfg.controller.lock().unwrap();
+            if self.awaiting_stop.is_some() || state.pending.is_some() {
+                return;
+            }
+            Some(state)
         };
-        match tasks.request(request, revision) {
+        let (request, revision) = command.into_request();
+        let result = self
+            .cfg
+            .tasks
+            .as_ref()
+            .ok_or_else(|| "Background tasks require a configured planner.".to_string())
+            .and_then(|tasks| tasks.request(request, revision));
+        drop(guard);
+        match result {
             Ok(reply) => {
                 let tx = self.tx.clone();
                 self.cfg.lifetime.spawn(async move {
@@ -765,7 +786,7 @@ impl Session {
             Event::Model(input) => self.drive(input),
             Event::TaskError(error) => self.error(&error),
             Event::Destination { id, result }
-                if self.active.as_ref().is_some_and(|op| op.id == id) =>
+                if self.active.as_ref().is_some_and(|op| op.id == id) && !self.stop_pending() =>
             {
                 match result {
                     Err(error) => self.finish_action(Err(error), false),
@@ -1105,6 +1126,9 @@ impl Session {
                 }
                 Effect::CancelAction { id } => self.cancel_early_action(id),
                 Effect::Plan { id, text, .. } => {
+                    if self.stop_pending() {
+                        return;
+                    }
                     self.cancel_plan();
                     let Some(model) = self.cfg.chat.clone() else {
                         continue;
@@ -1348,7 +1372,7 @@ impl Session {
     }
 
     fn finish_action(&mut self, result: Result<String, String>, cancelled: bool) {
-        if !self.controller_live() {
+        if !self.controller_live() || self.stop_pending() {
             return;
         }
         let Some(op) = self.active.take() else { return };
@@ -1614,6 +1638,15 @@ mod tests {
         }
     }
 
+    fn request_stop(cfg: &Arc<Config>) -> impl std::future::Future<Output = crate::StatusCode> {
+        let mut headers = crate::HeaderMap::new();
+        headers.insert(
+            crate::header::AUTHORIZATION,
+            format!("Bearer {}", cfg.token).parse().unwrap(),
+        );
+        crate::stop(headers, crate::State(cfg.clone()))
+    }
+
     #[tokio::test]
     async fn native_stop_fences_host_work_before_the_session_polls_its_watch() {
         for case in ["approval", "running", "model"] {
@@ -1639,12 +1672,7 @@ mod tests {
 
             // Poll the real handler through publication, without yielding to
             // the session or any preview workers until the receipt is sent.
-            let mut headers = crate::HeaderMap::new();
-            headers.insert(
-                crate::header::AUTHORIZATION,
-                format!("Bearer {}", cfg.token).parse().unwrap(),
-            );
-            let stop = crate::stop(headers, crate::State(cfg.clone()));
+            let stop = request_stop(&cfg);
             tokio::pin!(stop);
             assert!(futures_util::poll!(stop.as_mut()).is_pending());
             assert!(emergency.has_changed().unwrap());
@@ -1666,6 +1694,14 @@ mod tests {
                     let id = op.wire_id;
                     s.client(Client::Approve { id, allow: true });
                     assert!(s.active.as_ref().unwrap().work.is_none());
+                } else {
+                    let id = op.id;
+                    s.handle(Event::Host {
+                        id,
+                        result: Ok("late".into()),
+                    });
+                    assert!(s.active.is_some() && s.history.is_empty());
+                    assert!(s.turn.results.is_empty() && s.plan.is_none());
                 }
             }
             assert!(output.try_recv().is_err(), "{case}");
@@ -1680,6 +1716,64 @@ mod tests {
             let fresh = s.active.as_ref().unwrap();
             assert!(fresh.work.is_some() && !fresh.cancelled.load(Ordering::Acquire));
         }
+    }
+
+    #[tokio::test]
+    async fn native_stop_fences_queue_changes_but_admits_cancellation() {
+        let (mut s, mut output) = session().await;
+        let cfg = s.cfg.clone();
+        let _lease = crate::Controller::claim(&cfg.controller, &cfg.lifetime).unwrap();
+        let mut emergency = cfg.stop.subscribe();
+        let stop = request_stop(&cfg);
+        tokio::pin!(stop);
+        assert!(futures_util::poll!(stop.as_mut()).is_pending());
+        assert!(emergency.has_changed().unwrap() && s.awaiting_stop.is_none());
+
+        // No queue is configured. Every admitted request reaches the same
+        // synchronous error path without touching disk or a real provider.
+        let submit = || TaskCommand::Submit {
+            objective: "test".into(),
+            revision: None,
+        };
+        s.client(Client::Task(submit()));
+        s.client(Client::Task(TaskCommand::Retry {
+            id: 1,
+            revision: None,
+        }));
+        s.client(Client::Task(TaskCommand::Forget {
+            id: 1,
+            revision: None,
+        }));
+        assert!(output.try_recv().is_err());
+        s.transcript("Work in the background on test".into(), true);
+        while let Ok(frame) = output.try_recv() {
+            let Message::Text(raw) = frame else {
+                panic!("unexpected audio")
+            };
+            assert_ne!(
+                serde_json::from_str::<Value>(&raw).unwrap()["type"],
+                "error"
+            );
+        }
+        let cancel = || TaskCommand::Cancel {
+            id: 1,
+            revision: None,
+        };
+        s.client(Client::Task(cancel()));
+        let error = output.try_recv().unwrap();
+        assert!(matches!(&error, Message::Text(t) if t.contains("Background tasks require")));
+        let sequence = *emergency.borrow_and_update();
+        s.native_stop(sequence);
+        while output.try_recv().is_ok() {}
+        s.client(Client::Task(submit()));
+        assert!(output.try_recv().is_err());
+        s.client(Client::Task(cancel()));
+        assert_eq!(output.try_recv().unwrap(), error);
+        let id = s.awaiting_stop.as_ref().unwrap().1.clone();
+        s.client(Client::AckStop { id });
+        assert_eq!(stop.await, crate::StatusCode::NO_CONTENT);
+        s.client(Client::Task(submit()));
+        assert_eq!(output.try_recv().unwrap(), error);
     }
 
     #[test]

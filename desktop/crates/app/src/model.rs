@@ -1160,6 +1160,8 @@ mod tests {
         for text in [
             "Use your tools to launch Terminal, actually open Calculator.",
             "Use the open_app tool to open Terminal. Scratch that!",
+            "Open Terminal. I take that back.",
+            "Move the editor left, then let me take it back.",
             "Use your tools to launch Terminal, make that the Calculator.",
             "Move the editor left. Actually, I meant the right.",
             "Please move the editor left. I mean right.",

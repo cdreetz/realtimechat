@@ -59,6 +59,7 @@ pub fn retracts_or_reports(request: &[&str]) -> bool {
                 "i" => matches!(tail, ["mean" | "meant", ..]),
                 "changed" => tail.starts_with(&["my", "mind"]),
                 "on" => tail.starts_with(&["second", "thought"]),
+                "take" => matches!(tail, ["that" | "it", "back", ..]),
                 "scratch" | "strike" | "forget" | "disregard" | "ignore" | "undo" => {
                     matches!(tail, ["that" | "it", ..])
                 }

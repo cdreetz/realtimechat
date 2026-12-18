@@ -224,6 +224,9 @@ fn inflected_spoken_correction_can_only_revise_the_same_window() {
 fn a_retracted_prefix_cannot_be_rescued_by_the_classifier() {
     for text in [
         "Open Terminal. Scratch that.",
+        "Open Terminal. I take that back.",
+        "Open Terminal and I take that back.",
+        "Move the editor left, then let me take it back.",
         "Open Terminal and move it left, forget that.",
         "Open Terminal and launch Notes. I didn t ask for that.",
         "Open Terminal. Sorry.",
