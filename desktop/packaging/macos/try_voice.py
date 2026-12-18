@@ -1,7 +1,7 @@
 """User-initiated voice preview. --preflight stays offline. --check-only uses a real server."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -464,7 +464,7 @@ def wait_for_quit(pids):
     let preflight rediscover all copies before provisioning a server.
     """
     deadline = time.monotonic() + 5
-    with select.kqueue() as events:
+    with closing(select.kqueue()) as events:
         for pid in pids:
             watch = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT,
                                   flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT)

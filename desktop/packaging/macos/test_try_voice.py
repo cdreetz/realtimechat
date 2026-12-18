@@ -155,6 +155,22 @@ class Trial(unittest.TestCase):
             stage.assert_not_called()
 
 
+class ExitEvents(unittest.TestCase):
+    def test_kernel_watcher_closed_on_exit_timeout_and_disappearance(self):
+        # kqueue provides close(), without a context manager on the Mac.
+        for result in ([object()], [], ProcessLookupError()):
+            queue = Mock(spec=["control", "close"])
+            queue.control.side_effect = [result]
+            with patch.object(voice, "select") as select:
+                select.kqueue.return_value = queue
+                select.KQ_EV_ADD = 1
+                select.KQ_EV_ONESHOT = 16
+                voice.wait_for_quit((123,))
+            queue.close.assert_called_once_with()
+            self.assertEqual(queue.control.call_count, 1)
+            self.assertLessEqual(queue.control.call_args.args[2], 5)
+
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         self.copies = {
