@@ -142,6 +142,118 @@ fn dictation_confusion_is_final_only() {
 }
 
 #[test]
+fn visibility_is_final_only_and_grounded_in_the_host_result() {
+    for online in [false, true] {
+        for text in [
+            "Can you see my desktop?",
+            "Can you see my screen right now?",
+            "What apps are open?",
+        ] {
+            let mut engine = Engine::new(online).with_live_guidance(true);
+            engine.push(Input::SpeechStart, 0);
+            engine.mark_voice();
+            let question = |is_final| Input::Transcript {
+                text: text.into(),
+                is_final,
+            };
+            assert!(engine.push(question(false), 300).is_empty());
+            assert!(engine.push(Input::Tick, 1500).is_empty());
+            let events = engine.push(question(true), 1600);
+            let [Effect::Execute {
+                id,
+                action: Action::DescribeDesktop,
+                early: false,
+            }] = events[..]
+            else {
+                panic!("Expected a single read-only desktop request, got {events:?}");
+            };
+            let detail = "Supported windows [Editor, Calculator]. Foreground Editor.";
+            let reply = engine.push(
+                Input::ActionResult {
+                    id,
+                    ok: true,
+                    detail: detail.into(),
+                },
+                1650,
+            );
+            assert!(reply.iter().any(|e| matches!(e, Effect::Reply {text}
+                if text.contains(detail) && text.contains("screen contents"))));
+            assert!(!reply
+                .iter()
+                .any(|e| matches!(e, Effect::Plan { .. } | Effect::Execute { .. })));
+        }
+    }
+}
+
+#[test]
+fn failed_or_withdrawn_desktop_questions_do_not_invent_observations() {
+    let mut engine = Engine::new(true).with_live_guidance(true);
+    for phrase in ["What can you help me with?", "What can you do?"] {
+        engine.push(Input::SpeechStart, 0);
+        let help = engine.push(
+            Input::Transcript {
+                text: phrase.into(),
+                is_final: true,
+            },
+            1,
+        );
+        assert!(help.iter().any(|e| matches!(e, Effect::Reply {text} if text.contains("Calculator") && !text.contains("Preview"))));
+        assert!(!help
+            .iter()
+            .any(|e| matches!(e, Effect::Plan { .. } | Effect::Execute { .. })));
+    }
+    engine.push(Input::SpeechStart, 2);
+    let events = engine.push(
+        Input::Transcript {
+            text: "Can you see my desktop?".into(),
+            is_final: true,
+        },
+        3,
+    );
+    let [Effect::Execute { id, .. }] = events[..] else {
+        panic!()
+    };
+    let reply = engine.push(
+        Input::ActionResult {
+            id,
+            ok: false,
+            detail: "No WindowServer session.".into(),
+        },
+        4,
+    );
+    assert!(reply
+        .iter()
+        .any(|e| matches!(e, Effect::Reply {text} if text == "No WindowServer session.")));
+    for phrase in [
+        "Can you see my desktop? Never mind.",
+        "Don't check my desktop.",
+        "He asked “Can you see my desktop?”",
+    ] {
+        engine.push(Input::SpeechStart, 5);
+        engine.push(
+            Input::Transcript {
+                text: "Can you see my desktop".into(),
+                is_final: false,
+            },
+            6,
+        );
+        let final_events = engine.push(
+            Input::Transcript {
+                text: phrase.into(),
+                is_final: true,
+            },
+            7,
+        );
+        assert!(
+            !final_events
+                .iter()
+                .any(|e| matches!(e, Effect::Execute { .. })),
+            "{phrase}"
+        );
+    }
+}
+
+#[test]
 fn desktop_descriptions_need_an_explicit_desktop_reference() {
     for text in [
         "Show me",

@@ -85,6 +85,7 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ACTIONS: usize = 12;
 const MAX_ROUNDS: usize = 5;
 const MAX_SPECULATIONS: usize = 2;
+const WINDOW_REFERENCE_MS: u64 = 30_000;
 
 /// Opt-in pause threshold for the last speculative voice request.
 pub const VOICE_QUIET_GATE_MS: usize = 100;
@@ -120,6 +121,15 @@ struct Plan {
     bytes: usize,
 }
 
+/// Session-local evidence from a host reply. A failed operation may
+/// explain a clarification, but cannot authorize a later window move.
+#[derive(Clone, Copy)]
+struct WindowResult {
+    app: App,
+    at: u64,
+    ok: bool,
+}
+
 /// Per-turn state is dropped on the next speech onset. No task awaits a
 /// network request, speech synthesizer or host operation in this scheduler.
 #[derive(Default)]
@@ -138,6 +148,8 @@ struct Turn {
     withdrawn: Option<Action>,
     attempted: Vec<Action>,
     last_result: Option<String>,
+    previous_window: Option<WindowResult>,
+    window_result: Option<WindowResult>,
     failed: bool,
     phrases: Phrases,
     output_bytes: usize,
@@ -145,21 +157,31 @@ struct Turn {
 
 pub struct Engine {
     online: bool,
+    live: bool,
     next_id: u64,
     stats: Stats,
     turn: Turn,
     private_input: bool,
+    recent_window: Option<WindowResult>,
 }
 
 impl Engine {
     pub fn new(online: bool) -> Self {
         Self {
             online,
+            live: false,
             next_id: 0,
             stats: Stats::default(),
             turn: Turn::default(),
             private_input: false,
+            recent_window: None,
         }
+    }
+
+    /// Inform spoken guidance only. Host authority remains with the driver.
+    pub fn with_live_guidance(mut self, live: bool) -> Self {
+        self.live = live;
+        self
     }
 
     pub fn stats(&self) -> &Stats {
@@ -215,6 +237,9 @@ impl Engine {
                 self.private_input = false;
                 self.turn = Turn {
                     phase: Phase::Listening,
+                    // A reference belongs to the immediately following
+                    // turn only. Barge-in discards the unfinished turn.
+                    previous_window: self.recent_window.take(),
                     ..Turn::default()
                 };
                 self.stats.turns += 1;
@@ -244,6 +269,16 @@ impl Engine {
             }
             Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
                 self.turn.active = None;
+                self.turn.window_result =
+                    self.turn
+                        .attempted
+                        .last()
+                        .and_then(intent::target)
+                        .map(|app| WindowResult {
+                            app,
+                            at: now_ms,
+                            ok,
+                        });
                 self.turn.last_result = Some(detail.chars().take(512).collect());
                 // Never continue a dependent sequence after a denied or failed step.
                 self.turn.failed = !ok;
@@ -333,7 +368,13 @@ impl Engine {
             self.turn.text.clear();
             self.turn.text.push_str(text);
         }
-        let next = intent::parse(text, is_final, self.turn.voice);
+        self.turn.previous_window = self.turn.previous_window.filter(|window| {
+            now_ms
+                .checked_sub(window.at)
+                .is_some_and(|age| age <= WINDOW_REFERENCE_MS)
+        });
+        let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.app);
+        let next = intent::parse(text, is_final, self.turn.voice, recent);
         if is_final {
             self.private_input = next.actions.iter().any(|action| {
                 matches!(
@@ -476,6 +517,9 @@ impl Engine {
                 return;
             }
             self.next_id += 1;
+            // Even a withdrawn early operation may have changed the
+            // desktop. A later revision cannot safely borrow the old app.
+            self.turn.previous_window = None;
             self.turn.active = Some(self.next_id);
             self.turn.attempted.push(action.clone());
             self.stats.actions += 1;
@@ -528,6 +572,9 @@ impl Engine {
         // The action still runs through normal host checks and cancellation.
         if plan.expected_launch.is_some() {
             self.turn.intent.complete = true;
+            // This exact app was independently bound before the request,
+            // and ModelDone verified the single matching launch.
+            self.turn.intent.actions.clone_from(&calls);
         }
         self.turn.phrases.flush(out);
         if calls.is_empty() {
@@ -573,7 +620,52 @@ impl Engine {
     }
 
     fn summarize(&mut self, out: &mut Vec<Effect>) {
+        // Publish a reference only once the final agrees with the host.
+        // Exclude speculative, retracted, mixed-app and general model calls.
+        let intent = &self.turn.intent;
+        self.recent_window = self.turn.window_result.filter(|window| {
+            intent.complete
+                && intent.question.is_none()
+                && !intent.actions.is_empty()
+                && self.turn.withdrawn.is_none()
+                && intent
+                    .actions
+                    .iter()
+                    .chain(&self.turn.attempted)
+                    .all(|a| intent::target(a) == Some(window.app))
+        });
         let mut response = self.turn.last_result.take().unwrap_or_default();
+        if !self.turn.failed {
+            match self.turn.intent.question {
+                Some(intent::Question::Help) => {
+                    response = if self.live {
+                        "I can check open windows, launch and arrange supported apps, and ask before typing or pressing buttons. Try “What’s open?” or “Open Calculator.”"
+                    } else {
+                        "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “What’s open?” to check supported windows."
+                    }.into();
+                    if self.online {
+                        response
+                            .push_str(" I can also answer questions and work on background tasks.");
+                    }
+                }
+                Some(intent::Question::Visibility) if !self.live => {
+                    response = "Preview is on. I haven’t read your desktop. In live control I can check supported windows and focus, but I can’t see screen contents.".into();
+                }
+                Some(intent::Question::Visibility) if !response.is_empty() => {
+                    response = format!("I can check supported windows and focus, but I can’t see screen contents. {response}");
+                }
+                Some(intent::Question::WhichApp) => {
+                    response = match self.turn.previous_window {
+                        Some(window) if !window.ok && self.turn.attempted.is_empty() => format!(
+                            "I couldn’t complete the last command for {:?}. Which app should I move?",
+                            window.app
+                        ),
+                        _ => "Which app should I move?".into(),
+                    };
+                }
+                _ => {}
+            }
+        }
         if !self.turn.failed && !self.online && !self.turn.intent.complete {
             if !response.is_empty() {
                 response.push(' ');
@@ -598,6 +690,7 @@ impl Engine {
 
     fn interrupt(&mut self, out: &mut Vec<Effect>) {
         self.cancel_plan(out);
+        self.recent_window = None;
         self.turn = Turn::default();
         out.push(Effect::Interrupted);
     }

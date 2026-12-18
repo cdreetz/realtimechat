@@ -246,6 +246,284 @@ const RIGHT: Action = Action::SnapWindow {
     layout: Layout::Right,
 };
 
+const CALCULATOR: Action = Action::OpenApp {
+    app: App::Calculator,
+};
+
+fn position(app: App, layout: Layout) -> Action {
+    Action::SnapWindow { app, layout }
+}
+
+fn needs_window(events: &[Effect]) -> &str {
+    let [Effect::Reply { text }, Effect::Speak { .. }, ..] = events else {
+        panic!("expected a local clarification, got {events:?}");
+    };
+    assert!(text.contains("Which app should I move?"));
+    assert!(matches!(events.last(), Some(Effect::Done)));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Effect::Execute { .. } | Effect::Plan { .. })));
+    text
+}
+
+#[test]
+fn calculator_followups_wait_for_final_and_follow_the_last_successful_position() {
+    for online in [true, false] {
+        let mut e = listening(online);
+        e.mark_voice();
+        let open = dispatch(
+            &e.push(commit("Open the calculator."), 10),
+            CALCULATOR,
+            false,
+        );
+        assert!(matches!(
+            e.push(result(open), 20).last(),
+            Some(Effect::Done)
+        ));
+        for (i, (request, layout)) in [
+            ("Move it to the top right.", Layout::TopRight),
+            ("Move it left.", Layout::Left),
+            ("Please move it to the right side.", Layout::Right),
+            (
+                "Can you put that window on the top-left corner?",
+                Layout::TopLeft,
+            ),
+            ("Snap it bottom right.", Layout::BottomRight),
+            ("Move it to the bottom left corner.", Layout::BottomLeft),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = 100 + 10_000 * i as u64;
+            e.push(Input::SpeechStart, now);
+            e.mark_voice();
+            for (j, partial_text) in ["Move it", "Move it to the top", request]
+                .into_iter()
+                .enumerate()
+            {
+                let at = now + j as u64 * 1_000;
+                assert!(e.push(partial(partial_text), at).is_empty());
+                assert!(e.push(Input::Tick, at + 999).is_empty());
+            }
+            let id = dispatch(
+                &e.push(commit(request), now + 3_000),
+                position(App::Calculator, layout),
+                false,
+            );
+            assert!(matches!(
+                e.push(result(id), now + 3_010).last(),
+                Some(Effect::Done)
+            ));
+        }
+        assert_eq!(e.stats().rounds, 0);
+        assert_eq!(e.stats().actions, 7);
+    }
+}
+
+#[test]
+fn one_turn_calculator_launch_and_position_wait_for_host_success() {
+    for (text, layout) in [
+        ("Open Calculator and move it left.", Layout::Left),
+        (
+            "Open the calculator and move it to the top right.",
+            Layout::TopRight,
+        ),
+        (
+            "Open Calculator, then move it to the bottom-right corner.",
+            Layout::BottomRight,
+        ),
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        e.push(partial("Open the calculator"), 100);
+        let id = dispatch(
+            &e.push(partial("Open the calculator and"), 200),
+            CALCULATOR,
+            true,
+        );
+        no_effects_except_preview(&e.push(partial(text), 300));
+        no_effects_except_preview(&e.push(commit(text), 400));
+        let snap = dispatch(
+            &e.push(result(id), 500),
+            position(App::Calculator, layout),
+            false,
+        );
+        assert!(matches!(
+            e.push(result(snap), 501).last(),
+            Some(Effect::Done)
+        ));
+        assert_eq!(e.stats().actions, 2);
+    }
+}
+
+#[test]
+fn failed_calculator_is_only_a_hint_without_any_followup_authority() {
+    for request in ["Open the calculator.", "Open calculator and move it left."] {
+        let mut e = listening(true);
+        let id = dispatch(&e.push(commit(request), 1), CALCULATOR, false);
+        let failed = e.push(
+            Input::ActionResult {
+                id,
+                ok: false,
+                detail: "Denied.".into(),
+            },
+            2,
+        );
+        assert!(matches!(failed.last(), Some(Effect::Done)));
+        assert_eq!(e.stats().actions, 1);
+        e.push(Input::SpeechStart, 3);
+        let answer = e.push(commit("Move it to the top right."), 4);
+        assert!(needs_window(&answer).contains("Calculator"));
+        e.push(Input::SpeechStart, 5);
+        assert!(!needs_window(&e.push(commit("Move it left."), 6)).contains("Calculator"));
+    }
+}
+
+#[test]
+fn unrelated_ambiguous_stale_and_interrupted_targets_cannot_move() {
+    for event in [
+        "stale",
+        "interrupt",
+        "unrelated",
+        "ambiguous",
+        "barge",
+        "negated",
+    ] {
+        let mut e = listening(false);
+        let id = dispatch(&e.push(commit("Open Calculator"), 10), CALCULATOR, false);
+        e.push(result(id), 20);
+        match event {
+            "interrupt" => {
+                e.push(Input::Interrupt, 30);
+            }
+            "unrelated" | "negated" => {
+                e.push(Input::SpeechStart, 30);
+                let request = if event == "negated" {
+                    "Don't move it right."
+                } else {
+                    "What's the weather?"
+                };
+                e.push(commit(request), 40);
+                assert_eq!(e.stats().actions, 1);
+            }
+            "ambiguous" => {
+                e.push(Input::SpeechStart, 30);
+                let id = dispatch(
+                    &e.push(commit("Open editor and open notes"), 40),
+                    OPEN,
+                    false,
+                );
+                let id = dispatch(&e.push(result(id), 41), NOTES, false);
+                e.push(result(id), 42);
+            }
+            "barge" => {
+                e.push(Input::SpeechStart, 30);
+                let id = dispatch(&e.push(commit("Open notes"), 40), NOTES, false);
+                e.push(Input::SpeechStart, 50);
+                assert!(e.push(result(id), 51).is_empty());
+                needs_window(&e.push(commit("Move it left."), 52));
+                continue;
+            }
+            _ => {}
+        }
+        e.push(Input::SpeechStart, 60);
+        e.push(partial("Move it"), 65);
+        let end = if event == "stale" { 30_021 } else { 70 };
+        needs_window(&e.push(commit("Move it to the top right."), end));
+    }
+}
+
+#[test]
+fn cancelled_early_launch_and_unbound_model_calls_do_not_supply_a_window() {
+    let mut e = listening(true);
+    e.push(partial("Open calculator"), 1);
+    let old = dispatch(&e.push(partial("Open calculator and"), 2), CALCULATOR, true);
+    let corrected = e.push(commit("Open calculator, actually open editor"), 3);
+    assert!(corrected.contains(&Effect::CancelAction { id: old }));
+    let replacement = dispatch(&corrected, OPEN, false);
+    assert!(e.push(result(old), 4).is_empty());
+    e.push(result(replacement), 5);
+    e.push(Input::SpeechStart, 6);
+    needs_window(&e.push(commit("Move it right"), 7));
+
+    e.push(Input::SpeechStart, 10);
+    let request = plan(&e.push(commit("Continue"), 11), false);
+    let run = e.push(
+        Input::ModelDone {
+            id: request,
+            calls: vec![CALCULATOR],
+        },
+        12,
+    );
+    let id = dispatch(&run, CALCULATOR, false);
+    let next = plan(&e.push(result(id), 13), false);
+    e.push(
+        Input::ModelDone {
+            id: next,
+            calls: vec![],
+        },
+        14,
+    );
+    e.push(Input::SpeechStart, 15);
+    needs_window(&e.push(commit("Move it left"), 16));
+}
+
+#[test]
+fn a_new_launch_blocks_reusing_an_older_target_on_a_pronoun_revision() {
+    for finished in [false, true] {
+        let mut e = listening(true);
+        let open = dispatch(&e.push(commit("Open Calculator"), 1), CALCULATOR, false);
+        e.push(result(open), 2);
+        e.push(Input::SpeechStart, 3);
+        e.mark_voice();
+        e.push(partial("Open Notes"), 4);
+        let other = dispatch(&e.push(partial("Open Notes and"), 5), NOTES, true);
+        if finished {
+            e.push(result(other), 6);
+        }
+        let events = e.push(commit("Move it to the top right."), 7);
+        assert_eq!(
+            events.contains(&Effect::CancelAction { id: other }),
+            !finished
+        );
+        assert!(events.iter().any(
+            |event| matches!(event, Effect::Reply { text } if text.contains("Which app should I move?"))
+        ));
+        assert_eq!(e.stats().actions, 2);
+        assert_eq!(e.stats().rounds, 0);
+        if !finished {
+            assert!(e.push(result(other), 8).is_empty());
+        }
+    }
+}
+
+#[test]
+fn focus_and_explicit_reposition_replace_the_previous_target() {
+    let mut e = listening(true);
+    let id = dispatch(
+        &e.push(commit("Focus editor"), 1),
+        Action::FocusApp { app: App::Editor },
+        false,
+    );
+    e.push(result(id), 2);
+    e.push(Input::SpeechStart, 3);
+    let id = dispatch(&e.push(commit("Move it right"), 4), RIGHT, false);
+    e.push(result(id), 5);
+    e.push(Input::SpeechStart, 6);
+    let id = dispatch(
+        &e.push(commit("Put Notes on the top right"), 7),
+        position(App::Notes, Layout::TopRight),
+        false,
+    );
+    e.push(result(id), 8);
+    e.push(Input::SpeechStart, 9);
+    dispatch(
+        &e.push(commit("Move it left"), 10),
+        position(App::Notes, Layout::Left),
+        false,
+    );
+}
+
 #[test]
 fn real_time_paced_multiclause_no_replays_or_speech_before_endpoint() {
     let mut e = listening(true);

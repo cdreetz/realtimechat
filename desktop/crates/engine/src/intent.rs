@@ -10,6 +10,14 @@ pub(crate) struct Intent {
     /// must independently agree on the actions before they can be dispatched.
     pub settled: usize,
     pub complete: bool,
+    pub question: Option<Question>,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub(crate) enum Question {
+    Help,
+    Visibility,
+    WhichApp,
 }
 
 /// Return only a canonical command, never arbitrary transcript text.
@@ -121,8 +129,8 @@ pub fn blocks_command(token: &str) -> bool {
         })
 }
 
-pub(crate) fn parse(text: &str, is_final: bool, voice: bool) -> Intent {
-    let mut intent = grammar(text, is_final, voice);
+pub(crate) fn parse(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Intent {
+    let mut intent = grammar(text, is_final, voice, recent);
     // Quotes and ASR fillers can make a direct request fail the strict
     // grammar. Withhold that partial from the planner without ever using
     // the relaxed prefix to authorize a command or change a final.
@@ -169,7 +177,7 @@ fn control_prefix(text: &str) -> bool {
     one_of(verb, &["click", "press"])
 }
 
-fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
+fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<App>) -> Intent {
     let mut result = Intent::default();
     if let Some((app, payload)) = dictation(text, voice) {
         // Keep dictation out of speculative planner requests and previews.
@@ -192,6 +200,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
     if ![
         "please", "can", "could", "would", "describe", "show", "what", "what's", "what’s", "list",
         "switch", "open", "launch", "focus", "snap", "move", "put", "maximize", "press", "click",
+        "do", "are", "which", "help", "look", "check",
     ]
     .iter()
     .any(|word| first.eq_ignore_ascii_case(word))
@@ -215,6 +224,85 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
     }
     if let Some(rest) = words.strip_suffix(&["|"]) {
         words = rest;
+    }
+    if matches!(
+        words,
+        ["help"]
+            | ["what", "can", "you", "do"]
+            | ["what", "can", "you", "do", "for", "me"]
+            | [
+                "what",
+                "can",
+                "you",
+                "do",
+                "on",
+                "my",
+                "mac" | "computer" | "desktop"
+            ]
+            | ["what", "can", "you", "help", "me", "with"]
+            | ["what", "are", "your", "capabilities"]
+            | ["how", "can", "you", "help", "me"]
+    ) {
+        result.complete = true;
+        result.question = Some(Question::Help);
+        return result;
+    }
+    // Only an entire, affirmative request may check the desktop. Never
+    // act on a prefix, a question about somebody else, or quoted text.
+    let request = words
+        .strip_suffix(&["right", "now"])
+        .or_else(|| words.strip_suffix(&["now"]))
+        .unwrap_or(words);
+    if matches!(
+        request,
+        ["see" | "check", "my" | "the", "desktop" | "screen"]
+            | ["do", "you", "see", "my" | "the", "desktop" | "screen"]
+            | [
+                "are",
+                "you",
+                "able",
+                "to",
+                "see",
+                "my" | "the",
+                "desktop" | "screen"
+            ]
+            | ["look", "at", "my" | "the", "desktop" | "screen"]
+            | [
+                "see",
+                "what's" | "what’s",
+                "on",
+                "my" | "the",
+                "desktop" | "screen"
+            ]
+            | [
+                "what",
+                "can" | "do",
+                "you",
+                "see",
+                "on",
+                "my" | "the",
+                "desktop" | "screen"
+            ]
+            | [
+                "what's" | "what’s",
+                "on",
+                "my" | "the",
+                "desktop" | "screen"
+            ]
+            | ["what", "is", "on", "my" | "the", "desktop" | "screen"]
+            | [
+                "what" | "which",
+                "windows" | "apps" | "applications",
+                "are",
+                "open"
+            ]
+    ) {
+        result.complete = true;
+        result.question = Some(Question::Visibility);
+        if is_final {
+            result.actions.push(Action::DescribeDesktop);
+        }
+        return result;
     }
     if let ["click" | "press", request @ ..] = words {
         // Never speculate on a possible control label. A partial can change
@@ -245,6 +333,31 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         return replace(left, right, voice).unwrap_or_default();
     }
     if veto(words) {
+        return result;
+    }
+    // Only an entire placement command can borrow a previous turn's app.
+    // Never expose the previous app to the general clause or correction parser.
+    if let [verb @ ("move" | "put" | "snap" | "maximize"), "it", tail @ ..]
+    | [verb @ ("move" | "put" | "snap" | "maximize"), "that", "window", tail @ ..] = words
+    {
+        if !is_final {
+            result.complete = true;
+            return result;
+        }
+        let tail = tail.strip_suffix(&["please"]).unwrap_or(tail);
+        let layout = if *verb == "maximize" {
+            tail.is_empty().then_some(Layout::Maximize)
+        } else {
+            placement(tail).and_then(|(layout, rest)| rest.is_empty().then_some(layout))
+        };
+        if let Some(layout) = layout {
+            result.complete = true;
+            if let Some(app) = recent {
+                result.actions.push(Action::SnapWindow { app, layout });
+            } else {
+                result.question = Some(Question::WhichApp);
+            }
+        }
         return result;
     }
     clauses(words, None, voice, is_final, tokens.last() == Some(&"|"))
@@ -321,13 +434,38 @@ fn correction<'a>(words: &'a [&'a str]) -> Option<(&'a [&'a str], &'a [&'a str])
     None
 }
 
-fn target(action: &Action) -> Option<App> {
+pub(super) fn target(action: &Action) -> Option<App> {
     match action {
         Action::OpenApp { app } | Action::FocusApp { app } | Action::SnapWindow { app, .. } => {
             Some(*app)
         }
         _ => None,
     }
+}
+
+fn placement<'a, 'b>(words: &'a [&'b str]) -> Option<(Layout, &'a [&'b str])> {
+    let words = match words {
+        ["on" | "to", "the", rest @ ..] | ["on" | "to", rest @ ..] => rest,
+        _ => words,
+    };
+    let (layout, tail) = match words {
+        ["left", rest @ ..] => (Layout::Left, rest),
+        ["right", rest @ ..] => (Layout::Right, rest),
+        ["top", "left", rest @ ..] | ["top-left", rest @ ..] => (Layout::TopLeft, rest),
+        ["top", "right", rest @ ..] | ["top-right", rest @ ..] => (Layout::TopRight, rest),
+        ["bottom", "left", rest @ ..] | ["bottom-left", rest @ ..] => (Layout::BottomLeft, rest),
+        ["bottom", "right", rest @ ..] | ["bottom-right", rest @ ..] => (Layout::BottomRight, rest),
+        _ => return None,
+    };
+    let tail = if matches!(layout, Layout::Left | Layout::Right) {
+        match tail {
+            ["half" | "side", rest @ ..] => rest,
+            _ => tail,
+        }
+    } else {
+        tail.strip_prefix(&["corner"]).unwrap_or(tail)
+    };
+    Some((layout, tail))
 }
 
 // Bind a single explicit replacement to a complete, single-app request.
@@ -414,7 +552,14 @@ fn clauses(
             words = &words[1..];
         }
         let (target, rest) = match words {
-            ["that", "window", tail @ ..] | ["it", tail @ ..] if !opening => (previous_app, tail),
+            ["that", "window", tail @ ..] | ["it", tail @ ..] if !opening => {
+                if result.actions.iter().any(|a| target(a) != previous_app) {
+                    result.complete = true;
+                    result.question = Some(Question::WhichApp);
+                    return result;
+                }
+                (previous_app, tail)
+            }
             [name, tail @ ..] => (app(name), tail),
             [] => break,
         };
@@ -425,32 +570,14 @@ fn clauses(
         if let ["window", tail @ ..] = rest {
             rest = tail;
         }
-        let (layout, tail) = match rest {
-            ["on" | "to", "the", side, tail @ ..]
-            | ["on" | "to", side, tail @ ..]
-            | [side, tail @ ..]
-                if matches!(*side, "left" | "right") =>
-            {
-                (
-                    Some(if *side == "left" {
-                        Layout::Left
-                    } else {
-                        Layout::Right
-                    }),
-                    tail,
-                )
-            }
-            ["maximized", tail @ ..] => (Some(Layout::Maximize), tail),
-            _ if verb == "maximize" => (Some(Layout::Maximize), rest),
-            _ => (None, rest),
-        };
-        let tail = if layout.is_some() {
-            match tail {
-                ["half" | "side", tail @ ..] => tail,
-                _ => tail,
-            }
+        let (layout, tail) = if let Some((layout, rest)) = placement(rest) {
+            (Some(layout), rest)
         } else {
-            tail
+            match rest {
+                ["maximized", tail @ ..] => (Some(Layout::Maximize), tail),
+                _ if verb == "maximize" => (Some(Layout::Maximize), rest),
+                _ => (None, rest),
+            }
         };
         // A known app can be previewed while its layout is still arriving.
         // It cannot run until the clause has a recognized end.
