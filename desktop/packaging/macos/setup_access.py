@@ -268,9 +268,13 @@ def voice_summary(bundle, build, via_bridge):
     return lines
 
 
-def reveal(bundle):
+def reveal(bundle, identity):
+    if identify() != (bundle, identity):
+        raise FAIL(CHANGED)
     if voice.local_tool(["/usr/bin/open", "-R", str(bundle)]).returncode:
         raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")
+    if identify() != (bundle, identity):
+        raise FAIL(CHANGED)
 
 
 def recheck_window_access(bundle, identity, pane):
@@ -279,8 +283,11 @@ def recheck_window_access(bundle, identity, pane):
         return 0
     build = identity[0]
     try:
-        choice = input(f"After enabling Build {build}, return here and press Return to check window "
-                       "access once, or type q to finish. ")
+        prompt = f"After enabling Build {build}, press Return to check access once or type q to finish. "
+        choice = input("Type f to show this app in Finder again. " + prompt)
+        if choice.strip().lower() == "f":
+            reveal(bundle, identity)
+            choice = input(prompt)
     except (EOFError, KeyboardInterrupt):
         return 0
     if choice.strip():
@@ -304,13 +311,16 @@ def recheck_window_access(bundle, identity, pane):
     return 0
 
 
-def guide(check_only, *, reveal_only=False, window_build=None):
+def guide(check_only, *, reveal_only=False, window_build=None, window_only=False):
     if sys.platform != "darwin":
         raise FAIL("Run this shortcut on the Mac.")
     if check_only and reveal_only:
         raise FAIL("Choose either --check-only or --reveal.")
     major = int(platform.mac_ver()[0].split(".")[0])
-    if major < 14 and window_build is None:
+    window_only = window_only or window_build is not None
+    if major < 13:
+        raise FAIL("Run this shortcut on macOS 13 or later.")
+    if major < 14 and not window_only:
         raise FAIL("Visual buttons require macOS 14 or later.")
     pane = control_pane(major)
     bundle, identity = identify()
@@ -328,24 +338,17 @@ def guide(check_only, *, reveal_only=False, window_build=None):
         print("Before starting voice, quit running copies so they release Global Stop.")
         print(voice.QUIT_HELP)
     if reveal_only:
-        if identify() != (bundle, identity):
-            raise FAIL(CHANGED)
-        reveal(bundle)
+        reveal(bundle, identity)
         print(f"Revealed Build {build} in Finder. Voice selection and permissions are unchanged.")
         return 0
     print(f"Checking Finder access for Build {build} only. A grant for another build or copy may not apply.",
           flush=True)
-    if window_build is None:
-        app, helper, screen = status(bundle, build)
-    else:
-        # This shortcut sets up movement. Leave screen sharing optional.
-        app, helper = window_status(bundle, build)
-        screen = None
+    app, helper, screen = status(bundle, build, screen_supported=not window_only)
     if identify() != (bundle, identity):
         raise FAIL(CHANGED)
     print(f"{pane} · {'Allowed' if app else 'Needed'}")
     print(f"Desktop helper · {'Passed' if helper else 'Unavailable'}")
-    if window_build is not None and app and helper:
+    if window_only and app and helper:
         print("Window control passed. Quit other copies before opening Try Realtime Voice.command.")
         return 0
     if screen is not None:
@@ -365,19 +368,23 @@ def guide(check_only, *, reveal_only=False, window_build=None):
         print(instruction(build, step))
         print("Click +, press Shift-Command-G and paste the full app path above. "
               "Keep grants for other copies.")
-        print("Run Set Up Realtime Desktop.command without flags for help with access.")
+        if not app:
+            print('For guided window access, run ./"Set Up Realtime Desktop.command" --guide')
+        else:
+            print("Run Set Up Realtime Desktop.command without flags for help with access.")
         print(f"To reveal only the selected copy in Finder, run {REVEAL}")
         return 1
     target, pane, _ = step
-    print("\nDrag this exact Realtime Desktop.app from the Finder selection")
-    print(f"into Privacy & Security → {pane}, then turn on its switch.")
-    print("If you use +, press Shift-Command-G and paste the full app path printed above.")
-    print("If the switch is on but access still fails, remove and re-add only the entry "
-          "you can identify by the exact path above. Leave other entries in place.")
-    print("Save your work before quitting any older copy.", flush=True)
-    reveal(bundle)
+    reveal(bundle, identity)
     if voice.local_tool(["/usr/bin/open", BASE + target]).returncode:
         raise FAIL(f"Open System Settings → Privacy & Security → {pane}.")
+    print(f"\n1. Move System Settings beside Finder so you can see the selected app in {bundle.parent.name}.")
+    print(f"2. Drag the highlighted Realtime Desktop.app icon from Finder into the app list in "
+          f"System Settings → Privacy & Security → {pane}.")
+    print(f"3. Turn on the switch for that copy (Build {build}). Confirm if macOS asks. "
+          "Leave other copies enabled.")
+    print("If you cannot drag, click +, press Shift-Command-G and paste this exact path.")
+    print(str(bundle), flush=True)
     if target == "Accessibility":
         return recheck_window_access(bundle, identity, pane)
     print("Quit and reopen after granting access. Run setup again to check screen access.")
@@ -405,8 +412,10 @@ def main(args):
         return choose_copy(args == ["--use-installed"])
     if args == ["--compare-running"]:
         return compare_running()
+    if args == ["--guide"]:
+        return guide(False, window_only=True)
     if args not in ([], ["--check-only"], ["--reveal"]):
-        raise FAIL("Use Set Up Realtime Desktop.command with --check-only, --reveal, "
+        raise FAIL("Use Set Up Realtime Desktop.command with --guide, --check-only, --reveal, "
                    "--compare-running, --setup-tested, --use-verified NUMBER, --use-installed, "
                    "--use-development or no flags.")
     return guide("--check-only" in args, reveal_only="--reveal" in args)

@@ -210,6 +210,58 @@ class SetupTests(TestCase):
         setup.voice.local_tool.assert_called_once_with(["/usr/bin/open", "-R", str(self.bundle)])
         self.assertIn("unchanged", self.messages())
 
+    def test_guide_reveals_only_the_selected_copy_and_rechecks_after_drag(self):
+        setup.identify.return_value = self.installed, ("40", (1,))
+        setup.probe.side_effect = [
+            b"Build 40 | Accessibility needed | Helper unavailable\n",
+            b"Build 40 | Accessibility allowed | Helper passed\n",
+        ]
+        with patch("verified_build.select") as choose, \
+                patch.object(setup.sys, "stdin", Mock(isatty=lambda: True)), \
+                patch.object(setup.sys, "stdout", Mock(isatty=lambda: True)), \
+                patch("builtins.input", side_effect=["f", ""]) as answer:
+            self.assertEqual(setup.main(["--guide"]), 0)
+            self.assertIn("Finder again", answer.call_args_list[0].args[0])
+            choose.assert_not_called()
+        setup.voice.bind_installed.assert_not_called()
+        setup.voice.unbind_installed.assert_not_called()
+        self.assertEqual([c.args for c in setup.probe.call_args_list],
+                         [(self.installed, "--check-access")] * 2)
+        reveal = ["/usr/bin/open", "-R", str(self.installed)]
+        self.assertEqual([c.args[0] for c in setup.voice.local_tool.call_args_list], [
+            reveal, ["/usr/bin/open", setup.BASE + "Accessibility"], reveal])
+        for text in ("beside Finder", "Drag the highlighted Realtime Desktop.app icon",
+                     "Device Control and Data Access", "Shift-Command-G", str(self.installed),
+                     "Window control passed for Build 40"):
+            self.assertIn(text, self.messages())
+        self.assertNotIn("Mac Build 40", self.messages())
+        self.assertNotIn("Screen Recording", self.messages())
+
+    def test_guide_stops_if_copy_changes_before_or_during_reveal(self):
+        for original_count, expected_calls in [(2, 0), (3, 1)]:
+            setup.identify.side_effect = [self.expected] * original_count + [(self.bundle, ("28", (2,)))]
+            self.answers()
+            setup.voice.local_tool.reset_mock()
+            with self.assertRaisesRegex(setup.FAIL, "changed"):
+                setup.main(["--guide"])
+            self.assertEqual(setup.voice.local_tool.call_count, expected_calls)
+            self.assertNotIn("Drag the highlighted", self.messages())
+
+    def test_guide_never_requests_another_grant_if_app_already_allowed(self):
+        setup.platform.mac_ver.return_value = ("13.5",)
+        for flag in ("--check-only", "--setup-tested", "--use-installed", "--reveal"):
+            with self.assertRaises(setup.FAIL):
+                setup.main(["--guide", flag])
+        setup.identify.assert_not_called()
+        for helper, expected in [(True, 0), (False, 1)]:
+            self.answers(app=True, helper=helper)
+            setup.probe.reset_mock()
+            self.assertEqual(setup.main(["--guide"]), expected)
+            setup.probe.assert_called_once_with(self.bundle, "--check-access")
+        self.assertIn("Accessibility · Allowed", self.messages())
+        self.assertIn("Check setup", self.messages())
+        setup.voice.local_tool.assert_not_called()
+
     def test_reveal_fails_on_changed_identity_or_conflicting_flags(self):
         setup.identify.side_effect = [self.expected, (self.bundle, ("28", (2,)))]
         with self.assertRaisesRegex(setup.FAIL, "changed"):
