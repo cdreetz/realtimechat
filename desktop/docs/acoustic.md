@@ -30,8 +30,11 @@ The [padding comparison](asr-sweep.jsonl) uses the same local decoder and voice 
 
 With base.en and eSpeak, increasing the margin from 136 to 384 frames raised exact follow-up transcripts from 1/6 to 2/6. Median final decoding took 176 ms versus 93 ms. With Piper, exact follow-ups stayed at 3/6 and median decoding rose from 99 to 176 ms. With tiny.en, the widest margin avoided two false initial stops in the eSpeak set, including a related prefix. These are offline observations. The app keeps its short-input margin and existing selective retry rules.
 
+The [separate small.en Q5_1 run](asr-small-sweep.jsonl) used the same two sets of phrases, with that single model at index 1. At the default 136-frame margin, it produced exact transcripts for 2/6 eSpeak and 4/6 Piper follow-ups. That adds one correct transcript per voice over base.en. Median final decoding took 402 and 379 ms respectively, about four times the base.en measurements. This tradeoff does not support switching the default recommendation on the tested CPU.
+
 ```sh
 python3 tests/asr_sweep.py --voice espeak piper --model /models/base.en.bin /models/tiny.en.bin --rounds 1
+python3 tests/asr_sweep.py --voice espeak piper --model /models/ggml-small.en-q5_1.bin --rounds 1
 ```
 
 ### Would waiting on revised two-word fragments help?
