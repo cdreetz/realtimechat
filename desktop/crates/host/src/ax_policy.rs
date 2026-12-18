@@ -78,6 +78,28 @@ impl Foreground {
         })
     }
 
+    /// Explain the most recent observation without exposing the name of
+    /// the other app that has focus or guessing whether a launch succeeded.
+    pub(super) fn focus_error(
+        &self,
+        app: App,
+        expected: Option<i32>,
+        visible: &[(App, i32)],
+    ) -> String {
+        if !visible.iter().any(|(name, _)| *name == app) {
+            return format!("I couldn’t find a visible {app:?} window on this Space. Say “List my windows” to check.");
+        }
+        if expected.is_some_and(|pid| !visible.contains(&(app, pid))) {
+            return format!(
+                "The original {app:?} window is gone. Say “List my windows” to choose a window."
+            );
+        }
+        if self.active.is_none() {
+            return format!("{app:?} is visible. macOS didn’t report keyboard focus. Check Accessibility in Check setup.");
+        }
+        format!("{app:?} is visible but another app has focus. Try “Focus {app:?}” or “Move {app:?} left.”")
+    }
+
     pub(super) fn summary(
         &self,
         windows: impl Iterator<Item = App>,
@@ -169,6 +191,35 @@ impl Frame {
             && (self.width - expected.width).abs() <= 1.0
             && (self.height - expected.height).abs() <= 1.0
     }
+}
+
+/// Window numbers are session-unique. The owner's name is for display and
+/// may not substitute for either numeric identifier when resolving a target.
+pub(super) fn eligible_owner(pid: i32, helper: u32, launcher: Option<i32>, name: &str) -> bool {
+    pid > 1
+        && pid as u32 != helper
+        && launcher != Some(pid)
+        && super::controls::safe_label(name)
+        && !name.contains(['/', '\\', ':'])
+}
+
+/// AX does not expose a public WindowServer number. Require a unique
+/// bidirectional frame match within one owner, even for nearly stacked
+/// windows and even if the two have exactly the same title.
+pub(super) fn unique_frame<T>(
+    target: Frame,
+    candidates: impl IntoIterator<Item = (T, Frame)>,
+) -> Option<T> {
+    let mut selected = None;
+    for (key, frame) in candidates {
+        if frame.agrees(target) {
+            if selected.is_some() {
+                return None;
+            }
+            selected = Some(key);
+        }
+    }
+    selected
 }
 
 /// A background app may lack a focused window while the user approves.
@@ -275,6 +326,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn general_owner_rejects_self_launcher_and_private_or_invalid_labels() {
+        let accepts = |pid, name: &str| eligible_owner(pid, 20, Some(21), name);
+        for pid in [-1, 0, 1, 20, 21] {
+            assert!(!accepts(pid, "Sample"));
+        }
+        for name in [
+            "",
+            "   ",
+            "file:///private/path",
+            "C:\\folder",
+            "App\nLabel",
+            "a\u{202e}b",
+        ] {
+            assert!(!accepts(22, name));
+        }
+        assert!(!accepts(22, &"x".repeat(97)));
+        assert!(accepts(22, "Notes & Music"));
+        assert!(accepts(22, "計算機"));
+    }
+
+    #[test]
+    fn one_unique_frame_is_required_in_both_directions() {
+        let window = Frame {
+            x: -1220.0,
+            y: 80.0,
+            width: 680.0,
+            height: 410.0,
+        };
+        let beside = Frame {
+            x: -540.0,
+            ..window
+        };
+        let rounded = Frame {
+            x: -1219.5,
+            height: 410.5,
+            ..window
+        };
+        assert_eq!(unique_frame(window, [(3, beside), (4, rounded)]), Some(4));
+        assert_eq!(unique_frame(window, [(3, beside)]), None);
+        assert_eq!(unique_frame(window, [(3, window), (4, window)]), None);
+        assert_eq!(unique_frame(window, [(3, rounded), (4, window)]), None);
+        // Two CG rows can be distinct yet both plausible matches for a
+        // slightly rounded AX frame between them. Verify the inverse too.
+        let other = Frame {
+            x: -1218.5,
+            ..window
+        };
+        assert_eq!(unique_frame(window, [(3, window), (4, other)]), Some(3));
+        assert_eq!(unique_frame(rounded, [(3, window), (4, other)]), None);
+    }
+
+    #[test]
     fn only_the_parent_in_the_same_bundle_is_the_launcher() {
         let helper = Path::new("/A.app/Contents/Helpers/realtime-desktop");
         let launcher = Path::new("/A.app/Contents/MacOS/RealtimeDesktop");
@@ -283,6 +386,25 @@ mod tests {
         let other = Path::new("/B.app/Contents/MacOS/RealtimeDesktop");
         assert!(!is_launcher(helper, other));
         assert!(!is_launcher(Path::new("/tmp/realtime-desktop"), launcher));
+    }
+
+    #[test]
+    fn activation_failure_distinguishes_visibility_identity_and_focus() {
+        let app = App::Calculator;
+        let mut foreground = Foreground::new(Some(11));
+        foreground.observe(11, Some(App::Notes));
+        let visible = [(app, 21)];
+        assert!(foreground
+            .focus_error(app, None, &[])
+            .contains("on this Space"));
+        assert!(foreground
+            .focus_error(app, Some(12), &visible)
+            .contains("original"));
+        let behind = foreground.focus_error(app, Some(21), &visible);
+        assert!(behind.contains("another app") && !behind.contains("Notes"));
+        assert!(Foreground::new(None)
+            .focus_error(app, None, &visible)
+            .contains("didn’t report"));
     }
 
     #[test]

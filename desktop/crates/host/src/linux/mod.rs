@@ -5,7 +5,7 @@ use super::{
     controls::{safe_label, Control, Scan},
     Guard,
 };
-use super::{describe, span, Action, App, Layout, APPS};
+use super::{describe, span, Action, App, Layout, VisibleWindow, APPS};
 pub(super) use atspi::{Destination, Identity};
 use std::{
     env,
@@ -17,8 +17,11 @@ use std::{
 };
 use x11rb::{
     connection::Connection,
+    errors::ConnectionError,
+    protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _},
     protocol::xproto::{
-        Atom, AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, MapState, Window,
+        Atom, AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, GetPropertyReply, MapState,
+        Window, WindowClass,
     },
     rust_connection::RustConnection,
 };
@@ -33,6 +36,10 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         _NET_MOVERESIZE_WINDOW,
         _NET_CURRENT_DESKTOP,
+        _NET_WM_DESKTOP,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_NORMAL,
+        _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WORKAREA,
         _NET_FRAME_EXTENTS,
         _NET_WM_STATE,
@@ -67,6 +74,32 @@ fn classify(class: &[u8]) -> Option<App> {
             class.eq_ignore_ascii_case(name)
         })
     })
+}
+
+// WM_CLASS is an instance string followed by the application class. The
+// first string can be user data. Neither it nor a title is an owner name.
+fn owner_name(class: &[u8]) -> Option<&str> {
+    let mut fields = class.split(|&byte| byte == 0);
+    fields.next()?;
+    let owner = fields.next()?;
+    if fields.next()? != b""
+        || fields.next().is_some()
+        || owner.len() > 64
+        || !owner.first()?.is_ascii_alphanumeric()
+        || owner.ends_with(b" ")
+        || !owner
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._+-".contains(b))
+    {
+        return None;
+    }
+    std::str::from_utf8(owner).ok()
+}
+
+fn one_value(reply: &GetPropertyReply) -> Option<u32> {
+    let mut values = reply.value32()?;
+    let value = values.next()?;
+    (reply.bytes_after == 0 && values.next().is_none()).then_some(value)
 }
 
 fn launch(app: App) -> Result<()> {
@@ -148,7 +181,7 @@ impl Display {
             .copied())
     }
 
-    fn windows(&self) -> Result<Vec<(Window, App)>> {
+    fn stacking(&self) -> Result<Vec<Window>> {
         let reply = self
             .conn
             .get_property(
@@ -166,9 +199,13 @@ impl Display {
         if reply.bytes_after > 0 {
             return Err("Too many windows to address safely".into());
         }
+        Ok(ids.collect())
+    }
+
+    fn windows(&self) -> Result<Vec<(Window, App)>> {
         // Queue all requests before awaiting replies. A window can disappear in flight.
         let mut pending = Vec::new();
-        for id in ids {
+        for id in self.stacking()? {
             let cookie =
                 self.conn
                     .get_property(false, id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)?;
@@ -182,6 +219,117 @@ impl Display {
                 classify(&class.value).map(|app| (id, app))
             })
             .collect())
+    }
+
+    fn visible_clients(&self, only: Option<Window>, guard: &Guard) -> Result<Vec<VisibleWindow>> {
+        guard.check()?;
+        let ids = self.stacking()?;
+        if ids.len() > 256 {
+            // Never resolve a name against a truncated list. A second
+            // matching window could be behind the first page.
+            return Err("Too many windows to address safely".into());
+        }
+        let a = &self.atoms;
+        let conn = &self.conn;
+        let desktop = self.values(self.root, a._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL)?;
+        let [current] = desktop.as_slice() else {
+            return Err("No current desktop".into());
+        };
+        let active = self.active()?;
+        // Xt applications often omit _NET_WM_PID. X-Resource 1.2 can
+        // identify the local owner of an XID independently of client hints.
+        let xres = match conn.res_query_version(1, 2) {
+            Ok(request) => {
+                let version = request.reply()?;
+                (version.server_major, version.server_minor) >= (1, 2)
+            }
+            Err(ConnectionError::UnsupportedExtension) => false,
+            Err(e) => return Err(e.into()),
+        };
+        let mut pending = Vec::new();
+        for id in ids
+            .into_iter()
+            .rev()
+            .filter(|&id| only.is_none_or(|x| x == id))
+        {
+            guard.check()?;
+            let attrs = conn.get_window_attributes(id)?;
+            let desktop =
+                conn.get_property(false, id, a._NET_WM_DESKTOP, AtomEnum::CARDINAL, 0, 1)?;
+            let kind = conn.get_property(false, id, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 8)?;
+            let class =
+                conn.get_property(false, id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)?;
+            let pid = if xres {
+                Ok(conn.res_query_client_ids(&[ClientIdSpec {
+                    client: id,
+                    mask: ClientIdMask::LOCAL_CLIENT_PID,
+                }])?)
+            } else {
+                Err(conn.get_property(false, id, a._NET_WM_PID, AtomEnum::CARDINAL, 0, 1)?)
+            };
+            pending.push((id, attrs, desktop, kind, class, pid));
+        }
+
+        let mut windows = Vec::new();
+        for (id, attrs, desktop, kind, class, pid) in pending {
+            guard.check()?;
+            let attrs = attrs.reply()?;
+            if attrs.map_state != MapState::VIEWABLE
+                || attrs.override_redirect
+                || attrs.class != WindowClass::INPUT_OUTPUT
+                || !one_value(&desktop.reply()?).is_some_and(|d| d == *current || d == u32::MAX)
+            {
+                continue;
+            }
+            let kind = kind.reply()?;
+            if kind.type_ != 0
+                && !kind.value32().and_then(|mut v| v.next()).is_some_and(|t| {
+                    t == a._NET_WM_WINDOW_TYPE_NORMAL || t == a._NET_WM_WINDOW_TYPE_DIALOG
+                })
+            {
+                continue;
+            }
+            let class = class.reply()?;
+            if class.format != 8 || class.bytes_after != 0 {
+                continue;
+            }
+            let Some(owner) = owner_name(&class.value) else {
+                continue;
+            };
+            let pid = match pid {
+                Ok(request) => {
+                    let reply = request.reply()?;
+                    let [client] = reply.ids.as_slice() else {
+                        continue;
+                    };
+                    let [pid] = client.value.as_slice() else {
+                        continue;
+                    };
+                    *pid
+                }
+                Err(property) => one_value(&property.reply()?).unwrap_or(0),
+            };
+            if pid > 0 && pid <= i32::MAX as u32 {
+                windows.push(VisibleWindow {
+                    id,
+                    pid,
+                    owner: owner.to_owned(),
+                    focused: active == Some(id),
+                });
+            }
+        }
+        guard.check()?;
+        Ok(windows)
+    }
+
+    fn verify(&self, target: &VisibleWindow, guard: &Guard) -> Result<()> {
+        let current = self.visible_clients(Some(target.id), guard)?;
+        if !matches!(current.as_slice(), [w] if w.pid == target.pid && w.owner == target.owner) {
+            return Err(
+                "That window is no longer available. Say list my windows to refresh.".into(),
+            );
+        }
+        Ok(())
     }
 
     fn send(&self, id: Window, atom: Atom, data: [u32; 5]) -> Result<()> {
@@ -220,7 +368,13 @@ impl Display {
         Ok(())
     }
 
-    fn snap(&self, id: Window, layout: Layout, guard: &Guard) -> Result<()> {
+    fn snap(
+        &self,
+        id: Window,
+        layout: Layout,
+        guard: &Guard,
+        target: Option<&VisibleWindow>,
+    ) -> Result<()> {
         let a = &self.atoms;
         let index = self
             .values(self.root, a._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL)?
@@ -239,6 +393,9 @@ impl Display {
         let y = top.saturating_add(down);
 
         // Unmaximize first, then request exact client dimensions (excluding decorations).
+        if let Some(target) = target {
+            self.verify(target, guard)?;
+        }
         guard.check()?;
         self.send(
             id,
@@ -265,6 +422,9 @@ impl Display {
             return Err("Invalid desktop dimensions".into());
         }
         // NorthWestGravity, all four fields present, source = pager.
+        if let Some(target) = target {
+            self.verify(target, guard)?;
+        }
         guard.check()?;
         self.send(
             id,
@@ -290,6 +450,9 @@ impl Display {
         let app = match *action {
             Action::ActivateControl { .. }
             | Action::PressNamedControl { .. }
+            | Action::ListWindows
+            | Action::FocusWindow { .. }
+            | Action::PlaceWindow { .. }
             | Action::InspectUi { .. } => unreachable!(),
             Action::DescribeDesktop => {
                 let active = self.active()?;
@@ -332,7 +495,7 @@ impl Display {
                 Ok(format!("Focused {app:?}"))
             }
             Action::SnapWindow { layout, .. } => {
-                self.snap(id, *layout, guard)?;
+                self.snap(id, *layout, guard, None)?;
                 Ok(format!("Placed {app:?} {layout:?}"))
             }
             _ => unreachable!(),
@@ -350,6 +513,34 @@ pub fn available() -> std::result::Result<(), String> {
     Display::connect()
         .and_then(|d| d.windows().map(|_| ()))
         .map_err(|e| format!("X11 unavailable. {e}"))
+}
+
+pub(super) fn visible(guard: &Guard) -> std::result::Result<Vec<VisibleWindow>, String> {
+    guard.check()?;
+    let result = Display::connect().and_then(|d| d.visible_clients(None, guard));
+    guard.check()?;
+    result
+        .map_err(|_| "Could not verify the visible windows. Say list my windows to refresh.".into())
+}
+
+pub(super) fn operate_visible(
+    target: &VisibleWindow,
+    layout: Option<Layout>,
+    guard: &Guard,
+) -> std::result::Result<(), String> {
+    guard.check()?;
+    let result = Display::connect().and_then(|d| {
+        if let Some(layout) = layout {
+            d.snap(target.id, layout, guard, Some(target))?;
+        } else {
+            d.verify(target, guard)?;
+            d.focus(target.id, guard)?;
+        }
+        d.verify(target, guard)
+    });
+    guard.check()?;
+    result
+        .map_err(|_| "Could not verify that window change. Say list my windows to refresh.".into())
 }
 
 pub(super) fn execute(action: &Action, guard: &Guard) -> std::result::Result<String, String> {
@@ -427,5 +618,24 @@ mod tests {
         assert_eq!(classify(b"gnome\0org.gnome.Terminal\0"), None);
         assert_eq!(classify(b"xterm"), None);
         assert_eq!(classify(b"foo\0my-GeDiT\0"), None);
+    }
+
+    #[test]
+    fn window_names_are_classes_without_titles_paths_or_control_characters() {
+        assert_eq!(owner_name(b"private title\0XClock\0"), Some("XClock"));
+        assert_eq!(owner_name(b"instance\0Code - OSS\0"), Some("Code - OSS"));
+        for value in [
+            &b"no-class\0"[..],
+            b"foo\0\0",
+            b"foo\0XClock",
+            b"foo\0XClock\0more\0",
+            b"foo\0/private/path\0",
+            b"foo\0XClock\n\0",
+            b"foo\0XClock;foo\0",
+            b"foo\0XClock \0",
+        ] {
+            assert_eq!(owner_name(value), None);
+        }
+        assert!(owner_name(format!("i\0{}\0", "x".repeat(65)).as_bytes()).is_none());
     }
 }

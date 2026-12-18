@@ -39,6 +39,19 @@ pub enum Action {
         layout: Layout,
     },
     DescribeDesktop,
+    // These capabilities name existing windows on this controller's
+    // desktop. A planner or task cannot construct them over the wire.
+    #[serde(skip_deserializing)]
+    ListWindows,
+    #[serde(skip_deserializing)]
+    FocusWindow {
+        target: String,
+    },
+    #[serde(skip_deserializing)]
+    PlaceWindow {
+        target: String,
+        layout: Layout,
+    },
     InspectUi {
         app: App,
     },
@@ -58,4 +71,13 @@ pub enum Action {
         app: App,
         text: String,
     },
+}
+
+impl Action {
+    pub fn uses_window_session(&self) -> bool {
+        matches!(
+            self,
+            Self::ListWindows | Self::FocusWindow { .. } | Self::PlaceWindow { .. }
+        )
+    }
 }

@@ -6,6 +6,7 @@ mod ax_policy;
 mod controls;
 mod insertion;
 mod lifetime;
+mod windows;
 pub use controls::{clear_controls, describe_control, prepare_control, summarize_inspection};
 pub use insertion::{insert_approved, prepare_insertion, Insertion};
 pub use lifetime::{process_revoked, revoke_process};
@@ -13,6 +14,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+use windows::VisibleWindow;
+pub use windows::WindowSession;
 
 struct Guard<'a> {
     cancelled: &'a AtomicBool,
@@ -41,6 +44,16 @@ mod platform;
 mod platform;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
+    pub(super) fn visible(_: &super::Guard) -> Result<Vec<super::VisibleWindow>, String> {
+        available().map(|_| Vec::new())
+    }
+    pub(super) fn operate_visible(
+        _: &super::VisibleWindow,
+        _: Option<super::Layout>,
+        _: &super::Guard,
+    ) -> Result<(), String> {
+        available()
+    }
     pub fn available() -> Result<(), String> {
         Err("Live control requires macOS or Linux/X11".into())
     }
@@ -125,6 +138,9 @@ pub fn execute_cancellable(action: &Action, cancelled: &AtomicBool) -> Result<St
     };
     guard.check()?;
     match action {
+        Action::ListWindows | Action::FocusWindow { .. } | Action::PlaceWindow { .. } => {
+            return Err("Window commands require a foreground controller.".into())
+        }
         Action::InspectUi { app } => return controls::inspect(*app, &guard),
         Action::ActivateControl { app, handle } => return controls::activate(*app, handle, &guard),
         Action::PressNamedControl { .. } => {

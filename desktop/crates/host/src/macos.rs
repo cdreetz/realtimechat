@@ -3,7 +3,7 @@
 use super::{
     ax_policy::{self, bundle, Frame},
     controls::{Control, Scan},
-    Action, App, Guard, Layout,
+    Action, App, Guard, Layout, VisibleWindow,
 };
 use core_foundation::{
     array::{CFArray, CFArrayRef},
@@ -14,10 +14,12 @@ use core_foundation::{
     string::{CFString, CFStringRef},
 };
 use core_graphics::{
+    display::CGDisplay,
     geometry::{CGPoint, CGRect, CGSize},
     window::{
-        copy_window_info, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
-        kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
+        copy_window_info, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer,
+        kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
+        kCGWindowOwnerPID,
     },
 };
 use std::{
@@ -131,19 +133,19 @@ fn windows() -> Result<WindowList> {
 fn wait_for_front(app: App, pid: Option<i32>, guard: &Guard) -> Result<()> {
     let cutoff = (Instant::now() + Duration::from_millis(2500)).min(guard.deadline);
     let mut delay = Duration::from_millis(5);
-    while Instant::now() < cutoff {
+    loop {
         guard.check()?;
-        if windows()?.foreground.matches(app, pid) {
-            guard.check()?;
+        let list = windows()?;
+        guard.check()?;
+        if list.foreground.matches(app, pid) {
             return Ok(());
+        }
+        if Instant::now() >= cutoff {
+            return Err(list.foreground.focus_error(app, pid, &list.supported));
         }
         thread::sleep(delay.min(cutoff.saturating_duration_since(Instant::now())));
         delay = (delay * 2).min(Duration::from_millis(25));
     }
-    guard.check()?;
-    Err(format!(
-        "Could not verify {app:?} in front. Check the desktop before retrying"
-    ))
 }
 
 // Launch Services opens only a fixed .app path, with no user arguments.
@@ -189,7 +191,10 @@ pub fn available() -> Result<()> {
 pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     let list = windows()?;
     let app = match *action {
-        Action::InspectUi { .. }
+        Action::ListWindows
+        | Action::FocusWindow { .. }
+        | Action::PlaceWindow { .. }
+        | Action::InspectUi { .. }
         | Action::PressNamedControl { .. }
         | Action::ActivateControl { .. } => unreachable!(),
         Action::DescribeDesktop => {
@@ -233,25 +238,332 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
     }
 }
 
+type Id = *const c_void;
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {
+    #[link_name = "OBJC_CLASS_$_NSScreen"]
+    static SCREEN: u8;
+    #[link_name = "OBJC_CLASS_$_NSRunningApplication"]
+    static RUNNING_APP: u8;
+}
+#[link(name = "objc")]
+extern "C" {
+    fn objc_autoreleasePoolPush() -> Id;
+    fn objc_autoreleasePoolPop(pool: Id);
+    fn sel_registerName(name: *const libc::c_char) -> Id;
+    fn objc_msgSend(receiver: Id, selector: Id) -> Id;
+    #[cfg(target_arch = "x86_64")]
+    fn objc_msgSend_stret(receiver: Id, selector: Id) -> CGRect;
+}
+
+/// Never request window titles. Query only the localized application
+/// name and exclude agents, status items and background-only processes.
+fn application_name(pid: i32) -> Option<String> {
+    // SAFETY: +runningApplicationWithProcessIdentifier: takes pid_t,
+    // -activationPolicy returns NSInteger, -localizedName returns an
+    // NSString (toll-free bridged to CFString). Copy before pool teardown.
+    unsafe {
+        let running: unsafe extern "C" fn(Id, Id, i32) -> Id =
+            std::mem::transmute(objc_msgSend as *const ());
+        let policy: unsafe extern "C" fn(Id, Id) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+        let pool = objc_autoreleasePoolPush();
+        let app = running(
+            ptr::addr_of!(RUNNING_APP).cast(),
+            sel_registerName(c"runningApplicationWithProcessIdentifier:".as_ptr()),
+            pid,
+        );
+        let mut name = None;
+        if !app.is_null() && policy(app, sel_registerName(c"activationPolicy".as_ptr())) == 0 {
+            let raw = objc_msgSend(app, sel_registerName(c"localizedName".as_ptr()));
+            if !raw.is_null() {
+                let value = CFString::wrap_under_get_rule(raw.cast());
+                if value.char_len() <= 96 {
+                    name = Some(value.to_string());
+                }
+            }
+        }
+        objc_autoreleasePoolPop(pool);
+        name
+    }
+}
+
+const WINDOW_CHANGED: &str = "Cannot verify a unique visible window. List windows again.";
+const TOO_MANY_WINDOWS: &str = "Too many windows to verify. Close some windows and retry.";
+
+struct Snapshot {
+    window: VisibleWindow,
+    frame: Frame,
+}
+
+fn visible_row(
+    item: &CFDictionary<CFString, CFType>,
+    screens: &[CGRect],
+) -> Option<(u32, i32, Frame)> {
+    let number = |key: CFStringRef| item.find(key)?.downcast::<CFNumber>()?.to_i32();
+    // SAFETY: these are immutable CoreGraphics dictionary keys. All values
+    // are type checked. Neither a title nor any AX content is queried.
+    let (id, pid, rect) = unsafe {
+        if number(kCGWindowLayer)? != 0
+            || !bool::from(item.find(kCGWindowIsOnscreen)?.downcast::<CFBoolean>()?)
+        {
+            return None;
+        }
+        let alpha = item
+            .find(kCGWindowAlpha)?
+            .downcast::<CFNumber>()?
+            .to_f64()?;
+        if !(alpha > 0.0 && alpha <= 1.0) {
+            return None;
+        }
+        let bounds = item.find(kCGWindowBounds)?.downcast::<CFDictionary>()?;
+        (
+            u32::try_from(number(kCGWindowNumber)?).ok()?,
+            number(kCGWindowOwnerPID)?,
+            CGRect::from_dict_representation(&bounds)?,
+        )
+    };
+    let frame = Frame {
+        x: rect.origin.x,
+        y: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    };
+    (id != 0 && frame.valid() && screens.iter().any(|screen| screen.is_intersects(&rect)))
+        .then_some((id, pid, frame))
+}
+
+/// Collect all eligible windows in front-to-back order. A clipped list
+/// must never make an ambiguous name or frame look unique.
+fn snapshot(guard: &Guard, only: Option<u32>) -> Result<Vec<Snapshot>> {
+    guard.check()?;
+    let screens: Vec<_> = CGDisplay::active_displays()
+        .map_err(|_| WINDOW_CHANGED)?
+        .into_iter()
+        .map(|id| CGDisplay::new(id).bounds())
+        .collect();
+    let list = copy_window_info(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        0,
+    )
+    .ok_or(WINDOW_CHANGED)?;
+    if list.len() > 1024 {
+        return Err(TOO_MANY_WINDOWS.into());
+    }
+    let helper = std::process::id();
+    let launcher = launcher_pid();
+    let mut owners = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    for entry in list.iter() {
+        guard.check()?;
+        // SAFETY: CGWindowListCopyWindowInfo returns dictionaries containing
+        // CFString keys and CFType values. The list outlives this lookup.
+        let item = unsafe { CFDictionary::wrap_under_get_rule((*entry).cast()) };
+        let Some((id, pid, frame)) = visible_row(&item, &screens) else {
+            continue;
+        };
+        if pid <= 1 || only.is_some_and(|expected| pid as u32 != expected) {
+            continue;
+        }
+        // Opted-in AX tests may target only their own unreaped child.
+        #[cfg(test)]
+        if ax_fixture::TARGET
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(child, _)| *child != pid)
+        {
+            continue;
+        }
+        let Some(owner) = owners.entry(pid).or_insert_with(|| application_name(pid)) else {
+            continue;
+        };
+        if !ax_policy::eligible_owner(pid, helper, launcher, owner) {
+            continue;
+        }
+        if entries.len() >= 128 {
+            return Err(TOO_MANY_WINDOWS.into());
+        }
+        entries.push(Snapshot {
+            window: VisibleWindow {
+                id,
+                pid: pid as u32,
+                owner: owner.clone(),
+                focused: false,
+            },
+            frame,
+        });
+    }
+    guard.check()?;
+    Ok(entries)
+}
+
+fn matching_number(entries: &[Snapshot], pid: u32, frame: Frame) -> Option<u32> {
+    ax_policy::unique_frame(
+        frame,
+        entries
+            .iter()
+            .filter(|e| e.window.pid == pid)
+            .map(|e| (e.window.id, e.frame)),
+    )
+}
+
+pub(super) fn visible(guard: &Guard) -> Result<Vec<VisibleWindow>> {
+    let mut entries = snapshot(guard, None)?;
+    if let Some(pid) = foreground_pid().filter(|&pid| pid > 1) {
+        if entries.iter().any(|e| e.window.pid == pid as u32) {
+            guard.check()?;
+            // AX focus can differ from both the z-order and AXMainWindow.
+            // Inaccessible or ambiguous focus stays unmarked.
+            let focused = Element::app(pid)
+                .and_then(|app| app.child("AXFocusedWindow"))
+                .and_then(|window| {
+                    window.require_standard(pid)?;
+                    window.frame()
+                });
+            if let Ok(frame) = focused {
+                let id = matching_number(&entries, pid as u32, frame);
+                for entry in &mut entries {
+                    entry.window.focused =
+                        entry.window.pid == pid as u32 && Some(entry.window.id) == id;
+                }
+            }
+        }
+    }
+    guard.check()?;
+    Ok(entries.into_iter().map(|e| e.window).collect())
+}
+
+fn selected_frame(entries: &[Snapshot], target: &VisibleWindow) -> Result<Frame> {
+    let current = entries
+        .iter()
+        .find(|entry| {
+            entry.window.id == target.id
+                && entry.window.pid == target.pid
+                && entry.window.owner == target.owner
+        })
+        .ok_or(WINDOW_CHANGED)?;
+    if matching_number(entries, target.pid, current.frame) != Some(target.id) {
+        return Err(WINDOW_CHANGED.into());
+    }
+    Ok(current.frame)
+}
+
+/// Only the selected process is queried via AX. Never use its focused
+/// window as a fallback when multiple standard windows are open.
+fn resolve_visible(owner: &Element, target: &VisibleWindow, guard: &Guard) -> Result<Element> {
+    let entries = snapshot(guard, Some(target.pid))?;
+    let frame = selected_frame(&entries, target)?;
+    let mut incomplete = false;
+    let windows = owner
+        .children("AXWindows", Some(&mut incomplete))?
+        .ok_or(WINDOW_CHANGED)?;
+    if incomplete {
+        return Err(WINDOW_CHANGED.into());
+    }
+    let mut candidates = Vec::new();
+    for window in windows {
+        guard.check()?;
+        let bounds = window.frame()?;
+        candidates.push((window, bounds));
+    }
+    let window = ax_policy::unique_frame(frame, candidates).ok_or(WINDOW_CHANGED)?;
+    window.require_standard(target.pid as i32)?;
+    guard.check()?;
+    Ok(window)
+}
+
+/// Re-read the retained AX object and match it back to the original
+/// WindowServer number. A changed title or another same-owner window
+/// cannot redirect this operation. Never return owner data in errors.
+fn verify_visible(
+    window: &Element,
+    target: &VisibleWindow,
+    guard: &Guard,
+    after_write: Option<Frame>,
+) -> Result<()> {
+    let cutoff = (Instant::now() + Duration::from_millis(100)).min(guard.deadline);
+    loop {
+        guard.check()?;
+        window.require_standard(target.pid as i32)?;
+        let frame = window.frame()?;
+        let entries = snapshot(guard, Some(target.pid))?;
+        let current = selected_frame(&entries, target)?;
+        if after_write.is_some_and(|expected| !expected.agrees(frame)) {
+            return Err(WINDOW_CHANGED.into());
+        }
+        if current.agrees(frame) {
+            if matching_number(&entries, target.pid, frame) != Some(target.id) {
+                return Err(WINDOW_CHANGED.into());
+            }
+            return guard.check();
+        }
+        // The compositor may publish our resize or move a frame after AX.
+        // Only wait for that exact geometry, never retry a write, a missing
+        // or changed ID, an ambiguous match or an initial identity failure.
+        if after_write.is_none()
+            || entries.iter().any(|e| e.frame.agrees(frame))
+            || Instant::now() >= cutoff
+        {
+            return Err(WINDOW_CHANGED.into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub(super) fn operate_visible(
+    target: &VisibleWindow,
+    layout: Option<Layout>,
+    guard: &Guard,
+) -> Result<()> {
+    guard.check()?;
+    let pid = i32::try_from(target.pid).map_err(|_| WINDOW_CHANGED)?;
+    if target.id == 0
+        || !ax_policy::eligible_owner(pid, std::process::id(), launcher_pid(), &target.owner)
+    {
+        return Err(WINDOW_CHANGED.into());
+    }
+    let owner = Element::app(pid)?;
+    let window = resolve_visible(&owner, target, guard)?;
+    let verify = |after_write| verify_visible(&window, target, guard, after_write);
+    if let Some(layout) = layout {
+        let fixed = identify(pid) == Some(App::Calculator);
+        place_checked(&window, layout, guard, fixed, "Window", &verify)?;
+        return Ok(());
+    }
+
+    let action = CFString::new("AXRaise");
+    verify(None)?;
+    // SAFETY: fixed action on the unique, retained standard window.
+    check(
+        unsafe { AXUIElementPerformAction(window.0.as_CFTypeRef(), action.as_concrete_TypeRef()) },
+        "Raise window",
+    )?;
+    if foreground_pid() != Some(pid) {
+        verify(None)?;
+        owner.set("AXFrontmost", &CFBoolean::true_value())?;
+    }
+    let cutoff = (Instant::now() + Duration::from_millis(1500)).min(guard.deadline);
+    loop {
+        guard.check()?;
+        if foreground_pid() == Some(pid)
+            && owner
+                .optional_attribute("AXFocusedWindow")?
+                .is_some_and(|focused| focused == window.0)
+        {
+            return verify(None);
+        }
+        if Instant::now() >= cutoff {
+            return Err("Could not verify focus on the selected window.".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
 /// Read NSScreen's usable bounds in points. The primary screen is the
 /// first screen, independent of which display currently holds the panel.
 /// No Objective-C object survives this worker's autorelease pool.
 fn work_area() -> Result<Frame> {
-    type Id = *const c_void;
-    #[link(name = "AppKit", kind = "framework")]
-    extern "C" {
-        #[link_name = "OBJC_CLASS_$_NSScreen"]
-        static SCREEN: u8;
-    }
-    #[link(name = "objc")]
-    extern "C" {
-        fn objc_autoreleasePoolPush() -> Id;
-        fn objc_autoreleasePoolPop(pool: Id);
-        fn sel_registerName(name: *const libc::c_char) -> Id;
-        fn objc_msgSend(receiver: Id, selector: Id) -> Id;
-        #[cfg(target_arch = "x86_64")]
-        fn objc_msgSend_stret(receiver: Id, selector: Id) -> CGRect;
-    }
     let invalid = "Cannot verify the usable desktop area";
     // SAFETY: +screens and -firstObject return objects. On Intel a CGRect
     // uses stret; on arm64 the same message entry point uses the declared
@@ -289,6 +601,29 @@ fn work_area() -> Result<Frame> {
 }
 
 fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) -> Result<String> {
+    let result = place_checked(
+        window,
+        layout,
+        guard,
+        app == App::Calculator,
+        &format!("{app:?}"),
+        &|_| Ok(()),
+    )?;
+    if identify(pid) != Some(app) || window.pid()? != pid {
+        return Err("Window owner changed during placement".into());
+    }
+    guard.check()?;
+    Ok(result)
+}
+
+fn place_checked(
+    window: &Element,
+    layout: Layout,
+    guard: &Guard,
+    preserve_size: bool,
+    name: &str,
+    verify: &dyn Fn(Option<Frame>) -> Result<()>,
+) -> Result<String> {
     guard.check()?;
     let placement = match layout {
         Layout::Left => "on the left",
@@ -301,16 +636,17 @@ fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) ->
     };
     let area = work_area()?;
     let tile = area.tile(layout);
-    let fixed = app == App::Calculator || !window.size_settable()?;
+    let fixed = preserve_size || !window.size_settable()?;
     if fixed && layout == Layout::Maximize {
         return Err(format!(
-            "{app:?} has a fixed-size window and cannot be maximized"
+            "{name} has a fixed-size window and cannot be maximized"
         ));
     }
     if !fixed {
         let size = CGSize::new(tile.width, tile.height);
         // SAFETY: kAXValueTypeCGSize is 2 in AXValue.h.
         let size = owned(unsafe { AXValueCreate(2, ptr::from_ref(&size).cast()) })?;
+        verify(None)?;
         guard.check()?;
         window.set("AXSize", &size)?;
     }
@@ -324,15 +660,14 @@ fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) ->
     let position = CGPoint::new(goal.x, goal.y);
     // SAFETY: kAXValueTypeCGPoint is 1 in AXValue.h.
     let point = owned(unsafe { AXValueCreate(1, ptr::from_ref(&position).cast()) })?;
+    verify((!fixed).then_some(actual))?;
     guard.check()?;
     window.set("AXPosition", &point)?;
     let cutoff = Instant::now() + Duration::from_millis(500);
     loop {
         guard.check()?;
         if window.frame()?.agrees(goal) {
-            if identify(pid) != Some(app) || window.pid()? != pid {
-                return Err("Window owner changed during placement".into());
-            }
+            verify(Some(goal))?;
             guard.check()?;
             let suffix = if fixed {
                 " without resizing"
@@ -341,10 +676,10 @@ fn place(window: &Element, app: App, pid: i32, layout: Layout, guard: &Guard) ->
             } else {
                 ""
             };
-            return Ok(format!("Placed {app:?} {placement}{suffix}."));
+            return Ok(format!("Placed {name} {placement}{suffix}."));
         }
         if Instant::now() >= cutoff {
-            return Err(format!("Could not verify {app:?} {placement}."));
+            return Err(format!("Could not verify {name} {placement}."));
         }
         thread::sleep(Duration::from_millis(15));
     }
@@ -514,14 +849,19 @@ impl Element {
             self.attribute("AXMainWindow")
         })?;
         let window = Self::new(value)?;
-        if window.pid()? != pid
-            || window.attribute("AXRole")? != CFString::new("AXWindow").into_CFType()
-            || window.attribute("AXSubrole")? != CFString::new("AXStandardWindow").into_CFType()
-            || window.attribute("AXMinimized")? != CFBoolean::false_value().into_CFType()
+        window.require_standard(pid)?;
+        Ok(window)
+    }
+
+    fn require_standard(&self, pid: i32) -> Result<()> {
+        if self.pid()? != pid
+            || self.attribute("AXRole")? != CFString::new("AXWindow").into_CFType()
+            || self.attribute("AXSubrole")? != CFString::new("AXStandardWindow").into_CFType()
+            || self.attribute("AXMinimized")? != CFBoolean::false_value().into_CFType()
         {
             return Err("The target is not a visible standard window".into());
         }
-        Ok(window)
+        Ok(())
     }
 
     fn member(&self, pid: i32, window: &Element) -> Result<bool> {

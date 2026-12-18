@@ -215,6 +215,62 @@ fn focus_selected_process() {
 
 #[test]
 #[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
+fn visible_window_is_bound_to_the_same_child() {
+    use crate::Layout;
+    assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
+    let _session = session();
+    let mut editor = Fixture::launch(EDITOR);
+    editor.wait_active(true);
+    let mut cover = Fixture::launch(COVER);
+    cover.wait_active(true);
+    let before = editor.call("read");
+    let other = cover.call("read");
+    let cancelled = AtomicBool::new(false);
+    let guard = || crate::Guard {
+        cancelled: &cancelled,
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    let windows = super::visible(&guard()).unwrap();
+    // The fixture build restricts this API to the unreaped editor child.
+    assert_eq!(windows.len(), 1);
+    let selected = &windows[0];
+    assert_eq!(selected.pid, editor.child.id());
+    assert_ne!(selected.id, 0);
+    assert!(!selected.focused);
+    assert!(!selected.owner.contains("Disposable AX test"));
+    assert!(!selected.owner.contains("rt-ax-test"));
+    let mut stale = selected.clone();
+    stale.id = if selected.id == 1 { 2 } else { 1 };
+    assert!(super::operate_visible(&stale, None, &guard()).is_err());
+    let mut stale = selected.clone();
+    stale.owner = "Other owner".into();
+    assert!(super::operate_visible(&stale, None, &guard()).is_err());
+    let mut stale = selected.clone();
+    stale.pid = cover.child.id();
+    assert!(super::operate_visible(&stale, Some(Layout::Left), &guard()).is_err());
+    cover.wait_active(true);
+
+    super::operate_visible(selected, None, &guard()).unwrap();
+    editor.wait_active(true);
+    cover.wait_active(false);
+    let active = super::visible(&guard()).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, selected.id);
+    assert!(active[0].focused);
+    super::operate_visible(selected, Some(Layout::BottomRight), &guard()).unwrap();
+    let (_, window) = target(App::Editor).unwrap();
+    let frame = window.frame().unwrap();
+    let area = super::work_area().unwrap();
+    assert!(frame.agrees(area.anchor(frame, Layout::BottomRight).unwrap()));
+    cancelled.store(true, std::sync::atomic::Ordering::Release);
+    assert!(super::operate_visible(selected, Some(Layout::Left), &guard()).is_err());
+    assert!(window.frame().unwrap().agrees(frame));
+    assert_eq!(editor.call("read"), before);
+    assert_eq!(cover.call("read"), other);
+}
+
+#[test]
+#[ignore = "disposable logged-in macOS test desktop with Accessibility access only"]
 fn verified_corner_placement() {
     use crate::Layout;
     assert_eq!(std::env::var("RT_DISPOSABLE_MAC").as_deref(), Ok("1"));
