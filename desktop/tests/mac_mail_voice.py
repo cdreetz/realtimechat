@@ -31,6 +31,7 @@ from continuous_voice import Check, SILENCE, require
 DIGEST = "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff"
 REFERENCE = speech.LONG.lower().replace("|", " ").rstrip("?").split()
 FIRST_ELIGIBLE = REFERENCE.index("last") + 1
+REVIEW_CUE = "Review the search in the panel."
 FORECAST_WORDS = set(("forecasts for three texas cities this weekend in fahrenheit dallas austin "
                       "and houston highs saturday sunday to storms rain wintry weather fog possible "
                       "parts unavailable forecast mostly sunny clear partly cloudy high of tonight's low").split())
@@ -57,9 +58,10 @@ def literal(text):
 
 class Gate(base.Relay):
     """The relay is the only client with the real SSH tunnel key."""
-    def __init__(self, port, key, verify, pcm, preflight):
+    def __init__(self, port, key, verify, pcm, preflight, *, review_cue=False):
         super().__init__(port, key, verify_tunnel=verify, preview=preflight is None)
         base.require(sha256(pcm).hexdigest() == DIGEST, "clip")
+        base.require(not review_cue or not self._preview, "cue_mode")
         self._chat_claimed = True  # Reject HTTP before opening an upstream socket.
         self._pcm = pcm + SILENCE * 60
         self._end = len(pcm)
@@ -69,6 +71,8 @@ class Gate(base.Relay):
         self._decoded = 0
         self.trace = []
         self.voices = [speech.Voice()]
+        # Keep the original forecast timing and byte-for-byte checks separate.
+        self.cue = speech.Voice() if review_cue else None
 
     async def _preflight(self):
         allowed = await asyncio.wait_for(self._guard(), 1)
@@ -121,31 +125,65 @@ class Gate(base.Relay):
         self.timing.asr(item, False, now)
 
     def _tts(self, frame, sending):
-        m, voice = self.metrics, self.voices[0]
+        m, forecast = self.metrics, self.voices[0]
+        cue = self.cue
+        voice = cue if cue and not cue.done else forecast
         base.require(m["asr_finals"] == 1 and not m["chat_requests"], "tts_order")
         if sending:
             base.require(frame.opcode == base.OP_TEXT and len(voice.parts) < 16, "tts_scope")
             item = base.message(frame.data)
             phrase = item.get("text")
             base.require(set(item) == {"type", "text"} and item["type"] == "speak"
-                         and type(phrase) is str and re.fullmatch(r"[A-Za-z0-9.,' -]{1,1024}", phrase)
-                         and set(re.findall(r"[a-z']+", phrase.lower())) <= FORECAST_WORDS, "tts_scope")
-        base.require(voice.size + len(frame.data) <= 60 * 48000, "tts_length")
+                         and type(phrase) is str, "tts_scope")
+            if voice is cue:
+                base.require(not cue.parts and phrase == REVIEW_CUE, "review_cue")
+            else:
+                base.require(re.fullmatch(r"[A-Za-z0-9.,' -]{1,1024}", phrase)
+                             and set(re.findall(r"[a-z']+", phrase.lower())) <= FORECAST_WORDS, "tts_scope")
+        base.require(m["tts_bytes"] + len(frame.data) <= 60 * 48000, "tts_length")
         voice.observe(frame, sending)
-        m.update(tts_speaks=len(voice.parts), tts_bytes=voice.size, tts_done=voice.done)
+        m.update(tts_speaks=len(forecast.parts) + (len(cue.parts) if cue else 0),
+                 tts_bytes=forecast.size + (cue.size if cue else 0),
+                 tts_done=forecast.done + (cue.done if cue else 0))
 
 
 class Review:
     def __init__(self, ws, proc, row, relay):
         self.ws, self.proc, self.row = ws, proc, row
         self.relay = relay
+        self.cue_bytes = 0
+        self.cue_digest = sha256()
+        self.cue_audible = False
 
     async def send(self, frame):
         require(isinstance(frame, bytes), "The recording feed can send only PCM.")
         await self.ws.send(frame)
 
     async def recv(self):
-        raw = await self.ws.recv()
+        while True:
+            raw = await self.ws.recv()
+            cue = self.relay.cue
+            if not isinstance(raw, bytes) or cue is None:
+                break
+            # The ordered gateway sends a distinct done marker after each
+            # phrase. The helper preserves every PCM packet boundary.
+            if cue.done and self.cue_bytes == cue.size:
+                break
+            require(self.row.get("mail_approval") and "final_to_running_ms" in self.row
+                    and raw and len(raw) % 2 == 0 and self.cue_bytes + len(raw) <= cue.size,
+                    "Unexpected review audio.")
+            if not self.cue_bytes:
+                timing = self.relay.timing
+                timing.mark("cue_speak", cue.first_speak)
+                timing.mark("cue_gateway_pcm", cue.first_pcm)
+                timing.mark("cue_helper_pcm")
+                timing.stage("helper_final", "cue_helper_pcm")
+                timing.stage("cue_speak", "cue_gateway_pcm")
+                timing.stage("cue_gateway_pcm", "cue_helper_pcm")
+                self.row["final_to_cue_pcm_ms"] = timing.stages["helper_final_to_cue_helper_pcm_ms"]
+            self.cue_bytes += len(raw)
+            self.cue_digest.update(raw)
+            self.cue_audible |= max(memoryview(raw).cast("h")) > 120
         if isinstance(raw, str) and self.proc:
             item = json.loads(raw)
             if (item["type"] == "action" and item["action"] == chrome.ACTION
@@ -160,6 +198,14 @@ class Review:
                 self.row["focus_restored"] = True
         return raw
 
+    def check_cue(self):
+        cue = self.relay.cue
+        if cue is not None:
+            require(cue.parts == [REVIEW_CUE] and cue.done == 1 and self.cue_audible
+                    and self.cue_bytes == cue.size and cue.digest.digest() == self.cue_digest.digest(),
+                    "Missing or mismatched spoken review.")
+            self.row.update(review_cue=True, review_audio_ms=round(self.cue_bytes / 48, 2))
+
 
 async def check(helper, root, env, row, port, token, verify, pcm):
     live = row["live"]
@@ -168,7 +214,8 @@ async def check(helper, root, env, row, port, token, verify, pcm):
         await observer.verify(proc, "preflight")
         row["preflight"] = True
 
-    relay = Gate(port, token, verify, pcm, preflight if live else None)
+    relay = Gate(port, token, verify, pcm, preflight if live else None,
+                 review_cue=live and int(row["build"]) >= 53)
     try:
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(relay)
@@ -186,6 +233,7 @@ async def check(helper, root, env, row, port, token, verify, pcm):
                 panel = Review(ws, proc, row, relay)
                 panel.start = monotonic()
                 pending = await speech.spoken_forecast(panel, relay, row, pcm, 0, live=live)
+                panel.check_cue()
                 if live:
                     row["stage"] = "decline"
                     require(row.get("focus_restored") and row.get("preflight")

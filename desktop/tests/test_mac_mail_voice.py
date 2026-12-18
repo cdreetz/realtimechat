@@ -18,10 +18,10 @@ class VoiceGate(unittest.IsolatedAsyncioTestCase):
         self.clip = TONE * 30
         self.check = AsyncMock(return_value=None)
 
-    async def gate(self, live):
+    async def gate(self, live, *, review_cue=False):
         with patch.object(m, "DIGEST", sha256(self.clip).hexdigest()):
             relay = m.Gate(9041, "synthetic-fixture-only", lambda: None, self.clip,
-                           self.check if live else None)
+                           self.check if live else None, review_cue=review_cue)
         relay.timing = m.speech.Timing(None, {}, self.clip)
         await relay._asr(text(m.base.UPDATE), True)
         await relay._asr(audio(self.clip[:9600]), True)
@@ -93,6 +93,49 @@ class VoiceGate(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(m.Check):
                 await review.send(item)
         ws.send.assert_not_awaited()
+
+    async def test_live_cue_once_and_weather_audio_verified_separately(self):
+        with self.assertRaises(m.base.Rejected):
+            await self.gate(False, review_cue=True)
+        cue = text(dict(type="speak", text=m.REVIEW_CUE))
+        weather = text(dict(type="speak", text="Dallas, Austin and Houston weekend highs in Fahrenheit."))
+        done = text(dict(type="done"))
+        relay = await self.gate(True, review_cue=True)
+        with self.assertRaises(m.base.Rejected):
+            relay._tts(cue, True)
+        relay.metrics["asr_finals"] = 1
+        relay.timing.mark("helper_final")
+        for unexpected in (weather, text(dict(type="speak", text="Review the search for Jeff."))):
+            with self.assertRaises(m.base.Rejected):
+                relay._tts(unexpected, True)
+        relay._tts(cue, True)
+        relay._tts(audio(TONE), False)
+        row = dict(mail_approval=True, final_to_running_ms=1)
+        # The cue may already arrive before the weather lookup is done.
+        ws = SimpleNamespace(recv=AsyncMock(side_effect=[TONE, "forecast", TONE * 2]))
+        panel = m.Review(ws, None, row, relay)
+        self.assertEqual(await panel.recv(), "forecast")
+        relay._tts(done, False)
+        with self.assertRaises(m.base.Rejected):
+            relay._tts(cue, True)
+        relay._tts(weather, True)
+        relay._tts(audio(TONE * 2), False)
+        relay._tts(done, False)
+        self.assertEqual(await panel.recv(), TONE * 2)
+        panel.check_cue()
+        self.assertEqual(row["review_audio_ms"], 20)
+        self.assertIn("final_to_cue_pcm_ms", row)
+        self.assertNotIn("final_to_pcm_ms", row)
+        self.assertEqual(relay.voices[0].digest.digest(), sha256(TONE * 2).digest())
+        self.assertEqual(relay.metrics["tts_done"], 2)
+        self.assertEqual(relay.metrics["tts_bytes"], len(TONE) * 3)
+        # Even when both phrases arrive at the relay first, never accept
+        # silent or other PCM as proof of delivery of the preceding cue.
+        ws = SimpleNamespace(recv=AsyncMock(side_effect=[m.SILENCE, TONE * 2]))
+        panel = m.Review(ws, None, dict(row), relay)
+        self.assertEqual(await panel.recv(), TONE * 2)
+        with self.assertRaises(m.Check):
+            panel.check_cue()
 
 
 if __name__ == "__main__":

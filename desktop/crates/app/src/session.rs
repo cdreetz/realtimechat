@@ -3342,6 +3342,8 @@ mod tests {
             }
         }
         assert_eq!(approvals, 1);
+        // A typed request already has the review panel in front of it.
+        assert!(speech.try_recv().is_err());
         s.handle(Event::LocalAnswer {
             id,
             text: "Austin will be sunny. More details on screen.".into(),
@@ -3466,6 +3468,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spoken_review_cue_is_live_only_and_stops_with_the_turn() {
+        for mode in ["preview", "decline", "stop"] {
+            let live = mode != "preview";
+            let cfg = crate::transport_tests::fixture_with_mode(false, false, live, live).await;
+            cfg.lifetime.host.close();
+            let (tx, _rx) = mpsc::channel(8);
+            let (outbound, mut out) = mpsc::channel(64);
+            let mut s = Session::new(cfg, tx, outbound);
+            let mut speech = start_speech(&mut s);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript(MIXED.into(), false);
+            assert!(speech.try_recv().is_err() && s.mail.is_none());
+            s.transcript(MIXED.into(), true);
+            let id = s.turn.forecast.as_ref().unwrap().id;
+            let generation = s.speech_generation;
+            if live {
+                let mail = s.mail.as_ref().unwrap().id;
+                assert_eq!(
+                    speech.try_recv().unwrap(),
+                    "Review the search in the panel."
+                );
+                if mode == "stop" {
+                    s.client(Client::Stop);
+                    s.handle(Event::Speech {
+                        generation,
+                        chunk: vec![1, 0],
+                    });
+                } else {
+                    s.client(Client::Approve {
+                        id: mail,
+                        allow: false,
+                    });
+                }
+                s.client(Client::Approve {
+                    id: mail,
+                    allow: true,
+                });
+            }
+            assert!(s.mail.is_none() && speech.try_recv().is_err());
+            s.handle(Event::LocalAnswer {
+                id,
+                text: "Forecast details.".into(),
+                speech: Some("Sunny in Austin.".into()),
+                available: true,
+            });
+            if mode == "stop" {
+                assert!(s.turn.output.is_empty() && s.parallel.is_none());
+            } else {
+                assert_eq!(speech.try_recv().unwrap(), "Sunny in Austin.");
+                assert_eq!(s.turn.output, "Forecast details.");
+            }
+            assert!(speech.try_recv().is_err() && s.history.is_empty() && s.plan.is_none());
+            while let Ok(frame) = out.try_recv() {
+                assert!(!matches!(frame, Message::Binary(_)));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn spoken_forecast_can_precede_or_follow_an_independent_action() {
         for (text, mail) in [
             ("Open a new Chrome window, and while you're at it, check the weather in Texas this weekend.", false),
@@ -3486,6 +3548,10 @@ mod tests {
             s.transcript(text.into(), true);
             assert!(s.engine.private_input() && s.plan.is_none(), "{text}");
             let id = s.turn.forecast.as_ref().expect(text).id;
+            if mail {
+                assert_eq!(speech.try_recv().unwrap(), "Review the search in the panel.");
+            }
+            assert!(speech.try_recv().is_err());
             s.handle(Event::LocalAnswer {
                 id, text: "Forecast details.".into(), speech: Some("Sunny in Austin.".into()), available: true,
             });

@@ -309,7 +309,7 @@ impl Session {
         let reply = match query {
             Query::Weather(req) => return self.forecast(id,req),
             Query::Mail { sender, forecast } => {
-                let guidance = self.offer_mail(sender);
+                let guidance = self.offer_mail(sender, forecast.is_some());
                 if let Some(req) = forecast {
                     return self.forecast(id,req);
                 }
@@ -414,7 +414,7 @@ impl Session {
         }
     }
 
-    fn offer_mail(&mut self, sender: String) -> &'static str {
+    fn offer_mail(&mut self, sender: String, with_forecast: bool) -> &'static str {
         if self.mail.is_some() {
             return "A Gmail search is already in progress.";
         }
@@ -446,6 +446,17 @@ impl Session {
         let review = mail.update("approval","Open mail.google.com in Chrome using its first signed-in Google account. The sender goes to Gmail and may appear in browser history. Check the matching messages yourself. No message will be read or sent by the assistant.");
         self.mail = Some(mail);
         self.emit(review);
+        // Chrome can cover the panel. In mixed turns the reply belongs to
+        // the forecast, so announce the posted review separately, once.
+        // No sender, search terms or host details go to speech or history.
+        if with_forecast
+            && self.turn.voice
+            && self.tts
+            && self.controller_live()
+            && !self.stop_pending()
+        {
+            self.speak("Review the search in the panel.".into());
+        }
         "Review the Gmail search in the panel. I can open the search results, but I can't verify which message is newest."
     }
 
