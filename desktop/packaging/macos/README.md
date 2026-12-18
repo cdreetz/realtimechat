@@ -98,6 +98,18 @@ Outside managed GGUF mode, the seven chat, worker and warm-up variables in the e
 
 `RT_WHISPER_MODEL` supplies the initial path to a GGML Whisper model for local recognition builds. A build without Whisper refuses to start a session if this variable is set, even with OpenAI enabled. Install a recognition build or explicitly unset the variable and relaunch. Use trusted endpoints and executables only. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. The smoke test ignores all provider configuration.
 
+## Optional native Keychain check
+
+Use a **disposable Mac test host and account** with an unlocked login keychain and the Xcode command line tools. Sign in as that account without root privileges. Do not use a personal account or supply an API key. The two opt-ins below attest that the account is disposable. The script cannot determine that automatically. Run from `desktop/`.
+
+```sh
+RT_DISPOSABLE_MAC=1 sh packaging/macos/test-keychain.sh --disposable-test-account
+```
+
+This separate, ad hoc signed executable uses the app’s Keychain operations with test-only service and account names generated for each run. Its compiled query cannot address the app’s saved credential. It atomically creates a fresh item, verifies the first random value, replaces it with a second random value, verifies it, deletes the item and checks for absence. An initial collision stops the check without changing the existing item. The script reports only a fixed outcome. A successful run exits zero.
+
+After creation the check attempts cleanup on errors. A forced interruption or Keychain failure can leave a dummy item. Discard the test account afterward. This verifies the default Keychain operations in one process. Access across installed app upgrades and signing identities requires a separate release test. Normal builds, launch, smoke and ZIP acceptance never run this check.
+
 ## Signed distribution
 
 Use a trusted Mac with a Developer ID Application certificate and a preconfigured notarytool Keychain profile. The build requires a dotted three-part release version and a monotonically increasing numeric build number. Set `RT_SIGN_IDENTITY`, `RT_NOTARY_PROFILE`, `RT_VERSION` and `RT_BUILD` in that environment, then run `packaging/macos/release.sh`. No secret belongs in the repository or command history.
