@@ -9,6 +9,7 @@ unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER
 cargo fmt --all --check
 cargo test --locked --workspace
 python3 packaging/macos/test_acceptance.py
+python3 tests/test_continuous_voice.py
 python3 tests/score_voice.py --self-test
 python3 tests/score_voice.py docs/acoustic-replay.jsonl
 cargo clippy --locked --workspace --all-targets -- -D warnings

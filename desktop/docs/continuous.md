@@ -10,7 +10,9 @@ export RT_WORKER_BASE_URL=http://127.0.0.1:8088/v1 RT_WORKER_MODEL=qwen
 python3 tests/continuous_voice.py --turns 20 --binary target/release/realtime-desktop
 ```
 
-The harness rejects non-loopback endpoints and requires different foreground and worker ports. It passes only the local model settings and a temporary home and task directory to the service. It launches `--launcher` without API or live flags, verifies preview and local recognition, and fails on any desktop action. It uses neither a physical microphone nor a playback device. The test sends no credentials and starts no paid providers.
+The harness rejects non-loopback endpoints and requires different foreground and worker ports in the default mode. It passes only the local model settings and a temporary home and task directory to the service. It launches `--launcher` without API or live flags, verifies preview and local recognition, and fails on any desktop action. It uses neither a physical microphone nor a playback device. The test sends no credentials and starts no paid providers.
+
+For a control run, append `--no-workers`. This omits all task submissions, ignores worker endpoint settings and rejects any observed job. Use the same binary, server configuration, number of turns and speech fixtures. Alternate the order across paired runs to reduce warm-up bias. A server can retain state between sessions. The comparison measures behavior under these conditions and cannot isolate a particular scheduler or cache effect. Run `python3 tests/test_continuous_voice.py` to check the timing logic with simulated events.
 
 ## Session
 
@@ -44,9 +46,22 @@ The summary reports medians, nearest-rank p95 and maxima. A small sample can put
 | `recovery_pcm_ms` | Final transcript to PCM on the interrupting question only |
 | `rss_mib` | Sampled resident memory of the service and its Piper child, in MiB |
 
-The test requires every requested interruption to occur during generation, at least one turn with worker overlap and correct numeric results on every direct and context-dependent question. Output timing ends at the WebSocket. It excludes the audio device, speaker acoustics and browser scheduling.
+The test requires every requested interruption to occur during generation and correct numeric results on every direct and context-dependent question. In default mode all submitted tasks must finish with output and at least one speech fixture must overlap a running worker. Output timing ends at the WebSocket. It excludes the audio device, speaker acoustics and browser scheduling.
 
-On each ordinary reply the script samples Linux resident memory for the service and its one Piper child. It compares the median combined RSS in the second block with the last block, skipping first-use allocations. Growth over 96 MiB fails this short regression check. The samples can double-count shared pages and miss transient peaks. They exclude the two separately hosted model servers. A short stable run cannot rule out slower leaks.
+### Attributing a slow turn
+
+The new harness records these diagnostics without changing the service protocol.
+
+* `fixture_ms` starts at the first input frame and ends when the fixture and its requested reply milestone are complete. The next task submission, memory sample and wait for the next clear-audio event are outside this window.
+* `worker_overlap_ms` counts the time within each window when at least one job was observed running. Multiple active jobs count once. The fields cover the entire fixture, final transcript to first token, final transcript to first PCM and first token to first PCM. An absent PCM packet, or one arriving after the fixture ends on a token interruption, leaves the two PCM windows null. Task state arrives over the WebSocket and can lag actual computation.
+* `worker_overlap_turns` counts any overlap during a fixture, including interrupted stories. `worker_wait_turns` counts overlaps in each reply window across **ordinary turns only**. A worker can run while the speaker is talking and finish before the planner's reply is due.
+* `planner_starts_ms` lists every observed Model start event relative to the first input frame. `planner_attempts` counts all starts and `speculative_attempts` counts those preceding the final transcript. Event order resolves rounded timing ties. Successful conversational turns permit at most two speculative starts and one subsequent committed start.
+* `plan_reused` is inferred when output succeeds with the last start before the final. In this tool-free test that means a speculative request carried over. `reuse_lead_ms` measures its head start. This says nothing about provider-side prompt caching. `last_start_to_token_ms` includes any time generated text spent waiting for the transcript to commit. The `planner` summary covers ordinary turns.
+* `token_to_pcm_ms` includes generation up to a speakable phrase, speech synthesis and delivery to the socket. A delay here cannot be assigned to Piper alone.
+
+On each ordinary reply the script records Linux resident memory separately for the service and its one Piper child in `rss_mib.app` and `rss_mib.piper`. The summary compares the second and last four-reply blocks for each process and for the combined samples, skipping first-use allocations. Combined growth over 96 MiB fails this short regression check. The samples can double-count shared pages and miss transient peaks. They exclude the two separately hosted model servers. A short stable run cannot rule out slower leaks.
+
+**Earlier recordings below used a longer overlap window.** They counted task status changes through the next clear-audio event. A job submitted for the following fixture could therefore count against an already finished reply. Those historical totals cannot establish that a worker was active during first-token or first-audio latency.
 
 ## Two earlier 20-turn sessions
 
@@ -97,3 +112,5 @@ After the speech backlog and microphone restart fixes, the [extracted release](c
 | Interrupting final transcript to first PCM | 12 | 245.34 ms | 330.58 ms | 330.58 ms |
 
 Combined resident memory grew from 409.70 to 490.83 MiB between the second and last blocks. The app peaked at 213.10 MiB and the Piper child at 278.30 MiB in this run. The [isolated speech worker test](piper.md) examines how much memory the voice runtime retains over a longer series. The two model servers are outside both measurements.
+
+The three slowest ordinary first-audio arrivals were turns 11, 57 and 17. They took 808.06, 251.77 and 127.77 ms respectively from final transcript to first token. Once the first token arrived, each took a further 208–233 ms to deliver PCM. The recorded first-token interval accounts for most of the difference between these turns. The old trace has no request start times, server queue data or prompt-cache counters to identify the underlying cause.
