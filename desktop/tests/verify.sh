@@ -27,6 +27,8 @@ python3 tests/test_continuous_voice.py
 python3 tests/test_chrome_voice.py
 python3 -IB tests/test_placement_relay.py
 python3 -IB tests/test_mac_voice_preview.py
+python3 -IB tests/test_mac_calculator_panel.py
+python3 -IB tests/test_vision_overlap.py
 python3 tests/test_heldout_voice.py
 python3 tests/corrected_voice.py --remote --check
 python3 tests/test_compare_continuous.py

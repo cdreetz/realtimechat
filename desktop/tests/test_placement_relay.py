@@ -121,6 +121,14 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(r.Rejected):
             await self.relay._asr(text(r.COMMIT), True)
 
+    async def test_fixed_landmarks_distinguish_an_ambiguous_boundary(self):
+        await self.start_audio()
+        for tail in ("", "...", " x.", " explain"):
+            await self.relay._asr(transcript("Open Calculator and move it left and" + tail), False)
+        self.assertEqual([entry[1:3] for entry in self.relay.evidence],
+                         [["and", "sent"], ["dangling", "sent"], ["suffix", "held"], ["topic", "sent"]])
+        self.assertNotIn("Calculator", repr(self.relay.evidence))
+
     async def test_no_data_without_grant_and_commit(self):
         with self.assertRaises(r.Rejected):
             await self.relay._asr(transcript("Open"), False)
@@ -136,7 +144,8 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
     async def test_withheld_fragments_never_reach_helper_or_pass_as_final(self):
         await self.start_audio()
         good = transcript("Open Calculator.")
-        cases = ["Open Cali.", "Open Calculation", "Open calculator and view.",
+        cases = ["Open Cali.", "Open Calculation", "Open can.", "Open calculator and loo.",
+                 "Open calculator and view.",
                  "Open calculator and move it left and explain graph."]
         guesses = [transcript(value) for value in cases]
         out = Writer()
@@ -144,6 +153,11 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             await self.relay._pump(reader(framed(*guesses, good)), out, False, True)
         self.assertEqual(out.data, framed(good))
         self.assertEqual(self.relay.metrics["withheld"], len(guesses))
+        self.assertEqual([entry[1:3] for entry in self.relay.evidence],
+                         [["other", "held"], ["other", "held"], ["other", "held"],
+                          ["app", "held"], ["app", "held"],
+                          ["topic", "held"], ["app", "sent"]])
+        self.assertNotIn("graph", repr(self.relay.evidence))
         self.assertEqual(self.observer.await_count, 1)
         with self.assertRaisesRegex(r.Rejected, "asr_mismatch"):
             await self.relay._asr(transcript("Open Cali and stop."), False)

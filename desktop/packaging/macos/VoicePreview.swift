@@ -3,8 +3,8 @@ import CryptoKit
 import Foundation
 import WebKit
 
-/// Disposable WebKit fixture for --voice-preview only. The normal controller
-/// has neither a test entry point nor a source of synthetic input.
+/// The packaged launcher can run only the preview fixture. The separate
+/// Calculator test executable is compiled from source outside the bundle.
 @MainActor
 enum VoicePreview {
     private static let stages: Set<String> = [
@@ -13,8 +13,21 @@ enum VoicePreview {
         "proposal", "stop", "clean", "report"
     ]
 
+    private static var permitted: Bool {
+        #if RT_CALCULATOR_PANEL
+        CommandLine.arguments.count == 1
+        #else
+        Array(CommandLine.arguments.dropFirst()) == ["--voice-preview"]
+        #endif
+    }
+
+    static func pinned(_ pcm: Data) -> Bool {
+        pcm.count == 208022 && SHA256.hash(data: pcm).map({ String(format: "%02x", $0) }).joined()
+            == "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12"
+    }
+
     static func install(in configuration: WKWebViewConfiguration) {
-        guard Array(CommandLine.arguments.dropFirst()) == ["--voice-preview"] else { return }
+        guard permitted else { return }
         // Install before any page code. No graph can reach a device, including
         // during setup or after a failure. AppKit separately denies capture.
         let isolation = #"""
@@ -48,14 +61,22 @@ enum VoicePreview {
     static func run(in view: WKWebView, pcm: Data, completion: @escaping @MainActor ([String: Any]?) -> Void) {
         func fail(_ stage: String) {
             let code = stages.contains(stage) ? stage : "webkit"
+            #if RT_CALCULATOR_PANEL
+            completion(["error": code])
+            #else
             FileHandle.standardError.write(Data("VOICE_PREVIEW_FAILURE \(code)\n".utf8))
             completion(nil)
+            #endif
         }
-        guard Array(CommandLine.arguments.dropFirst()) == ["--voice-preview"],
-              view.url?.host == "127.0.0.1", view.url?.scheme == "http",
-              pcm.count == 208022, SHA256.hash(data: pcm).map({ String(format: "%02x", $0) }).joined()
-                == "22f30b8f87d52806564f32e750bd9666d0e2ce523322a2a34832cde7c61c6e12"
+        guard permitted, view.url?.host == "127.0.0.1", view.url?.scheme == "http", pinned(pcm)
         else { return fail("input") }
+        #if RT_CALCULATOR_PANEL
+        // Vary speech onset relative to the 20 ms audio packets, without
+        // changing a single speech sample or the shared preview policy.
+        let onset = ProcessInfo.processInfo.environment["RT_TEST_SILENCE_MS"] ?? "0"
+        guard let ms = Int(onset), [0, 20, 40, 60, 80].contains(ms) else { return fail("input") }
+        let pcm = Data(repeating: 0, count: ms * 48) + pcm
+        #endif
         view.callAsyncJavaScript(exercise, arguments: ["clip": pcm.base64EncodedString()],
                                  in: nil, in: .page) { result in
             guard case .success(let value) = result else { return fail("webkit") }
@@ -67,8 +88,15 @@ enum VoicePreview {
 
     // Reconstruct the report using fixed field names and scalar values only.
     private static func validated(_ data: [String: Any]) -> [String: Any]? {
-        let clock = ["transcript_ms", "open_ms", "place_ms", "final_ms", "answer_ms", "pcm_ms"]
-        let times = clock + ["followup_ms", "stop_ms"]
+        let times = ["transcript_ms", "open_ms", "place_ms", "final_ms", "answer_ms", "pcm_ms",
+                     "followup_ms", "stop_ms"]
+        #if RT_CALCULATOR_PANEL
+        // Preserve measurements on a late native operation for diagnosis.
+        // The external test must still fail, even if the follow-up succeeded.
+        let clock = ["transcript_ms", "final_ms", "answer_ms", "pcm_ms"]
+        #else
+        let clock = Array(times.prefix(6))
+        #endif
         let flags = ["recognized", "on_topic", "interrupted", "clean"]
         guard data.count == times.count + flags.count else { return nil }
         var result: [String: Any] = [:]
@@ -88,10 +116,58 @@ enum VoicePreview {
                   flag.boolValue else { return nil }
             result[key] = true
         }
+        #if RT_CALCULATOR_PANEL
+        guard let first = result["transcript_ms"] as? Double, let opened = result["open_ms"] as? Double,
+              let placed = result["place_ms"] as? Double, first <= opened, opened <= placed else { return nil }
+        #endif
         return result
     }
 
-    private static let exercise = #"""
+    #if RT_CALCULATOR_PANEL
+    private static let policy = #"""
+    const mode = "Live control", completed = "Done", proposal = "Open";
+    const receipts = [
+      ["Focused Calculator", "Calculator is already in front"],
+      ["Placed Calculator on the left without resizing."],
+      ["Placed Calculator in the top right without resizing."]
+    ];
+    const matchesReceipt = (i, detail) => receipts[i].includes(detail);
+    const matchesReply = text => text === receipts[2][0];
+    const verified = phase => window.webkit.messageHandlers.calculator.postMessage(phase);
+    function checkEarly(inTime) { if (!inTime) verified("late"); }
+    const pending = () => el("tentative").hidden;
+    // The ordinary panel has already authenticated. Enforce the fixed typed
+    // request and the incomplete, non-actionable fragment before sending.
+    let sentFollowup = false, sentFragment = false;
+    function checkControl(data) {
+      const m = JSON.parse(data);
+      if (m.type === "heartbeat" || (m.type === "stop" && turn === 4)) return;
+      if (turn === 1 && (m.type === "mic_prepare" || m.type === "mic_start" ||
+          (m.type === "tts" && m.enabled === false))) return;
+      if (turn === 2 && m.type === "mic" && m.enabled === false) return;
+      check(m.type === "text", "guard");
+      if (turn === 2) {
+        check(!sentFollowup && m.final === true && m.text === prompt, "followup");
+        sentFollowup = true;
+      } else {
+        check(turn === 3 && !sentFragment && m.final === false && m.text === proposal, "proposal");
+        sentFragment = true;
+      }
+    }
+    """#
+    #else
+    private static let policy = #"""
+    const mode = "Preview only", completed = "Previewed", proposal = "Open Calculator";
+    const matchesReceipt = (_, detail) => detail === "Preview only. No desktop changes.";
+    const matchesReply = text => text.startsWith("Preview only.");
+    function checkEarly(inTime) { check(inTime, "final"); }
+    const pending = () => !el("tentative").hidden;
+    function verified() {}
+    function checkControl() {}
+    """#
+    #endif
+
+    private static let exercise = policy + "\n" + #"""
     const el = id => document.getElementById(id);
     const now = () => performance.now();
     const elapsed = start => Math.round((now() - start) * 100) / 100;
@@ -107,7 +183,7 @@ enum VoicePreview {
     function safe() {
       return el("connection").classList.contains("online") &&
         el("connection").dataset.remote === "true" && !location.hash &&
-        el("mode").textContent === "Preview only" && el("approval").hidden &&
+        el("mode").textContent === mode && el("approval").hidden &&
         el("notice").hidden && !el("speech-link").textContent;
     }
     async function until(code, ready) {
@@ -123,14 +199,13 @@ enum VoicePreview {
     const labels = ["Open Calculator", "Move Calculator to the left", "Move Calculator to the top right"];
     const phases = ["open", "place", "followup"];
     const prompt = "Move it to the top right.";
-    const receipt = "Preview only. No desktop changes.";
     const log = el("messages"), steps = el("steps"), draft = el("text");
     const pressed = id => el(id).getAttribute("aria-pressed") === "true";
     const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility === "visible";
     const spoken = "open calculator and move it left and explain gravity";
     const ids = new Set();
     let socket, start, source, context, frames = 0, offset, partials = 0;
-    let turn = 1, expected = 0, running, model = false, answer = false, resting = false;
+    let turn = 1, expected = 0, running, early, model = false, answer = false, resting = false;
     let micOn = false, releasing = false, released = false, followup, followupDone = false;
     let stop, barrier = 0;
     const scheduled = new Set();
@@ -145,12 +220,11 @@ enum VoicePreview {
     const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
 
     // Observe the same controller frames that updated the panel. Never read
-    // outgoing text (including authentication), synthesize events on the
-    // socket, change a message or send a second copy.
+    // authentication, synthesize socket events or send a second copy.
     function action(m) {
       const i = expected, code = phases[i] || "clean";
-      check(i < 3 && turn === (i < 2 ? 1 : 2) && m.early === (i < 2), code);
-      check(i === 2 ? released : partials && !report.recognized, code);
+      check(i < 3 && turn === (i < 2 ? 1 : 2), code);
+      check(i === 2 ? released : partials > 0, code);
       check(m.action.app === "calculator" && (i === 0 ? m.action.kind === "open_app" :
         m.action.kind === "snap_window" && m.action.layout === (i === 1 ? "left" : "top_right")), code);
       const row = steps.children[i];
@@ -161,14 +235,17 @@ enum VoicePreview {
           row.classList.contains("running"), code);
         ids.add(m.id);
         running = m.id;
+        early = i < 2 && !report.recognized;
+        check(m.early === early, code);
         report[code + "_ms"] = elapsed(i === 2 ? followup : start);
       } else {
-        check(m.status === "done" && m.id === running && m.detail === receipt &&
-          row.matches("li.done") && row.querySelector("p").textContent === receipt &&
-          row.querySelector("small").textContent.startsWith("Previewed") &&
-          row.querySelector("small").textContent.includes("Early") === (i < 2), code);
+        check(m.status === "done" && m.id === running && m.early === early && matchesReceipt(i, m.detail) &&
+          row.matches("li.done") && row.querySelector("p").textContent === m.detail &&
+          row.querySelector("small").textContent.startsWith(completed) &&
+          row.querySelector("small").textContent.includes("Early") === early, code);
         running = null;
         expected++;
+        verified(code);
       }
     }
 
@@ -216,7 +293,8 @@ enum VoicePreview {
                 partials++;
               }
             } else {
-              check(expected === 2 && !running && partials >= 2, "final");
+              check(partials >= 2, "final");
+              checkEarly(expected === 2 && !running);
               report.final_ms = elapsed(start);
               report.recognized = (m.text.toLowerCase().match(/[a-z]+/g) || []).join(" ") === spoken;
               check(report.recognized && row?.matches(".user:not(.partial)") &&
@@ -224,7 +302,7 @@ enum VoicePreview {
             }
           } else {
             check(turn === 2 ? m.final && m.text === prompt :
-              turn === 3 && !m.final && m.text === labels[0], "followup");
+              turn === 3 && !m.final && m.text === proposal, "followup");
           }
         } else if (m.type === "reply") {
           if (turn === 1) {
@@ -239,7 +317,7 @@ enum VoicePreview {
           } else {
             check(turn === 2 && expected === 3 && !followupDone && !m.interrupted, "followup");
             if (m.final) {
-              check(m.text.startsWith("Preview only."), "followup");
+              check(matchesReply(m.text), "followup");
               followupDone = true;
             }
           }
@@ -322,7 +400,7 @@ enum VoicePreview {
           }
           check(Math.abs(elapsed(start) - frames * 20) < 300, "cadence");
           frames++;
-        }
+        } else checkControl(data);
         return send.call(this, data);
       };
 
@@ -388,9 +466,9 @@ enum VoicePreview {
       // follow the click, and the proposed action must never start.
       turn = 3;
       el("stream").click();
-      type(labels[0]);
-      await until("proposal", () => !el("tentative").hidden &&
-        log.lastElementChild?.matches(".user.partial") && el("status").textContent === "Reading…");
+      type(proposal);
+      await until("proposal", () => pending() && log.lastElementChild?.matches(".user.partial") &&
+        log.lastElementChild.querySelector("p").textContent === proposal && el("status").textContent === "Reading…");
       check(visible(el("stop")) && !el("stop").disabled);
       turn = 4;
       stop = now();

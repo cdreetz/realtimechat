@@ -145,11 +145,14 @@ class Observer:
         return state
 
     async def verify(self, step, detail):
-        start = monotonic()
         expected = {"open": ("Focused Calculator", "Calculator is already in front"),
                     "place": ("Placed Calculator on the left without resizing.",),
                     "followup": ("Placed Calculator in the top right without resizing.",)}
         require(detail in expected[step], "Unexpected native receipt.")
+        await self.readback(step)
+
+    async def readback(self, step):
+        start = monotonic()
         state = await self.check()
         expected_position = {"open": "original", "place": "placed", "followup": "top_right"}[step]
         require(state["focused"] and state[expected_position],
@@ -240,11 +243,12 @@ async def speak(args, helper, env, root, pcm, row, route, observer=None):
                     "Missing speech or conversation.")
     finally:
         row["relay"] = dict(relay.metrics)
+        row["evidence"] = relay.evidence
         if relay.reason:
             row["relay_refusal"] = relay.reason
 
 
-async def exercise(args, helper, env, root, pcm, row, route):
+async def exercise(args, helper, env, root, pcm, row, route, *, live_session=speak):
     if args.preview:
         return await speak(args, helper, env, root, pcm, row, route)
     row["stage"] = "window_snapshot"
@@ -257,18 +261,18 @@ async def exercise(args, helper, env, root, pcm, row, route):
         require(not row["initially_left"] or args.stop_after_open,
                 "Calculator already at target. No change requested.")
         try:
-            await speak(args, helper, env, root, pcm, row, route, observer)
+            await live_session(args, helper, env, root, pcm, row, route, observer)
         finally:
             row["restoration_started"] = True
             await observer.restore()
 
 
-def run(args, row):
+def run(args, row, *, prepare_host=prepare, live_session=speak):
     pcm = None if args.probe else recording(args.clip)
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory())).resolve()
         env = dict(HOME=str(root), PATH="/usr/bin:/bin", RT_STATE_DIR=str(root / "tasks"), RT_FORECASTS="0")
-        helper = prepare(args, root, env, row)
+        helper = prepare_host(args, root, env, row)
         route = None
         if not args.probe:
             row["stage"] = "private_tunnel"
@@ -282,7 +286,7 @@ def run(args, row):
             require(connect.health(process, monitor, port, token, "qwen", True) in connect.PRIVATE_VISION,
                     "Expected authenticated private profile.")
             route = port, token, lambda: connect.require_tunnel(process, monitor)
-        asyncio.run(exercise(args, helper, env, root, pcm, row, route))
+        asyncio.run(exercise(args, helper, env, root, pcm, row, route, live_session=live_session))
 
 
 if __name__ == "__main__":

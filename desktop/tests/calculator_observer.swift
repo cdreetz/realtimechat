@@ -8,6 +8,7 @@ import Security
 
 private enum Failure: String, Error {
     case request, session, access, calculator, foreground, windows, attributes
+    case appVisibility, appPath, codeLookup, codeRequirement, codeIdentity
     case display, identity, geometry, positionWrite, focusWrite
     case noAXWindow, multipleAXWindows, minimized, nonstandard, offSpace, ambiguousSurface
     case surfaceGeometry, surfaceIdentity
@@ -59,16 +60,17 @@ private func calculator() throws -> NSRunningApplication {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator")
     let base = "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
     let paths = [base, "/System/Cryptexes/App" + base, "/System/Volumes/Preboot/Cryptexes/App" + base]
-    guard apps.count == 1, let app = apps.first, app.processIdentifier > 1,
-          app.isFinishedLaunching, !app.isTerminated, !app.isHidden,
-          let path = app.executableURL?.path, paths.contains(path) else { throw Failure.calculator }
+    guard apps.count == 1, let app = apps.first, app.processIdentifier > 1 else { throw Failure.calculator }
+    guard app.isFinishedLaunching, !app.isTerminated, !app.isHidden else { throw Failure.appVisibility }
+    guard let path = app.executableURL?.path, paths.contains(path) else { throw Failure.appPath }
     let flags = SecCSFlags(rawValue: 0)
     let attrs = [kSecGuestAttributePid as String: NSNumber(value: app.processIdentifier)]
     var code: SecCode?, requirement: SecRequirement?
     guard SecCodeCopyGuestWithAttributes(nil, attrs as CFDictionary, flags, &code) == errSecSuccess,
-          let code, SecRequirementCreateWithString(#"anchor apple and identifier "com.apple.calculator""#
-              as CFString, flags, &requirement) == errSecSuccess, let requirement,
-          SecCodeCheckValidity(code, flags, requirement) == errSecSuccess else { throw Failure.calculator }
+          let code else { throw Failure.codeLookup }
+    guard SecRequirementCreateWithString(#"anchor apple and identifier "com.apple.calculator""#
+              as CFString, flags, &requirement) == errSecSuccess, let requirement else { throw Failure.codeRequirement }
+    guard SecCodeCheckValidity(code, flags, requirement) == errSecSuccess else { throw Failure.codeIdentity }
     return app
 }
 

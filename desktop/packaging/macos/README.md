@@ -189,6 +189,22 @@ python3 -IB tests/mac_bridge_disconnect.py "$ZIP" --sha256 "$DIGEST" --clip "$CL
 
 The test accepts one loopback connection without reading its contents, signals only its own extracted bridge and watches for the exact three processes to exit. The preview remains isolated from other app installations.
 
+## Check a real window through the conversation panel
+
+Use an isolated, unlocked test Mac. The [Calculator test](../../tests/mac_calculator_panel.py) compiles a separate WebKit controller and an independent macOS observer from this checkout. The controller loads the panel from the verified ZIP's helper. It requires a single visible, standard Calculator window on the main display with room to move left. Keep it away from the top left initially. The foreground app must be stable. Use the same trusted archive, digest, synthetic recording and isolated private server as above.
+
+```sh
+python3 -IB tests/mac_calculator_panel.py "$ZIP" --sha256 "$DIGEST" --probe
+python3 -IB tests/mac_calculator_panel.py "$ZIP" --sha256 "$DIGEST" \
+    --clip "$CLIP" --move-calculator "$SANDBOX_ID"
+```
+
+The first command checks access and window identity without moving anything. The second brings Calculator forward, requests left placement during the recorded speech and checks a typed “Move it to the top right.” It verifies the resulting positions, presses Stop during an incomplete draft and attempts to restore the original position and focus. Leave the desktop alone during the run. If identity changes, the observer can refuse restoration. Check both restoration flags before another run.
+
+Device capture and audible playback stay disabled. The controller can only feed the pinned clip. The relay forwards only literal command prefixes, drops known unstable fragments and rejects other mismatches. Adding `--silence-ms 60` inserts three silent audio frames before speech. Keep failures when comparing offsets. A late move fails the run even if the positions are correct. Timing starts at the first outgoing audio frame. Each evidence row records milliseconds since the relay saw audio, a fixed phrase category, delivery status, time spent checking it in milliseconds and whether the recognizer had received a commit.
+
+An app launched from Finder can have different permissions from the directly tested helper. Verify Finder access separately using **Check setup**.
+
 ## Test the exact ZIP
 
 Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs code from that ZIP. An ad hoc signature alone cannot authenticate the publisher. Supply a SHA-256 digest obtained independently from the builder when accepting a transferred artifact. Run the following from the desktop directory with Python 3 and the Xcode command line tools.

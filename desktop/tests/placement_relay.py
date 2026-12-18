@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import secrets
+from time import monotonic
 
 from websockets.frames import OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT
 from websockets.legacy.framing import Frame
@@ -21,7 +22,7 @@ COMMAND = "Open Calculator and move it left and explain gravity"
 # only literal prefixes. Count incomplete word omissions separately. Never
 # infer an action from a guess. Measure production timing in unfiltered preview.
 UNSTABLE = re.compile(
-    r"(?:open cal(?:i|c-|culate|culation)|open calculator and view|"
+    r"(?:open ca(?:n|li|lc-|lculate|lculation)|open calculator and (?:view|loo)|"
     r"open calculator and move it left and (?:x(?:-ray)?|explained|explain [gdr][a-z]{0,11}))"
     r"(?:[.]{1,3}|[,!?])?", re.I | re.ASCII)
 SYSTEM = ("Use the speaker's latest correction. Resolve follow-ups from the most recent exchange "
@@ -115,6 +116,8 @@ class Relay:
         self._server = None
         self.env = {}
         self.reason = None
+        self._start = None
+        self.evidence = []
         self.failed = asyncio.Event()
         self.metrics = dict(asr_connections=0, asr_bytes=0, asr_partials=0, asr_commits=0, withheld=0,
                             asr_finals=0, tts_connections=0, tts_speaks=0, tts_bytes=0,
@@ -281,11 +284,34 @@ class Relay:
             frame.write(writer.write, mask=sending)
             await writer.drain()
 
+    def _note(self, text, disposition, arrival):
+        # Fixed fixture landmarks only, never the hypothesis, its length
+        # or a hash of it. A guess can match a landmark and still be held.
+        if len(self.evidence) >= 64 or self._start is None:
+            return
+        pos = "other"
+        if text.isascii():
+            value = text.rstrip(".,!?").lower()
+            base = "open calculator"
+            for label, end in (("app", ""), ("move", " and move"), ("left", " and move it left"),
+                               ("and", " and move it left and"), ("topic", " and move it left and explain")):
+                if value == base + end or value.startswith(base + end + " "):
+                    pos = label
+            if pos == "and":
+                if value != base + " and move it left and":
+                    pos = "suffix"
+                elif value != text.lower():
+                    pos = "dangling"
+        self.evidence.append([round(1000 * (arrival - self._start)), pos, disposition,
+                              round(1000 * (monotonic() - arrival)), self.metrics["asr_commits"]])
+
     async def _asr(self, frame, sending):
         m = self.metrics
         if sending and frame.opcode == OP_BINARY:
             require(self._configured and not m["asr_commits"] and frame.data
                     and len(frame.data) % 960 == 0 and m["asr_bytes"] + len(frame.data) <= 12 * 48000)
+            if not m["asr_bytes"]:
+                self._start = monotonic()
             m["asr_bytes"] += len(frame.data)
             return
         require(frame.opcode == OP_TEXT)
@@ -302,14 +328,17 @@ class Relay:
         require(set(item) == {"type", "text", "final", "segment"} and item["type"] == "transcript"
                 and type(item["segment"]) is int and item["segment"] == 1 and type(item["final"]) is bool)
         final, text = item["final"], item["text"]
+        arrival = monotonic()
         require(m["asr_bytes"] and not m["asr_finals"] and (not final or m["asr_commits"]), "asr_order")
         if self._preview and not final:
             require(type(text) is str and len(text.encode()) <= 512, "asr_mismatch")
             m["asr_partials"] += 1
+            self._note(text, "sent", arrival)
             return
         if (not final and type(text) is str and not allowed(text, False)
                 and UNSTABLE.fullmatch(text) and m["withheld"] < 16):
             m["withheld"] += 1
+            self._note(text, "held", arrival)
             return False
         require(allowed(text, final), "asr_mismatch")
         if text and self._before is not None:
@@ -319,6 +348,7 @@ class Relay:
             except Exception:
                 raise Rejected("observer") from None
         m["asr_finals" if final else "asr_partials"] += 1
+        self._note(text, "final" if final else "sent", arrival)
 
     def _tts(self, frame, sending):
         m = self.metrics

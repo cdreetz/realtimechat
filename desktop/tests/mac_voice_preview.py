@@ -83,7 +83,7 @@ def prepare(args, root, env, row):
     return launcher, helper
 
 
-def result(line, status):
+def result(line, status, *, require_early=True):
     """Never return free-form app output, even on malformed or failed runs."""
     if status:
         code = re.fullmatch(rb"VOICE_PREVIEW_ERROR (setup|timeout|web|stopped|invalid|child|navigation|closed)\n", line)
@@ -99,14 +99,16 @@ def result(line, status):
     require(set(item) == set(TIMES + FLAGS) and all(item[key] is True for key in FLAGS),
             "Incomplete preview.")
     require(all(type(item[key]) in (int, float) and 0 <= item[key] <= TIMEOUT * 1000 for key in TIMES)
-            and all(item[a] <= item[b] for a, b in zip(CLOCK, CLOCK[1:]))
-            and item["place_ms"] < item["final_ms"], "Unexpected speech or preview timing.")
+            and item["transcript_ms"] <= item["open_ms"] <= item["place_ms"]
+            and item["transcript_ms"] <= item["final_ms"] <= item["answer_ms"] <= item["pcm_ms"]
+            and (not require_early or item["place_ms"] < item["final_ms"]), "Unexpected speech or preview timing.")
     return item
 
 
-def check_relay(relay):
+def check_relay(relay, *, filtered=False):
     m = relay.metrics
-    require(not relay.failed.is_set() and m["rejected"] == m["withheld"] == 0
+    require(not relay.failed.is_set() and m["rejected"] == 0
+            and 0 <= m["withheld"] <= (16 if filtered else 0)
             and m["asr_connections"] == m["asr_commits"] == m["asr_finals"] == 1
             and m["asr_partials"] >= 2 and m["asr_bytes"] > 0 and m["asr_bytes"] % 960 == 0
             and m["chat_requests"] == m["tts_connections"] == 1 and m["tts_bytes"] > 0
@@ -185,6 +187,7 @@ async def preview(launcher, root, env, pcm, route, row, *, via_bridge=False):
         check_relay(relay)
     finally:
         row["relay"] = dict(relay.metrics)
+        row["evidence"] = relay.evidence
         if relay.reason:
             row["relay_refusal"] = relay.reason
 

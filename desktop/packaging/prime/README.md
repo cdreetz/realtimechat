@@ -2,6 +2,19 @@
 
 Use the [gateway deployment guide](../../crates/gateway/README.md#start-from-the-h200-archive) for prerequisites, digest verification, first installation and the Mac tunnel. The archive targets an isolated Linux x86-64 CUDA 12 H200 host. Only the gateway on loopback port 9041 should be forwarded.
 
+## Reproduce a speech error during image inference
+
+Use the [overlap test](../../tests/vision_overlap.py) on an isolated private vision gateway with the test dependencies installed. Piper can produce different audio for the same sentence. Capture the test's synthetic audio before running the competing requests so a failed recognition can be repeated. Run from the desktop source directory with a new private directory on the Linux server.
+
+```sh
+fixtures=$(mktemp -d)
+python -IB tests/vision_overlap.py --capture-seed "$fixtures/voice.seed" --repeats 3
+# Set DIGEST to pcm_sha256 from the preceding report.
+python -IB tests/vision_overlap.py --load-seed "$fixtures/voice.seed" --seed-sha256 "$DIGEST" --repeats 3
+```
+
+Pin the digest of the PCM payload. The tagged file has its own, different digest. Only use this test's synthetic files. A replay reuses the recorded input while the separate synthesis request runs normally. Reports count substitutions, omissions, insertions and repetitions without saving the response text. Repeats measure consistency for one recording. Count distinct recordings separately to evaluate recognition across voices or renderings.
+
 ## Select a profile
 
 For a fresh sandbox, pass `--private-vision` to `packaging/macos/provision.py` to add a separate image model. The default provision command keeps text chat, workers and speech. For a manual launch, set `RT_PRIVATE_VISION=1` on the verified `bootstrap.sh` process. Use a clean shell with no custom paths, upstream overrides or hosted planner settings. Direct `serve.sh` launches cannot enable the private vision profile.
