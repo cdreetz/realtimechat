@@ -1034,6 +1034,22 @@ impl Session {
         }
     }
 
+    fn cancel_early_action(&mut self, id: u64) {
+        // The engine has already retired this ID. Do not report an action
+        // result or reset the turn that will dispatch the corrected request.
+        if let Some(op) = self.active.take_if(|op| op.id == id && op.early) {
+            // A blocking host call can outlive its async wrapper. Publish
+            // cancellation before aborting it or starting a replacement.
+            op.cancelled.store(true, Ordering::Release);
+            let update = op.update(
+                "cancelled",
+                "Request changed. An action already sent to the OS may finish.",
+            );
+            drop(op);
+            self.emit(update);
+        }
+    }
+
     fn reset(&mut self) {
         self.cancel_plan();
         self.drop_voice();
@@ -1087,6 +1103,7 @@ impl Session {
                         self.cancel_plan()
                     }
                 }
+                Effect::CancelAction { id } => self.cancel_early_action(id),
                 Effect::Plan { id, text, .. } => {
                     self.cancel_plan();
                     let Some(model) = self.cfg.chat.clone() else {
@@ -1115,6 +1132,11 @@ impl Session {
                     ));
                 }
                 Effect::Execute { id, action, early } => {
+                    // A model result or transcript can win select! just before
+                    // /stop publishes its watch update on another thread.
+                    let Some(cancelled) = self.cfg.begin_operation() else {
+                        return;
+                    };
                     // Engine counters restart on reconnect. An approval from a
                     // previous panel must not match a new operation. IDs remain
                     // exact JS integers, and exhaustion fails closed.
@@ -1140,7 +1162,7 @@ impl Session {
                         early,
                         start: Instant::now(),
                         work: None,
-                        cancelled: self.cfg.lifetime.operation_flag(),
+                        cancelled,
                         destination: None,
                     };
                     let reserve = if let Action::TypeText { app, .. } = &op.action {
@@ -1256,6 +1278,9 @@ impl Session {
             return;
         }
         let Some(op) = &mut self.active else { return };
+        if op.cancelled.load(Ordering::Acquire) {
+            return;
+        }
         let target = op.destination.take();
         let action = op.action.clone();
         let id = op.id;
@@ -1392,6 +1417,96 @@ mod tests {
         (Session::new(cfg, tx, outbound), output)
     }
 
+    #[tokio::test]
+    async fn correction_cancels_only_the_early_host_operation_and_keeps_the_turn() {
+        for corrected_on_final in [false, true] {
+            let (mut s, mut output) = session().await;
+            let (tx, mut events) = mpsc::channel(4);
+            s.tx = tx;
+            let text = |text: &str, done| Client::Text {
+                text: text.to_owned(),
+                done,
+            };
+            // No yield on the single-threaded runtime until after replacement.
+            // The first preview task cannot publish a result before cancellation.
+            s.client(text("Open Terminal", false));
+            s.client(text("Open Terminal and", false));
+            let early = s.active.as_ref().expect("early launch");
+            assert!(early.early && early.work.is_some());
+            assert_eq!(early.action, Action::OpenApp { app: App::Terminal });
+            let (id, wire_id, flag) = (early.id, early.wire_id, early.cancelled.clone());
+            let speech = s.speech_generation;
+            s.cancel_early_action(id + 1);
+            assert!(!flag.load(Ordering::Acquire));
+            while output.try_recv().is_ok() {}
+
+            let correction = "Open Terminal, actually open Calculator";
+            s.client(text(correction, corrected_on_final));
+            assert!(flag.load(Ordering::Acquire));
+            if !corrected_on_final {
+                assert!(s.active.is_none() && s.turn.typed);
+                s.client(text(correction, true));
+            }
+            assert_eq!(s.speech_generation, speech);
+            assert_eq!(s.engine.stats().turns, 1);
+            assert_eq!(s.turn.input, correction);
+            assert!(s.turn.first_action && s.turn.results.is_empty());
+            let replacement = s.active.as_ref().expect("corrected launch");
+            assert!(!replacement.early);
+            assert_eq!(
+                replacement.action,
+                Action::OpenApp {
+                    app: App::Calculator
+                }
+            );
+            let (next, wire_next) = (replacement.id, replacement.wire_id);
+            assert_ne!(next, id);
+            assert_ne!(wire_next, wire_id);
+            let mut actions = Vec::new();
+            while let Ok(frame) = output.try_recv() {
+                let Message::Text(raw) = frame else {
+                    panic!("unexpected audio")
+                };
+                let event = serde_json::from_str::<Value>(&raw).unwrap();
+                match event["type"].as_str().unwrap() {
+                    "action" => actions.push(event),
+                    "transcript" | "preview" | "state" => (),
+                    _ => panic!("unexpected reset or output during correction"),
+                }
+            }
+            assert_eq!(actions.len(), 2);
+            assert_eq!(actions[0]["id"], wire_id);
+            assert_eq!(actions[0]["status"], "cancelled");
+            assert_eq!(actions[0]["early"], true);
+            assert!(actions[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("OS may finish"));
+            assert_eq!(actions[1]["id"], wire_next);
+            assert_eq!(actions[1]["status"], "running");
+
+            // A delayed completion from a nonabortable OS call cannot close
+            // the replacement. Nor can a cancel aimed at a committed action.
+            s.handle(Event::Host {
+                id,
+                result: Ok("old result".into()),
+            });
+            s.cancel_early_action(next);
+            assert_eq!(s.active.as_ref().unwrap().id, next);
+            assert!(s.turn.results.is_empty() && output.try_recv().is_err());
+            let result = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(&result, Event::Host { id, .. } if *id == next));
+            s.handle(result);
+            assert!(s.active.is_none() && s.plan.is_none());
+            assert_eq!(s.history.len(), 2);
+            assert_eq!(s.history[0]["content"], correction);
+            assert_eq!(s.history[1]["content"], "Preview only. No desktop changes.");
+        }
+    }
+
     #[test]
     fn flapping_speech_is_bounded_even_when_each_handshake_succeeds() {
         let mut r = Recovery::default();
@@ -1496,6 +1611,74 @@ mod tests {
             assert!(cancelled.load(Ordering::Acquire));
             s.client(Client::Approve { id, allow: true });
             assert!(s.active.is_none() && s.turn.results.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn native_stop_fences_host_work_before_the_session_polls_its_watch() {
+        for case in ["approval", "running", "model"] {
+            let (mut s, mut output) = session().await;
+            let cfg = s.cfg.clone();
+            let _lease = crate::Controller::claim(&cfg.controller, &cfg.lifetime).unwrap();
+            let mut emergency = cfg.stop.subscribe();
+            let command = |text: &str| Client::Text {
+                text: text.into(),
+                done: true,
+            };
+            s.client(command(match case {
+                "approval" => "type into notes: hello",
+                "running" => "Open Notes",
+                _ => "Use the open_app tool to launch the calculator.",
+            }));
+            if case != "model" {
+                let op = s.active.as_ref().unwrap();
+                assert_eq!(op.work.is_some(), case == "running");
+                assert!(!op.cancelled.load(Ordering::Acquire));
+            }
+            while output.try_recv().is_ok() {}
+
+            // Poll the real handler through publication, without yielding to
+            // the session or any preview workers until the receipt is sent.
+            let mut headers = crate::HeaderMap::new();
+            headers.insert(
+                crate::header::AUTHORIZATION,
+                format!("Bearer {}", cfg.token).parse().unwrap(),
+            );
+            let stop = crate::stop(headers, crate::State(cfg.clone()));
+            tokio::pin!(stop);
+            assert!(futures_util::poll!(stop.as_mut()).is_pending());
+            assert!(emergency.has_changed().unwrap());
+            assert!(s.awaiting_stop.is_none());
+            if case == "model" {
+                let id = s.plan.as_ref().unwrap().0;
+                s.handle(Event::Model(Input::ModelDone {
+                    id,
+                    calls: vec![Action::OpenApp {
+                        app: App::Calculator,
+                    }],
+                }));
+                assert_eq!(s.engine.stats().actions, 1);
+                assert!(s.active.is_none());
+            } else {
+                let op = s.active.as_ref().unwrap();
+                assert!(op.cancelled.load(Ordering::Acquire));
+                if case == "approval" {
+                    let id = op.wire_id;
+                    s.client(Client::Approve { id, allow: true });
+                    assert!(s.active.as_ref().unwrap().work.is_none());
+                }
+            }
+            assert!(output.try_recv().is_err(), "{case}");
+
+            let sequence = *emergency.borrow_and_update();
+            s.native_stop(sequence);
+            assert!(s.active.is_none());
+            let id = s.awaiting_stop.as_ref().unwrap().1.clone();
+            s.client(Client::AckStop { id });
+            assert_eq!(stop.await, crate::StatusCode::NO_CONTENT);
+            s.client(command("Open Calculator"));
+            let fresh = s.active.as_ref().unwrap();
+            assert!(fresh.work.is_some() && !fresh.cancelled.load(Ordering::Acquire));
         }
     }
 

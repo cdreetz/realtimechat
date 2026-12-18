@@ -73,14 +73,18 @@ impl Lifetime {
         flag
     }
 
+    fn cancel_active(&self) {
+        if let Some(flag) = self.active.lock().unwrap().upgrade() {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
     fn revoke(&self) {
         if self.revoked.swap(true, Ordering::AcqRel) {
             return;
         }
         self.host.close();
-        if let Some(flag) = self.active.lock().unwrap().upgrade() {
-            flag.store(true, Ordering::Release);
-        }
+        self.cancel_active();
         self.wake.send_replace(());
     }
 
@@ -206,6 +210,16 @@ fn setting(name: &str, fallback: &str) -> String {
 }
 
 impl Config {
+    // Serialize host admission with /stop. Both take controller before
+    // lifetime.active. An expired receipt still blocks the old controller.
+    fn begin_operation(&self) -> Option<Arc<AtomicBool>> {
+        let controller = self.controller.lock().unwrap();
+        if controller.pending.is_some() || self.lifetime.revoked() {
+            return None;
+        }
+        Some(self.lifetime.operation_flag())
+    }
+
     fn local_asr(&self) -> bool {
         #[cfg(feature = "local-asr")]
         {
@@ -491,6 +505,9 @@ async fn stop(headers: HeaderMap, State(config): State<Arc<Config>>) -> StatusCo
     }
     let (mut stopped, id, deadline) = {
         let mut controller = config.controller.lock().unwrap();
+        // The session may already be handling an approval on another thread.
+        // Cancel the registered worker before publishing the input barrier.
+        config.lifetime.cancel_active();
         let mut id = 0;
         config.stop.send_modify(|n| {
             *n += 1;

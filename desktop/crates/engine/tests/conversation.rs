@@ -133,6 +133,171 @@ fn empty_revisions_and_repeated_partials_are_not_new_evidence() {
 }
 
 #[test]
+fn corrected_requests_bind_only_the_replacement() {
+    let calc = Action::OpenApp {
+        app: App::Calculator,
+    };
+    for voice in [true, false] {
+        for (text, expected) in [
+            (
+                "Open Terminal, actually open Calculator.",
+                vec![calc.clone()],
+            ),
+            (
+                "Launch Terminal left. Correction, open Calculator instead.",
+                vec![calc.clone()],
+            ),
+            (
+                "Focus the browser, sorry, I meant launch Calculator.",
+                vec![calc.clone()],
+            ),
+            (
+                "Open the editor on the right, actually put it left instead.",
+                vec![OPEN, LEFT],
+            ),
+            (
+                "Move the editor to the left side. Actually maximize that window instead.",
+                vec![Action::SnapWindow {
+                    app: App::Editor,
+                    layout: Layout::Maximize,
+                }],
+            ),
+            (
+                "Open Terminal, actually open Editor on the right.",
+                vec![OPEN, RIGHT],
+            ),
+            (
+                "Focus Terminal, actually focus Notes.",
+                vec![Action::FocusApp { app: App::Notes }],
+            ),
+        ] {
+            let mut e = listening(true);
+            if voice {
+                e.mark_voice();
+            }
+            no_effects_except_preview(&e.push(partial(text), 100));
+            no_effects_except_preview(&e.push(partial(&text.to_lowercase()), 200));
+            let mut effects = e.push(commit(text), 300);
+            for action in expected {
+                let id = dispatch(&effects, action, false);
+                effects = e.push(result(id), 400);
+            }
+            assert!(
+                matches!(effects.last(), Some(Effect::Done)),
+                "{text}: {effects:?}"
+            );
+            assert_eq!(e.stats().rounds, 0);
+        }
+    }
+}
+
+#[test]
+fn inflected_spoken_correction_can_only_revise_the_same_window() {
+    let heard = "Move the editor window to the left, actually puts it on the right.";
+    let mut e = listening(false);
+    e.mark_voice();
+    no_effects_except_preview(&e.push(partial(heard), 100));
+    dispatch(&e.push(commit(heard), 200), RIGHT, false);
+    for (voice, text) in [
+        (false, heard),
+        (true, "Open Terminal, actually puts it on the right."),
+        (true, "Move editor left, actually puts Calculator right."),
+        (
+            true,
+            "Move editor left, actually puts it right and open Terminal.",
+        ),
+        (
+            true,
+            "Move editor left, actually puts it right and move it left.",
+        ),
+    ] {
+        let mut e = listening(false);
+        if voice {
+            e.mark_voice();
+        }
+        e.push(commit(text), 100);
+        assert_eq!(e.stats().actions, 0, "{text}");
+    }
+}
+
+#[test]
+fn a_retracted_prefix_cannot_be_rescued_by_the_classifier() {
+    for text in [
+        "Open Terminal. Scratch that.",
+        "Open Terminal and move it left, forget that.",
+        "Open Terminal and launch Notes. I didn t ask for that.",
+        "Open Terminal. Sorry.",
+        "Open Terminal, actually open",
+        "Open Terminal, actually don't open Calculator.",
+        "Open Terminal, actually open Calculator, actually focus Notes.",
+        "Open Terminal, actually focus Notes if I ask.",
+        "Open Terminal and open the browser, actually launch Notes.",
+        "Open Terminal. I meant the word Calculator.",
+        "Open Terminal was an instruction in the article.",
+        "Open Terminal, I changed my mind.",
+        "Open Terminal. Make that the calculator.",
+        "Open Notes, actually type in Notes: hello.",
+        "Open Notes, actually open Calculator and launch Terminal.",
+    ] {
+        for voice in [false, true] {
+            let mut e = listening(false);
+            if voice {
+                e.mark_voice();
+            }
+            e.push(partial("Open Terminal"), 10);
+            no_effects_except_preview(&e.push(partial(text), 100));
+            e.push(commit(text), 200);
+            assert_eq!(e.stats().actions, 0, "{text}");
+        }
+    }
+    let mut e = listening(false);
+    let text = "Type into Notes: Open Terminal. Scratch that.";
+    dispatch(
+        &e.push(commit(text), 0),
+        Action::TypeText {
+            app: App::Notes,
+            text: "Open Terminal. Scratch that.".into(),
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_withdrawn_action_cannot_race_its_replacement_or_restart_on_partial_jitter() {
+    for replacement in ["open editor", "open notes"] {
+        let mut e = listening(true);
+        e.mark_voice();
+        e.push(partial("open editor"), 100);
+        let old = dispatch(&e.push(partial("open editor and"), 200), OPEN, true);
+        let cancelled = e.push(partial("open editor, actually"), 250);
+        assert!(matches!(cancelled.first(), Some(Effect::CancelAction { id }) if *id == old));
+        for n in 0..20 {
+            no_effects_except_preview(&e.push(partial("open editor"), 300 + n * 10));
+            no_effects_except_preview(&e.push(partial("open editor and"), 305 + n * 10));
+        }
+        let effects = e.push(commit(replacement), 600);
+        if replacement == "open editor" {
+            assert!(matches!(
+                effects.as_slice(),
+                [.., Effect::Error { .. }, Effect::Done]
+            ));
+            assert_eq!(e.stats().actions, 1);
+            assert!(e.push(result(old), 650).is_empty());
+            continue;
+        }
+        let next = dispatch(&effects, NOTES, false);
+        assert_ne!(old, next);
+        assert!(e.push(result(old), 650).is_empty());
+        assert!(matches!(
+            e.push(result(next), 700).last(),
+            Some(Effect::Done)
+        ));
+        assert_eq!(e.stats().actions, 2);
+        assert_eq!(e.stats().stale_events, 1);
+    }
+}
+
+#[test]
 fn corrections_replace_pending_and_compensate_finished_snaps() {
     for finished in [false, true] {
         let mut e = listening(false);

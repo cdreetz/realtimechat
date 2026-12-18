@@ -15,6 +15,8 @@ python3 packaging/macos/test_acceptance.py
 python3 packaging/macos/test_connect.py
 python3 packaging/macos/test_check_cpu.py
 python3 tests/test_continuous_voice.py
+python3 tests/test_heldout_voice.py
+python3 tests/corrected_voice.py --remote --check
 python3 tests/test_compare_continuous.py
 python3 tests/score_voice.py --self-test
 python3 tests/score_voice.py docs/acoustic-replay.jsonl

@@ -4,6 +4,8 @@ RT_REMOTE_MODEL and RT_REMOTE_API_KEY for a private gateway or SSH tunnel.
 No scoring targets are sent to the app. Run both binaries with the same voice
 environment. Compare corpus and per-turn audio hashes before comparing latency.
 The default fixture voice is eSpeak. --voice piper only changes input synthesis.
+Every dispatched action counts, including withdrawn early work. The completed
+previews must also match exactly. Correction cue diagnostics do not affect scores.
 """
 import argparse
 import ast
@@ -81,6 +83,19 @@ def answer_ok(text, expected):
     tokens = set(words(text))
     domain = next(group for group in LABELS if expected in group)
     return tokens & domain == {expected} and not tokens & {"not", "never", "no", "isn", "wasn"}
+
+
+def correction_evidence(case, transcript):
+    """Look for the spoken marker and the revised answer/layout after it."""
+    _, split, revision = case.text.partition("|")
+    if not split:
+        return None
+    marker = words(revision)[0]
+    target = case.target or case.actions[-1].split(".")[-1]
+    heard = words(transcript)
+    present = marker in heard
+    return dict(marker=marker, target=target, marker_heard=present,
+                target_after_marker=present and target in heard[heard.index(marker) + 1:])
 
 
 def synthetic_answer(text):
@@ -194,7 +209,10 @@ def synthesize(case, audio=cv.audio):
 class Trial(cv.Turn):
     parts: list = field(default_factory=list)
     requests: list = field(default_factory=list)
-    pending: set = field(default_factory=set)
+    pending: dict = field(default_factory=dict)
+    completed: list = field(default_factory=list)
+    cancelled: list = field(default_factory=list)
+    latest: str = ""
     correction: float = 0
     audio_hash: str = ""
     fixture_frames: int = 0
@@ -211,9 +229,11 @@ class Harness(cv.Probe):
     def __init__(self, ws, pid, show_answers=False, remote=False):
         super().__init__(ws, pid, workers=False, remote=remote)
         self.show_answers = show_answers
+        self.seen = set()
         self.current = self.mic_failure = None
         self.counts = Counter(mic_starts=0, stops=0, mic_on=0, mic_off=0,
-                              clear_audio=0, partials=0, finals=0, frames_sent=0)
+                              clear_audio=0, partials=0, finals=0, frames_sent=0,
+                              completed_actions=0, cancelled_actions=0)
 
     def failure(self):
         # Before clear_audio the previous reply may still be active while
@@ -263,24 +283,45 @@ class Harness(cv.Probe):
             self.counts["clear_audio"] += 1
         elif event["type"] == "transcript":
             self.counts["finals" if event["final"] else "partials"] += 1
+            if turn:
+                turn.latest = event["text"]
         if event["type"] == "action":
             require(turn, "action outside a turn")
-            ident, status = event["id"], event["status"]
+            ident, status = event.get("id"), event.get("status")
+            action, early = event.get("action"), event.get("early")
+            require(type(ident) is int and ident > 0 and type(early) is bool
+                    and isinstance(action, dict), "invalid action metadata")
             if status == "running":
                 require(ident not in self.seen, "duplicate running event")
+                fields = {"open_app": {"kind", "app"}, "focus_app": {"kind", "app"},
+                          "snap_window": {"kind", "app", "layout"}, "describe_desktop": {"kind"}}
+                require(all(isinstance(v, str) and v.isidentifier() for v in action.values())
+                        and action.keys() == fields.get(action.get("kind")), "unexpected action payload")
                 self.seen.add(ident)
-                turn.pending.add(ident)
-                action = event["action"]
                 label = ".".join(action[k] for k in ("kind", "app", "layout") if k in action)
-                turn.requests.append(dict(label=label, at_ms=ms(turn.started, now),
-                                          early=event["early"], before_revision=not turn.correction))
+                request = dict(id=ident, label=label, at_ms=ms(turn.started, now), early=early,
+                               before_revision=not turn.correction, status=status)
+                cue = correction_evidence(CASES[turn.number - 1], turn.latest)
+                if cue:
+                    request["target_after_marker"] = bool(turn.correction) and cue["target_after_marker"]
+                turn.requests.append(request)
+                turn.pending[ident] = (action, request)
             else:
-                # No approvals, state-changing controls or sensitive payloads.
-                require(status == "done" and ident in turn.pending, "unexpected action lifecycle")
-                if self.remote:
+                require(status in ("done", "cancelled") and ident in turn.pending,
+                        "unexpected action lifecycle")
+                original, request = turn.pending[ident]
+                require(original == action and early is request["early"], "mismatched action metadata")
+                if status == "done":
                     require(event.get("detail") == "Preview only. No desktop changes.",
                             "missing action preview confirmation")
-                turn.pending.remove(ident)
+                    turn.completed.append(request["label"])
+                    self.counts["completed_actions"] += 1
+                else:
+                    require(early, "cancelled a committed action")
+                    turn.cancelled.append(request["label"])
+                    self.counts["cancelled_actions"] += 1
+                request.update(status=status, terminal_ms=ms(turn.started, now))
+                del turn.pending[ident]
             return
         if turn and turn.prompt == "revision" and event.get("label") == "Model start":
             # A corrected command may require a tool follow-up after a preview.
@@ -302,6 +343,7 @@ class Harness(cv.Probe):
         row = dict(turn=turn.number, kind=case.kind, reference=case.text.replace("|", " "),
                    pcm_sha256=turn.audio_hash, heard=[turn.heard] if turn.final else [],
                    partials=turn.parts, expected=list(case.actions), actions=actions,
+                   completed_actions=turn.completed, cancelled_actions=turn.cancelled,
                    early=any(item["early"] for item in turn.requests), requests=turn.requests,
                    revision_ms=ms(turn.started, turn.correction), planner_attempts=len(turn.starts),
                    planner_starts_ms=[ms(turn.started, start) for start in turn.starts],
@@ -312,7 +354,13 @@ class Harness(cv.Probe):
                        stop_to_clear_ms=ms(turn.fixture_end, when))
         else:
             _, outcome, transcript = classify(row)
+            _, preview_outcome, _ = classify({**row, "actions": turn.completed})
+            row["preview_outcome"] = preview_outcome
+            cue = correction_evidence(case, turn.latest)
+            if cue:
+                row["correction_cue"] = cue
             hit = outcome == ("complete" if case.actions else "quiet")
+            hit &= turn.completed == list(case.actions)
             if case.actions:
                 # Even the correct new placement cannot be requested before
                 # the revised audio arrives. A shared launch prefix is allowed.
@@ -356,7 +404,6 @@ class Harness(cv.Probe):
             await asyncio.sleep(.01)
 
     async def drive(self, fixtures, turns):
-        self.seen = set()
         await self.send(type="tts", enabled=True)
         tick = monotonic()
         for index, (frames, split) in enumerate(fixtures):
@@ -405,6 +452,9 @@ def summarize(rows, counts, remote=False):
            scores={k: [passed[k], v] for k, v in totals.items()},
            follow_answers=sum(r.get("answer_hit", False) for r in dialog if r["kind"] == "follow"),
            revision_outcomes=dict(Counter(r["outcome"] for r in rows if r["kind"] == "revision")),
+           preview_outcomes=dict(Counter(r["preview_outcome"] for r in rows if r["kind"] == "revision")),
+           missing_correction_evidence=[r["turn"] for r in rows
+                                        if "correction_cue" in r and not r["correction_cue"]["target_after_marker"]],
            planner=dict(eligible=len(eligible), attempts=attempts, reused=reused,
                         discarded=attempts - len(eligible)),
            final_to_token_ms=cv.distribution(dialog, "final_to_token_ms"),

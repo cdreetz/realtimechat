@@ -3,6 +3,7 @@
 
 pub use intent::blocks_command;
 use rt_protocol::{Action, App};
+pub use veto::retracts_or_reports;
 
 /// Transcript updates replace the entire current hypothesis. All IDs are
 /// engine-generated and unique for the lifetime of this session.
@@ -31,6 +32,11 @@ pub enum Effect {
         speculative: bool,
     },
     CancelPlan {
+        id: u64,
+    },
+    /// A revised transcript withdrew this early action. Signal its host
+    /// cancellation flag and ignore late completions without ending the turn.
+    CancelAction {
         id: u64,
     },
     /// Show candidate actions without executing them.
@@ -68,6 +74,7 @@ mod recorded;
 mod speculation;
 mod speech;
 pub mod vad;
+mod veto;
 
 use intent::Intent;
 use speech::Phrases;
@@ -125,6 +132,7 @@ struct Turn {
     rounds: usize,
     pending: VecDeque<Action>,
     active: Option<u64>,
+    withdrawn: Option<Action>,
     attempted: Vec<Action>,
     last_result: Option<String>,
     failed: bool,
@@ -298,6 +306,25 @@ impl Engine {
             self.turn.text.push_str(text);
         }
         let next = intent::parse(text, is_final, self.turn.voice);
+        // Only early actions can be active while listening. A revision can
+        // invalidate one even when the replacement is still incomplete.
+        if let Some(id) = self.turn.active {
+            let valid = if is_final && !next.complete {
+                &next.actions[..next.settled]
+            } else {
+                &next.actions
+            };
+            if !self
+                .turn
+                .attempted
+                .last()
+                .is_some_and(|a| valid.contains(a))
+            {
+                self.turn.active = None;
+                self.turn.withdrawn = self.turn.attempted.pop();
+                out.push(Effect::CancelAction { id });
+            }
+        }
         let agreed = next
             .actions
             .iter()
@@ -321,7 +348,11 @@ impl Engine {
         // A final binds the remaining actions. A live speculation for exactly
         // this text already includes the host state from completed early calls.
         self.turn.pending.clear();
-        let count = if !is_final {
+        // After withdrawing an in-flight command, await the final before
+        // retrying anything. Oscillating partials cannot keep redispatching.
+        let count = if !is_final && self.turn.withdrawn.is_some() {
+            0
+        } else if !is_final {
             agreed
         } else if next.complete {
             next.actions.len()
@@ -388,7 +419,20 @@ impl Engine {
                 self.stats.deduplicated += 1;
                 continue;
             }
-            if self.turn.attempted.len() == MAX_ACTIONS {
+            if matches!(action, Action::OpenApp { .. })
+                && self.turn.withdrawn.as_ref() == Some(&action)
+            {
+                // The old process may still be starting. A second launch
+                // can create a duplicate window before the first is visible.
+                out.push(Effect::Error {
+                    message: "Launch interrupted. Check whether the app opened before retrying."
+                        .into(),
+                });
+                self.finish(out);
+                return;
+            }
+            if self.turn.attempted.len() + usize::from(self.turn.withdrawn.is_some()) >= MAX_ACTIONS
+            {
                 self.interrupt(out);
                 out.push(Effect::Error {
                     message: "Action limit reached.".into(),

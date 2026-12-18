@@ -192,11 +192,116 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         result.actions.push(Action::DescribeDesktop);
         return result;
     }
-    if words.iter().copied().any(blocks_command) {
+    if let Some((left, right)) = correction(words) {
+        return replace(left, right, voice).unwrap_or_default();
+    }
+    if veto(words) {
         return result;
     }
+    clauses(words, None, voice, is_final, tokens.last() == Some(&"|"))
+}
 
-    let mut previous_app = None;
+fn veto(words: &[&str]) -> bool {
+    if words.iter().copied().any(blocks_command) {
+        return true;
+    }
+    // Match the planner's word boundaries even for "scratch, that" and
+    // "didn-t". Keep punctuation available to the clause parser itself.
+    let plain: Vec<_> = words
+        .iter()
+        .flat_map(|word| {
+            word.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’'))
+                .filter(|s| !s.is_empty())
+        })
+        .collect();
+    super::retracts_or_reports(&plain)
+}
+
+fn correction<'a>(words: &'a [&'a str]) -> Option<(&'a [&'a str], &'a [&'a str])> {
+    for i in 0..words.len() {
+        let right = match &words[i..] {
+            ["actually" | "correction", rest @ ..] | ["i", "mean" | "meant", rest @ ..] => rest,
+            _ => continue,
+        };
+        let left = &words[..i];
+        let left = left.strip_suffix(&["|"]).unwrap_or(left);
+        let left = left.strip_suffix(&["sorry"]).unwrap_or(left);
+        let left = left.strip_suffix(&["|"]).unwrap_or(left);
+        let right = right.strip_prefix(&["|"]).unwrap_or(right);
+        let right = right.strip_suffix(&["instead"]).unwrap_or(right);
+        return Some((left, right));
+    }
+    None
+}
+
+fn target(action: &Action) -> Option<App> {
+    match action {
+        Action::OpenApp { app } | Action::FocusApp { app } | Action::SnapWindow { app, .. } => {
+            Some(*app)
+        }
+        _ => None,
+    }
+}
+
+// Bind a single explicit replacement to a complete, single-app request.
+// No searching for verbs after an unrecognized prefix. An unresolved
+// correction grants neither a settled prefix nor a speculative action.
+fn replace(left: &[&str], right: &[&str], voice: bool) -> Option<Intent> {
+    if veto(left) || veto(right) {
+        return None;
+    }
+    let prior = clauses(left, None, voice, true, false);
+    let app = target(prior.actions.last()?)?;
+    if !prior.complete || prior.actions.iter().any(|a| target(a) != Some(app)) {
+        return None;
+    }
+    // A recognizer can inflect "put it" as "puts it". Limit this
+    // acoustic variant to a spoken correction of an existing layout.
+    // Neither a new target nor a second clause may follow this variant.
+    let normalized;
+    let right = if let ["puts", "it", rest @ ..] = right {
+        if !voice
+            || !matches!(prior.actions.last(), Some(Action::SnapWindow { .. }))
+            || rest
+                .iter()
+                .any(|w| matches!(*w, "|" | "and" | "then" | "while"))
+        {
+            return None;
+        }
+        normalized = [&["put", "it"][..], rest].concat();
+        &normalized
+    } else {
+        right
+    };
+    let mut revised = clauses(right, Some(app), voice, true, false);
+    if !revised.complete {
+        return None;
+    }
+    match revised.actions.as_slice() {
+        [Action::SnapWindow { app: same, .. }] if *same == app => {
+            if let Some(first @ (Action::OpenApp { .. } | Action::FocusApp { .. })) =
+                prior.actions.first()
+            {
+                revised.actions.insert(0, first.clone());
+            }
+        }
+        [_] => {}
+        [Action::OpenApp { app: a } | Action::FocusApp { app: a }, Action::SnapWindow { app: b, .. }]
+            if a == b => {}
+        _ => return None,
+    }
+    revised.settled = 0;
+    Some(revised)
+}
+
+fn clauses(
+    mut words: &[&str],
+    mut previous_app: Option<App>,
+    voice: bool,
+    is_final: bool,
+    punctuated: bool,
+) -> Intent {
+    let mut result = Intent::default();
     let mut confirm_previous = false;
     // Bound work even when many layout revisions collapse to one action.
     for _ in 0..super::MAX_ACTIONS {
@@ -221,14 +326,12 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         if let ["text", "editor", ..] | ["web", "browser", ..] = words {
             words = &words[1..];
         }
-        let Some((name, rest)) = words.split_first() else {
-            break;
+        let (target, rest) = match words {
+            ["that", "window", tail @ ..] | ["it", tail @ ..] if !opening => (previous_app, tail),
+            [name, tail @ ..] => (app(name), tail),
+            [] => break,
         };
-        let Some(target) = (if *name == "it" && !opening {
-            previous_app
-        } else {
-            app(name)
-        }) else {
+        let Some(target) = target else {
             break;
         };
         let mut rest = rest;
@@ -255,7 +358,10 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
             _ => (None, rest),
         };
         let tail = if layout.is_some() {
-            tail.strip_prefix(&["half"]).unwrap_or(tail)
+            match tail {
+                ["half" | "side", tail @ ..] => tail,
+                _ => tail,
+            }
         } else {
             tail
         };
@@ -293,7 +399,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
             result.complete = true;
             break;
         }
-        if !matches!(tail[0], "|" | "and" | "then" | "while" | "actually") {
+        if !matches!(tail[0], "|" | "and" | "then" | "while") {
             // No boundary. "Open notes about ..." is not "open Notes".
             if !matches!(tail, ["on" | "to"] | ["on" | "to", "the"]) {
                 result.actions.truncate(result.settled);
@@ -305,29 +411,27 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         // next clause to resolve to an action before settling this one.
         words = tail;
         let mut connector = false;
-        while let [word @ ("|" | "and" | "then" | "actually"), rest @ ..] = words {
+        while let [word @ ("|" | "and" | "then"), rest @ ..] = words {
             connector |= matches!(*word, "and" | "then");
             words = rest;
         }
         let while_clause = words.first() == Some(&"while");
         confirm_previous = false;
-        if !tail.contains(&"actually") {
-            if voice && !connector && !while_clause {
-                confirm_previous = true;
-            } else if voice
-                && !is_final
-                && layout.is_some()
-                && (tail.contains(&"|") || tokens.last() == Some(&"|"))
-                && tail
-                    .iter()
-                    .all(|w| matches!(*w, "|" | "and" | "then" | "while"))
-            {
-                // A detached "and..." can turn into a correction. Keep
-                // the last snap provisional without delaying a launch.
-                result.settled = result.actions.len() - 1;
-            } else {
-                result.settled = result.actions.len();
-            }
+        if voice && !connector && !while_clause {
+            confirm_previous = true;
+        } else if voice
+            && !is_final
+            && layout.is_some()
+            && (tail.contains(&"|") || punctuated)
+            && tail
+                .iter()
+                .all(|w| matches!(*w, "|" | "and" | "then" | "while"))
+        {
+            // A detached "and..." can turn into a correction. Keep
+            // the last snap provisional without delaying a launch.
+            result.settled = result.actions.len() - 1;
+        } else {
+            result.settled = result.actions.len();
         }
         if while_clause {
             break;

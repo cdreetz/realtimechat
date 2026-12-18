@@ -424,17 +424,33 @@ fn writable_destination(words: &[&str]) -> bool {
     })
 }
 
-// Anchor ambiguous verbs to their object. A later mention of an app in
-// an unrelated request ("use a metaphor about Safari") is not permission.
+// A previous turn can mention a withdrawn command. Require evidence in the
+// current request before the planner sees tools. A later app mention, as in
+// "look up facts about Safari", is not the object of the command.
 fn desktop_object(request: &[&str]) -> bool {
-    let words = match request {
-        ["show", "me" | "us", rest @ ..] | ["show" | "use", rest @ ..] => noun(rest),
+    let object = match request {
+        ["show", "me" | "us", rest @ ..]
+        | ["bring" | "pull" | "start" | "open" | "launch", "up", rest @ ..]
+        | ["go" | "switch", "back" | "over", "to", rest @ ..]
+        | ["go" | "switch", "to", rest @ ..]
+        | ["look", "at" | "in" | "inside", rest @ ..]
+        | ["focus" | "check", "on", rest @ ..] => rest,
+        ["open" | "launch" | "start" | "bring" | "pull" | "focus" | "switch" | "raise" | "show"
+        | "put" | "move" | "snap" | "place" | "maximize" | "maximise" | "resize" | "arrange"
+        | "tile" | "position" | "use" | "check" | "inspect" | "activate" | "select" | "choose", rest @ ..] => {
+            rest
+        }
         _ => return false,
     };
-    let subject = match words {
-        ["available" | "visible" | "active" | "current" | "default" | "open", rest @ ..] => rest,
-        _ => words,
+    let mut subject = match object {
+        ["this" | "that" | "these" | "those", rest @ ..] => rest,
+        _ => noun(object),
     };
+    while let ["available" | "visible" | "active" | "current" | "default" | "open" | "new"
+    | "running" | "favorite" | "favourite", rest @ ..] = subject
+    {
+        subject = rest;
+    }
     app_prefix(subject).is_some()
         || matches!(
             subject,
@@ -443,6 +459,8 @@ fn desktop_object(request: &[&str]) -> bool {
                     | "tools"
                     | "app"
                     | "apps"
+                    | "application"
+                    | "applications"
                     | "desktop"
                     | "window"
                     | "windows"
@@ -452,13 +470,37 @@ fn desktop_object(request: &[&str]) -> bool {
                     | "buttons"
                     | "control"
                     | "controls"
+                    | "ui"
+                    | "checkbox"
                     | "toolbar"
                     | "screen"
                     | "keyboard"
                     | "mouse",
                 ..
-            ]
+            ] | [_, "button" | "menu" | "checkbox", ..]
         )
+}
+
+// A pronoun alone in "put it another way" or "move it to tomorrow"
+// doesn't identify a window. A layout or an explicit focus request can.
+fn window_reference(request: &[&str]) -> bool {
+    match request {
+        ["focus" | "raise" | "activate" | "maximize" | "maximise", "it"]
+        | ["switch", "to", "it"]
+        | ["bring", "it", "to", "the", "front"] => true,
+        ["move" | "put" | "place" | "snap" | "tile" | "position", "it" | "that" | "them", tail @ ..] =>
+        {
+            let location = match tail {
+                ["on" | "to" | "in", rest @ ..] => noun(rest),
+                _ => tail,
+            };
+            matches!(
+                location,
+                ["left" | "right" | "maximized", ..] | ["full", "screen", ..]
+            )
+        }
+        _ => false,
+    }
 }
 
 pub fn access(text: &str) -> Access {
@@ -490,7 +532,11 @@ pub fn access(text: &str) -> Access {
     if let ["i", "want" | "need", "you", "to", rest @ ..] = request {
         request = rest;
     }
-    if request.iter().copied().any(rt_engine::blocks_command) {
+    // A native correction that couldn't be resolved locally must not
+    // turn a retracted verb into a full grant during planner fallback.
+    if request.iter().copied().any(rt_engine::blocks_command)
+        || rt_engine::retracts_or_reports(request)
+    {
         return Conversation;
     }
     if request.len() < 2 {
@@ -531,57 +577,15 @@ pub fn access(text: &str) -> Access {
     ) {
         return Conversation;
     }
-    if matches!(request[0], "write" | "type" | "insert" | "enter" | "paste")
-        && !writable_destination(request)
-    {
-        return Conversation;
-    }
     if let Some(app) = single_launch(request) {
         return Launch(app);
     }
-    if matches!(request[0], "use" | "show") && !desktop_object(request) {
-        return Conversation;
-    }
-    if matches!(
-        request[0],
-        "open"
-            | "launch"
-            | "start"
-            | "bring"
-            | "pull"
-            | "focus"
-            | "switch"
-            | "raise"
-            | "show"
-            | "go"
-            | "put"
-            | "move"
-            | "snap"
-            | "place"
-            | "maximize"
-            | "maximise"
-            | "resize"
-            | "arrange"
-            | "tile"
-            | "position"
-            | "use"
-            | "check"
-            | "inspect"
-            | "look"
-            | "activate"
-            | "press"
-            | "click"
-            | "select"
-            | "choose"
-            | "type"
-            | "write"
-            | "insert"
-            | "enter"
-            | "paste"
-    ) {
-        Desktop
-    } else {
-        Conversation
+    match request[0] {
+        "write" | "type" | "insert" | "enter" | "paste" if writable_destination(request) => Desktop,
+        // An explicitly requested press can name an arbitrary control label.
+        "press" | "click" => Desktop,
+        _ if desktop_object(request) || window_reference(request) => Desktop,
+        _ => Conversation,
     }
 }
 
@@ -635,7 +639,7 @@ fn conversational_context<'a>(history: &'a [Value], text: &str) -> &'a [Value] {
 
 pub fn conversation(history: &[Value], text: &str) -> Vec<Value> {
     let mut out = vec![
-        json!({"role":"system","content":"Answer the user's question directly in one or two short spoken sentences. Give the answer first. You cannot take any actions."}),
+        json!({"role":"system","content":"Use the speaker's latest correction. Resolve follow-ups from the most recent exchange unless asked about earlier context. Answer directly without restating the question. Give just the answer for a simple fact, otherwise one or two short spoken sentences. You cannot take any actions."}),
     ];
     out.extend_from_slice(conversational_context(history, text));
     out.push(json!({"role":"user","content":text}));
@@ -1078,6 +1082,19 @@ mod tests {
             "Use the word calculator in a sentence.",
             "Show me two kinds of whales.",
             "Show me three reasons to open Notes.",
+            "Check my math.",
+            "Could you please look up the answer?",
+            "Look up facts about Safari.",
+            "Move on to the next topic.",
+            "Move it to tomorrow.",
+            "Put it another way.",
+            "Start over.",
+            "Go ahead.",
+            "Switch topics.",
+            "Bring up the dishes.",
+            "Open a new bank account.",
+            "Choose a number.",
+            "Focus on my question about Notes.",
             "Please do not use your tools to open Notes.",
             "Open Notes and launch Calculator is what she said.",
             "Use the calculator and say six.",
@@ -1098,6 +1115,17 @@ mod tests {
             "Use the calculator",
             "Could you please inspect the editor controls?",
             "Use a menu in Notes.",
+            "Check the Notes controls.",
+            "Look at my desktop.",
+            "Go to Safari.",
+            "Switch over to Finder.",
+            "Bring the editor to the front.",
+            "Move it right.",
+            "Put it on the left.",
+            "Move that window to the right.",
+            "Focus it.",
+            "Open my favorite application.",
+            "Select the File menu in Notes.",
             "Use your tools to arrange my windows.",
             "Use the available tools.",
             "Use your tools.",
@@ -1118,6 +1146,117 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_corrections_and_reports_cannot_restore_desktop_access() {
+        let history = [
+            json!({"role":"user","content":"Open Terminal."}),
+            json!({"role":"assistant","content":"Opened Terminal."}),
+        ];
+        let launch = Action::OpenApp { app: App::Terminal };
+        let placement = Action::SnapWindow {
+            app: App::Editor,
+            layout: rt_protocol::Layout::Left,
+        };
+        let results = [json!({"action":launch,"result":{"ok":true,"detail":"Opened."}})];
+        for text in [
+            "Use your tools to launch Terminal, actually open Calculator.",
+            "Use the open_app tool to open Terminal. Scratch that!",
+            "Use your tools to launch Terminal, make that the Calculator.",
+            "Move the editor left. Actually, I meant the right.",
+            "Please move the editor left. I mean right.",
+            "Move Editor left, correction, right.",
+            "Open Terminal. On second thought, forget it.",
+            "Launch Terminal, I changed my mind.",
+            "Open the browser. Nevermind.",
+            "Please launch Terminal. No, don't.",
+            "Open Terminal. I don t want that.",
+            "Move the editor left. You shouldnt move it.",
+            "Open Terminal. I wouldn’t do that.",
+            "Use your tools to move Editor left is what she asked me to type.",
+            "Open Terminal, he told me.",
+            "Launch Terminal, she wrote.",
+            "Move the editor left was the instruction.",
+            "Open Terminal is what I typed.",
+        ] {
+            let scope = access(text);
+            assert_eq!(scope, Access::Conversation, "{text}");
+            for prompt in [
+                conversation(&history, text),
+                messages(&history, text, &results, true),
+            ] {
+                let round = scope.for_round(&prompt);
+                assert!(tools(round).is_empty());
+                assert!(round.permits(&[]));
+                for action in [&launch, &placement, &Action::DescribeDesktop] {
+                    assert!(!round.permits(std::slice::from_ref(action)));
+                }
+            }
+        }
+        // Ordinary multi-step requests must retain their explicit authority.
+        for text in [
+            "Use your tools to open Calculator and move it left.",
+            "Open the editor and make it full screen.",
+            "Move the editor left and make that window full screen.",
+            "Would you please move the editor to the right?",
+            "Launch Terminal and move it to the left.",
+        ] {
+            assert_eq!(access(text), Access::Desktop, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn planner_cannot_execute_a_retracted_launch_from_history() {
+        use axum::{routing::post, Json, Router};
+
+        let withdrawn = "Use your tools to launch Terminal. Scratch that.";
+        let (tx, mut requests) = tokio::sync::mpsc::channel(1);
+        let app = Router::new().route(
+            "/chat",
+            post(move |Json(body): Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(body).await.unwrap();
+                    let call = fragment("open_app", r#"{"app":"terminal"}"#, json!("tool_calls"));
+                    format!("data: {call}\n\ndata: [DONE]\n\n")
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/chat", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut planner = Planner::fixture(endpoint);
+        planner.client = planner_client(None).unwrap();
+        let (events, mut received) = tokio::sync::mpsc::channel(1);
+        // Also cover a successful conversational acknowledgement of the
+        // withdrawal followed by an unrelated, superficially imperative turn.
+        for (previous, reply, text) in [
+            ("Open Terminal.", "Opened Terminal.", withdrawn),
+            (withdrawn, "Okay.", "Check my math."),
+            (withdrawn, "Okay.", "Go ahead."),
+            (withdrawn, "Okay.", "Move on."),
+            (withdrawn, "Okay.", "Start over."),
+            (withdrawn, "Okay.", "Look up the answer."),
+        ] {
+            let history = [
+                json!({"role":"user","content":previous}),
+                json!({"role":"assistant","content":reply}),
+            ];
+            let result = planner
+                .generate(1, conversation(&history, text), access(text), &events)
+                .await;
+            let request = requests.try_recv().unwrap();
+            assert!(request.get("tools").is_none(), "{text}");
+            assert_eq!(request["messages"][1], history[0]);
+            assert_eq!(request["messages"][3]["content"], text);
+            assert_eq!(
+                result.unwrap_err(),
+                "Rejected a tool call outside the requested scope."
+            );
+            assert!(received.try_recv().is_err());
+        }
+        server.abort();
+    }
+
+    #[test]
     fn one_launch_offers_and_accepts_only_the_named_app() {
         for (text, target) in [
             (
@@ -1125,6 +1264,7 @@ mod tests {
                 App::Calculator,
             ),
             ("Please bring up Notes", App::Notes),
+            ("Start Calculator", App::Calculator),
             (
                 "Could you use your tools to start the terminal?",
                 App::Terminal,

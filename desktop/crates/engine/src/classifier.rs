@@ -58,7 +58,7 @@ pub(super) fn predict(text: &str) -> Option<Action> {
     }
     let words = words.strip_prefix(&["please"]).unwrap_or(words);
     let words = words.strip_suffix(&["please"]).unwrap_or(words);
-    if words.len() > 11 || words.is_empty() {
+    if words.len() > 11 || words.is_empty() || super::retracts_or_reports(words) {
         return None;
     }
     // Exclude questions about doing the action, negations, quotes and

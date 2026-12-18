@@ -21,11 +21,21 @@ The parser understands open, launch, focus, switch to, snap, move, maximize and 
 
 Negation, quotation, hypotheticals and delay words block the local early path. This is a conservative English grammar and cannot anticipate a later change of mind or every transcription error. Revision replaces queued work. An already-started host call may finish. A later layout correction can move the same app again, but an app already opened stays open. There is no implicit undo. The action ledger lasts one turn, so repeating a command in a later turn is allowed.
 
+### Changing a request mid-sentence
+
+- “Open Terminal, actually open Calculator” resolves to one Calculator launch if the correction arrives before dispatch. “Open Notes on the right, actually put it on the left” preserves the launch and changes the placement.
+- A replacement must be a complete command after a recognized correction phrase. The original request must refer to one app. A second correction, a missing command or an unresolved retraction prevents the planner from getting desktop tools. Reviewed dictation still preserves literal text.
+- A change that removes an in-flight early action signals cancellation to the host. The helper discards late results by operation ID and waits for final text before any more actions in that turn. If the final asks for the same interrupted launch, the helper asks the user to check the desktop. Retrying automatically could create another window.
+- The authenticated native Stop handler cancels the active operation before notifying the controller. A pending Stop prevents the helper from admitting new operations, including a late model result or an approval that was already in the socket buffer. An operation already delivered to the OS can still finish.
+
+The ordinary acoustic endpoint is 420 ms of quiet. Two or more consecutive strong high-frequency frames at that boundary can extend it by at most 120 ms to catch the vowel after an unvoiced consonant. This signal cannot start speech by itself or reset the silence counter. An unfinished request retains its separate 900 ms limit.
+
 ## Which tools a planner can request
 
 The grammar, local classifier and planner share a check for reported speech and negation across the current hypothesis. For example, “Open Notes and launch Calculator is what she said” should leave both apps alone when the helper receives that full sentence. In reviewed dictation the words after the destination are literal text.
 
 - A request like “Write a poem about winter” goes to conversation without desktop tools. Writing or inserting into a recognized destination is a separate path with mandatory review.
+- Follow-ups such as “go ahead” or “check my math” cannot revive a withdrawn launch from history. Ambiguous verbs require a desktop object or a recognized window reference in the new request.
 - A simple desktop status question can request a summary. It cannot request a launch or a window change.
 - For an explicit single-app launch that reaches the model, the planner receives just the launch schema and one permitted target. The helper validates the entire response before dispatch. A missing call, a second call or a different operation invalidates the batch. The scheduler discards model narration and replies from the host result. This removes the network round trip for a summary and prevents a premature success claim.
 - Compound desktop requests and explicit tool delegation still have broader permissions. The checks are an English-language filter with a bounded set of operations. They do not guarantee that every model interpretation will match the user's intent. Use preview to check unfamiliar requests.

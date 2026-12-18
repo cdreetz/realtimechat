@@ -13,6 +13,7 @@ pub const FRAME_MS: usize = 20;
 const PREROLL: usize = 300 / FRAME_MS * FRAME_SAMPLES;
 const ATTACK: usize = 60 / FRAME_MS;
 const SILENCE: usize = 420 / FRAME_MS;
+const SIBILANT_GRACE: usize = 120 / FRAME_MS;
 const UNFINISHED_SILENCE: usize = 900 / FRAME_MS;
 const MIN_CHUNK: usize = 14_000 / FRAME_MS;
 const CHUNK_PAUSE: usize = 140 / FRAME_MS;
@@ -39,6 +40,7 @@ pub struct Vad {
     noise: f32,
     onset: usize,
     quiet: usize,
+    high_band_frames: usize,
     active_frames: usize,
     unfinished: bool,
 }
@@ -52,6 +54,7 @@ impl Default for Vad {
             noise: 80.,
             onset: 0,
             quiet: 0,
+            high_band_frames: 0,
             active_frames: 0,
             unfinished: false,
         }
@@ -93,7 +96,7 @@ impl Vad {
                 && words.next().is_none());
     }
 
-    fn measure(&mut self, frame: &[i16]) -> (f32, bool) {
+    fn measure(&mut self, frame: &[i16]) -> (f32, bool, bool) {
         let mut energy = 0.0;
         let mut difference = 0.0;
         for &sample in frame {
@@ -110,14 +113,14 @@ impl Vad {
         // For a tone, the ratio is 2 - 2*cos(2*pi*f/24000). Speech typically
         // has much more variation than a 50/60 Hz hum and less than white noise.
         let voiced_band = difference > 0.00065 * energy && difference < 1.35 * energy;
-        (rms, voiced_band)
+        (rms, voiced_band, difference >= 1.35 * energy)
     }
 
     /// Detect a fresh pause after a link failure without buffering audio,
     /// emitting an onset or teaching the noise estimator to ignore speech.
     /// Call reset before returning to ordinary capture.
     pub fn quiet_frame(&mut self, frame: &[i16; FRAME_SAMPLES]) -> bool {
-        let (rms, voiced_band) = self.measure(frame);
+        let (rms, voiced_band, _) = self.measure(frame);
         !voiced_band || rms < (self.noise * 1.65).max(95.)
     }
 
@@ -127,9 +130,17 @@ impl Vad {
         if frame.len() != FRAME_SAMPLES {
             return None;
         }
-        let (rms, voiced_band) = self.measure(frame);
+        let (rms, voiced_band, high_band) = self.measure(frame);
         if self.speaking() {
             let threshold = (self.noise * 1.65).max(95.);
+            // A strong /s/ after a pause can precede the next vowel by
+            // several frames. It cannot start speech or reset the silence
+            // counter. Require consecutive frames to exclude single clicks.
+            self.high_band_frames = if high_band && rms >= 4. * threshold {
+                self.high_band_frames + 1
+            } else {
+                0
+            };
             // The filter can ring for a frame after an abrupt stop. Near
             // a possible split require energy in the actual incoming PCM,
             // so residual state alone cannot create an empty tail chunk.
@@ -153,6 +164,8 @@ impl Vad {
             self.active_frames += 1;
             let limit = if self.unfinished {
                 UNFINISHED_SILENCE
+            } else if self.high_band_frames >= 2 {
+                SILENCE + SIBILANT_GRACE
             } else {
                 SILENCE
             };
@@ -160,6 +173,7 @@ impl Vad {
                 self.active_frames = 0;
                 self.unfinished = false;
                 self.quiet = 0;
+                self.high_band_frames = 0;
                 return Some(VadEvent::End);
             }
         } else {

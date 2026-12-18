@@ -11,6 +11,45 @@ fn tone(hz: f32, amplitude: f32, frame: usize) -> [i16; FRAME_SAMPLES] {
 }
 
 #[test]
+fn a_sibilant_can_bridge_a_pause_but_cannot_hold_a_turn_open() {
+    let vowel = tone(250., 2500., 0);
+    let hiss = tone(7000., 2700., 0);
+    let mut vad = Vad::default();
+    for _ in 0..100 {
+        assert_eq!(vad.push(&hiss), None);
+    }
+    assert!(!vad.speaking());
+    let speaking = || {
+        let mut gate = Vad::default();
+        for _ in 0..10 {
+            gate.push(&vowel);
+        }
+        assert!(gate.speaking());
+        gate
+    };
+    // Recreate 16 quiet frames and 7 high-band frames before speech
+    // resumes. A 420 ms deadline alone cuts this into two utterances.
+    let mut gate = speaking();
+    for frame in [&SILENCE; 16]
+        .into_iter()
+        .chain([&hiss; 7])
+        .chain([&vowel; 3])
+    {
+        assert_eq!(gate.push(frame), None);
+    }
+    let ordinary = (1..=30)
+        .find(|_| gate.push(&SILENCE) == Some(VadEvent::End))
+        .unwrap();
+    assert!((21..=22).contains(&ordinary));
+    for (start, expected) in [(ordinary, ordinary), (16, ordinary + 6)] {
+        let mut gate = speaking();
+        let end = (1..=35)
+            .find(|&n| gate.push(if n < start { &SILENCE } else { &hiss }) == Some(VadEvent::End));
+        assert_eq!(end, Some(expected));
+    }
+}
+
+#[test]
 fn recovery_samples_cannot_enter_a_new_utterance() {
     let mut vad = Vad::default();
     for n in 0..100 {
