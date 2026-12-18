@@ -34,6 +34,39 @@ pub(crate) mod policy {
     pub(crate) const UNSAFE: &str =
         "Choose a local, non-executable text file, image or PDF directly on the Desktop.";
 
+    /// Finder can place the icons directly in its desktop scroll area or
+    /// inside a single group that fills that area. Never descend into an
+    /// arbitrary subtree or ignore a possible competing icon.
+    pub(crate) fn icon_items<T>(
+        entries: Vec<T>,
+        role: impl Fn(&T) -> Result<String, String>,
+        expand: impl Fn(&T) -> Result<Vec<T>, String>,
+    ) -> Result<Vec<T>, String> {
+        const INVALID: &str = "Could not verify Finder’s desktop icon layout.";
+        let mut icons = Vec::new();
+        let mut group = None;
+        for item in entries {
+            match role(&item)?.as_str() {
+                "AXScrollBar" => (),
+                "AXImage" => icons.push(item),
+                "AXGroup" if group.is_none() => group = Some(item),
+                _ => return Err(INVALID.into()),
+            }
+        }
+        if let Some(group) = group {
+            if !icons.is_empty() {
+                return Err(INVALID.into());
+            }
+            for item in expand(&group)? {
+                if role(&item)? != "AXImage" {
+                    return Err(INVALID.into());
+                }
+                icons.push(item);
+            }
+        }
+        Ok(icons)
+    }
+
     // Select first, validate the file second. A folder, volume, application or
     // stack nearest the corner must never silently redirect to a different file.
     pub(crate) fn nearest(
@@ -151,6 +184,37 @@ pub(crate) mod policy {
                 width: 50.0,
                 height: 50.0,
             }
+        }
+
+        #[test]
+        fn finder_accepts_only_one_complete_icon_layer() {
+            let role = |name: &&str| Ok(name.to_string());
+            let images = vec!["AXImage"; 3];
+            let desktop = vec!["AXScrollBar", "AXGroup"];
+            let result = icon_items(desktop.clone(), role, |_| Ok(images.clone())).unwrap();
+            assert_eq!(result, images);
+            assert_eq!(
+                icon_items(images.clone(), role, |_| unreachable!()).unwrap(),
+                images
+            );
+            for invalid in [
+                vec!["AXGroup", "AXGroup"],
+                vec!["AXImage", "AXGroup"],
+                vec!["AXGroup", "AXImage"],
+                vec!["AXWindow"],
+                vec!["AXImage", "AXButton"],
+            ] {
+                assert!(icon_items(invalid, role, |_| unreachable!()).is_err());
+            }
+            for invalid in ["AXGroup", "AXWindow", "AXScrollArea", "AXButton"] {
+                assert!(
+                    icon_items(desktop.clone(), role, |_| Ok(vec!["AXImage", invalid])).is_err()
+                );
+            }
+            assert!(icon_items(desktop, role, |_| Err("clipped".into())).is_err());
+            assert!(
+                icon_items(images, |_| Err("changed owner".into()), |_| unreachable!()).is_err()
+            );
         }
 
         #[test]

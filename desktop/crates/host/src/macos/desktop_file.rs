@@ -5,7 +5,7 @@ use super::{
     preflight, App, CFBoolean, CFDictionary, CFNumber, CFString, CFStringRef, CFType, CFTypeRef,
     CGDisplay, Command, Duration, Element, Frame, Guard, Instant, Result, Stdio, TCFType,
 };
-use crate::desktop_file::policy::{nearest, stamp, viewer, Stamp, Viewer, UNSAFE};
+use crate::desktop_file::policy::{icon_items, nearest, stamp, viewer, Stamp, Viewer, UNSAFE};
 use core_foundation::url::{
     kCFURLIsAliasFileKey, CFURLCreateFilePathURL, CFURLCreateFileReferenceURL, CFURLRef, CFURL,
 };
@@ -105,6 +105,21 @@ fn children(element: &Element) -> Result<Vec<Element>> {
     Ok(items)
 }
 
+#[test]
+#[ignore = "local Finder desktop with one supported file at the upper right"]
+fn finder_desktop_readback() {
+    let cancelled = AtomicBool::new(false);
+    let guard = Guard {
+        cancelled: &cancelled,
+        deadline: Instant::now() + TIMEOUT,
+    };
+    // Perform both checks used by review, but never print the name, open
+    // the item or invoke a viewer.
+    let first = resolve(Corner::TopRight, &guard).unwrap();
+    let second = resolve(Corner::TopRight, &guard).unwrap();
+    assert!(first == second);
+}
+
 fn icon(pid: i32, corner: Corner, screen: Frame, guard: &Guard) -> Result<(Element, Frame)> {
     let finder = Element::app(pid)?;
     let mut area = None;
@@ -120,19 +135,25 @@ fn icon(pid: i32, corner: Corner, screen: Frame, guard: &Guard) -> Result<(Eleme
         }
     }
     let area = area.ok_or(NO_DESKTOP)?;
-    let mut icons = Vec::new();
-    let mut frames = Vec::new();
-    for item in children(&area)? {
+    let mut icons = icon_items(
+        children(&area)?,
+        |item| {
+            guard.check()?;
+            if item.pid()? != pid {
+                return Err(NO_DESKTOP.into());
+            }
+            item.metadata("AXRole")?.ok_or_else(|| NO_DESKTOP.into())
+        },
+        |group| {
+            guard.check()?;
+            children(group)
+        },
+    )?;
+    let mut frames = Vec::with_capacity(icons.len());
+    for item in &icons {
         guard.check()?;
-        if item.pid()? != pid {
-            return Err(NO_DESKTOP.into());
-        }
-        if item.metadata("AXRole")?.as_deref() == Some("AXScrollBar") {
-            continue;
-        }
         // A missed frame could be the nearest icon. Fail the entire lookup.
         frames.push(item.frame()?);
-        icons.push(item);
     }
     let index = nearest(corner, screen, &frames)?;
     Ok((icons.swap_remove(index), frames[index]))
