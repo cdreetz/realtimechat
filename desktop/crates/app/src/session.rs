@@ -3394,6 +3394,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_after_an_ambiguous_boundary_cannot_promote_a_move() {
+        // These differ by one punctuation mark in a cumulative hypothesis.
+        // A trailing pause can become a correction. A later independent
+        // question neither authorizes a new move nor repeats an early one.
+        for (boundary, early) in [(" and", true), (" and...", false)] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            let gate = s.cfg.lifetime.host.clone();
+            let _guard = gate.clone().acquire_owned().await.unwrap();
+            gate.close();
+            s.drive(Input::SpeechStart);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript("Open calculator.".into(), false);
+            s.transcript("Open calculator and".into(), false);
+            let launch = s.active.as_ref().unwrap();
+            assert_eq!(
+                launch.action,
+                Action::OpenApp {
+                    app: App::Calculator
+                }
+            );
+            let receipt = |id| Event::Host {
+                id,
+                result: Ok("verified".into()),
+            };
+            s.handle(receipt(launch.id));
+            let prefix = "Open calculator and move it left";
+            let placement = Action::SnapWindow {
+                app: App::Calculator,
+                layout: rt_protocol::Layout::Left,
+            };
+            s.transcript(format!("{prefix}."), false);
+            s.transcript(format!("{prefix}{boundary}"), false);
+            assert_eq!(s.active.is_some(), early);
+            if let Some(op) = &s.active {
+                assert_eq!(op.action, placement);
+                s.handle(receipt(op.id));
+            }
+            for suffix in ["explain.", "explain gravity."] {
+                s.transcript(format!("{prefix} and {suffix}"), false);
+                s.clock -= Duration::from_millis(500);
+                s.drive(Input::Tick);
+                assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+            }
+            s.transcript(format!("{prefix} and explain gravity."), true);
+            assert!(s.active.is_none() && s.turn.question_only && s.plan.is_some());
+            assert_eq!(
+                s.parallel.as_ref().map(|op| &op.action),
+                (!early).then_some(&placement)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn feedback_does_not_speculate_before_it_has_a_topic() {
         let (mut s, _out) = session().await;
         s.drive(Input::SpeechStart);
