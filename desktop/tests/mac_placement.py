@@ -56,7 +56,7 @@ def arguments(argv):
     return args
 
 
-def prepare(args, root, env, row):
+def prepare(args, root, env, row, *, chrome_observer=False):
     require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Requires a Mac user session.")
     archive = root / "test.zip"
     require(args.archive.stat().st_size <= 128 * 1024 * 1024, "Invalid archive.")
@@ -81,8 +81,9 @@ def prepare(args, root, env, row):
         subprocess.run([helper, "--check-host"], **quiet)
         row["stage"] = "compile_observer"
         # Compile only the fixed local observer outside the provider session.
+        source = "chrome_window_observer.swift" if chrome_observer else "calculator_observer.swift"
         subprocess.run(["/usr/bin/nice", "-n", "15", "/usr/bin/swiftc", "-O",
-                        HERE / "calculator_observer.swift", "-o", root / "observer"],
+                        HERE / source, "-o", root / "observer"],
                        cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=40, check=True)
     return helper
