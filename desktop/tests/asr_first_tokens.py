@@ -36,7 +36,12 @@ def sources():
     driver = Path(onsets.__file__).with_suffix(".rs").read_text()
     anchor = "let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });"
     grid = "let pads: Vec<usize> = args.map(|s| s.parse().unwrap()).collect();"
-    if (native.count(anchor) != 1 or "set_no_timestamps" in native or "set_initial_prompt" in native
+    # The opt-in long-final setting must not alter either first-partial arm.
+    long_final = """if no_timestamps {
+            params.set_no_timestamps(true);
+        }"""
+    if (native.count(anchor) != 1 or native.count("set_no_timestamps") != 1
+            or native.count(long_final) != 1 or "set_initial_prompt" in native
             or native.count("params.set_max_tokens(") != 1 or driver.count(grid) != 1
             or driver.count('"pad":pad') != 1 or driver.count("PAD.store(pad, Relaxed);") != 1):
         raise RuntimeError("Review the probe against the changed decoder or onset driver")

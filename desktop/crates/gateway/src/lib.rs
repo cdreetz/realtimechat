@@ -3,7 +3,7 @@
 #![cfg(feature = "asr")]
 
 use axum::extract::ws::{Message, WebSocket};
-use rt_local_asr::{PartialContext, Recognizer, Segment};
+use rt_local_asr::{LongFinal, PartialContext, Recognizer, Segment};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -56,13 +56,27 @@ fn partial_context(value: Option<&std::ffi::OsStr>, cuda: bool) -> Result<Partia
     }
 }
 
+fn long_final(value: Option<&std::ffi::OsStr>, cuda: bool) -> Result<LongFinal, String> {
+    match value {
+        None => Ok(LongFinal::Standard),
+        Some(v) if v != "no_timestamps" => {
+            Err("Use RT_ASR_LONG_FINAL=no_timestamps or leave it unset.".into())
+        }
+        Some(_) if !cuda => Err("RT_ASR_LONG_FINAL=no_timestamps requires a CUDA gateway.".into()),
+        Some(_) => Ok(LongFinal::NoTimestamps),
+    }
+}
+
 impl Asr {
     /// Load once before binding the authorized route. CUDA builds require an
     /// initializable NVIDIA device. CPU mode exists for development and tests.
     pub fn load(path: &str) -> Result<Self, String> {
         let cuda = cfg!(feature = "cuda");
         let context = partial_context(std::env::var_os("RT_ASR_PARTIAL_CONTEXT").as_deref(), cuda)?;
-        let mut model = Recognizer::load_with_gpu(path, cuda)?.with_partial_context(context);
+        let policy = long_final(std::env::var_os("RT_ASR_LONG_FINAL").as_deref(), cuda)?;
+        let mut model = Recognizer::load_with_gpu(path, cuda)?
+            .with_partial_context(context)
+            .with_long_final(policy);
         let service = Self::new(Box::new(move |segment, done, cancel| {
             model.decode_with_cancel(segment, done, Some(cancel))
         }));

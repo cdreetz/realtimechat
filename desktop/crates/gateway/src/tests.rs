@@ -46,6 +46,36 @@ fn partial_context_requires_an_explicit_cuda_opt_in() {
 }
 
 #[test]
+fn long_final_requires_an_explicit_cuda_opt_in() {
+    use std::ffi::OsStr;
+    for cuda in [false, true] {
+        assert_eq!(long_final(None, cuda), Ok(LongFinal::Standard));
+        for invalid in [
+            "",
+            "NO_TIMESTAMPS",
+            " no_timestamps",
+            "no_timestamps ",
+            "1",
+            "standard",
+        ] {
+            let error = long_final(Some(OsStr::new(invalid)), cuda).unwrap_err();
+            assert_eq!(
+                error,
+                "Use RT_ASR_LONG_FINAL=no_timestamps or leave it unset."
+            );
+        }
+    }
+    let enabled = Some(OsStr::new("no_timestamps"));
+    assert_eq!(long_final(enabled, true), Ok(LongFinal::NoTimestamps));
+    assert!(long_final(enabled, false).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        assert!(long_final(Some(OsStr::from_bytes(b"\xff")), true).is_err());
+    }
+}
+
+#[test]
 fn strict_handshake_and_segment_order() {
     let mut input = Input::default();
     let frame = Message::Binary(vec![0, 128, 255, 127, 255, 255].into());

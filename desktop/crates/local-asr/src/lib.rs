@@ -4,7 +4,7 @@
 #[cfg(feature = "whisper")]
 mod native;
 #[cfg(feature = "whisper")]
-pub use native::{PartialContext, Recognizer};
+pub use native::{LongFinal, PartialContext, Recognizer};
 
 const INPUT_HZ: usize = 24_000;
 const MAX_SAMPLES: usize = INPUT_HZ * 45;

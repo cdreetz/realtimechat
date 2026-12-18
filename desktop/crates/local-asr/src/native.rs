@@ -11,6 +11,26 @@ pub struct Recognizer {
     threads: i32,
     cuda: bool,
     partial_context: PartialContext,
+    long_final: LongFinal,
+}
+
+/// Token policy for the initial pass of a long, single-window CUDA final.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LongFinal {
+    #[default]
+    Standard,
+    NoTimestamps,
+}
+
+impl LongFinal {
+    // Consume a per-snapshot copy so every fallback uses standard decoding.
+    fn take_no_timestamps(&mut self, samples: usize, done: bool, cuda: bool) -> bool {
+        std::mem::take(self) == Self::NoTimestamps
+            && cuda
+            && done
+            && samples > 6 * 16_000
+            && samples < 28 * 16_000
+    }
 }
 
 /// Right context for interim recognition. The standard path applies to
@@ -53,6 +73,28 @@ fn only_short_cuda_finals_take_the_full_window() {
     }
     assert_eq!(margin(6 * 16_000, true, false), 136);
     assert_eq!(margin(6 * 16_000, true, true), 1500);
+}
+
+#[test]
+fn long_final_only_changes_the_first_single_window_cuda_pass() {
+    let configured = LongFinal::NoTimestamps;
+    for samples in [
+        95_999, 96_000, 96_001, 144_000, 400_000, 447_999, 448_000, 720_000,
+    ] {
+        for cuda in [false, true] {
+            for done in [false, true] {
+                let mut standard = LongFinal::default();
+                assert!(!standard.take_no_timestamps(samples, done, cuda));
+                let mut pass = configured;
+                let eligible = matches!(samples, 96_001 | 144_000 | 400_000 | 447_999);
+                assert_eq!(
+                    pass.take_no_timestamps(samples, done, cuda),
+                    cuda && done && eligible
+                );
+                assert!(!pass.take_no_timestamps(samples, done, cuda));
+            }
+        }
+    }
 }
 
 #[test]
@@ -107,6 +149,7 @@ impl Recognizer {
             threads,
             cuda,
             partial_context: PartialContext::default(),
+            long_final: LongFinal::default(),
         })
     }
 
@@ -114,6 +157,13 @@ impl Recognizer {
     #[must_use]
     pub fn with_partial_context(mut self, context: PartialContext) -> Self {
         self.partial_context = context;
+        self
+    }
+
+    /// Leave timing tokens enabled on partials, short finals and retries.
+    #[must_use]
+    pub fn with_long_final(mut self, policy: LongFinal) -> Self {
+        self.long_final = policy;
         self
     }
 
@@ -174,7 +224,11 @@ impl Recognizer {
         let initial = self
             .partial_context
             .adjust(initial, mono.len(), done, self.cuda);
-        let mut decode = |padding| self.decode(mono, padding, cancel);
+        let mut policy = self.long_final;
+        let mut decode = |padding| {
+            let no_timestamps = policy.take_no_timestamps(mono.len(), done, self.cuda);
+            self.decode(mono, padding, cancel, no_timestamps)
+        };
         let text = decode(initial)?;
         if mono.len() <= 6 * 16_000 {
             if let Some(stop) = super::repeated_stop(&text) {
@@ -218,8 +272,12 @@ impl Recognizer {
         mono: &[f32],
         padding: usize,
         cancel: Option<&AtomicBool>,
+        no_timestamps: bool,
     ) -> Result<String, String> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        if no_timestamps {
+            params.set_no_timestamps(true);
+        }
         if let Some(flag) = cancel {
             if flag.load(Ordering::Relaxed) {
                 return Err("Speech inference cancelled".into());
