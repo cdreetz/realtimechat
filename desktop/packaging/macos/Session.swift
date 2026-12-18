@@ -164,13 +164,124 @@ struct RemoteInference {
     }
 }
 
-/// Never forward credentials or accept a success after a redirect. This
-/// applies equally to the remote health check and the native Stop request.
+/// Never forward credentials or accept a success after a redirect.
 class DirectRequest: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+}
+
+/// Shared by Apply and the explicit key test. A Keychain read failure is
+/// terminal rather than permission to silently select a different key.
+enum OpenAIKey {
+    static func resolve(entered: String, active: String?, saved: () throws -> String?,
+                        environment: () -> String?) rethrows -> String? {
+        let typed = entered.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty { return typed }
+        if let active { return active }
+        return try saved() ?? environment()
+    }
+
+    static let endpoint = URL(string: "https://api.openai.com/v1/models")!
+    static func request(_ key: String) -> URLRequest? {
+        guard (1...4096).contains(key.utf8.count),
+              key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    static func check(_ key: String, completion: @escaping @Sendable (OpenAIKeyStatus) -> Void) -> URLSessionTask? {
+        guard let request = request(key) else { return nil }
+        let session = URLSession(configuration: RemoteInference.healthConfiguration,
+                                 delegate: ModelListProbe(completion), delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        task.resume()
+        session.finishTasksAndInvalidate()
+        return task
+    }
+}
+
+/// Only fixed outcomes cross to AppKit. In particular a provider error can
+/// quote part of the credential, and URL errors can contain request details.
+enum OpenAIKeyStatus: String, Sendable {
+    case listed = "Models listed. Voice untested."
+    case rejected = "401 · OpenAI rejected the key."
+    case forbidden = "403 · Model listing forbidden."
+    case limited = "429 · Rate or quota limit."
+    case timeout = "Timed out after 5 seconds."
+    case unavailable = "Couldn’t reach OpenAI."
+    case invalid = "Unexpected OpenAI response."
+    case missing = "Enter an OpenAI key."
+    case format = "Check the key’s format."
+    case keychain = "Couldn’t read Keychain."
+
+    static let limit = 512 * 1024
+    static func result(response: URLResponse?, data: Data, error: Error?) -> Self {
+        if let error { return (error as? URLError)?.code == .timedOut ? .timeout : .unavailable }
+        guard let http = response as? HTTPURLResponse, http.url == OpenAIKey.endpoint else { return .invalid }
+        switch http.statusCode {
+        case 401: return .rejected
+        case 403: return .forbidden
+        case 429: return .limited
+        case 200:
+            struct Listing: Decodable {
+                struct Model: Decodable { let id: String }
+                let object: String
+                let data: [Model]
+            }
+            guard data.count <= limit, let list = try? JSONDecoder().decode(Listing.self, from: data),
+                  list.object == "list", list.data.allSatisfy({ !$0.id.isEmpty }) else { return .invalid }
+            return .listed
+        default: return .invalid
+        }
+    }
+}
+
+private final class ModelListProbe: DirectRequest, URLSessionDataDelegate, @unchecked Sendable {
+    private let completion: @Sendable (OpenAIKeyStatus) -> Void
+    private var data = Data()
+    private var overflow = false
+
+    init(_ completion: @escaping @Sendable (OpenAIKeyStatus) -> Void) {
+        self.completion = completion
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard (dataTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
+        guard chunk.count <= OpenAIKeyStatus.limit - data.count else {
+            overflow = true
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        completion(overflow ? .invalid : .result(response: task.response, data: data, error: error))
+    }
+}
+
+/// A secure field edit, dismissal or suspension revokes the pending request.
+/// Cancellation can still yield a delayed URLSession completion.
+struct KeyCheckLifetime {
+    private var pending: UUID?
+    private(set) var invalidated = false
+
+    mutating func begin() -> UUID? {
+        guard !invalidated, pending == nil else { return nil }
+        let id = UUID()
+        pending = id
+        return id
+    }
+
+    func accepts(_ id: UUID) -> Bool { pending == id && !invalidated }
+    mutating func cancel() { pending = nil }
+    mutating func invalidate() { invalidated = true; cancel() }
 }
 
 /// Only these fixed messages are safe to show. Neither a hostile response

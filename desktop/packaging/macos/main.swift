@@ -3,6 +3,83 @@ import ApplicationServices
 import AVFoundation
 import WebKit
 
+/// Only the Test button may start a model-list request. This object has no
+/// session mutators, Keychain writer, private gateway token or custom URL.
+@MainActor
+private final class OpenAIFields: NSObject, NSTextFieldDelegate {
+    let key = NSSecureTextField()
+    let button = NSButton(title: "Test OpenAI key", target: nil, action: nil)
+    let status = NSTextField(labelWithString: "")
+    private let active: String?
+    private let current: @MainActor () -> Bool
+    private var lifetime = KeyCheckLifetime()
+    private var task: URLSessionTask?
+
+    init(active: String?, current: @escaping @MainActor () -> Bool) {
+        self.active = active
+        self.current = current
+        super.init()
+        key.placeholderString = "OpenAI API key, or leave blank to reuse a key"
+        key.delegate = self
+        button.target = self
+        button.action = #selector(test)
+        button.toolTip = "Check model listing only. A blank field tries the active key, Keychain, then OPENAI_API_KEY. No key is saved."
+        status.font = .systemFont(ofSize: 12)
+        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        reset()
+    }
+
+    func value() throws -> String? {
+        try OpenAIKey.resolve(entered: key.stringValue, active: active, saved: Credentials.read,
+                              environment: { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] })
+    }
+
+    func controlTextDidChange(_ notification: Notification) { reset() }
+
+    func reset() {
+        lifetime.cancel()
+        task?.cancel()
+        task = nil
+        button.isEnabled = !lifetime.invalidated
+        status.stringValue = "GET api.openai.com/v1/models"
+    }
+
+    func invalidate() {
+        lifetime.invalidate()
+        reset()
+        key.stringValue = ""
+    }
+
+    private func finish(_ result: OpenAIKeyStatus, id: UUID) {
+        guard current(), lifetime.accepts(id) else { return }
+        lifetime.cancel()
+        task = nil
+        button.isEnabled = true
+        status.stringValue = result.rawValue
+    }
+
+    @objc private func test() {
+        guard current(), let id = lifetime.begin() else { return }
+        button.isEnabled = false
+        status.stringValue = "Checking model listing…"
+        do {
+            guard let selected = try value(), !selected.isEmpty else { return finish(.missing, id: id) }
+            // Keychain access can prompt. Check again before sending anything.
+            guard current(), lifetime.accepts(id) else { return }
+            task = OpenAIKey.check(selected) { [weak self] result in
+                // The authenticated Stop completion may still occupy the
+                // main dispatch queue while NSAlert runs its modal loop.
+                RunLoop.main.perform(inModes: [.modalPanel, .default]) { [weak self] in
+                    MainActor.assumeIsolated { self?.finish(result, id: id) }
+                }
+            }
+            if task == nil { finish(.format, id: id) }
+        } catch {
+            finish(.keychain, id: id)
+        }
+    }
+}
+
 /// Own the draft only for the lifetime of the settings dialog. Checking a
 /// server neither applies this draft nor sends any audio, conversation or tools.
 @MainActor
@@ -430,7 +507,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func showSettings() {
         let id = generation
-        func current() -> Bool { !exiting && lifecycle.accepts(id) }
+        func current() -> Bool { !self.exiting && self.lifecycle.accepts(id) }
         guard !test, current(), cancelSettings == nil else { return }
         let dialog = NSAlert()
         dialog.messageText = "Session settings"
@@ -438,8 +515,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let apiTitle = helperConfig.managedModels ? "Use OpenAI for speech" : "Use OpenAI for planning and AI voice"
         let api = NSButton(checkboxWithTitle: apiTitle, target: nil, action: nil)
         api.state = apiKey == nil ? .off : .on
-        let key = NSSecureTextField()
-        key.placeholderString = "OpenAI API key, or leave blank to use saved key"
+        let openAI = OpenAIFields(active: apiKey, current: current)
+        let key = openAI.key
         let save = NSButton(checkboxWithTitle: "Store the new key in this Mac’s Keychain", target: nil, action: nil)
         let host = NSButton(checkboxWithTitle: "Enable live desktop control for this session", target: nil, action: nil)
         host.state = live ? .on : .off
@@ -465,16 +542,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             label.font = .systemFont(ofSize: 12)
             return label
         }
-        var fields: [NSView] = [api, key, save]
+        var fields: [NSView] = [api, key, NSStackView(views: [openAI.button, openAI.status]), save]
         if local {
             fields.append(NSButton(title: "Choose local speech model…", target: self, action: #selector(chooseModel)))
             fields.append(model)
         }
         fields.append(note(disclosure))
         let server = RemoteFields(current: remote)
-        cancelSettings = { [weak dialog, weak server, weak host, weak key] in
+        cancelSettings = { [weak dialog, weak server, weak host, weak openAI] in
             server?.invalidate()
-            key?.stringValue = ""
+            openAI?.invalidate()
             host?.state = .off
             dialog?.buttons.first?.isEnabled = false
             if let dialog, NSApp.modalWindow === dialog.window {
@@ -482,6 +559,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             }
         }
         defer {
+            openAI.invalidate()
             server.reset()
             cancelSettings = nil
             modelField = nil
@@ -526,7 +604,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         dialog.addButton(withTitle: "Apply and restart")
         dialog.addButton(withTitle: "Cancel")
         while true {
-            guard current(), dialog.runModal() == .alertFirstButtonReturn, current() else { return }
+            guard current() else { return }
+            let response = dialog.runModal()
+            openAI.reset()
+            guard response == .alertFirstButtonReturn, current() else { return }
             if host.state == .on && !AXIsProcessTrusted() {
                 alert("Allow Accessibility access", "Enable Realtime Desktop in Privacy & Security → Accessibility. Reopen session settings to start live control.")
                 if current() { accessibilitySettings() }
@@ -555,9 +636,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             let entered = key.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             var newKey: String?
             if api.state == .on {
-                if !entered.isEmpty { newKey = entered }
-                else if let current = apiKey { newKey = current }
-                else { newKey = try Credentials.read() ?? ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
+                newKey = try openAI.value()
                 guard current() else { return }
                 guard let value = newKey, !value.isEmpty else {
                     alert("API key required", "Enter a key or disable OpenAI.")

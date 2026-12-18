@@ -93,6 +93,69 @@ import FoundationNetworking
         session.invalidateAndCancel()
     }
 
+    static func checkOpenAIKey() {
+        let key = "fixture-openai-key-only"
+        func unused() -> String? { fatalError("Lower-priority key source was accessed") }
+        precondition(OpenAIKey.resolve(entered: " \n" + key + " ", active: "active",
+                                      saved: unused, environment: unused) == key)
+        precondition(OpenAIKey.resolve(entered: " \t", active: "active",
+                                      saved: unused, environment: unused) == "active")
+        precondition(OpenAIKey.resolve(entered: "", active: nil,
+                                      saved: { "saved" }, environment: unused) == "saved")
+        precondition(OpenAIKey.resolve(entered: "", active: nil,
+                                      saved: { nil }, environment: { "ambient" }) == "ambient")
+        precondition(OpenAIKey.resolve(entered: "", active: nil,
+                                      saved: { nil }, environment: { nil }) == nil)
+        do {
+            _ = try OpenAIKey.resolve(entered: "", active: nil,
+                                      saved: { throw URLError(.userAuthenticationRequired) },
+                                      environment: unused)
+            fatalError("A failed Keychain read must stop selection")
+        } catch {}
+
+        // Construct, but never resume, a request. No credentials or network needed.
+        let request = OpenAIKey.request(key)!
+        precondition(request.url?.absoluteString == "https://api.openai.com/v1/models")
+        precondition(request.httpMethod == "GET" && request.httpBody == nil && request.httpBodyStream == nil)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + key)
+        precondition(request.value(forHTTPHeaderField: "Accept") == "application/json")
+        precondition(request.cachePolicy == .reloadIgnoringLocalCacheData && request.timeoutInterval == 5)
+        precondition(!request.httpShouldHandleCookies && !RemoteInference.healthConfiguration.httpShouldSetCookies)
+        for invalid in ["", "bad key", key + "\r\nX-Test: header", "Ω", String(repeating: "x", count: 4097)] {
+            precondition(OpenAIKey.request(invalid) == nil)
+        }
+        let models = Data(#"{"object":"list","data":[{"id":"fixture-model"}]}"#.utf8)
+        func reply(_ status: Int, _ data: Data, url: URL = OpenAIKey.endpoint) -> OpenAIKeyStatus {
+            let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+            return .result(response: http, data: data, error: nil)
+        }
+        precondition(reply(200, models) == .listed)
+        precondition(reply(200, models, url: URL(string: "https://example.test/v1/models")!) == .invalid)
+        for malformed in ["", "private " + key, #"{"object":"list"}"#, #"{"object":"list","data":[{}]}"#,
+                          #"{"object":"error","data":[]}"#] {
+            precondition(reply(200, Data(malformed.utf8)) == .invalid)
+        }
+        precondition(reply(200, models + Data(repeating: 32, count: OpenAIKeyStatus.limit)) == .invalid)
+        let expected: [(Int, OpenAIKeyStatus)] = [
+            (401, .rejected), (403, .forbidden), (429, .limited),
+            (204, .invalid), (302, .invalid), (307, .invalid), (500, .invalid)
+        ]
+        for (code, outcome) in expected {
+            let result = reply(code, Data(("private " + key).utf8))
+            precondition(result == outcome && !result.rawValue.contains(key))
+        }
+        precondition(OpenAIKeyStatus.result(response: nil, data: models, error: URLError(.timedOut)) == .timeout)
+        precondition(OpenAIKeyStatus.result(response: nil, data: models, error: URLError(.cancelled)) == .unavailable)
+        var lifetime = KeyCheckLifetime()
+        let first = lifetime.begin()!
+        precondition(lifetime.accepts(first) && lifetime.begin() == nil)
+        lifetime.cancel()
+        let second = lifetime.begin()!
+        precondition(!lifetime.accepts(first) && lifetime.accepts(second))
+        lifetime.invalidate()
+        precondition(!lifetime.accepts(second) && lifetime.begin() == nil)
+    }
+
     static func checkHelperConfiguration() {
         let managed = ["RT_LLAMA_SERVER": "/opt/Local Tools/llama-server",
                        "RT_GGUF_MODEL": "/Users/private/Model Ω.gguf"]
@@ -371,6 +434,7 @@ import FoundationNetworking
         checkHelperConfiguration()
         try checkRemote()
         try checkHealth()
+        checkOpenAIKey()
         let key = String(repeating: "Ab19", count: 10)
         let root = "http://127.0.0.1:31415/"
         let suffix = "#token=" + key

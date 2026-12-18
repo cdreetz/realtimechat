@@ -185,6 +185,20 @@ In a build with Whisper, use **Choose local speech model** or `RT_WHISPER_MODEL`
 
 When enabled, OpenAI can receive text, app context and task requests, plus audio and voice reply text on speech paths with no local override. API charges may apply. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. Only a newly entered OpenAI key can be saved using the optional checkbox. The launcher uses the [default macOS keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) and makes no device-only storage guarantee. **Remove saved OpenAI key** deletes the app’s Keychain item. Revoke credentials separately with the provider and clear any launch environment value.
 
+### Optional OpenAI key test
+
+Open **Session settings → Keyboard and other providers** and choose **Test OpenAI key**. You can leave OpenAI disabled. Entering a key tests that key. A blank field tries the active OpenAI key, then Keychain, then `OPENAI_API_KEY`. A Keychain read error stops the check. The app never substitutes a private server token or custom provider key.
+
+Only clicking the button sends an authenticated `GET https://api.openai.com/v1/models`. The five-second request uses an ephemeral session without redirects, cookies, cached responses or stored credentials. It sends no audio, chat or desktop data. The app displays a fixed status and keeps the key and response body out of the result. Editing the key, closing the dialog or suspending the Mac cancels a pending test. Opening settings stops the foreground turn as usual. Testing leaves the helper and applied settings alone and never saves the key, even with the Keychain box checked.
+
+| Result | Meaning |
+| --- | --- |
+| Models listed | OpenAI returned a model list. Chat, microphone transcription and voice access are still untested. |
+| 401 | OpenAI rejected the credential. Check which key was selected. |
+| 403 | The request was forbidden. Check the key’s permissions and project access. |
+| 429 | A rate or quota limit was reached. Check usage before retrying. |
+| Timed out | The check did not finish within five seconds. Verify connectivity and try again. |
+
 ## How the Mac controller shuts down
 
 The launcher reads the session URL on a private stdout pipe. It accepts only an exact loopback origin with a per-launch token and confines navigation to that controller. This local token is distinct from the server access token. Provider credentials stay out of JavaScript, process arguments, preferences and the session link. WebKit uses a nonpersistent data store. The launcher checks the app’s selected provider and desktop mode on connection and reconnection, rejects camera and cross-origin capture, and permits a microphone prompt only in a voice-enabled session.
