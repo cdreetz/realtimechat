@@ -7,7 +7,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 | Where | What runs there |
 | --- | --- |
 | Your Mac | Swift panel, microphone, audio playback, speech onset, short command matching, interruption, approvals and macOS Accessibility actions |
-| Linux GPU sandbox | Streaming Whisper, agent and tool planning, background model calls, and Piper speech synthesis |
+| Linux GPU sandbox | Streaming Whisper, agent and tool planning, background model calls, optional Qwen3-VL image analysis and Piper speech synthesis |
 | Optional API provider | Speech and chat in the OpenAI session mode, or an API planner behind the Linux gateway |
 
 The Mac sends speech frames and provisional text as you speak. The planner can begin before your last word. The Mac checks proposed actions against your request and permissions. Stop clears playback and interrupts the turn locally. The inference server has no desktop access. The desktop helper owns tasks by default. Select **Save and run background tasks on this server** to keep drafting and reviewing answers on Prime while the Mac sleeps. This [private queue](docs/workers.md) has no desktop tools.
@@ -27,6 +27,8 @@ If the app can’t verify a launch, check **List my windows** before opening any
 Choose **Inspect** beside a window for a local list of supported native buttons. **Review** shows the exact target and **Press once** requests activation. A separate, optional [planner suggestion](docs/host.md#numbered-buttons) asks for permission to share the labels first. Button support varies by app. Neither route captures screen pixels.
 
 ## Current release status
+
+**The [voice shortcut](packaging/macos/README.md#try-voice-on-this-development-mac) now uses Build 27 and private vision on this development Mac.** New servers use Whisper small.en for speech, separate Qwen3-1.7B services for conversation and background work, Piper for replies and Qwen3-VL-4B for reviewed images. The [Build 27 checks](docs/validation.md#build-27-private-vision) used a synthetic image and a real Chrome activation. Real main-display capture remains unverified. The shortcut opens in Preview. Choose Launch only to open apps and ask about the screen without full window control. Quit other copies before launching.
 
 **Build 22 passed real Calculator movement and Chrome window creation and tiling in the Finder-launched app.** The test used typed requests in Live control. Build 23 adds grouped Finder icon selection, more speech variants, worker cancellation during stalled writes and permission recovery. Its helper passed the desktop file review and cancellation checks through a test launcher. Its Finder launch passed preview only. Both are development builds. See [the test record](docs/validation.md#build-23-on-apple-silicon).
 
@@ -106,7 +108,7 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 - The [Realtime audio output](https://developers.openai.com/api/docs/guides/realtime-conversations) connection uses `RT_VOICE_MODEL=gpt-realtime-2.1-mini`. It receives committed phrases, never speculative replies. This generative voice can deviate from the visible text. Disable **AI voice** for silent operation.
 - Background objectives and model replies are stored as plain JSON in a private directory. The [worker guide](docs/workers.md) describes paths, retention and deletion. A custom worker endpoint receives only the submitted objective and that task's draft. Optional Piper runs on the host.
 - When you approve an inspection, the planner can receive the app's visible button and menu labels, roles and short-lived handles. These observations are restricted to the current turn. Keep private content out of view before approving.
-- **Capture once** requests one local screenshot. **Share once** sends the reviewed JPEG and question to the configured planner. If voice is enabled, the answer may go to a separate speech provider. The panel shows the answer. The app does not save the image in task storage or pass the image or answer to later planner turns.
+- **Capture once** requests one local screenshot. **Share once** sends the reviewed JPEG and question to the displayed model. On the private vision profile the dedicated image service receives this request. If voice is enabled, the answer may go to a separate speech provider. The panel shows the answer. The app does not save the image in task storage or pass the image or answer to later planner turns.
 - Live control can expose private windows on screen and insert text into applications that autosave or sync. Desktop summaries exclude titles, URLs, screenshots and document contents. The connection checks the loopback Host, browser Origin and a per-launch random token. Keep the printed link private.
 
 ## How overlap works

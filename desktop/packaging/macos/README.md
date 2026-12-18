@@ -18,13 +18,20 @@ For movement, enable **Accessibility** for the installed app and choose full liv
 
 For a second test, ask “Find the latest email from Jeff and check the weather in Texas this weekend.” The forecast can finish while the search waits for your approval. Choose **Decline** to leave Gmail closed. See [the review walkthrough](../../docs/ui.md#try-a-question-during-a-review).
 
-“Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command. Both commands passed with an existing Chrome session on the test Mac.
+“Open Chrome” can reuse a window. “Open a new Chrome window” and “Open two new Chrome windows side by side” require full live control. A running Chrome must expose the English **File → New Window** command.
 
 ### Ask about the screen
 
-The private Qwen profile handles text. A recognized text-only profile stops the operation before capture. For the [hosted Prime setup](../../crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers), use **Check server** and verify the model name before sharing. The review identifies a known Prime Inference destination. A custom gateway can forward an image even when the panel shows a local tunnel address.
+“Can you see my desktop?” lists visible app names in either live mode. For screen contents, Build 27 can send a single reviewed screenshot to **Qwen3-VL-4B-Instruct Q4_K_M** on the private H200. The smaller Qwen3-1.7B Q8_0 model still handles conversation and background tasks. **Preview only** never captures the desktop.
 
-“Can you see my desktop?” requests a new numbered window list. For visual content, select a vision-capable planner and use either live mode on macOS 14 or later. Screen Recording access is required for the app. Ask “What am I looking at?” Choose **Capture once** for a local preview of the main display. Review it at full size. Use **Decline** if private information is visible. **Share once** submits that one image and the question. Turn off AI voice before sharing if the spoken answer might expose information. Preview mode never captures your desktop.
+1. Before starting a paid session, open the selected app directly on macOS 14 or later. In **Check setup**, check **Screen review**. Use **Screen Recording… → Request Access** when permission is missing, or **Open Settings**. This permission request takes no screenshot. Quit the app, then [start the voice shortcut](#try-voice-on-this-development-mac). The helper checks the permission at launch.
+2. In **Session settings → Remote inference**, leave the alias as `qwen` and choose **Check server**. For private vision, look for **Ready · Private vision**. Select **Launch only**, leave full control off and choose **Apply and restart**. This mode needs no Accessibility permission. Confirm the **Vision** entry under **Details**.
+3. Put a nonsensitive document on the main display. Type “What am I looking at?” or select **Start mic** and ask aloud. Choose **Capture once**, then **Expand preview**. The capture excludes Realtime Desktop, so windows behind it may appear. Check the whole image and the named destination.
+4. Turn off **AI voice** before sharing if the answer could be sensitive. Choose **Decline** to discard the image or **Share once** to send it with the question. Spoken input already goes to the speech server for transcription.
+
+A text-only private profile blocks capture. A [hosted planner](../../crates/gateway/README.md#optional-hosted-planning-with-private-speech-and-workers) can send the image to Prime Inference. A custom gateway can forward images even when its address is a local tunnel. If the destination is unexpected, decline.
+
+### Work with visible windows
 
 **Check setup** identifies the build, mode and Accessibility status. To isolate desktop control from speech and planning, use typed commands with live control enabled. Try “List my windows” and pick a number, for example “Move window two to the left.” Numbers expire after 30 seconds. If the app cannot confirm focus, the receipt distinguishes a missing app window from an app that is still behind another window. [Window identification and limits](../../docs/host.md#other-visible-windows)
 
@@ -40,21 +47,24 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 ## Try voice on this development Mac
 
-The shortcut opens `dist/Realtime Desktop.app` by default. If `dist/.voice-build` contains a local build number, it uses `dist/Mac Build NUMBER/Realtime Desktop.app` and checks the signed bundle's build number. This keeps the full-control app and its Accessibility permission intact when trying a newer voice build. To keep using an authorized copy such as Build 22, [configure the server in that app](#configure-the-server-manually). A second copy can hold Global Stop.
+For Build 27, look for **Build 27** in Terminal and in the app’s title bar. A local `dist/.voice-build` containing `27` selects `dist/Mac Build 27/Realtime Desktop.app` and verifies its build number. Without that file the shortcut opens `dist/Realtime Desktop.app`. You can keep an older authorized copy installed. Quit it before launching another copy so it doesn’t hold Global Stop.
 
 From the checkout’s `desktop` folder, run `./"Try Realtime Voice.command" --preflight` for a **free offline check** of the app, helper, tools and local launch files. If another copy is running, save your work and quit it with Command-Q. For a windowless copy, find **RealtimeDesktop** in Activity Monitor, match the PID printed in Terminal and choose **Stop → Quit**. The shortcut never quits an existing copy.
 
-With the Prime CLI installed via uv and signed in, double-click **Try Realtime Voice.command** and keep Terminal open. It borrows the server named by `dist/.voice-preview`. **Without that file, both launch and this shortcut’s `--check-only` request one billed Prime H200 for up to 45 minutes** using the Linux archive pinned in `try_voice.py`. For an expired or invalid hint, press Return to stop or type `NEW` to request that GPU. A failed connection never triggers a paid replacement. Quitting requests release of a GPU created by this launch. An interruption can leave it allocated until timeout.
+With the Prime CLI installed via uv and signed in, double-click **Try Realtime Voice.command** and keep Terminal open.
+
+- **Without `dist/.voice-preview`, both launch and this shortcut’s `--check-only` request one billed Prime H200 for up to 45 minutes.** A new server uses the Linux archive pinned in `try_voice.py` and downloads about 3.3 GB of extra vision weights. The shortcut requires a matching private vision profile before opening the app. Quitting requests release of this GPU. An interruption can leave it allocated until timeout.
+- A valid `dist/.voice-preview` borrows an existing server with its current capabilities. It may be text-only. For an expired or invalid hint, press Return to stop or type `NEW` to request a billed GPU. A failed connection never triggers a paid replacement.
 
 Wait for **Controller connected**, choose **Start mic** and grant microphone permission. Try “Open Calculator and open the editor on the left.” **Preview only** sends speech to the private server, plays replies and shows proposed desktop actions without reading or changing your windows. Background jobs and enabled forecasts make real requests. **Stop** ends capture. For actual window changes, [enable live control](#enable-live-control).
 
-To test an actual launch on Build 25, use **Session settings → Launch only → Apply and restart**. Keep the private server selected. Choose **Start mic** and say “Open Chrome and explain why the sky is blue during the day.” Chrome can come forward while you are still speaking. Launch only requires no Accessibility grant. Window placement needs full live control.
+To test an actual launch, use **Session settings → Launch only → Apply and restart**. Keep the private server selected. Choose **Start mic** and say “Open Chrome and explain why the sky is blue during the day.” Chrome can come forward while you are still speaking. Window placement needs full live control. For a one-time screenshot, follow [Ask about the screen](#ask-about-the-screen).
 
 ## Connect to a private inference server
 
-Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. The app itself never allocates a GPU.
+Starting with an empty H200 sandbox? [Deploy the Linux archive from your Mac](../../crates/gateway/README.md#deploy-from-the-mac). The installer uses an existing sandbox and starts the inference service there. To include the screenshot model, append `--private-vision` to the `provision.py` archive command. The installer checks the trusted archive digest and rejects older bootstraps without vision support before uploading. Manual provisioning defaults to the text-only planner. The app itself never allocates a GPU.
 
-If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), use this shortcut from `desktop/` on the Mac with the Prime CLI signed in.
+If you have the development bundle under `desktop/dist` and a [prepared Prime sandbox](../../crates/gateway/README.md#start-from-the-h200-archive), run these commands from `desktop/` on the Mac with the Prime CLI signed in. Standalone `connect.py` opens `dist/Realtime Desktop.app` directly. Only **Try Realtime Voice.command** uses the `dist/.voice-build` selection.
 
 ```sh
 python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only
@@ -82,7 +92,7 @@ prime --plain sandbox ssh "$SANDBOX_ID" -- -N -L 127.0.0.1:19041:127.0.0.1:9041 
 Keep that terminal open while using the tunnel. Enter **`http://127.0.0.1:19041/v1`** in the app. If the Mac sleeps or the tunnel closes, re-establish it and check the server again. Control+C ends the forwarding session. Run the Linux service independently with a process manager, `tmux` or `nohup` so it survives a dropped SSH connection.
 
 1. Open **Session settings** with Command+comma and choose **Remote inference**. Enter the server URL, access token and chat model. Leave credentials, queries and fragments out of the URL. A trailing slash after `/v1` is fine.
-2. Choose **Check server**. The Mac sends an authenticated `GET /v1/health` with a five-second timeout and refuses redirects. This sends no audio, conversation or desktop data. **Ready · model matched** means the gateway returned HTTP 200, reported ready and named the selected model. The check leaves the active settings unchanged.
+2. Choose **Check server**. The Mac sends an authenticated `GET /v1/health` with a five-second timeout and refuses redirects. This sends no audio, conversation or desktop data. **Ready · model matched** means the gateway returned HTTP 200, reported ready and named the selected model. **Ready · Private vision** also identifies a private vision profile for `qwen`. The check leaves the active settings unchanged.
 3. To store work on the server, enable **Save and run background tasks on this server** and repeat **Check server**. Keep the **Remote inference** tab selected and choose **Apply and restart**. This replaces the local controller and clears the foreground conversation. **Controller connected** confirms that the panel connected to its Mac helper. **Private server configured** identifies the selected route. Use **Check server** to check current availability.
 4. Select **Start mic** and approve microphone access. Ask “What color is snow?” Watch the transcript update and listen for a reply with **AI voice** enabled. Try a second question while the reply is playing to check interruption. This tests the speech path beyond the health check.
 5. Try a desktop command in preview. Then use **Tasks** to request a short draft and keep talking while it runs. Check the [worker guide](../../docs/workers.md) for cancellation, storage and recovery.

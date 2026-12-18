@@ -1,0 +1,34 @@
+# Linux inference bundle
+
+Use the [gateway deployment guide](../../crates/gateway/README.md#start-from-the-h200-archive) for prerequisites, digest verification, first installation and the Mac tunnel. The archive targets an isolated Linux x86-64 CUDA 12 H200 host. Only the gateway on loopback port 9041 should be forwarded.
+
+## Select a profile
+
+For a fresh sandbox, pass `--private-vision` to `packaging/macos/provision.py` to add a separate image model. The default provision command keeps text chat, workers and speech. For a manual launch, set `RT_PRIVATE_VISION=1` on the verified `bootstrap.sh` process. Use a clean shell with no custom paths, upstream overrides or hosted planner settings. Direct `serve.sh` launches cannot enable the private vision profile.
+
+On an already provisioned host, stop the previous supervisor first. From the verified extracted bundle directory, the following command starts the private vision profile and reuses the existing speech environment, verified weights, task store and gateway credential.
+
+```bash
+umask 077
+RT_PRIVATE_VISION=1 nohup packaging/prime/bootstrap.sh \
+  >>"$HOME/rt-start.log" 2>&1 </dev/null &
+echo $! >"$HOME/rt-start.pid"
+```
+
+The [model installer](models.sh) starts up to three concurrent transfers for this mode, verifies every requested file before publishing new files and refuses to replace a bad cache entry. The extra Qwen3-VL model and F16 projector stay in `$HOME/rt/models`. Omit the environment variable on the next launch to return to text-only mode. Cached model files remain on disk. The `RT_WHISPER_VARIANT` setting independently selects `small.en` (default) or `base.en`.
+
+## Check readiness and recovery
+
+Check the authenticated profile and run the [synthetic acceptance check](../../crates/gateway/README.md#verification) before sharing a screen image. With private vision enabled the client uses `qwen`, and the expected profile is `prime-vision-small-en-v1` or `prime-vision-base-en-v1`. The gateway alone selects `qwen-vision`. The [image policy](../../crates/gateway/README.md#private-screenshot-model) explains approvals, input limits and prompt cache settings.
+
+| Symptom | Check |
+| --- | --- |
+| Bootstrap exits before launching | Read the role or configuration error in the private log. Check the release digest, free disk, CUDA drivers and file ownership. Another supervisor may already own the runtime lock. |
+| Authenticated health returns 503 | Check whether the configured model processes are still loading. Health requires all configured aliases, including the private image model. |
+| Text works but private vision is absent | Verify that the archive supports private vision, the launch opted in and the Mac reports the expected profile. Refresh the connection after changing profiles. |
+| An image request returns 400 or 429 | Check the image envelope and profile for 400. Only one private image request can run at once. Wait for it to finish before submitting another after 429. |
+| A child exits or stops responding | The supervisor shuts down the process groups and exits with failure. Check the named role and the host before relaunching. Automatic restart requires a separate service manager. |
+
+The [supervisor](supervisor.py) checks local HTTP listeners on 8087 for chat, 8088 for background work, 8089 for private vision and 9041 for the gateway. It probes only roles it launched. A hosted foreground replaces the local chat process and excludes private vision. Model listeners use separate temporary credentials. The unauthenticated gateway probe expects 401 and never calls a hosted provider.
+
+For a planned shutdown, verify that the PID in `$HOME/rt-start.pid` still belongs to this supervisor before sending TERM. Relaunch only after the group has stopped. Previously running tasks become interrupted and require explicit retry. Queued tasks may resume on the same worker route. See [task recovery](../../docs/workers.md). Stopping the service leaves the Prime sandbox allocated.

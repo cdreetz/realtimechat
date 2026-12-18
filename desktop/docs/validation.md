@@ -1,5 +1,44 @@
 # Desktop validation
 
+## Build 27 private vision
+
+**December 18 UTC, Apple Silicon Mac and one Prime H200.** The [test record](build27-vision.json) contains the archive hashes, synthetic speech receipts, image checks and failures. The [Mac instructions](../packaging/macos/README.md#ask-about-the-screen) explain how to select the server, grant screen access and review one image. This is a development build.
+
+### What went through the models
+
+- The Mac Rust session test followed both approvals using a pinned synthetic card in place of a screen capture. Qwen3-VL read **OLIVE 748** in **439 and 500 ms** from Share to answer over SSH. The test checked that the answer stayed out of the next turn's history. This exercised the session and model path. Native display capture and clicks on the review buttons were outside this test.
+- On Linux the [concurrent check](../tests/gateway_vision.py) sent a card, chat question, worker question and speech request to the same H200. **14 of 15** card requests were admitted. All 14 matched. One overlapped a Mac review and got HTTP 429 from the single image slot. All 15 worker image attempts and all 15 attempts without a private destination marker got HTTP 400. The three isolated reruns all passed.
+- The server confirmed Whisper small.en, separate Qwen3-1.7B Q8_0 planner and worker processes, Qwen3-VL-4B-Instruct Q4_K_M with an F16 projector and Piper LJSpeech medium. The Mac checked the authenticated profile and task support. The image service uses separate credentials and disables prompt caching. No OpenAI or hosted vision provider was used in these tests.
+- The initial Build 26 deployment reached health about 157 seconds after the H200 started. Build 27 reused the verified 5.4 GiB of models and the Python installation on that GPU. The new archive, extracted manifest, service restart, SSH checks and Mac shortcut preflight were tested separately. The shortcut's full paid cold launch into Finder was not tested. The test sandboxes were released.
+
+| H200 loopback, Build 27 | Samples | Median |
+| --- | ---: | ---: |
+| Image answer complete | 14 | 163 ms |
+| Chat first text | 14 | 6 ms |
+| Worker complete | 14 | 16 ms |
+| Speech request to first PCM | 15 | 156 ms |
+| Transcription commit to final | 14 | 160 ms |
+
+These measurements use short synthetic inputs. They exclude the Mac network link and physical audio devices. The image rejection stopped one trial before the chat and worker results were recorded or transcription started.
+
+### Launch and conversation
+
+The [Chrome test](../tests/chrome_voice.py) paced a fixed 3,820 ms recording asking the agent to open Chrome and explain the blue sky. With Calculator in front, the **packaged Mac helper** confirmed Chrome in front 105 ms before the clip ended. Reply text and audible PCM reached the test 170 and 757 ms after the final transcript. The test collected the returned samples without playing them. An earlier run found Chrome already in front.
+
+One previous Mac activation finished 1,308 ms before the end but failed the test's six-word minimum. The first observation ended at “Open Chrome and explain.” The updated test requires that the immediately preceding pair grow from at least that introduction to include “why the sky.” A stale pair no longer counts. The original failure remains in the record.
+
+On Linux all nine preview trials generated one receipt and an independent answer. **Seven launched early**. Two waited for the final after “blue,” followed by a word outside the test vocabulary. A Rust regression uses a synthetic correction at that position to check that it breaks the consecutive pair. The exact masked word is unknown. The early launch policy is unchanged.
+
+- The [combined request](../tests/forecast_voice.py) recognized the Chrome, sender and weekend forecast clauses. Gmail stayed in preview. The live forecast covered three cities and six periods. First PCM reached the Linux helper 336 ms after final transcription.
+- A Mac background job was acknowledged in 79 ms, remained active when the first helper exited and completed before a new client retrieved it. The test removed that job. This covers client restart while the server is running.
+- All 14 Build 27 speech loopbacks matched. One of nine Build 26 loopbacks missed the first word and failed three replays, including one with 120 ms more leading silence. Ten new Build 27 clips each matched at both 120 and 240 ms of leading silence. That earlier error remains unexplained.
+
+### Release checks
+
+The Linux suite finished in 210.9 seconds. It passed 356 Rust release tests, ten timing tests including repeats, 23 Node audio tests and Chromium checks at desktop and narrow widths. No stale model or approval actions appeared in 500 scripted interruptions. Median audio clear took 0.156 ms through the native endpoint and 0.066 ms through the panel. Spoken barge-in cleared in 40.7 ms on the separate Linux fixture. After adding the correction case, the helper rerun passed all 127 enabled release tests, with three opt-in tests skipped. The three new clip checks and Rust lint passed separately.
+
+The Build 27 ZIP passed the Mac architecture, minimum version, ad hoc signature, entitlements, notices, WebKit, restart and Launch Services preview checks. Its full Accessibility check reported that permission was needed. The Finder probe for Build 22 still passed. Build 27 adds an explicit Screen Recording request to Check setup. The real grant and relaunch, physical microphone and speakers, actual screen review, sleep and wake, Developer ID signing and notarization remain unverified.
+
 ## Build 25 voice and desktop overlap
 
 **December 18 UTC, development builds.** The [test record](build25-voice.json) includes the signed ZIP hashes, 24 kHz clip digest, partial transcripts with unknown words masked, action receipts and timing samples. The laptop ran the Apple Silicon helper. A fresh Prime H200 ran the Linux archive beginning `35d31189` with Whisper small.en, private Qwen3 1.7B Q8_0 planner and worker, and Piper LJSpeech medium. The sandbox has been released.

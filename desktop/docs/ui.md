@@ -4,6 +4,17 @@ Use the session link printed by the Rust app. The token is in the URL fragment a
 
 **Preview only** simulates desktop changes. Configured providers, background jobs and enabled weather requests still use real services. **Live control** allows changes to the host running the Rust app. The browser’s own desktop can be a different machine. Check the mode before speaking or turning on streaming input. The text above the controls names the mode even when the agent is busy.
 
+## Ask about your screen on a Mac
+
+“Can you see my desktop?” lists visible windows and focus. For an image, ask “What’s on my screen?” in the installed Mac app. **Preview only** never captures a display.
+
+1. On macOS 14 or later, choose **Check setup**. This stops foreground work and checks Screen Recording permission without taking a screenshot. If access is missing, choose **Screen Recording… → Request Access**. The app offers this request once per launch. If access stays off, return to **Screen Recording… → Open Settings**. Enable this copy of **Realtime Desktop** under **Privacy & Security → Screen & System Audio Recording**. Quit and reopen the app after granting access. If you started it with the private connector, rerun that command.
+2. In **Session settings → Remote inference**, use the private gateway’s `qwen` alias and choose **Check server**. **Ready · Private vision** identifies a matching configuration. Check again after changing the server, token, alias or task settings. Choose **Launch only** or **Live control**, then **Apply and restart**. Launch only supports screen questions without Accessibility permission. Full control also requires Accessibility. You can type with the microphone off.
+3. Open **Details** beside the model name. Both `prime-vision-small-en-v1` and `prime-vision-base-en-v1` show **Vision** as Qwen3-VL-4B-Instruct Q4_K_M on the private Prime GPU. The planner and background tasks use Qwen3-1.7B Q8_0. The profiles differ in Whisper small.en versus base.en. Both use Piper LJSpeech medium for voice. These labels describe the configuration. They don’t test a capture or a model response.
+4. Choose **Capture once** to preview a single still of the Mac’s main display. Check the image with **Expand preview**, read the question and verify the model and gateway host. A local SSH tunnel can show `127.0.0.1` even when inference runs remotely. Choose **Decline** if anything is sensitive or the destination is unclear. **Share once** sends that image and question through the same gateway. Turn off **AI voice** before sharing to keep the answer out of speech synthesis.
+
+The two approvals expire separately after 45 seconds. **Stop** or a new request clears a pending review. Once submitted, a request can’t be recalled. The image stays out of conversation history. A spoken question still goes to the configured recognizer.
+
 ## Try a question during a review
 
 1. Check **Details** to see whether online forecasts are on. In **Launch only** or **Live control** on a Mac, say “Find the latest email from Jeff and check the weather in Texas this weekend.”
@@ -79,12 +90,15 @@ From the desktop directory, run the tests on the build host.
 ```sh
 node --test ui/tests/audio.test.cjs
 node ui/tests/mic-restart.cjs
+node tests/ui-inference.cjs
 # Start the app in preview mode without API credentials.
 # Set url to the tokenized session link the app printed.
 node tests/ui.cjs "$url"
 ```
 
 Use Node 22 with playwright-core and Chromium at /usr/bin/chromium (override with CHROMIUM_PATH). The audio tests advance a simulated device clock to cover initial mute, missing packets, quiet input, pending permission and cleanup across restarts. The restart check serves the UI on loopback, opens a simulated microphone, delays the server's acknowledgements and injects stale transcripts and PCM. It verifies that the new capture survives the previous Stop and that recognizer failure and disconnection end capture. It also exercises native Stop during a delayed permission grant, playback, approval and a queued keyboard submission. The preview suite checks early dispatch, deduplication, approval, decline, Escape, narrow layout and worklet output, and saves screenshots under /tmp/ui-*.png. These tests use no speech API or live desktop.
+
+The inference check uses a synthetic image and an intercepted connection. It checks the six model and action roles at desktop and narrow widths, both approvals, the private destination disclosure and removal of the image on cancellation or disconnect. Native Screen Recording permission and the GPU require separate verification.
 
 The restart check also simulates a private speech connection dropping during playback and review. It checks that the same capture track keeps sending 20 ms frames, the old playback source stops, stale approvals and partials lose authority, and an independent task can finish. It injects an old spoken transcript identical to the typed replacement before acknowledging Stop. Only the later keyboard echo may start the new turn. These are simulated server events. They do not test the remote recognizer or measure physical speaker latency.
 

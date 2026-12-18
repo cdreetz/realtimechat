@@ -6,45 +6,54 @@ The [Mac connection guide](../../packaging/macos/README.md#connect-to-a-private-
 
 ## Start from the H200 archive
 
-**Screen questions need a vision-capable hosted planner.** The [tested H200 archive](../../docs/validation.md#build-25-voice-and-desktop-overlap) has SHA-256 `35d3118949d706f263ca6bb5a04c34fc0882d9e4c93f8193cf40f5a52dd7ab20`. It permits one user question and one inline JPEG up to 360 KiB after a system message. Only a streaming request without tools to a configured HTTPS foreground planner with a key is eligible. Background workers, history, external image URLs and the managed text-only runtime cannot receive this request. The total request limit remains 512 KiB.
+**Private screen questions require a vision-enabled archive and an explicit opt-in.** The [Build 25 archive](../../docs/validation.md#build-25-voice-and-desktop-overlap) predates private vision. Use a matching Build 27 or newer gateway, launcher and client for this mode. Verify the profile and run the synthetic image check below before relying on a new deployment.
+
+| Bootstrap selection | Mac model | Foreground text | Reviewed screenshot |
+| --- | --- | --- | --- |
+| Default | `qwen` | Private Qwen3 1.7B | Rejected |
+| `RT_PRIVATE_VISION=1` | `qwen` | Private Qwen3 1.7B | Separate private Qwen3-VL 4B |
+| [Hosted planner](#optional-hosted-planning-with-private-speech-and-workers) | Exact hosted model ID | Prime Inference | Same hosted model if it supports images |
+
+All three managed modes keep Whisper, Piper and the background Qwen worker on the Linux host. Private vision and hosted planning cannot be enabled together.
 
 The private `realtime-inference-linux-sm90.tar.gz` bundle contains the compiled Linux services, runtime scripts, checksums and dependency notices. It excludes tokens, weights and Python packages. Use the matching SHA-256 from a trusted source. The Mac app itself is in a separate ZIP.
 
-Choose a new, dedicated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. A tested shape had 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. The sandbox needs root access and outbound downloads for packages and model weights.
+Choose a new, dedicated Prime H200 sandbox with image `nvidia/cuda:12.8.1-devel-ubuntu22.04`. An earlier text-only deployment used 8 CPUs, 20 GB RAM and 40 GB disk. Set a timeout suitable for your session. The sandbox needs root access and outbound downloads for packages and model weights.
 
 ### Deploy from the Mac
 
-From `desktop/`, set `SANDBOX_ID` to the existing sandbox and `TRUSTED_SHA256` to the expected archive digest from your trusted build. Use the signed-in Prime CLI.
+From `desktop/`, set `SANDBOX_ID` to the existing sandbox and `TRUSTED_SHA256` to the expected archive digest from your trusted build. Use the signed-in Prime CLI. The following command enables private vision. Omit `--private-vision` for the smaller text-only installation.
 
 ```sh
 python3 packaging/macos/provision.py "$SANDBOX_ID" \
-  --archive dist/realtime-inference-linux-sm90.tar.gz --sha256 "$TRUSTED_SHA256"
+  --archive dist/realtime-inference-linux-sm90.tar.gz --sha256 "$TRUSTED_SHA256" --private-vision
 python3 packaging/macos/provision.py "$SANDBOX_ID" --status
 python3 packaging/macos/connect.py "$SANDBOX_ID" --server-tasks --check-only
 ```
 
 The first command checks the archive locally, reserves a fresh runtime, uploads the Linux bundle, verifies the digest and file manifest on the H200, and starts installation detached. The second reports the stage. Bootstrap can take several minutes. Only the last command checks authenticated readiness. Omit `--check-only` to open the Mac preview with server tasks enabled.
 
+For private vision, look for **Qwen3-VL-4B-Instruct Q4_K_M** in the connection output, or **Ready · Private vision** after **Check server** in Session settings. A successful check of the `qwen` alias alone also occurs on text-only installations. If the vision label is absent, verify the archive version, installation option and authenticated profile before sharing anything.
+
 The installer refuses existing deployment paths. If installation stops, check `/root/rt-start.log` privately on the sandbox. Preserve any needed files before replacing the sandbox. Quitting the Mac app leaves the sandbox running and billed.
 
 ### Manual installation
 
-For a manual installation instead, start from `desktop/dist` on the Mac. Upload only the Linux bundle and its checksum.
+For a manual installation instead, start from `desktop/dist` on the Mac. Use the trusted build digest on both machines. Upload only the Linux bundle.
 
 ```sh
 archive=realtime-inference-linux-sm90.tar.gz
-shasum -a 256 -c "$archive.sha256" &&
-  prime --plain sandbox upload "$SANDBOX_ID" "$archive" "/root/$archive" &&
-  prime --plain sandbox upload "$SANDBOX_ID" "$archive.sha256" "/root/$archive.sha256"
+printf '%s  %s\n' "$TRUSTED_SHA256" "$archive" | shasum -a 256 -c - &&
+  prime --plain sandbox upload "$SANDBOX_ID" "$archive" "/root/$archive"
 ```
 
-On that Linux host, use an empty destination. Install missing prerequisites there. The following example assumes the image runs as root.
+On that Linux host, set `TRUSTED_SHA256` independently from the trusted build and use an empty destination. Install missing prerequisites there. The following example assumes the image runs as root. For private vision, set `export RT_PRIVATE_VISION=1` before running this block. Leave it unset for ordinary text-only or hosted planning.
 
 ```bash
 cd /root
 umask 077
 nohup bash -ec '
-  sha256sum -c realtime-inference-linux-sm90.tar.gz.sha256
+  printf "%s  %s\n" "$1" realtime-inference-linux-sm90.tar.gz | sha256sum --strict -c -
   tar xzf realtime-inference-linux-sm90.tar.gz
   cd realtime-inference-linux-sm90
   sha256sum -c --quiet SHA256SUMS
@@ -52,13 +61,25 @@ nohup bash -ec '
   apt-get update -qq
   apt-get install -y --no-install-recommends ca-certificates curl python3.10 python3.10-venv diffutils util-linux libgomp1
   exec packaging/prime/bootstrap.sh
-' >"$HOME/rt-start.log" 2>&1 </dev/null &
+' install "$TRUSTED_SHA256" >"$HOME/rt-start.log" 2>&1 </dev/null &
 echo $! >"$HOME/rt-start.pid"
 ```
 
 The bootstrap script creates a private gateway token, provisions the CUDA voice environment, verifies model digests and starts the service. Check `tail "$HOME/rt-start.log"`. The launch message precedes model loading. Check availability from the Mac using `python3 packaging/macos/connect.py "$SANDBOX_ID" --check-only` from `desktop/`. Omit `--check-only` to open the app in preview. This connection method needs no pasted credential. Quit the app to close the tunnel. **Closing the tunnel leaves the sandbox running.** When finished, terminate the dedicated test sandbox through Prime.
 
 On an existing host with an intact installation, start only `packaging/prime/bootstrap.sh` under a supervisor from the extracted directory. Keep the installation at the original absolute path. The installer refuses to overwrite an incomplete voice environment or a mismatched model. Check the failure and preserve any needed files before rebuilding in a fresh directory.
+
+### Private screenshot model
+
+The verified bootstrap downloads Qwen3-VL-4B-Instruct Q4_K_M and its F16 image projector only when opted in. The [weight verifier](../../packaging/prime/models.sh) pins both downloads to revision `1cd86afb9a95c410a6038ab3b40d8b578c892266` and checks their individual SHA-256 digests. Allow about 3.3 GB extra storage. Cached files are rechecked on restart. Use the [packaged supervisor](../../packaging/prime/README.md) with no custom executable, model, provider or `RT_VISION_*` overrides.
+
+The client sends the public model name `qwen` and requires `rt_private_vision: true` for a private screenshot. Only the private profile accepts this field, and only for a single image question. The gateway removes the field before forwarding. Replacing a managed gateway with a hosted or older configuration causes an existing private review to fail closed. Build 26 was a test version without this field. The gateway sends only a valid, isolated streaming image question to `qwen-vision` on loopback port 8089. It has one dedicated request slot. A busy slot returns HTTP 429. Failure never reroutes the image to text chat, a worker or a hosted provider. Keep the vision listener private.
+
+In preview, the Mac never captures the screen. In live mode, first approve a single main-display capture, then review the image and approve sharing it with the named destination. The Mac sends the reviewed image and question without chat history or tools. The answer can be spoken. The gateway checks authorization and the request format. It cannot verify UI consent on behalf of another client that holds the token.
+
+The request must contain a system message up to 2,048 UTF-8 bytes and one user message with a question up to 1,024 bytes followed by a single inline base64 JPEG. Limits are 360 KiB of JPEG data, 1,536 pixels per side and 512 KiB for the entire HTTP body. External URLs, local paths, history, tools and non-streaming image requests are rejected.
+
+Only the vision process runs with `--no-cache-prompt --cache-ram 0`. It has no configured media directory, disk prompt cache or web UI. The gateway marks streamed answers `Cache-Control: no-store`. The model still processes the image in memory. Cache controls do not guarantee immediate memory erasure. Trust the host operator and use an isolated sandbox.
 
 ### Optional hosted planning with private speech and workers
 
@@ -81,11 +102,11 @@ A successful health check confirms model discovery and worker availability. Test
 
 For a screen question, replace the text model above with `google/gemma-4-26b-a4b-it` in the server configuration and both `--model` arguments. This changes all foreground planning. Use the manual bootstrap path for hosted planning. The one-command deployment defaults to private Qwen. The Mac Rust session read the synthetic review card through direct Prime Inference. End-to-end hosted image forwarding through a deployed gateway remains unverified.
 
-From a source checkout on that private gateway, `python3 -I -B tests/hosted_vision.py --hosted` checks the exact profile, worker rejection of images, a private text task and one billable question about the bundled synthetic card. Use `--self-test` for an offline response parser check. The [private GPU test](../../tests/gateway_vision.py) instead expects both routes to reject images.
+From a source checkout on that private gateway, `python3 -I -B tests/hosted_vision.py --hosted` checks the exact profile, worker rejection of images, a private text request and one billable question about the bundled synthetic card. Use `--self-test` for an offline response parser check. The [private GPU check](#verification) uses the local model only.
 
 ## Prepare a Prime GPU sandbox from source
 
-Run these commands on a private Linux GPU host from the repository's `desktop/` directory. The verification host was x86-64 Ubuntu 22.04 with an H200, a CUDA 12.8 development image, 8 vCPUs, 20 GiB RAM and 40 GiB disk. Use persistent storage for the build and weights when reusing the same GPU architecture. Keep secrets off build hosts and out of saved images.
+Run these commands on a private Linux GPU host from the repository's `desktop/` directory. For the sm90 archive, target x86-64 Ubuntu 22.04 with an H200 and a CUDA 12.8 development image. Use persistent storage for the build and weights when reusing the same GPU architecture. Keep secrets off build hosts and out of saved images.
 
 The build needs the CUDA toolkit and driver, Rust with Cargo (tested with 1.97.1), a C++ compiler, CMake, Ninja, libclang, Git, curl, OpenSSL, Python 3.10 with venv, and CA certificates. Confirm `nvidia-smi` and `nvcc --version` work. Put the toolkit's bin and lib64 directories on the paths used by the following commands.
 
@@ -131,7 +152,7 @@ nohup bash packaging/prime/serve.sh >"$HOME/rt/service.log" 2>&1 </dev/null &
 echo $! >"$HOME/rt/service.pid"
 ```
 
-The supervisor requires an owner-only token file (0400 or 0600). The gateway binds to 127.0.0.1 on port 9041. The two private llama.cpp processes bind to loopback ports 8087 and 8088 with distinct, temporary credentials. The gateway requires CUDA for this launcher. Whisper initializes the device and Piper checks a real CUDA convolution before the gateway binds. The supervisor stops sibling processes on a crash and logs the failed role and exit status. The supervisor itself needs an external service manager for automatic restart.
+These `serve.sh` instructions start text-only inference from source. Private vision requires the verified archive bootstrap. The supervisor requires an owner-only token file (0400 or 0600). The Mac connection helper expects the bootstrap format of 64 hex digits plus a newline and mode 0600. The gateway binds to 127.0.0.1 on port 9041. The two private llama.cpp processes bind to loopback ports 8087 and 8088 with distinct, temporary credentials. The gateway requires CUDA for this launcher. Whisper initializes the device and Piper checks a real CUDA convolution before the gateway binds. The supervisor stops sibling processes on a crash and logs the failed role and exit status. The supervisor itself needs an external service manager for automatic restart.
 
 The supervisor checks each child’s loopback HTTP response without a token. It allows up to 180 seconds for startup, then stops the group after three consecutive failed probes. Each probe has a two-second deadline followed by a five-second interval. These checks detect a stalled HTTP listener. A model can still stall while its HTTP health endpoint responds. The launcher requires a fixed gateway port from 1 to 65535.
 
@@ -142,7 +163,9 @@ printf 'header = "Authorization: Bearer %s"\n' "$(cat "$RT_GATEWAY_TOKEN_FILE")"
   curl --disable --noproxy '*' -fsS --max-time 6 -K - http://127.0.0.1:9041/v1/health
 ```
 
-An authenticated HTTP 200 response with `{"model":"qwen","status":"ready"}` means both planner aliases were found. Test the actual speech path in preview as well. To stop, check that the PID still belongs to the supervisor, then send `kill -TERM "$(cat "$HOME/rt/service.pid")"`. The supervisor stops the model and speech process groups, reaps descendants and removes ephemeral credentials. Destroy the sandbox or stop billing when finished. Keep each instance private. Never include task stores or tokens in a shared image. A new token for the same store still exposes all of its contents.
+An authenticated HTTP 200 with `status` set to `ready` means all configured model aliases were found. The private vision profiles are `prime-vision-small-en-v1` and `prime-vision-base-en-v1`, both with `model` set to `qwen`. The server reports this profile. It is not an independent attestation of the host or weights. Test actual inference separately.
+
+To stop a source launch, check that the PID still belongs to the supervisor, then send `kill -TERM "$(cat "$HOME/rt/service.pid")"`. The archive instructions use `$HOME/rt-start.pid` instead. The supervisor stops the model and speech process groups, reaps descendants and removes ephemeral credentials. Destroy the sandbox or stop billing when finished. Keep each instance private. Never include task stores or tokens in a shared image. A new token for the same store still exposes all of its contents.
 
 ## Connect the Mac
 
@@ -168,20 +191,28 @@ All requests require one bearer credential. Browser-originated requests and redi
 
 | Route | Behavior |
 | --- | --- |
-| GET `/v1/health` | Checks the configured foreground and optional worker model IDs. A failed lookup gives 503. A configured queue adds `server_tasks` to the body. A failed writer sets it to false without disabling speech. |
+| GET `/v1/health` | Checks foreground, worker and private vision model IDs in parallel when configured. A failed lookup gives 503. A configured queue adds `server_tasks` to the body. A failed writer sets it to false without disabling speech. |
 | GET `/v1/tasks` | Returns the private snapshot with an instance identifier and revision. A matching ETag yields 304. |
 | POST `/v1/tasks` | Accepts an exact snapshot revision and one submit, cancel, retry or forget request. Stale revisions get 409. A missing queue returns 404 and a failed writer returns 503. Refresh before deciding whether to retry. |
 | WS `/v1/realtime?intent=transcription` | Streams signed 16-bit mono 24 kHz speech, cumulative partial text and one final per commit. Segment IDs start at 1 on each connection. Stale revisions cannot open another turn. |
-| POST `/v1/chat/completions` | Forwards bounded streaming foreground requests and non-streaming worker jobs to fixed upstreams. Four foreground and two shared worker permits. Up to two additional worker requests can wait five seconds for a permit. Dropping a client stream releases the upstream response. |
+| POST `/v1/chat/completions` | Routes streaming text, non-streaming jobs and eligible image questions to fixed upstreams. Four foreground permits, two shared worker permits and one separate private vision permit when enabled. Hosted images use foreground capacity. Up to two additional worker requests can wait five seconds. |
 | WS `/v1/realtime?model=voice` | Accepts one phrase at a time. Returns binary 24 kHz PCM and a terminal event. Closing a socket cancels delivery. See [Piper](../../docs/piper.md). |
 
 An upstream HTTP 429 temporarily pauses new completion requests to that provider within the gateway process. The gateway returns 429 immediately with the remaining whole seconds rounded up. It limits a single numeric `Retry-After` value to 1–60 seconds and uses one second for missing, ambiguous or nonnumeric values. A separately configured worker stays available. Requests already sent upstream may continue. Health checks and local capacity limits are independent.
 
-The chat relay allows up to 4 MiB per response. Foreground requests have a 25-second budget and worker requests have 90 seconds, including time spent waiting for headers. A client that stops reading loses its upstream stream and slot when that budget expires. A disconnect releases both immediately. An incomplete stream is an error. Closing the connection cannot guarantee that a hosted provider stops computing or billing.
+The chat relay allows up to 4 MiB per response. Foreground and private vision requests have a 25-second budget and worker requests have 90 seconds, including time spent waiting for headers. A client that stops reading loses its upstream stream and slot when that budget expires. A disconnect releases both immediately. An incomplete stream is an error. Closing the connection cannot guarantee that a hosted provider stops computing or billing.
 
 For an API planner behind the gateway, run the gateway binary directly with `RT_REQUIRE_CUDA=1`, `RT_GATEWAY_TOKEN` injected by a secret manager, the speech paths above and an HTTPS `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL` and provider-specific `RT_CHAT_API_KEY`. The provider must support the models endpoint, streamed Chat Completions, tool calls and the desktop request parameters. To isolate workers use `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL` and `RT_WORKER_API_KEY`. If the worker URL is absent both roles use the planner. The Mac receives only the gateway token. External API compatibility requires a separate provider check.
 
 ## Verification
+
+On the private H200, run the [synthetic acceptance check](../../tests/gateway_vision.py) from a matching `desktop/` source tree using a Python 3.10+ test environment with `websockets>=15`. It reads the gateway token from `$HOME/rt/gateway.token`, connects only to loopback port 9041 and expects the default server task store. The script and fixtures are separate from the binary archive.
+
+```sh
+python -I -B tests/gateway_vision.py --private-vision
+```
+
+This checks the authenticated vision profile, a streamed answer about a pinned synthetic card, rejection of that card on the worker route, text chat, a worker response, Piper audio and a paced Whisper transcription. It needs no screen, microphone or hosted credentials. Omit `--private-vision` on the default package to check that both routes reject the image. A health check alone cannot establish image recognition quality.
 
 The Linux suite also holds four HTTP clients open without reading their responses. It checks independent worker access, admission before the deadline and recovery of all four slots after 25 seconds. To repeat this one check on the isolated test host, run `python3 tests/gateway_stall.py target/release/rt-gateway /tmp/tiny.en.bin` from `desktop/`. Exit 1 means a capacity failure and exit 2 means an incomplete test.
 
