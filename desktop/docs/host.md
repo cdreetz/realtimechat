@@ -90,3 +90,15 @@ cargo run -p rt-host --example check_host -- --calculator
 A Linux builder can run `cargo test -p rt-host ax_policy` to exercise the window fallback and ownership rules with synthetic identities. Use `rustup target add aarch64-apple-darwin` and `cargo check --target aarch64-apple-darwin -p rt-host` to type-check the Mac implementation. Runtime behavior and Accessibility permissions still require a Mac session.
 
 For manual verification on an isolated Mac, use an empty TextEdit document. Request left and right placement in sequence, then confirm a short insertion from the approval panel. Select text and verify the next insertion is refused. Clear the selection, request another insertion and open TextEdit's Save sheet before approving. The pending request should fail with both the document and file name unchanged. Cancel the sheet and verify a fresh request succeeds. Check that stopping prevents queued actions. Already submitted OS requests cannot be rolled back.
+
+### Isolated Mac Accessibility regression
+
+Use a disposable, logged-in macOS desktop with the Xcode Command Line Tools and Rust. Run from `desktop/`. The test checks Accessibility access without prompting. Grant access to the test runner or its terminal in that account first. The ordinary test suite skips this test.
+
+```sh
+RT_TEST_AX=1 cargo test --locked -p rt-host --lib -- --ignored --exact platform::ax_fixture::document_and_caret
+```
+
+This opens one temporary AppKit window. Leave that window undisturbed. Only the child with the exact test executable path and PID is eligible as Editor. The fixture protocol uses private pipes. Its two text views and button report their actual state independently of AX. The test checks a Unicode insertion and a single button press, then verifies stale approvals fail on changes to the caret, selection, equal-length text, active field and document. The document switch keeps the same window, title, text and button. Only the fixture's Accessibility document identifier changes.
+
+The test compiles the fixture locally on the test Mac and removes its private temporary directory on normal return or test panic. No real Editor, Notes or Calculator window is needed. This verifies the AX host path in a test binary. It does not grant or verify permissions for the signed launcher, exercise the WebView approval flow or prove how third-party editors report Accessibility metadata.

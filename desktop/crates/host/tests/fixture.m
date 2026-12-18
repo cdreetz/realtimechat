@@ -1,0 +1,117 @@
+// Disposable AppKit target. The only test-specific AX override is the
+// document URL. Text editing, selections, ownership and AXPress use AppKit.
+#import <AppKit/AppKit.h>
+#import <dispatch/dispatch.h>
+#import <stdio.h>
+#import <stdlib.h>
+#import <unistd.h>
+
+@interface DocumentWindow : NSWindow
+@property(copy) NSString *documentID;
+@end
+
+@implementation DocumentWindow
+- (NSString *)accessibilityDocument { return self.documentID; }
+@end
+
+@interface Fixture : NSObject <NSApplicationDelegate>
+@property(strong) DocumentWindow *window;
+@property(strong) NSTextView *first;
+@property(strong) NSTextView *other;
+@property NSUInteger presses;
+@end
+
+@implementation Fixture
+- (void)pressed:(id)sender {
+    self.presses++;
+}
+
+- (NSTextView *)editorAt:(CGFloat)y {
+    NSTextView *view = [[NSTextView alloc] initWithFrame:NSMakeRect(10, y, 360, 50)];
+    view.richText = NO;
+    view.editable = YES;
+    view.selectable = YES;
+    view.automaticSpellingCorrectionEnabled = NO;
+    [self.window.contentView addSubview:view];
+    return view;
+}
+
+- (void)command:(NSString *)op {
+    if ([op isEqual:@"reset"]) {
+        self.window.documentID = @"file:///rt-ax-test/A";
+        [self.window makeFirstResponder:self.first];
+        for (NSTextView *view in @[self.first, self.other]) {
+            view.string = @"A🙂B";
+            view.selectedRange = NSMakeRange(3, 0);
+        }
+    } else if ([op isEqual:@"document"]) {
+        self.window.documentID = @"file:///rt-ax-test/B";
+    } else if ([op isEqual:@"caret"]) {
+        self.first.selectedRange = NSMakeRange(1, 0);
+    } else if ([op isEqual:@"select"]) {
+        self.first.selectedRange = NSMakeRange(1, 2);
+    } else if ([op isEqual:@"edit"]) {
+        self.first.string = @"Z🙂B";
+        self.first.selectedRange = NSMakeRange(3, 0);
+    } else if ([op isEqual:@"focus"]) {
+        [self.window makeFirstResponder:self.other];
+        self.other.selectedRange = NSMakeRange(3, 0);
+    } else if (![op isEqual:@"read"]) {
+        exit(2);
+    }
+    // Read from the two views, not AX. Respond only after the main-thread change.
+    NSRange range = self.first.selectedRange;
+    NSDictionary *snapshot = @{
+        @"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"",
+        @"document": self.window.documentID, @"presses": @(self.presses),
+        @"first": self.first.string, @"other": self.other.string,
+        @"range": @[@(range.location), @(range.length)],
+        @"focus": @(self.window.firstResponder == self.first ? 1 :
+                    self.window.firstResponder == self.other ? 2 : 0)
+    };
+    NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:NULL];
+    fwrite(json.bytes, 1, json.length, stdout);
+    putchar('\n');
+    fflush(stdout);
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    NSWindow.allowsAutomaticWindowTabbing = NO;
+    self.window = [[DocumentWindow alloc] initWithContentRect:NSMakeRect(0, 0, 380, 200)
+                                                   styleMask:NSWindowStyleMaskTitled
+                                                     backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"Disposable AX test";
+    self.first = [self editorAt:135];
+    self.other = [self editorAt:75];
+    NSButton *button = [NSButton buttonWithTitle:@"Count press" target:self action:@selector(pressed:)];
+    button.frame = NSMakeRect(10, 15, 160, 32);
+    [self.window.contentView addSubview:button];
+    [self.window center];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
+    // Use a private pipe, never a socket, file, clipboard or synthetic key.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char line[32];
+        while (fgets(line, sizeof line, stdin)) {
+            @autoreleasepool {
+                NSString *op = [[NSString stringWithUTF8String:line]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                dispatch_sync(dispatch_get_main_queue(), ^{ [self command:op]; });
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    });
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        Fixture *fixture __attribute__((objc_precise_lifetime)) = [Fixture new];
+        NSApp.delegate = fixture;
+        [NSApp run];
+    }
+    return 0;
+}

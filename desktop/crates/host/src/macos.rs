@@ -30,6 +30,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+#[path = "macos_ax_fixture.rs"]
+mod ax_fixture;
+
 type Result<T> = std::result::Result<T, String>;
 
 fn bundle(app: App) -> &'static str {
@@ -53,6 +57,11 @@ fn identify(pid: i32) -> Option<App> {
     let path = std::str::from_utf8(buffer.get(..size as usize)?)
         .ok()?
         .trim_end_matches('\0');
+    // An opted-in AX unit test admits only its own unreaped child.
+    #[cfg(test)]
+    if let Some((child, expected)) = ax_fixture::TARGET.get() {
+        return (pid == *child && path == expected.as_str()).then_some(App::Editor);
+    }
     // Modern macOS can mount Safari on the system's app cryptex.
     let path = path.strip_prefix("/System/Cryptexes/App").unwrap_or(path);
     let (base, executable) = path.rsplit_once("/Contents/MacOS/")?;
