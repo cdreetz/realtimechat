@@ -166,6 +166,93 @@ fn corrections_replace_pending_and_compensate_finished_snaps() {
 }
 
 #[test]
+fn voice_punctuation_and_unfinished_words_do_not_commit_a_layout() {
+    let mut e = listening(false);
+    e.mark_voice();
+    let prefix = "Move the editor to the right";
+    for (i, suffix) in [
+        ".",
+        "...",
+        ". Uh.",
+        ", ac.",
+        ", actually.",
+        ", actually move it to the",
+        ", actually move it to the left",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let effects = e.push(partial(&format!("{prefix}{suffix}")), 200 * (i as u64 + 1));
+        no_effects_except_preview(&effects);
+    }
+    let text = format!("{prefix}, actually move it to the left.");
+    dispatch(&e.push(commit(&text), 1600), LEFT, false);
+    assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
+fn spoken_connectors_and_recognized_next_commands_still_overlap() {
+    let mut e = listening(false);
+    e.mark_voice();
+    e.push(partial("Open editor."), 200);
+    let id = dispatch(&e.push(partial("Open editor, and"), 400), OPEN, true);
+    assert!(e.push(result(id), 450).is_empty());
+    let prefix = "Open editor and move it left";
+    for (i, suffix) in [".", ". Open", ", open the"].iter().enumerate() {
+        let effects = e.push(partial(&format!("{prefix}{suffix}")), 600 + 200 * i as u64);
+        no_effects_except_preview(&effects);
+    }
+    let text = format!("{prefix}, open the notes");
+    let id = dispatch(&e.push(partial(&text), 1200), LEFT, true);
+    assert!(e.push(result(id), 1250).is_empty());
+    dispatch(&e.push(commit(&text), 1400), NOTES, false);
+    assert_eq!(e.stats().actions, 3);
+}
+
+#[test]
+fn removing_a_superseded_snap_cannot_settle_a_different_action() {
+    let mut e = listening(false);
+    e.mark_voice();
+    let text = "Move editor left, open editor on the right";
+    no_effects_except_preview(&e.push(partial(text), 200));
+    no_effects_except_preview(&e.push(partial(&format!("{text}.")), 400));
+    let id = dispatch(&e.push(commit(text), 600), OPEN, false);
+    dispatch(&e.push(result(id), 650), RIGHT, false);
+}
+
+#[test]
+fn spoken_fragments_never_authorize_negated_or_dictated_commands() {
+    for text in [
+        "Open notes. Do not open it.",
+        "Open notes... about the meeting.",
+        "Open notes, actually don't.",
+    ] {
+        let mut e = listening(false);
+        e.mark_voice();
+        e.push(partial("Open notes."), 100);
+        no_effects_except_preview(&e.push(partial("Open notes. Do."), 200));
+        no_effects_except_preview(&e.push(partial(text), 300));
+        e.push(commit(text), 400);
+        assert_eq!(e.stats().actions, 0, "{text}");
+    }
+    let mut e = listening(false);
+    e.mark_voice();
+    let payload = "Move editor right. Open notes.";
+    let text = format!("Type in Notes: {payload}");
+    e.push(partial("Type in Notes: Move editor right."), 200);
+    no_effects_except_preview(&e.push(partial(&text), 400));
+    dispatch(
+        &e.push(commit(&text), 600),
+        Action::TypeText {
+            app: App::Notes,
+            text: payload.into(),
+        },
+        false,
+    );
+    assert_eq!(e.stats().actions, 1);
+}
+
+#[test]
 fn guard_untrusted_clauses_and_negations() {
     for text in [
         "don't open notes and tell me a joke",

@@ -176,6 +176,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
     }
 
     let mut previous_app = None;
+    let mut confirm_previous = false;
     // Bound work even when many layout revisions collapse to one action.
     for _ in 0..super::MAX_ACTIONS {
         if words.is_empty() || result.actions.len() >= super::MAX_ACTIONS {
@@ -239,6 +240,7 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         };
         // A known app can be previewed while its layout is still arriving.
         // It cannot run until the clause has a recognized end.
+        let prefix_len = result.actions.len();
         if opening {
             result.actions.push(Action::OpenApp { app: target });
         } else if verb == "focus" {
@@ -246,13 +248,20 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
         } else if layout.is_none() {
             break;
         }
+        if confirm_previous {
+            result.settled = prefix_len;
+        }
         if let Some(layout) = layout {
             // The newest instruction wins. An earlier dispatch, if any, can
             // still be corrected by snapping the same app in the other direction.
-            result.actions.retain(
-                |action| !matches!(action, Action::SnapWindow { app, .. } if *app == target),
-            );
-            result.settled = result.settled.min(result.actions.len());
+            if let Some(index) = result.actions.iter().position(
+                |action| matches!(action, Action::SnapWindow { app, .. } if *app == target),
+            ) {
+                result.actions.remove(index);
+                if index < result.settled {
+                    result.settled -= 1;
+                }
+            }
             result.actions.push(Action::SnapWindow {
                 app: target,
                 layout,
@@ -270,14 +279,25 @@ fn grammar(text: &str, is_final: bool, voice: bool) -> Intent {
             }
             break;
         }
-        if !tail.contains(&"actually") {
-            result.settled = result.actions.len();
-        }
+        // ASR inserts punctuation before unfinished words, including the
+        // start of a correction. Without a spoken connector, wait for the
+        // next clause to resolve to an action before settling this one.
         words = tail;
-        while let ["|" | "and" | "then" | "actually", rest @ ..] = words {
+        let mut connector = false;
+        while let [word @ ("|" | "and" | "then" | "actually"), rest @ ..] = words {
+            connector |= matches!(*word, "and" | "then");
             words = rest;
         }
-        if words.first() == Some(&"while") {
+        let while_clause = words.first() == Some(&"while");
+        confirm_previous = false;
+        if !tail.contains(&"actually") {
+            if voice && !connector && !while_clause {
+                confirm_previous = true;
+            } else {
+                result.settled = result.actions.len();
+            }
+        }
+        if while_clause {
             break;
         }
     }
