@@ -55,18 +55,28 @@ if [[ ${RT_LOCAL_ASR:-0} == 1 ]]; then
     # Seal the successful build-time check into the signed bundle.
     plutil -insert RTWhisperBaselineVerified -bool YES "$contents/Info.plist"
 fi
-swift=(xcrun --sdk macosx swiftc -swift-version 5 -O)
+# Swift can infer a newer deployment target than the OS running the build.
+# Set it explicitly for every object linked into the launcher.
+target="$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET"
+swift=(xcrun --sdk macosx swiftc -target "$target" -swift-version 5 -O)
 "${swift[@]}" "$src/Session.swift" "$src/SessionTests.swift" -o "$temp/session-tests"
 "$temp/session-tests"
 "${swift[@]}" "$src/Icon.swift" -o "$temp/icon"
 "$temp/icon" "$temp/Realtime.iconset"
 iconutil -c icns "$temp/Realtime.iconset" -o "$contents/Resources/Realtime.icns"
-xcrun --sdk macosx clang -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
+xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$temp/HotKey.o" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"
+for executable in "$contents/MacOS/RealtimeDesktop" "$contents/Helpers/realtime-desktop"; do
+    minimum=$(/usr/bin/vtool -show-build "$executable" | awk '$1 == "minos" { print $2 }')
+    if [[ "$minimum" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+        echo "Unexpected minimum macOS version in ${executable##*/}: $minimum" >&2
+        exit 1
+    fi
+done
 identity=${RT_SIGN_IDENTITY:--}
 sign=(codesign --force --sign "$identity" --options runtime)
 if [[ "$identity" != - ]]; then sign+=(--timestamp); fi

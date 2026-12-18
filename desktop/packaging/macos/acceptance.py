@@ -33,6 +33,7 @@ HINTS = {
     "entitlements": "Sign the AppKit launcher with the audio-input entitlement from Entitlements.plist.",
     "notarization": "Use the final Developer ID release ZIP after notarization and stapling.",
     "architecture": "Build the Mac app and helper for the architecture of the test process.",
+    "deployment": "Rebuild both executables for macOS 13.0 and set LSMinimumSystemVersion to 13.0.",
     "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
     "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
     "smoke": "Use an unlocked graphical session. Check the bundled helper, WebKit and AudioWorklet support.",
@@ -123,11 +124,11 @@ def inventory(resources, local):
 
 def run(command, work, timeout=15, capture=None):
     # Never inherit provider configuration, proxy credentials or DYLD overrides.
-    # Inspect entitlements, the smoke marker and host denial reason in memory.
+    # Inspect build metadata, entitlements, smoke markers and host denial in memory.
     # Calculator output is discarded at the OS boundary.
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work)}
     with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE if capture in ("smoke", "entitlements") else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if capture in ("smoke", "entitlements", "deployment") else subprocess.DEVNULL,
                           stderr=subprocess.PIPE if capture == "host" else subprocess.DEVNULL,
                           start_new_session=True) as process:
         try:
@@ -148,6 +149,16 @@ def check(command, work, **kwargs):
     status, output = run(command, work, **kwargs)
     require(status == 0)
     return output
+
+
+def check_deployment(executable, minimum, work):
+    # A newer test Mac may launch a binary that Launch Services rejects on
+    # the supported minimum OS. Check the extracted Mach-O, not its SDK.
+    raw = check(["/usr/bin/vtool", "-show-build", executable], work, capture="deployment")
+    fields = [line.split() for line in raw.lower().splitlines()]
+    require([f for f in fields if f and f[0] in (b"cmd", b"platform", b"minos")] == [
+        [b"cmd", b"lc_build_version"], [b"platform", b"macos"], [b"minos", minimum.encode("ascii")]
+    ])
 
 
 def audit(app, work, options, report, stage):
@@ -191,6 +202,13 @@ def audit(app, work, options, report, stage):
     for item in [launcher, helper]:
         check(["/usr/bin/lipo", item, "-verify_arch", arch], work)
     report["architecture"] = arch
+
+    stage("deployment")
+    minimum = info.get("LSMinimumSystemVersion")
+    require(minimum == "13.0")
+    for item in [launcher, helper]:
+        check_deployment(item, minimum, work)
+    report["minimum_macos"] = minimum
 
     stage("recognition")
     local = info.get("RTLocalASR", False)

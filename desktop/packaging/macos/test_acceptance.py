@@ -13,6 +13,18 @@ import acceptance as app
 import publish
 
 
+BUILD = b"""Load command 10
+      cmd LC_BUILD_VERSION
+  cmdsize 32
+ platform MACOS
+    minos 13.0
+      sdk 26.2
+   ntools 1
+     tool LD
+  version 1230.0
+"""
+
+
 class Acceptance(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -23,12 +35,14 @@ class Acceptance(unittest.TestCase):
             "CFBundleIdentifier": "com.cdreetz.RealtimeDesktop",
             "CFBundleExecutable": "RealtimeDesktop", "CFBundlePackageType": "APPL",
             "CFBundleVersion": "12", "CFBundleShortVersionString": "1.2.3",
+            "LSMinimumSystemVersion": "13.0",
             "RTLocalASR": True, "RTWhisperBaselineVerified": True,
             "NSMicrophoneUsageDescription": "Microphone",
         }
         self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
         self.smoke = app.SMOKE + b"\n" + app.RESTART
         self.entitlements = plistlib.dumps({"com.apple.security.device.audio-input": True})
+        self.builds = {"RealtimeDesktop": BUILD, "realtime-desktop": BUILD}
         self.host = (0, b"")
         self.fail = None
 
@@ -56,6 +70,10 @@ class Acceptance(unittest.TestCase):
                                        work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop"])
             self.assertEqual(options.get("capture"), "entitlements")
             return 0, self.entitlements
+        if command[0] == "/usr/bin/vtool":
+            self.assertEqual(command[:2], ["/usr/bin/vtool", "-show-build"])
+            self.assertEqual(options.get("capture"), "deployment")
+            return 0, self.builds[command[-1].name]
         if "--smoke-test" in command:
             self.assertEqual(command[0], work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop")
             return 0, self.smoke
@@ -89,6 +107,13 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(report["status"], "preview_passed")
         self.assertEqual(report["checks"]["restart"], "passed")
         self.assertEqual(report["checks"]["entitlements"], "passed")
+        self.assertEqual(report["checks"]["deployment"], "passed")
+        self.assertEqual(report["minimum_macos"], "13.0")
+        contents = self.cmds[0][-1] / app.NAME / "Contents"
+        self.assertEqual([cmd for cmd in self.cmds if "-show-build" in cmd], [
+            ["/usr/bin/vtool", "-show-build", contents / "MacOS/RealtimeDesktop"],
+            ["/usr/bin/vtool", "-show-build", contents / "Helpers/realtime-desktop"],
+        ])
         self.assertEqual(report["checks"]["host"], "unavailable")
         self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
         self.probe("--require-host", failure="host")
@@ -96,6 +121,38 @@ class Acceptance(unittest.TestCase):
         self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
         self.host = 1, b"No WindowServer session. raw diagnostic"
         self.probe(failure="host")
+
+    def test_newer_swift_or_helper_target_fails_even_on_a_newer_mac(self):
+        self.package()
+        # The simulated Mac runs 15.0, so smoke alone would accept 14.0.
+        for executable in self.builds:
+            with self.subTest(executable=executable):
+                self.builds[executable] = BUILD.replace(b"minos 13.0", b"minos 14.0")
+                self.probe(failure="deployment")
+                self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
+                self.builds[executable] = BUILD
+
+    def test_minimum_must_be_explicit_and_match_release_baseline(self):
+        self.info.pop("LSMinimumSystemVersion")
+        self.package()
+        self.probe(failure="deployment")
+        self.info["LSMinimumSystemVersion"] = "14.0"
+        self.builds = {name: BUILD.replace(b"13.0", b"14.0") for name in self.builds}
+        self.package()
+        self.probe(failure="deployment")
+
+    def test_deployment_requires_one_macos_build_record_per_binary(self):
+        self.package()
+        for invalid in (b"", b"raw diagnostic", BUILD + BUILD, BUILD + b"platform IOS\n",
+                        BUILD.replace(b"MACOS", b"MACCATALYST"),
+                        BUILD.replace(b"LC_BUILD_VERSION", b"LC_VERSION_MIN_MACOSX"),
+                        BUILD.replace(b"minos 13.0", b"minos 13.0.1"),
+                        BUILD.replace(b"minos 13.0", b"sdk 13.0")):
+            self.builds["RealtimeDesktop"] = invalid
+            self.probe(failure="deployment")
+            self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
+        self.fail = "/usr/bin/vtool"
+        self.probe(failure="deployment")
 
     def test_explicit_calculator_follows_smoke_and_preflight(self):
         self.package()
