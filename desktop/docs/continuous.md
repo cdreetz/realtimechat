@@ -83,3 +83,17 @@ The [packaged Linux binary](continuous-final.jsonl) ran the stricter check on th
 | Interrupting final transcript to first PCM | 6 | 238.03 ms | 245.95 ms |
 
 Combined service and Piper RSS grew 37.73 MiB between the measured blocks. These are repeated synthetic inputs. One transcription changed “dog” to “nog” in a story request. The story check scores interruption, not narrative accuracy. The transcript-to-PCM timer excludes endpoint detection, device buffers and acoustic playback.
+
+## 60 turns on the updated package
+
+After the speech backlog and microphone restart fixes, the [extracted release](continuous-60.jsonl) completed a 147.58-second session with the same resident model setup. The service used one connection throughout. It passed 36 direct questions, 12 follow-ups and 12 interruptions. Six interruptions had estimated PCM still to play. Twelve background jobs finished, with a worker active during 23 turns.
+
+| Measurement | Samples | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Input to first transcript | 60 | 405.54 ms | 502.04 ms | 678.87 ms |
+| Final transcript to first token | 48 | 24.16 ms | 127.77 ms | 808.06 ms |
+| Final transcript to first PCM | 48 | 240.47 ms | 360.49 ms | 1,016.38 ms |
+| Interrupting question to clear-audio | 12 | 40.07 ms | 41.53 ms | 41.53 ms |
+| Interrupting final transcript to first PCM | 12 | 245.34 ms | 330.58 ms | 330.58 ms |
+
+Combined resident memory grew from 409.70 to 490.83 MiB between the second and last blocks. The app peaked at 213.10 MiB and the Piper child at 278.30 MiB in this run. The [isolated speech worker test](piper.md) examines how much memory the voice runtime retains over a longer series. The two model servers are outside both measurements.

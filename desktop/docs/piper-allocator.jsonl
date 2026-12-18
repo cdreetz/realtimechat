@@ -1,0 +1,11 @@
+{"arena": true, "phrases": 8, "initial_mib": 142.49, "rss_mib": 289.13, "peak_sampled_mib": 289.13, "first_ms": {"median": 44.68, "p95": 265.41}, "total_ms": {"median": 46.1, "p95": 266.29}}
+{"arena": true, "phrases": 32, "initial_mib": 142.49, "rss_mib": 338.39, "peak_sampled_mib": 338.39, "first_ms": {"median": 31.26, "p95": 183.73}, "total_ms": {"median": 35.67, "p95": 184.74}}
+{"arena": true, "phrases": 64, "initial_mib": 142.49, "rss_mib": 339.15, "peak_sampled_mib": 339.15, "first_ms": {"median": 30.35, "p95": 100.54}, "total_ms": {"median": 35.13, "p95": 101.31}}
+{"arena": true, "phrases": 128, "initial_mib": 142.49, "rss_mib": 339.72, "peak_sampled_mib": 339.72, "first_ms": {"median": 30.7, "p95": 91.43}, "total_ms": {"median": 34.82, "p95": 92.72}}
+{"arena": true, "phrases": 256, "initial_mib": 142.49, "rss_mib": 342.25, "peak_sampled_mib": 342.25, "first_ms": {"median": 30.86, "p95": 91.03}, "total_ms": {"median": 34.76, "p95": 91.82}}
+{"arena": true, "phrases": 384, "initial_mib": 142.49, "rss_mib": 415.87, "peak_sampled_mib": 415.87, "first_ms": {"median": 31.12, "p95": 91.88}, "total_ms": {"median": 34.76, "p95": 92.45}}
+{"arena": true, "phrases": 512, "initial_mib": 142.49, "rss_mib": 415.88, "peak_sampled_mib": 415.88, "first_ms": {"median": 31.16, "p95": 92.53}, "total_ms": {"median": 34.83, "p95": 92.87}}
+{"arena": true, "phrases": 640, "initial_mib": 142.49, "rss_mib": 415.88, "peak_sampled_mib": 415.88, "first_ms": {"median": 31.25, "p95": 92.65}, "total_ms": {"median": 34.79, "p95": 93.03}}
+{"arena": true, "phrases": 768, "initial_mib": 142.49, "rss_mib": 415.89, "peak_sampled_mib": 415.89, "first_ms": {"median": 31.33, "p95": 93.32}, "total_ms": {"median": 34.86, "p95": 93.81}}
+{"arena": true, "phrases": 896, "initial_mib": 142.49, "rss_mib": 415.89, "peak_sampled_mib": 415.89, "first_ms": {"median": 31.34, "p95": 93.56}, "total_ms": {"median": 34.84, "p95": 93.92}}
+{"arena": true, "phrases": 1024, "initial_mib": 142.49, "rss_mib": 415.9, "peak_sampled_mib": 415.9, "first_ms": {"median": 31.46, "p95": 93.6}, "total_ms": {"median": 34.92, "p95": 93.93}}

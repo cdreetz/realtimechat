@@ -6,9 +6,9 @@ Yes in 12 out of 12 repeats of the same synthetic English command. Each run star
 
 | Measurement | Median | p95 |
 | --- | ---: | ---: |
-| Test timer to confirmed Calculator window | 1,672.6 ms | 1,680.7 ms |
-| First transcript containing “and” to confirmed window | 33.2 ms | 38.4 ms |
-| Time remaining before final transcript at window confirmation | 2,151.6 ms | 2,159.3 ms |
+| Test timer to confirmed Calculator window | 1,672.0 ms | 1,681.4 ms |
+| First transcript containing “and” to confirmed window | 36.0 ms | 39.8 ms |
+| Time remaining before final transcript at window confirmation | 2,153.3 ms | 2,177.5 ms |
 
 The [individual trial timings](window-timings.txt) begin after the session handshake and include creating the eSpeak NG fixture. The second timer starts when the test client receives the clause boundary. It excludes speech capture and transcription. The third measures overlap with the rest of the utterance, endpoint silence and final decoding. With twelve samples the nearest-rank p95 is the maximum. These numbers characterize one input and environment. They cannot establish general speech accuracy, macOS speed or remote API latency.
 
@@ -43,7 +43,8 @@ The unpacked x86-64-v3 distribution then passed three additional five-run batche
 
 ## Reliability and model coverage
 
-- A [30-turn voice session](continuous.md) kept one synthetic microphone stream open with local Whisper base.en, Qwen and Piper. It passed 18 direct questions, six context-dependent questions and six interruptions. Six worker tasks completed in the same session. Median time from the final transcript to first audio at the socket was 239.43 ms. The median from interrupting input to the server's clear-audio signal was 39.39 ms.
+- A [60-turn voice session](continuous.md) kept one synthetic microphone stream open with local Whisper base.en, Qwen and Piper. It passed 36 direct arithmetic questions, twelve context-dependent questions and twelve interruptions. Twelve worker tasks completed in the same session. Median time from the final transcript to first audio at the socket was 240.47 ms, with 360.49 ms at p95. Turn eleven took 1,016.38 ms, including 808.06 ms waiting for the first model token while a worker ran. Median time from interrupting input to the server's clear-audio signal was 40.07 ms.
+- In five fresh X11 sessions Whisper tiny.en heard “Open my favorite application.” A loopback planner started answering but withheld the Editor tool call. Spoken input asking for Calculator interrupted the first turn. The fixture attempted to finish the old call after the service cleared audio. Only Calculator opened. A typed positive control using the same planner opened Editor every time. The clear-audio delays were 40.8, 40.7, 40.6, 40.9 and 40.6 ms. An earlier phrase, “Use your tools to help me,” was misheard as “You're too old to help me” and never reached the tool route. The test verifies cancellation after a recognized request.
 
 - A [single-process soak](soak.md) exercised 200,000 measured preview turns after 100 warm-up turns in 156.54 seconds. It completed 120,000 requests, stopped 60,000, abandoned 20,000 and processed 20,000 worker jobs. The [measurements](soak.txt) cover 40,000 authenticated connections to a loopback fixture. No abandoned approval or stale reply reached a later turn. Stop to clear-audio took 0.293 ms at p95. Peak sampled idle memory rose by 1,560 KiB. Open descriptors and thread counts stayed at 11 and 15. This is an accelerated transport test with no model inference, microphone or OS action.
 - The [recovery test](workers.md) killed the service three times across five launches with two active workers. Request counts verified explicit retry, same-provider queued recovery, interruption after changing model or endpoint and durable deletion.
@@ -60,7 +61,7 @@ The [multi-speaker evaluation](acoustic.md) is the broader action check. Three s
 - Both local models received the same 18 paced Piper recordings. Whisper base.en matched 18 expected action sequences. Tiny.en matched 17 and missed “What windows are open?” Neither produced an incorrect command or an action for the six distractors. The [replay log](voice-replay.jsonl) includes hypotheses and the PCM digest. This metric checks requested actions, including the app and layout. Dictation payload accuracy is outside this count. The original 12 examples informed the retry logic. Across different generated recordings, either model can miss a request.
 - The separate [text evaluation](engine.md) matched 39 of 40 positive requests with zero activations on 40 distractors. The command model has narrow English vocabulary. No accuracy estimate for human speech, noise, speaker variation or real microphones follows from these measurements.
 - The live X11 suite exercised window placement, AT-SPI text insertion, control discovery and one approved Mousepad menu. The hostile fixture planner tried to echo observations, reuse an old control and open Calculator after reading a menu. The app blocked those paths and checked the chosen label before dispatch.
-- On the unpacked Linux binary, 250 native stop requests and 250 panel stops interrupted delayed tool calls and pending insertions. No stale model request or old approval executed. The p95 time to the WebSocket clear-audio signal was 0.196 ms from the native endpoint and 0.072 ms from the panel. This excludes device buffers, browser rendering and any action already accepted by the OS.
+- On the unpacked Linux binary, 250 native stop requests and 250 panel stops interrupted delayed tool calls and pending insertions. No stale model request or old approval executed. The p95 time to the WebSocket clear-audio signal was 0.219 ms from the native endpoint and 0.084 ms from the panel. This excludes device buffers, browser rendering and any action already accepted by the OS.
 
 ## What changed during profiling
 
@@ -83,12 +84,15 @@ LOCAL_MODEL=/path/to/ggml-tiny.en.bin sh tests/verify.sh
 
 # Twelve fresh, paced, live X11 sessions using the release binary built above
 RT_WHISPER_MODEL=/path/to/ggml-tiny.en.bin python3 tests/latency.py 12
+
+# Spoken interruption with an intentionally delayed tool and positive control
+RT_WHISPER_MODEL=/path/to/ggml-tiny.en.bin sh tests/desktop.sh target/release/realtime-desktop barge-in
 ```
 
-The downloaded tiny.en model used here had SHA-256 `921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f`. A cargo-audit scan using RustSec snapshot `79da0be55` reported no advisories for the 206 locked dependencies. This is a point-in-time dependency check. The complete Linux release run passed 79 Rust tests with all features, plus two separate live X11 host tests. The extracted binary passed another [10,000 turns](unpacked-soak.txt), the 500-interruption test, crash recovery, real controls and insertion, the 12 paced window trials and the Chromium task and speech suites. The main verification script also runs the malicious-planner harness and cancellation stress check. The fourteen audio tests cover packet timing, clipping, playback and interruption. The UI suite exercises preview actions, a narrow viewport, approval and denial, Escape and mic capture.
+The downloaded tiny.en model used here had SHA-256 `921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f`. A cargo-audit scan using RustSec snapshot `79da0be55` reported no advisories for the 206 locked dependencies. This is a point-in-time dependency check. The complete Linux release run passed 82 Rust tests with all features, plus two separate live X11 host tests. The extracted binary passed another [10,000 turns](unpacked-soak.txt), the 500-interruption test, crash recovery, real controls and insertion, the 12 paced window trials and the Chromium task and speech suites. The main verification script also runs the malicious-planner harness and cancellation stress check. The fourteen audio tests cover packet timing, clipping, playback and interruption. The UI suite exercises preview actions, a narrow viewport, approval and denial, Escape and mic capture.
 
 The loopback provider test streams synthetic recognition deltas, fragmented planner tool calls, host results, reply text and PCM back through the actual adapters. It checks that an early native action occurs before silence and generated tools wait until the final transcript. The hosted OpenAI credentials returned HTTP 401 on the model access check. No live OpenAI speech, tool or voice success is claimed. See the provider guide for the opt-in cloud check.
 
 ## Remaining Mac release gates
 
-Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher and icon code on Linux, and Foundation tests exercised session URLs, private diagnostics and graceful and forced shutdown there. Six synthetic acceptance checks also ran on Linux. The workflow passed actionlint. A native build and GUI smoke test still require a Mac runner. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization, microphone access and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.
+Apple Silicon Rust cross-checks and Clippy passed for the API build using Clang and Zig Darwin headers on Linux. Swift 6.2.4 parsed the launcher and icon code on Linux, and Foundation tests exercised session URLs, private diagnostics and graceful and forced shutdown there. Seven synthetic acceptance and packaging checks also ran on Linux. The workflow passed actionlint. A native build and GUI smoke test still require a Mac runner. Follow [the Mac release guide](../packaging/macos/README.md) for the app bundle, Keychain, signing, notarization, microphone access and Accessibility. Until those checks pass, treat the Mac code as unverified for distribution.

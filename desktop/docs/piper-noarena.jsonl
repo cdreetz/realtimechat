@@ -1,0 +1,11 @@
+{"arena": false, "phrases": 8, "initial_mib": 141.85, "rss_mib": 217.53, "peak_sampled_mib": 229.71, "first_ms": {"median": 54.23, "p95": 262.32}, "total_ms": {"median": 64.53, "p95": 263.09}}
+{"arena": false, "phrases": 32, "initial_mib": 141.85, "rss_mib": 231.7, "peak_sampled_mib": 276.69, "first_ms": {"median": 35.73, "p95": 191.7}, "total_ms": {"median": 42.19, "p95": 192.27}}
+{"arena": false, "phrases": 64, "initial_mib": 141.85, "rss_mib": 227.84, "peak_sampled_mib": 276.69, "first_ms": {"median": 33.06, "p95": 133.52}, "total_ms": {"median": 37.72, "p95": 135.39}}
+{"arena": false, "phrases": 128, "initial_mib": 141.85, "rss_mib": 229.78, "peak_sampled_mib": 289.52, "first_ms": {"median": 32.63, "p95": 127.57}, "total_ms": {"median": 37.72, "p95": 134.17}}
+{"arena": false, "phrases": 256, "initial_mib": 141.85, "rss_mib": 235.46, "peak_sampled_mib": 302.3, "first_ms": {"median": 32.86, "p95": 120.9}, "total_ms": {"median": 37.49, "p95": 121.4}}
+{"arena": false, "phrases": 384, "initial_mib": 141.85, "rss_mib": 230.2, "peak_sampled_mib": 364.45, "first_ms": {"median": 32.54, "p95": 119.65}, "total_ms": {"median": 37.18, "p95": 120.22}}
+{"arena": false, "phrases": 512, "initial_mib": 141.85, "rss_mib": 268.51, "peak_sampled_mib": 364.45, "first_ms": {"median": 32.98, "p95": 122.91}, "total_ms": {"median": 37.73, "p95": 124.64}}
+{"arena": false, "phrases": 640, "initial_mib": 141.85, "rss_mib": 231.05, "peak_sampled_mib": 364.45, "first_ms": {"median": 33.36, "p95": 122.91}, "total_ms": {"median": 37.76, "p95": 124.43}}
+{"arena": false, "phrases": 768, "initial_mib": 141.85, "rss_mib": 261.41, "peak_sampled_mib": 364.45, "first_ms": {"median": 32.98, "p95": 122.06}, "total_ms": {"median": 37.5, "p95": 123.05}}
+{"arena": false, "phrases": 896, "initial_mib": 141.85, "rss_mib": 231.16, "peak_sampled_mib": 364.45, "first_ms": {"median": 33.05, "p95": 122.06}, "total_ms": {"median": 37.5, "p95": 123.05}}
+{"arena": false, "phrases": 1024, "initial_mib": 141.85, "rss_mib": 230.61, "peak_sampled_mib": 364.45, "first_ms": {"median": 33.11, "p95": 121.95}, "total_ms": {"median": 37.54, "p95": 122.71}}

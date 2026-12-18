@@ -1,7 +1,7 @@
 {
   "warmup_turns": 100,
   "measured_turns": 10000,
-  "measured_seconds": 8.416,
+  "measured_seconds": 8.531,
   "completed": 6000,
   "stopped": 3000,
   "abandoned": 1000,
@@ -15,176 +15,176 @@
   "ms": {
     "connect": {
       "n": 2000,
-      "p50": 0.306,
-      "p95": 0.46,
-      "max": 7.955
+      "p50": 0.304,
+      "p95": 0.473,
+      "max": 9.69
     },
     "turn": {
       "n": 6000,
-      "p50": 0.184,
-      "p95": 2.461,
-      "max": 4.419
+      "p50": 0.181,
+      "p95": 2.444,
+      "max": 4.931
     },
     "preview": {
       "n": 5000,
-      "p50": 0.176,
-      "p95": 0.309,
-      "max": 2.858
+      "p50": 0.169,
+      "p95": 0.305,
+      "max": 2.01
     },
     "cancel": {
       "n": 3000,
-      "p50": 0.079,
-      "p95": 0.298,
-      "max": 4.024
+      "p50": 0.077,
+      "p95": 0.295,
+      "max": 3.862
     },
     "panel_stop": {
       "n": 2000,
-      "p50": 0.072,
-      "p95": 0.094,
-      "max": 0.374
+      "p50": 0.068,
+      "p95": 0.095,
+      "max": 1.378
     },
     "planner": {
       "n": 1000,
-      "p50": 2.422,
-      "p95": 2.565,
-      "max": 4.419
+      "p50": 2.415,
+      "p95": 2.569,
+      "max": 4.931
     },
     "native_stop": {
       "n": 1000,
-      "p50": 0.193,
-      "p95": 0.391,
-      "max": 4.024
+      "p50": 0.194,
+      "p95": 0.374,
+      "max": 3.862
     }
   },
   "peak_idle_growth": {
-    "rss_kib": 612,
+    "rss_kib": 660,
     "fds": 0,
     "threads": 0
   },
   "idle_samples": [
     {
       "turns": 0,
-      "rss_kib": 9272,
+      "rss_kib": 9072,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 500,
-      "rss_kib": 9504,
+      "rss_kib": 9420,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 1000,
-      "rss_kib": 9520,
+      "rss_kib": 9448,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 1500,
-      "rss_kib": 9564,
+      "rss_kib": 9476,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 2000,
-      "rss_kib": 9580,
+      "rss_kib": 9492,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 2500,
-      "rss_kib": 9604,
+      "rss_kib": 9508,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 3000,
-      "rss_kib": 9620,
+      "rss_kib": 9524,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 3500,
-      "rss_kib": 9628,
+      "rss_kib": 9540,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 4000,
-      "rss_kib": 9640,
+      "rss_kib": 9560,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 4500,
-      "rss_kib": 9660,
+      "rss_kib": 9572,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 5000,
-      "rss_kib": 9692,
+      "rss_kib": 9576,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 5500,
-      "rss_kib": 9700,
+      "rss_kib": 9612,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 6000,
-      "rss_kib": 9724,
+      "rss_kib": 9632,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 6500,
-      "rss_kib": 9708,
+      "rss_kib": 9640,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 7000,
-      "rss_kib": 9748,
+      "rss_kib": 9640,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 7500,
-      "rss_kib": 9856,
+      "rss_kib": 9664,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 8000,
-      "rss_kib": 9860,
+      "rss_kib": 9692,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 8500,
-      "rss_kib": 9876,
+      "rss_kib": 9704,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 9000,
-      "rss_kib": 9808,
+      "rss_kib": 9720,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 9500,
-      "rss_kib": 9768,
+      "rss_kib": 9728,
       "fds": 11,
       "threads": 15
     },
     {
       "turns": 10000,
-      "rss_kib": 9884,
+      "rss_kib": 9732,
       "fds": 11,
       "threads": 15
     }

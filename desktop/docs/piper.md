@@ -8,6 +8,8 @@ Piper receives only committed speech phrases. The engine can release a complete 
 
 ## What happens when you interrupt
 
+An exact final transcript can release many sentences of an already generated answer at once. The service submits the first phrase immediately. If the eight synthesis slots fill, it keeps a pending queue of up to 24 KiB of text and groups short phrases into batches of up to 384 bytes. The session refills available slots after the model finishes. Stop drops both queues. A synthesis failure silences the remaining reply so the next sentence cannot restart mid-answer. The browser separately limits [scheduled playback](ui.md).
+
 Stop and barge-in invalidate the speech generation in the session. Each phrase also has its own bounded PCM channel. Dropping that receiver isolates later speech from the cancelled audio, even if the worker is halfway through writing a frame.
 
 The supervisor has up to 120 ms to read and discard the remainder of an interrupted phrase. It preserves the same partially completed read and reuses the loaded worker only after a valid end marker. If draining stalls, the service kills the worker and immediately begins loading a replacement. The panel can acknowledge Stop while that cleanup is still running. A new spoken reply can wait for cleanup and loading.
@@ -25,10 +27,13 @@ python3 tests/piper_latency.py --rounds 3 --threads 1 2 4
 
 cargo build --locked --release -p realtime-desktop
 python3 tests/piper_turns.py --rounds 5
+python3 tests/speech_burst.py
 cargo test --locked -p realtime-desktop piper::tests
 ```
 
 The direct probe compares fresh processes with and without one discarded warm-up phrase. It measures model load, time to the first 20 ms of PCM, full synthesis and audio duration. The Rust tests use a Python 3 fixture with fragmented headers, stalled output, malformed lengths and multiple PCM packets. No model files are required for those tests.
+
+The burst check runs the actual Rust launcher with a loopback planner and a test synthesizer that echoes phrase bytes. It verifies that all 48 phrases arrive in order, the second queue can be interrupted and the next reply contains only fresh output. A separate Rust regression releases 640 sentences in one speculative commit.
 
 The preview probe measures a fixed Calculator request from submission to first PCM on the WebSocket. It repeats the request immediately after interrupting a previous reply, checks for stale PCM and counts model loads. Its Stop timer ends at the panel's clear-audio message. These intervals exclude device output latency, ASR and planner inference.
 
@@ -69,3 +74,21 @@ The integrated preview probe on the same host requested Calculator with a fixed 
 | Next request after Stop to first PCM, maximum | 49.2 ms |
 
 The post-interruption interval includes any remaining time spent draining the old voice. A separate four-thread direct check after the framing change measured warm medians of 12.5, 40.7 and 99.6 ms on the three sample phrases. The difference between the two longer-sentence runs illustrates why these short tests should be repeated on the target computer.
+
+## Memory over 1,024 phrases
+
+Two Prime CPU hosts each ran eight fixed inputs 128 times with the same model and four threads. The script sampled the isolated child process after every result. This comparison excludes the browser, Whisper and the planner. Times start when the test writes the text and end when it receives the first PCM packet.
+
+| Configuration | Median | p95 | Final RSS | Highest sampled RSS |
+| --- | ---: | ---: | ---: | ---: |
+| [Default ONNX CPU arena](piper-allocator.jsonl) | 31.46 ms | 93.60 ms | 415.90 MiB | 415.90 MiB |
+| [Arena disabled](piper-noarena.jsonl) | 33.11 ms | 121.95 ms | 230.61 MiB | 364.45 MiB |
+
+The default worker grew from 142.49 MiB after loading to 415.87 MiB at phrase 384 and stayed within 0.03 MiB of that value through phrase 1,024. Disabling the arena lowered retained memory but added 28.35 ms at p95. Two shorter runs with the execution order reversed on the hosts also favored the default for speed. The app keeps that setting. These fixed inputs cannot establish a memory bound for arbitrary speech or rule out long-term growth.
+
+To reproduce on Linux, set the Piper paths as above and run the following separately. The second command changes the ONNX setting only in its test process.
+
+```sh
+python3 tests/piper_memory.py
+python3 tests/piper_memory.py --no-arena
+```
