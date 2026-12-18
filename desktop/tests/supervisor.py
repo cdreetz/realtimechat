@@ -32,6 +32,7 @@ cache.mkdir(parents=True)
 (home / "outside").symlink_to(root / "sentinel")
 if role == "gateway":
     assert env["RT_REQUIRE_CUDA"] == "1"
+    assert env["RT_GATEWAY_STATE_DIR"] == str(root / "persistent")
     credential = env["RT_GATEWAY_TOKEN"]
     assert credential == (root / "token").read_text().strip()
     for name in ("chat", "worker"):
@@ -40,6 +41,11 @@ if role == "gateway":
 else:
     assert role in ("chat", "worker")
     assert not any(name.startswith("RT_") for name in env)
+    for flag, expected in (("--temp", "0.35"), ("--repeat-penalty", "1.08"), ("--repeat-last-n", "128")):
+        if role == "worker":
+            assert sys.argv[sys.argv.index(flag)+1] == expected
+        else:
+            assert flag not in sys.argv
     keyfile = Path(sys.argv[sys.argv.index("--api-key-file") + 1])
     assert (keyfile.stat().st_mode & 0o777) == 0o600
     credential = keyfile.read_text().strip()
@@ -72,7 +78,7 @@ def exercise(root, event):
     state = root / "tmp"
     state.mkdir()
     env = dict(PATH="/usr/bin:/bin", TMPDIR=str(state), CUDA_VISIBLE_DEVICES="3",
-               RT_GATEWAY_TOKEN_FILE=str(keyfile), RT_GATEWAY_BIN=str(root / "gateway"),
+               RT_GATEWAY_TOKEN_FILE=str(keyfile), RT_GATEWAY_STATE_DIR=str(root / "persistent"), RT_GATEWAY_BIN=str(root / "gateway"),
                RT_LLAMA_SERVER=str(root / "llama"), RT_GGUF_MODEL=str(root / "chat.gguf"),
                RT_WHISPER_MODEL=str(root / "speech.bin"), RT_PIPER_PYTHON=str(root / "python"),
                RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token)

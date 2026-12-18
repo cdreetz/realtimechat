@@ -1,9 +1,10 @@
 //! One explicitly configured origin for the desktop's private inference service.
 //! A partial configuration must not fall through to another provider.
-use std::env;
+use std::{env, ffi::OsStr};
 
 const SETTINGS: [&str; 3] = ["RT_REMOTE_BASE_URL", "RT_REMOTE_API_KEY", "RT_REMOTE_MODEL"];
 
+#[derive(Clone)]
 pub struct Server {
     pub base: String,
     pub speech: String,
@@ -15,9 +16,31 @@ pub fn configured() -> bool {
     SETTINGS.iter().any(|name| env::var_os(name).is_some())
 }
 
+fn task_mode(value: Option<&OsStr>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == "server" => Ok(true),
+        _ => Err("Set RT_REMOTE_TASKS to server or unset it.".into()),
+    }
+}
+
+pub fn server_tasks() -> Result<bool, String> {
+    if !task_mode(env::var_os("RT_REMOTE_TASKS").as_deref())? {
+        return Ok(false);
+    }
+    // Validate all three settings, including provider conflicts, even when
+    // queried separately from the foreground configuration.
+    Server::from_env(false)?.ok_or("Server tasks require RT_REMOTE settings.")?;
+    Ok(true)
+}
+
 impl Server {
     pub fn from_env(api: bool) -> Result<Option<Self>, String> {
+        let tasks = task_mode(env::var_os("RT_REMOTE_TASKS").as_deref())?;
         if !configured() {
+            if tasks {
+                return Err("Server tasks require RT_REMOTE settings.".into());
+            }
             return Ok(None);
         }
         if api
@@ -25,6 +48,7 @@ impl Server {
                 "RT_CHAT_BASE_URL",
                 "RT_CHAT_MODEL",
                 "RT_CHAT_API_KEY",
+                "RT_PRIME_TEAM_ID",
                 "RT_WORKER_BASE_URL",
                 "RT_WORKER_MODEL",
                 "RT_WORKER_API_KEY",
@@ -102,6 +126,15 @@ mod tests {
 
     fn parse(url: &str) -> Result<Server, String> {
         Server::parse(url, "private-test-key".into(), "org/model:version".into())
+    }
+
+    #[test]
+    fn server_tasks_require_explicit_opt_in() {
+        assert!(!task_mode(None).unwrap());
+        assert!(task_mode(Some(OsStr::new("server"))).unwrap());
+        for value in ["", " server", "Server", "local", "true", "server\n"] {
+            assert!(task_mode(Some(OsStr::new(value))).is_err());
+        }
     }
 
     #[test]

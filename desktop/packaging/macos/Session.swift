@@ -22,12 +22,12 @@ struct RemoteTokenDraft {
         enteredAt = nil
     }
 
-    func value(base: String, token: String, model: String, current: RemoteInference?) throws -> RemoteInference {
+    func value(base: String, token: String, model: String, current: RemoteInference?, serverTasks: Bool = false) throws -> RemoteInference {
         guard token.isEmpty || enteredAt == base else { throw RemoteInference.Issue.token }
         return try RemoteInference(base: base.trimmingCharacters(in: .whitespacesAndNewlines),
                                    token: token,
                                    model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   current: current)
+                                   current: current, serverTasks: serverTasks)
     }
 }
 
@@ -36,6 +36,7 @@ struct RemoteTokenDraft {
 struct RemoteInference {
     let base: String
     let model: String
+    let serverTasks: Bool
     private let token: String
     private let healthURL: URL
 
@@ -43,11 +44,12 @@ struct RemoteInference {
         case address = "Use https://host/v1, or http://127.0.0.1:PORT/v1 for a local SSH tunnel. Omit credentials, parameters and fragments."
         case token = "Enter a server token of 16–4096 visible ASCII characters without spaces. Changing the server requires a new token."
         case model = "Enter a model name of 1–128 ASCII letters, digits or . _ / : - characters."
+        case tasks = "Use RT_REMOTE_TASKS=server only with a complete private server configuration."
         case partial = "Set RT_REMOTE_BASE_URL, RT_REMOTE_API_KEY and RT_REMOTE_MODEL together, or unset all three and use Session settings."
         case mixed = "Remove local, OpenAI-compatible endpoint and speech provider settings before launching with RT_REMOTE_*."
     }
 
-    init(base: String, token: String, model: String, current: RemoteInference? = nil) throws {
+    init(base: String, token: String, model: String, current: RemoteInference? = nil, serverTasks: Bool = false) throws {
         let url = base.hasSuffix("/") ? String(base.dropLast()) : base
         guard base.utf8.count <= 2048,
               url.utf8.allSatisfy({ (33...126).contains($0) && !"@\\%".utf8.contains($0) }),
@@ -69,13 +71,16 @@ struct RemoteInference {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) ||
                 "._/:-".utf8.contains($0)
         }) else { throw Issue.model }
+        self.serverTasks = serverTasks
         self.base = url
         self.token = key
         self.model = model
     }
 
     var environment: [String: String] {
-        ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": token, "RT_REMOTE_MODEL": model]
+        var result = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": token, "RT_REMOTE_MODEL": model]
+        if serverTasks { result["RT_REMOTE_TASKS"] = "server" }
+        return result
     }
 
     var healthRequest: URLRequest {
@@ -101,7 +106,7 @@ struct RemoteInference {
 
     func checkServer(_ completion: @escaping @Sendable (ServerHealth) -> Void) -> URLSessionTask {
         let request = healthRequest
-        let delegate = HealthProbe(url: healthURL, model: model, completion: completion)
+        let delegate = HealthProbe(url: healthURL, model: model, serverTasks: serverTasks, completion: completion)
         let session = URLSession(configuration: Self.healthConfiguration, delegate: delegate, delegateQueue: nil)
         let task = session.dataTask(with: request)
         task.resume()
@@ -123,6 +128,7 @@ class DirectRequest: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 /// body nor the failing URL from a networking error reaches the dialog.
 enum ServerHealth: String, Sendable {
     case ready = "Ready · model matched"
+    case noQueue = "Server tasks unavailable"
     case mismatch = "Check the model name"
     case unavailable = "Backend unavailable"
     case denied = "Access denied. Check the token."
@@ -131,17 +137,19 @@ enum ServerHealth: String, Sendable {
     case failed = "Check the server or tunnel"
 
     static let limit = 4096
-    static func result(status: Int, data: Data, model: String) -> Self {
+    static func result(status: Int, data: Data, model: String, serverTasks: Bool = false) -> Self {
         if status == 401 || status == 403 { return .denied }
         if status == 503 { return .unavailable }
         struct Reply: Decodable {
             let status: String
             let model: String
+            let server_tasks: Bool?
         }
         guard status == 200, data.count <= limit,
               let reply = try? JSONDecoder().decode(Reply.self, from: data),
               reply.status == "ready", !reply.model.isEmpty else { return .invalid }
-        return reply.model == model ? .ready : .mismatch
+        guard reply.model == model else { return .mismatch }
+        return serverTasks && reply.server_tasks != true ? .noQueue : .ready
     }
 }
 
@@ -150,12 +158,14 @@ enum ServerHealth: String, Sendable {
 private final class HealthProbe: DirectRequest, URLSessionDataDelegate, @unchecked Sendable {
     private let url: URL
     private let model: String
+    private let serverTasks: Bool
     private let completion: @Sendable (ServerHealth) -> Void
     private var data = Data()
     private var overflow = false
 
-    init(url: URL, model: String, completion: @escaping @Sendable (ServerHealth) -> Void) {
+    init(url: URL, model: String, serverTasks: Bool, completion: @escaping @Sendable (ServerHealth) -> Void) {
         self.url = url
+        self.serverTasks = serverTasks
         self.model = model
         self.completion = completion
     }
@@ -173,7 +183,7 @@ private final class HealthProbe: DirectRequest, URLSessionDataDelegate, @uncheck
         if overflow { return completion(.invalid) }
         if let error { return completion((error as? URLError)?.code == .timedOut ? .timeout : .failed) }
         guard let response = task.response as? HTTPURLResponse, response.url == url else { return completion(.invalid) }
-        completion(.result(status: response.statusCode, data: data, model: model))
+        completion(.result(status: response.statusCode, data: data, model: model, serverTasks: serverTasks))
     }
 }
 
@@ -184,7 +194,7 @@ struct HelperConfiguration {
     private static let speech = ["RT_ASR_MODEL", "RT_VOICE_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL"]
     private static let managed = ["RT_LLAMA_SERVER", "RT_GGUF_MODEL"]
     private static let endpoint = [
-        "RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_CHAT_API_KEY",
+        "RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_CHAT_API_KEY", "RT_PRIME_TEAM_ID",
         "RT_WORKER_BASE_URL", "RT_WORKER_MODEL", "RT_WORKER_API_KEY", "RT_WARM_PLANNER"
     ]
     private let inherited: [String: String]
@@ -208,11 +218,14 @@ struct HelperConfiguration {
             let base = environment["RT_REMOTE_BASE_URL"]
             let token = environment["RT_REMOTE_API_KEY"]
             let model = environment["RT_REMOTE_MODEL"]
-            if base != nil || token != nil || model != nil {
+            let tasks = environment["RT_REMOTE_TASKS"]
+            if let tasks, tasks != "server" || base == nil || model == nil || token == nil {
+                problem = .tasks
+            } else if base != nil || token != nil || model != nil {
                 if initialWhisper != nil || providers.contains(where: { environment[$0] != nil }) {
                     problem = .mixed
                 } else if let base, let token, let model {
-                    do { remote = try RemoteInference(base: base, token: token, model: model) }
+                    do { remote = try RemoteInference(base: base, token: token, model: model, serverTasks: tasks == "server") }
                     catch { problem = error as? RemoteInference.Issue ?? .partial }
                 } else {
                     problem = .partial
@@ -231,7 +244,21 @@ struct HelperConfiguration {
         if initialWhisper != nil && !supportsWhisper {
             return "RT_WHISPER_MODEL requires a build with local recognition. Install that build or unset this variable and relaunch the app."
         }
-        guard managedModels else { return nil }
+        guard managedModels else {
+            if let team = inherited["RT_PRIME_TEAM_ID"] {
+                let prime = "https://api.pinference.ai/api/v1"
+                guard let url = inherited["RT_CHAT_BASE_URL"], url == prime || url == prime + "/",
+                      let key = inherited["RT_CHAT_API_KEY"], !key.isEmpty,
+                      key.utf8.allSatisfy({ (33...126).contains($0) }),
+                      (1...128).contains(team.utf8.count), team.utf8.allSatisfy({
+                          (48...57).contains($0) || (65...90).contains($0) ||
+                              (97...122).contains($0) || $0 == 45 || $0 == 95
+                      }) else {
+                    return "RT_PRIME_TEAM_ID requires 1–128 letters, digits, hyphens or underscores, RT_CHAT_API_KEY and RT_CHAT_BASE_URL set to " + prime
+                }
+            }
+            return nil
+        }
         // Check presence, even for empty strings, exactly as the Rust helper does.
         let conflicts = Self.endpoint.filter { inherited[$0] != nil }
         if !conflicts.isEmpty {

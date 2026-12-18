@@ -235,6 +235,9 @@ class Session:
                     expected += ["running", "done"] if mode == "allow" else ["cancelled"]
                 old_id, p.old_handle = press["id"], p.target["handle"]
         reply = await self.wait("reply", final=True)
+        if mode == "injection":
+            assert reply["text"] == "" and reply["interrupted"] is True, reply
+            assert any(e["type"] == "clear_audio" for e in self.events)
         if mode == "replace-app":
             assert reply["text"] == LOST_APP, reply
             await self.send(type="approve", id=press["id"], allow=True)

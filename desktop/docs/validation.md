@@ -6,10 +6,30 @@ The latest development artifacts were checked together over SSH. Keep the two fi
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `RealtimeDesktop-macOS.zip` | `ef12229c4b62689daf8c3fe90ae553afa37d588959c78ed532fc079febd72d5d` |
-| `realtime-inference-linux-sm90.tar.gz` | `31a4fd9aea8dc969e67ae7f666495646755681e1ea0fd91d99c6f4f07a58eba5` |
+| `RealtimeDesktop-macOS.zip` | `a865fa7a7102e3679885d78e97498b8228ea03b0b948074c02ef10ac9ddd5716` |
+| `realtime-inference-linux-sm90.tar.gz` | `56d71915de136c9513fad4ad0786cbc616955c1baaf45eb02e905bcd322796ab` |
 
-The [Mac preview retest](remote-action-mac-wide.json) produced three ordered actions. The first completed 2.28 seconds before the final transcript. A separate arithmetic question produced a first audio packet 415 ms after its final transcript. Live desktop control and physical audio remain unverified. See [full context on short finals](#full-context-on-short-finals) for the latest recognition results.
+### Server-owned tasks and the Mac preview
+
+The [recorded checks](server-tasks-validation.json) used an Apple Silicon Mac and a separate Prime H200. Speech came from synthetic clips. Preview suppressed all real desktop actions, microphone capture and playback. The final ZIP passed signature, dependency and WebKit checks in 1.94 s. Its incremental build used two low-priority jobs, took 18.92 s and left a 298 MiB build directory. This is an ad hoc development package. Live control, physical audio, sleep and wake, Developer ID and notarization still need validation.
+
+- **Disconnect.** The [private queue probe](../tests/remote_tasks_preview.py) received a running acknowledgement in 164 ms, killed the helper, then observed both running and done through the gateway with the helper absent. Completion was observed 982 ms after acknowledgement, including teardown and polling. A fresh Mac helper retrieved the same answer in 294 ms, verified its contents and removed that one job. A Linux helper on the GPU host passed the same check.
+- **Full queues.** Six batches of ten park story requests filled two running slots and eight waiting slots. All 60 completed both passes. Each batch took 7.17–8.00 s. The Mac's [paced three-action preview](../tests/remote_action.py) during load completed its first action 1,753 ms into the clip, 2,387 ms before the final transcript. On the GPU host, five spoken interruption phrases each passed twice, with partial recognition sufficient for all ten.
+- **First audio.** A single arithmetic replay took 611 ms from final transcript to first audio under load and 277 ms without extra server jobs. To separate synthesis from controller setup, [eight independent speech requests](../tests/remote_voice.py) per condition measured median first PCM at 232 ms with server jobs and 225 ms without, after connecting. The slowest under load was 403 ms. Disconnecting mid-speech and starting a new request delivered fresh PCM after 399 ms and 398 ms respectively. These timings include SSH and exclude device playback.
+- **Worker quality.** The original small Qwen worker sometimes repeated a phrase until the 1,024-token cutoff. With identical seed ranges and three synthetic prompt patterns, the [sampling check](../tests/worker_sampling.py) completed 86/90 jobs at baseline and 90/90 with `--light --direct`. Basic format or content checks rose from 64/90 to 89/90. The new median was 302 ms per task, up from 238 ms. We kept the slower background setting to avoid truncated answers. Only the worker uses the adjusted sampling settings. Checks for a small prime number, a two-word greeting and a bounded story mentioning squirrels give limited evidence about quality. Seeded GPU runs can vary.
+
+### Hosted text planning
+
+The same Mac helper used HTTPS directly to [Prime Inference](../packaging/macos/README.md), including team routing. Each [hosted check](../tests/hosted_preview.py) used synthetic text, a simulated Calculator tool, one follow-up and a background draft with review. The arithmetic answer arrived incrementally from Qwen and in one visible chunk from GPT-OSS. These are individual runs. Neither uses the OpenAI Realtime endpoint or an audio device.
+
+| Model | First answer text | Partial to final input | Final to action | Partial to action | Worker draft and review |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-OSS 20B | 780 ms | 481 ms | 0.29 ms | 481 ms | 914 ms |
+| Qwen3 30B A3B Instruct | 938 ms | 483 ms | 324 ms | 806 ms | 1,088 ms |
+
+The client scheduled planning on partial input, then the probe waited 350 ms after observing that event before submitting the identical final. Dispatch times include this advantage. The preview summary is local. The direct OpenAI credential previously returned HTTP 401 and remains unverified.
+
+An [earlier Mac preview retest](remote-action-mac-wide.json) produced three ordered actions. The first completed 2.28 seconds before the final transcript. A separate arithmetic question produced a first audio packet 415 ms after its final transcript. Live desktop control and physical audio remain unverified. See [full context on short finals](#full-context-on-short-finals) for the latest recognition results.
 
 ### Earlier Mac checks
 
@@ -50,7 +70,7 @@ The H200 service now uses the full recognition window at commit for segments up 
 
 The updated service recovered the correction to Tokyo. It still missed the following question about the country. In the eSpeak trial, one miss gave the wrong month. The other gave a correct sentence naming both Friday and Saturday, which failed the original single-label rule. Both trial reports retain a failed status. These are synthetic regression cases, not independent human accuracy estimates.
 
-The [Mac preview retest](remote-action-mac-wide.json) used the new packaged gateway through a private Prime SSH tunnel. All three actions completed in order. A partial arrived at 836 ms, the first preview completed at 1,788 ms and the final transcript arrived at 4,068 ms. In a separate synthetic question the planner started 300 ms before the final transcript and the first PCM arrived 415 ms after it. The helper recovered two completed jobs. The authenticated launcher readiness check also passed after the archive initialized its models.
+An [earlier Mac preview retest](remote-action-mac-wide.json) used the new packaged gateway through a private Prime SSH tunnel. All three actions completed in order. A partial arrived at 836 ms, the first preview completed at 1,788 ms and the final transcript arrived at 4,068 ms. In a separate synthetic question the planner started 300 ms before the final transcript and the first PCM arrived 415 ms after it. The helper recovered two completed jobs. The authenticated launcher readiness check also passed after the archive initialized its models.
 
 The [final 20-turn repeat](remote-wide-20.jsonl) on Linux loopback scored 12/12 direct and 4/4 follow-up answers with four completed jobs. The first PCM median rose from 270 to 296 ms and p95 was 330 ms. It reused five speculative starts, down from 14 on the previous package. A changed transcript cancels an exact-text speculative attempt even when the meaning appears similar. At the next phrase, three replies were still streaming text and the fourth had finished text with audio pending. The strict four-stream interruption gate remains open.
 
@@ -58,9 +78,9 @@ The [private speech probe](remote-voice-mac-release.json) on this archive delive
 
 ### Platform regression coverage
 
-Prime Linux passed 118 release Rust tests across the client workspace and the gateway's CPU speech build. Two isolated X11 host checks ran separately, along with 19 Node audio cases, browser checks and 500 simulated interruptions with no stale approval or action. In an isolated X11 session one real window was visible 2,146 ms before the final spoken transcript. The Mac preview sequence above measures a separate operation.
+Prime Linux passed 140 release-mode Rust tests across the client workspace and CPU gateway. The three opt-in tests also passed separately, two in isolated X11 and one with a real Whisper model. All 19 Node audio cases passed. Chromium verified task control and recovery after queue disconnection. Five hundred controller interruptions produced no stale action or approval. Native Stop to the clear-audio event measured 0.157 ms at the median and 0.238 ms at p95. This excludes device latency.
 
-A [10,000-turn controller test](remote-controller-soak.txt) with simulated providers took 8.32 seconds. It completed 6,000 turns, stopped 3,000, disconnected during 1,000 and ran 1,000 worker jobs. Cancellation was 0.079 ms at the median and 0.292 ms at p95. This excludes real speech, inference and OS operations.
+The [10,000-turn controller run](server-tasks-soak.json) used simulated providers and took 8.17 seconds. It completed 6,000 turns, stopped 3,000, disconnected during 1,000 and ran 1,000 worker jobs. Cancellation measured 0.077 ms at the median and 0.287 ms at p95. Peak idle memory growth was 1,144 KiB, with no increase in descriptors or threads.
 
 ## Earlier managed Linux build
 

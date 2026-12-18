@@ -1,48 +1,72 @@
 # Background work and recovery
 
-Submit a short objective from **Tasks** or begin a request with “Work in the background on …”. A worker drafts a response, then asks the model to check the draft. These are two separate model requests. The worker has no tools, microphone, desktop controls or foreground history. Two objectives can run concurrently, eight more can wait, and the panel retains up to 24 records. Objectives have a 2,048-byte limit and each accepted answer is limited to 8,192 bytes.
+Open **Tasks** or say “Work in the background on …”. A worker drafts and reviews an answer in two model requests, without tools, microphone, desktop access or conversation history. **Stop** ends the foreground turn. Use **Cancel** on a task row to stop that attempt. Preview can incur charges.
 
-The host owns the queue. Closing the browser leaves work running. **Stop** interrupts the foreground conversation. To stop a worker, use **Cancel** on its row.
+## Choose where work continues
 
-The host records each accepted cancellation in memory as it enters the command queue. If that happens before the host starts the worker, the job cannot start, even while the host is saving its running marker. A full queue returns an error. The panel shows **Cancelled** only after the host saves the change. Each attempt checks for cancellation again immediately before its draft and review requests. Cancelling while a draft is in flight blocks the review if the request has yet to start. A late result cannot overwrite a retry. The provider may still finish or charge for a request it received.
-
-## If the host exits
-
-The host commits a running marker before issuing a provider request. Each saved update uses an exclusive process lock, a temporary file, sync, atomic rename and directory sync. Reconnect using the restarted host's new private link and check **Tasks**.
-
-| Last saved state | On restart |
+| Queue owner | What happens when you disconnect |
 | --- | --- |
-| Running, including a draft under review | Marked interrupted. Verify the objective and use **Retry** to submit it again. |
-| Queued in **Remote inference**, or switching into or out of that mode | Marked interrupted on every host restart. Verify the server and choose **Retry** to send that objective. |
-| Queued with other providers, worker endpoint and model unchanged | Eligible to start when a slot is available. |
-| Queued with other providers, worker endpoint or model changed | Held as interrupted until you explicitly retry. |
-| Done, failed or cancelled | Restored as saved, without a new request. |
-| Forgotten | Absent. Its numeric ID stays retired. |
+| Desktop helper (default) | Work continues after closing a browser tab. It requires an awake computer and a running helper, even with remote inference. Quitting the Mac app stops the helper. |
+| Private Linux gateway (opt-in) | Accepted work continues while the gateway runs, even if the Mac sleeps or the tunnel closes. The helper caches the list in memory. |
 
-A host crash can occur after the provider accepts a request and before the result is saved. A retry runs the full task from the beginning and can repeat that charge. The host never infers success from the presence of a running marker. Cancelling an active job prevents late results from overwriting a subsequent retry.
+Switching owners transfers no tasks. The app leaves the local queue untouched in server mode and keeps no local task file for server work.
 
-Applying Mac session settings restarts the host. Reconnecting the panel to the same running host leaves the queue alone. In **Remote inference** (`RT_REMOTE_*`), a forwarded port and model alias can stay the same when an SSH tunnel points to a different machine or the token changes. The host therefore requires **Retry** even when those settings look unchanged. Check the tunnel destination and use **Check server** in Session settings before retrying.
+### Enable server tasks
 
-## Configuration and privacy
+1. Run the [private gateway](../crates/gateway/README.md) independently of SSH. The H200 archive’s `bootstrap.sh` defaults `RT_GATEWAY_STATE_DIR` to `$HOME/rt/tasks`. Direct gateway and source launches via `packaging/prime/serve.sh` require this variable to enable server tasks.
+2. On Mac, open **Session settings → Remote inference**, enter the [server details](../packaging/macos/README.md#connect-to-a-private-inference-server) and select **Save and run background tasks on this server**. Use **Check server** to verify model and queue support, then **Apply and restart**.
+3. Check the storage notice in **Tasks**. **Controller connected** refers to the Mac helper. An unavailable queue disables task changes while other controls remain usable.
 
-A configured planner enables the worker service. To use a separate service set `RT_WORKER_BASE_URL` to its Chat Completions base URL, `RT_WORKER_MODEL` to the model, and `RT_WORKER_API_KEY` if needed. A separate URL uses its own credential. Without that URL the worker uses the planner's endpoint and credential. A model override alone is supported.
-
-For **Remote inference**, the queue records only a mode marker for routing. It stores no server address, model alias, token or token fingerprint. Other providers use a local fingerprint of the worker URL and model to catch configuration changes. Managed GGUF uses the resolved executable and model paths, device, inode, length and modification time instead of its temporary socket name. Replacing a file can require a manual retry even when the new file has the same name. The app checks this metadata again before a replacement process starts. It does not hash multi-gigabyte weights at launch.
-
-Older stores with only an endpoint string and incompatible fingerprint versions require manual retry of unfinished work. The fingerprint is a change detector. It does not authenticate the provider or detect a different account, rotated credentials or a changed model served under the same name. Use separate state directories for distinct accounts or trust boundaries.
-
-The default directories are `~/Library/Application Support/RealtimeDesktop/Tasks` on macOS and `~/.local/state/realtime-desktop` on Linux. To override, set `RT_STATE_DIR` to a dedicated, absolute directory owned by your user, with mode 0700. The host reserves `tasks.json`, `tasks.tmp` and `tasks.lock`. Files are created with mode 0600. Startup rejects shared, linked or malformed task records. If startup reports a store error, preserve the original directory and verify ownership and permissions before attempting recovery. Only one process can use a directory at once.
-
-**Objectives and saved answers are plain text.** Avoid sensitive input. The host does not retain the draft in the store, and the new format omits the literal endpoint, model name and keys. The content you submit or the model returns can still include sensitive information. **Forget** removes a finished, cancelled, interrupted or failed record from the current store. Backups, filesystem history and provider records can retain previous copies.
-
-## Reproduce the restart checks
-
-From `desktop/` in a disposable build environment with Python 3 and `websockets`, run the following.
+With a prepared Prime bundle and the development app in `desktop/dist`, check support and launch preview from `desktop/`.
 
 ```sh
-cargo test --locked -p realtime-desktop tasks::tests
-cargo build --locked --release -p realtime-desktop
-python3 tests/recovery.py
+python3 packaging/macos/connect.py "$SANDBOX_ID" --server-tasks --check-only
+python3 packaging/macos/connect.py "$SANDBOX_ID" --server-tasks
 ```
 
-The Rust tests cover remote restarts, switching providers on the same forwarded URL and explicit retry against a loopback server. The Python test uses a private temporary directory, a loopback HTTP fixture and a real authenticated WebSocket session. It kills only the host processes it starts. The fixture holds one draft and one review response mid-transfer, checks that foreground streaming continues, and counts every worker request across restarts. It also tests a partial temporary file, model and endpoint changes, cancellation, explicit retry, forgotten IDs and persistence of completed answers. It needs no external models, keys or desktop display.
+For a direct helper launch, use `RT_REMOTE_TASKS=server` alongside `RT_REMOTE_BASE_URL`, `RT_REMOTE_API_KEY` and `RT_REMOTE_MODEL`. Unset `RT_REMOTE_TASKS` to keep the queue on the desktop. Invalid settings fail startup.
+
+### After sleep or a network interruption
+
+The helper retries reads automatically. Treat disconnected results as stale. Restore a manual tunnel or rerun the private launcher if SSH dropped. If the gateway restarted or changed, verify the destination and restart the helper.
+
+Changes require a current list revision. **If a receipt is missing, check the refreshed list before resubmitting.** The gateway may already have saved the request. The helper never automatically replays writes.
+
+## Recovery after the queue owner exits
+
+| Last saved state | On owner restart with the same store |
+| --- | --- |
+| Running, including review | Interrupted. Choose **Retry** to start again. |
+| Queued on the desktop using Remote inference | Interrupted on every helper restart. Check the tunnel and choose **Retry**. |
+| Queued on the gateway, or on the desktop with other providers | Resumes when a slot opens if the worker destination and model match. A changed route or switching into or out of Remote inference requires explicit retry. |
+| Done, failed, cancelled or interrupted | Restored without another model request. |
+| Forgotten | Absent. Its ID stays retired. |
+
+The owner saves a running marker before dispatch. Cancellation suppresses pending passes and late results, but a provider can still finish or bill an in-flight request. Retry repeats both passes and can repeat charges.
+
+## Worker routing and storage
+
+The Prime supervisor starts separate planner and worker processes. A custom gateway needs a distinct `RT_WORKER_BASE_URL` for server tasks. Set `RT_WORKER_MODEL` to override the planner model and `RT_WORKER_API_KEY` if needed. Keep upstream credentials on Linux. Standalone desktop Chat Completions workers share the planner endpoint and credential unless a separate worker URL is configured. A separate URL uses only its own key.
+
+Route checks use a fingerprint of the worker destination and model. Managed GGUF includes executable and model file metadata. Desktop-owned Remote inference uses a mode marker. These checks cannot detect a changed account, rotated token or replaced model under the same alias.
+
+- Each queue supports two running tasks, eight waiting and 24 saved records. The limits are 2,048 UTF-8 bytes per objective and 8,192 per answer. Use **Forget** on inactive records to free space.
+- **Objectives and final answers are plain text.** The store omits drafts and credentials. Content can itself contain secrets. Backups and provider records may outlive **Forget**.
+- One gateway token grants access to the entire queue. Use separate private directories for each owner and token. Rotating a token leaves existing files accessible to the replacement credential. The desktop defaults to `~/Library/Application Support/RealtimeDesktop/Tasks` on macOS and `~/.local/state/realtime-desktop` on Linux. Override with `RT_STATE_DIR`.
+- Choose an absolute directory owned by the service user, mode 0700. The owner locks `tasks.lock` and replaces `tasks.json` via `tasks.tmp` with file and directory sync. Files use mode 0600. For retention beyond sandbox expiry, set `RT_GATEWAY_STATE_DIR` on a persistent mounted volume supporting locks, atomic rename and sync. The default sandbox disk can disappear on expiration. A volume preserves files only, so restart the service against it.
+
+## Verify
+
+Run from `desktop/` on a disposable Linux host with Python `websockets`, Chromium, `playwright-core` and `LOCAL_MODEL` pointing to a Whisper model.
+
+```sh
+cargo test --locked -p rt-tasks
+cargo test --locked -p realtime-desktop remote_tasks
+cargo build --locked --release -p realtime-desktop
+cargo build --locked --release -p rt-gateway --features asr
+python3 tests/recovery.py
+python3 tests/server_tasks.py target/release/rt-gateway "$LOCAL_MODEL"
+node tests/ui-server-tasks.cjs
+```
+
+The CPU checks use loopback fixtures for crashes, authentication, cancellation, stale revisions, recovery and privacy. For real inference, configure the three remote settings against a dedicated gateway with an **empty** store. Run `python3 tests/remote_tasks_preview.py --binary target/release/realtime-desktop`. It kills its preview helper during a synthetic job, checks completion, then retrieves and forgets that task from a fresh profile.

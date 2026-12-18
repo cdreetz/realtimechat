@@ -20,6 +20,8 @@ async def probe(binary, home):
     env = {key: os.environ[key] for key in ("PATH", "RT_CHAT_BASE_URL", "RT_CHAT_MODEL")}
     if os.environ.get("RT_CHAT_API_KEY"):
         env["RT_CHAT_API_KEY"] = os.environ["RT_CHAT_API_KEY"]
+    if "RT_PRIME_TEAM_ID" in os.environ:
+        env["RT_PRIME_TEAM_ID"] = os.environ["RT_PRIME_TEAM_ID"]
     env.update(HOME=home, RT_STATE_DIR=str(Path(home)/"state"))
     proc = await asyncio.create_subprocess_exec(
         binary, "--launcher", env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)

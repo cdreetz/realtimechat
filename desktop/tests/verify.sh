@@ -4,8 +4,8 @@
 set -eu
 SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
 LOCAL_MODEL="${LOCAL_MODEL:-}"
-unset RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
-      RT_REMOTE_BASE_URL RT_REMOTE_API_KEY RT_REMOTE_MODEL RT_GATEWAY_TOKEN \
+unset RT_PRIME_TEAM_ID RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
+      RT_REMOTE_TASKS RT_GATEWAY_STATE_DIR RT_REMOTE_BASE_URL RT_REMOTE_API_KEY RT_REMOTE_MODEL RT_GATEWAY_TOKEN \
       RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
       RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
 cargo fmt --all --check
@@ -30,6 +30,7 @@ if [ -n "$LOCAL_MODEL" ]; then
     cargo build --locked --release -p rt-gateway --features asr
     python3 tests/supervisor.py --cpu-gateway target/release/rt-gateway
     python3 tests/gateway.py target/release/rt-gateway "$LOCAL_MODEL"
+    python3 tests/server_tasks.py target/release/rt-gateway "$LOCAL_MODEL"
     cargo clippy --locked --release -p rt-gateway --features asr --all-targets -- -D warnings
     cargo clippy --locked --release --workspace --exclude rt-gateway --all-features --all-targets -- -D warnings
     cargo run --locked --release -p rt-local-asr --features whisper --example replay -- "$LOCAL_MODEL" "$SPEECH_SAMPLE"
@@ -50,6 +51,7 @@ python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs
 node ui/tests/mic-restart.cjs
 node tests/ui-work.cjs
+node tests/ui-server-tasks.cjs
 target/release/realtime-desktop >"$HOME/rt-server-$$.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -f "$HOME/rt-server-$$.log"' EXIT

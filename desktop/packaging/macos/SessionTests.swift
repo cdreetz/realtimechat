@@ -61,7 +61,7 @@ import FoundationNetworking
             precondition(!issue.contains("private") && !issue.contains("/opt"))
             precondition(config.launch(live: true, apiKey: "active", whisper: nil) == nil)
         }
-        for name in endpointKeys {
+        for name in endpointKeys + ["RT_PRIME_TEAM_ID"] {
             for value in ["", "private-value"] {
                 var source = managed
                 source[name] = value
@@ -116,6 +116,7 @@ import FoundationNetworking
         precondition(api.panel.matches(["Preview only", "#mic-icon", "false"]))
 
         var all = managed.merging(custom) { _, new in new }.merging(ambient) { _, new in new }
+        all["RT_PRIME_TEAM_ID"] = "private-team"
         all["HOME"] = "/test"
         for name in ["RT_PIPER_MODEL", "RT_PIPER_PYTHON", "RT_ASR_MODEL", "RT_VOICE_MODEL", "RT_STATE_DIR"] {
             all[name] = "private-value"
@@ -147,6 +148,19 @@ import FoundationNetworking
         let remote = try RemoteInference(base: base + "/", token: key, model: model)
         let env = ["RT_REMOTE_BASE_URL": base, "RT_REMOTE_API_KEY": key, "RT_REMOTE_MODEL": model]
         precondition(remote.environment == env)
+        var delegated = env
+        delegated["RT_REMOTE_TASKS"] = "server"
+        let selectedTasks = HelperConfiguration(environment: delegated, smokeTest: false, supportsWhisper: false)
+        precondition(selectedTasks.issue == nil && selectedTasks.initialRemote?.serverTasks == true)
+        precondition(selectedTasks.launch(live: false, apiKey: nil, whisper: nil, remote: selectedTasks.initialRemote)?.environment == delegated)
+        precondition(selectedTasks.launch(live: false, apiKey: nil, whisper: nil)?.environment["RT_REMOTE_TASKS"] == nil)
+        for bad in [["RT_REMOTE_TASKS": "server"], env.merging(["RT_REMOTE_TASKS": "local"]) { _, x in x }] {
+            precondition(HelperConfiguration(environment: bad, smokeTest: false, supportsWhisper: false).issue != nil)
+        }
+        let enabled = Data(#"{"status":"ready","model":"x","server_tasks":true}"#.utf8)
+        let disabled = Data(#"{"status":"ready","model":"x"}"#.utf8)
+        precondition(ServerHealth.result(status: 200, data: enabled, model: "x", serverTasks: true) == .ready)
+        precondition(ServerHealth.result(status: 200, data: disabled, model: "x", serverTasks: true) == .noQueue)
         let tunnel = try RemoteInference(base: "http://127.0.0.1:8800/v1", token: key, model: model)
         precondition(tunnel.base == "http://127.0.0.1:8800/v1")
         let same = try RemoteInference(base: base, token: "", model: "new", current: remote)
@@ -225,7 +239,7 @@ import FoundationNetworking
         for name in ["RT_WHISPER_MODEL", "RT_LLAMA_SERVER", "RT_GGUF_MODEL", "RT_CHAT_API_KEY",
                      "RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_WORKER_MODEL", "RT_WORKER_API_KEY",
                      "RT_WORKER_BASE_URL", "RT_WARM_PLANNER", "RT_PIPER_MODEL", "RT_PIPER_PYTHON",
-                     "RT_VOICE_MODEL", "RT_ASR_MODEL"] {
+                     "RT_VOICE_MODEL", "RT_ASR_MODEL", "RT_PRIME_TEAM_ID"] {
             var invalid = env
             invalid[name] = ""
             rejected(invalid)
@@ -240,6 +254,31 @@ import FoundationNetworking
         precondition(chosen.panel.matches(["Preview only", "#mic-icon", "true"]))
         let cleared = explicit.launch(live: false, apiKey: nil, whisper: nil)!
         precondition(cleared.environment.isEmpty && cleared.panel.matches(["Preview only", "#keyboard", "false"]))
+
+        let prime = "https://api.pinference.ai/api/v1"
+        let settings = ["RT_CHAT_BASE_URL": prime, "RT_CHAT_API_KEY": "fixture-prime-key",
+                        "RT_PRIME_TEAM_ID": "Team_A-42"]
+        for suffix in ["", "/"] {
+            var input = settings
+            input["RT_CHAT_BASE_URL"] = prime + suffix
+            let planner = config(input)
+            precondition(planner.issue == nil)
+            precondition(planner.launch(live: false, apiKey: nil, whisper: nil)?.environment == input)
+            precondition(planner.launch(live: false, apiKey: nil, whisper: nil, remote: remote)?.environment == env)
+        }
+        for (field, values) in [
+            ("RT_CHAT_BASE_URL", ["", prime + "//", prime + "/../v1", "https://other.example.test/api/v1"]),
+            ("RT_CHAT_API_KEY", ["", "bad key"]),
+            ("RT_PRIME_TEAM_ID", ["", "bad key", "a\nb", "nonASCIIΩ", String(repeating: "A", count: 129)])
+        ] {
+            for value in values {
+                var invalid = settings
+                invalid[field] = value
+                rejected(invalid)
+            }
+        }
+        rejected(settings.filter { $0.key != "RT_CHAT_BASE_URL" })
+        rejected(settings.filter { $0.key != "RT_CHAT_API_KEY" })
     }
 
     static func checkCapture(_ line: String) {

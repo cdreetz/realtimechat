@@ -1,5 +1,6 @@
 //! Private single-user Linux inference server. Keep the listener on loopback
 //! behind SSH or a TLS reverse proxy. Never expose the model's own HTTP port.
+mod jobs;
 mod voice;
 
 use axum::{
@@ -17,7 +18,10 @@ use rt_gateway::Asr;
 use serde_json::{json, Value};
 use std::{env, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError},
+};
 use voice::Voice;
 
 type Shared = Arc<Service>;
@@ -27,10 +31,54 @@ struct Service {
     voice: Voice,
     planner: Provider,
     worker: Option<Provider>,
-    chat_slots: Arc<Semaphore>,
-    job_slots: Arc<Semaphore>,
+    capacity: Capacity,
+    jobs: Option<jobs::Jobs>,
 }
 
+struct Capacity {
+    foreground: Arc<Semaphore>,
+    workers: Arc<Semaphore>,
+    waiting: Semaphore,
+    max_wait: Duration,
+}
+
+impl Capacity {
+    fn new(max_wait: Duration) -> Self {
+        Self {
+            foreground: Arc::new(Semaphore::new(4)),
+            workers: Arc::new(Semaphore::new(2)),
+            waiting: Semaphore::new(2),
+            max_wait,
+        }
+    }
+
+    async fn admit(&self, stream: bool) -> Result<OwnedSemaphorePermit, StatusCode> {
+        let slots = if stream {
+            &self.foreground
+        } else {
+            &self.workers
+        };
+        match slots.clone().try_acquire_owned() {
+            Ok(permit) => return Ok(permit),
+            Err(TryAcquireError::Closed) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            Err(TryAcquireError::NoPermits) if stream => return Err(StatusCode::TOO_MANY_REQUESTS),
+            Err(TryAcquireError::NoPermits) => {}
+        }
+        // Desktop-owned tasks release their slot between draft and review.
+        // Let a review wait briefly behind server jobs without replaying
+        // either pass. Only waiting requests hold this extra permit.
+        let _place = self
+            .waiting
+            .try_acquire()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        tokio::time::timeout(self.max_wait, self.workers.clone().acquire_owned())
+            .await
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+}
+
+#[derive(Clone)]
 struct Provider {
     base: String,
     key: Option<String>,
@@ -148,7 +196,11 @@ async fn health(State(service): State<Shared>) -> Response {
     if !planner || !worker {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    Json(json!({"status":"ready", "model":service.planner.model})).into_response()
+    let mut response = json!({"status":"ready", "model":service.planner.model});
+    if let Some(jobs) = &service.jobs {
+        response["server_tasks"] = json!(jobs.available());
+    }
+    Json(response).into_response()
 }
 
 async fn realtime(State(service): State<Shared>, uri: Uri, ws: WebSocketUpgrade) -> Response {
@@ -191,18 +243,12 @@ async fn chat(
     Json(mut body): Json<Value>,
 ) -> Result<Response, StatusCode> {
     let stream = validate(&body, &service.planner.model).ok_or(StatusCode::BAD_REQUEST)?;
-    let (backend, slots) = if stream {
-        (&service.planner, &service.chat_slots)
+    let permit = service.capacity.admit(stream).await?;
+    let backend = if stream {
+        &service.planner
     } else {
-        (
-            service.worker.as_ref().unwrap_or(&service.planner),
-            &service.job_slots,
-        )
+        service.worker.as_ref().unwrap_or(&service.planner)
     };
-    let permit = slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     body["model"] = json!(backend.model);
     let request = backend
         .client
@@ -283,25 +329,57 @@ async fn main() -> Result<(), String> {
     let path = env::var("RT_WHISPER_MODEL").map_err(|_| "Missing RT_WHISPER_MODEL.")?;
     let asr = tokio::task::spawn_blocking(move || Asr::load(&path));
     let voice = Voice::load().await?;
+    let asr = asr.await.map_err(|_| "ASR startup failed.")??;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|_| "Unable to bind gateway on loopback.")?;
+    let capacity = Capacity::new(Duration::from_secs(5));
+    // Do not recover a queued job until every component and the listener
+    // are ready. A cold worker may still be loading weights at service boot.
+    let jobs = if let Some(path) = env::var_os("RT_GATEWAY_STATE_DIR") {
+        let backend = worker
+            .as_ref()
+            .ok_or("Server tasks require a separate RT_WORKER_BASE_URL.")?;
+        if backend.base == planner.base {
+            return Err("Use a separate worker endpoint for server tasks.".into());
+        }
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while !backend.ready().await {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .map_err(|_| "Worker unavailable. Server tasks were not resumed.")?;
+        Some(jobs::start(
+            path.into(),
+            backend.clone(),
+            capacity.workers.clone(),
+        )?)
+    } else {
+        None
+    };
     let service = Arc::new(Service {
         auth: format!("Bearer {token}"),
         planner,
         worker,
-        asr: asr.await.map_err(|_| "ASR startup failed.")??,
+        asr,
         voice,
-        chat_slots: Arc::new(Semaphore::new(4)),
-        job_slots: Arc::new(Semaphore::new(2)),
+        capacity,
+        jobs,
     });
     let routes = Router::new()
         .route("/v1/health", get(health))
+        .route(
+            "/v1/tasks",
+            get(jobs::list)
+                .post(jobs::change)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/v1/realtime", get(realtime))
         .route("/v1/chat/completions", post(chat))
         .layer(DefaultBodyLimit::max(512 * 1024))
         .layer(middleware::from_fn_with_state(service.clone(), authorize))
         .with_state(service);
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .await
-        .map_err(|_| "Unable to bind gateway on loopback.")?;
     println!(
         "Listening on {}",
         listener.local_addr().map_err(|_| "Invalid listener.")?
@@ -315,4 +393,69 @@ async fn main() -> Result<(), String> {
     axum::serve(listener, routes)
         .await
         .map_err(|_| "Inference service failed.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Poll;
+
+    #[tokio::test]
+    async fn desktop_review_can_wait_behind_server_jobs_without_blocking_chat() {
+        let pool = Capacity::new(Duration::from_secs(5));
+        let draft = pool.admit(false).await.unwrap();
+        let first = pool.workers.acquire().await.unwrap();
+        let mut second = Box::pin(pool.workers.acquire());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(draft);
+        let _second = second.await.unwrap();
+
+        let mut review = Box::pin(pool.admit(false));
+        assert!(futures_util::poll!(&mut review).is_pending());
+        assert!(matches!(
+            futures_util::poll!(Box::pin(pool.admit(true))),
+            Poll::Ready(Ok(_))
+        ));
+        drop(first);
+        let _review = review.await.unwrap();
+        assert_eq!(pool.workers.available_permits(), 0);
+        assert_eq!(pool.waiting.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn full_wait_list_and_full_chat_pool_reject_immediately() {
+        let pool = Capacity::new(Duration::from_secs(5));
+        let workers = pool.workers.acquire_many(2).await.unwrap();
+        let _chat = pool.foreground.acquire_many(4).await.unwrap();
+        assert!(matches!(
+            futures_util::poll!(Box::pin(pool.admit(true))),
+            Poll::Ready(Err(StatusCode::TOO_MANY_REQUESTS))
+        ));
+        let mut one = Box::pin(pool.admit(false));
+        let mut two = Box::pin(pool.admit(false));
+        assert!(futures_util::poll!(&mut one).is_pending());
+        assert!(futures_util::poll!(&mut two).is_pending());
+        assert!(matches!(
+            futures_util::poll!(Box::pin(pool.admit(false))),
+            Poll::Ready(Err(StatusCode::TOO_MANY_REQUESTS))
+        ));
+        drop(one);
+        drop(two);
+        assert_eq!(pool.waiting.available_permits(), 2);
+        drop(workers);
+        assert_eq!(pool.workers.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn worker_admission_timeout_releases_waiter_without_reserving_a_worker() {
+        let pool = Capacity::new(Duration::from_millis(5));
+        let workers = pool.workers.acquire_many(2).await.unwrap();
+        assert!(matches!(
+            pool.admit(false).await,
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        ));
+        assert_eq!(pool.waiting.available_permits(), 2);
+        drop(workers);
+        assert_eq!(pool.workers.available_permits(), 2);
+    }
 }

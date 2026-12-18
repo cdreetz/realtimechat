@@ -107,6 +107,11 @@ def run():
         "RT_PIPER_PYTHON": setting("RT_PIPER_PYTHON", executable=True),
         "RT_PIPER_MODEL": voice,
     }
+    if "RT_GATEWAY_STATE_DIR" in os.environ:
+        directory = os.environ["RT_GATEWAY_STATE_DIR"]
+        if not os.path.isabs(directory):
+            raise ConfigurationError("RT_GATEWAY_STATE_DIR must be absolute.")
+        gateway_env["RT_GATEWAY_STATE_DIR"] = directory
     common = {
         "PATH": "/usr/local/cuda/bin:/usr/bin:/bin", "LANG": "C",
         "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
@@ -141,13 +146,17 @@ def run():
                 gateway_env[prefix + "_API_KEY"] = key
                 gateway_env[prefix + "_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
                 gateway_env[prefix + "_MODEL"] = alias
+                # Discourage runaway repetition in two-pass background drafts.
+                # Keep the foreground tool planner on its tested defaults.
+                sampling = (["--temp", "0.35", "--repeat-penalty", "1.08", "--repeat-last-n", "128"]
+                            if role == "worker" else [])
                 launch(role, [
                     llama, "--host", "127.0.0.1", "--port", str(port),
                     "--api-key-file", str(keyfile), "--model", model, "--alias", alias,
                     "--device", "CUDA0", "--n-gpu-layers", "999", "--threads", str(threads),
                     "--threads-batch", str(threads), "--parallel", str(slots), "--ctx-size", str(context),
                     "--jinja", "--reasoning", "off", "--no-ui", "--no-slots",
-                    "--load-mode", "none", "--log-verbosity", "2",
+                    "--load-mode", "none", "--log-verbosity", "2", *sampling,
                 ], {})
             if not stopping:
                 launch("gateway", [gateway], gateway_env)

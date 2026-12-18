@@ -86,7 +86,9 @@
         <h2><svg aria-hidden="true"><use href="#monitor"/></svg>Desktop actions <span id="platform"></span></h2>
         <section id="tasks" hidden>
           <h3>Background tasks <button id="close-tasks" aria-label="Close task list">×</button></h3>
-          <p>Send a request to the worker model. This host saves results until you forget them. Workers have no desktop access. Stop affects the conversation. Use Cancel here to stop a task.</p>
+          <p id="task-location">Tasks are saved on this computer.</p>
+          <p id="task-status" role="status" hidden></p>
+          <p>Workers have no desktop access. Stop ends the conversation. Use Cancel to stop a task.</p>
           <form id="task-form">
             <textarea id="objective" required maxlength="2000" rows="2" aria-label="Background task" placeholder="What should the worker research or draft?"></textarea>
             <button type="submit">Start task</button>

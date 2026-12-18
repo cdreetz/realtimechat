@@ -46,11 +46,49 @@ enum Client {
         id: u64,
         allow: bool,
     },
-    Task(tasks::Request),
+    Task(TaskCommand),
     AckStop {
         id: String,
     },
     Stop,
+}
+
+// Decode the fields alongside the optional server revision, keeping each
+// operation strict even though serde flatten cannot deny unknown fields.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum TaskCommand {
+    Submit {
+        objective: String,
+        revision: Option<String>,
+    },
+    Cancel {
+        id: u64,
+        revision: Option<String>,
+    },
+    Retry {
+        id: u64,
+        revision: Option<String>,
+    },
+    Forget {
+        id: u64,
+        revision: Option<String>,
+    },
+}
+
+impl TaskCommand {
+    fn into_request(self) -> (tasks::Request, Option<String>) {
+        use tasks::Request;
+        match self {
+            Self::Submit {
+                objective,
+                revision,
+            } => (Request::Submit { objective }, revision),
+            Self::Cancel { id, revision } => (Request::Cancel { id }, revision),
+            Self::Retry { id, revision } => (Request::Retry { id }, revision),
+            Self::Forget { id, revision } => (Request::Forget { id }, revision),
+        }
+    }
 }
 
 pub enum Event {
@@ -272,16 +310,20 @@ pub async fn run(
             }
         }
     });
-    let mut snapshots = cfg.tasks.as_ref().map(|t| t.snapshots.clone());
+    let mut snapshots = cfg.tasks.as_ref().map(tasks::Tasks::snapshots);
+    let mut task_status = cfg.tasks.as_ref().and_then(tasks::Tasks::status);
     let mut inference = cfg.inference.clone();
     let mut s = Session::new(cfg, tx, outbound);
     s.emit(
         json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
-        "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
+        "remote":s.cfg.remote,"tasks":s.cfg.tasks.is_some(),"server_tasks":task_status.is_some(),"voice":s.has_asr(),"tts":s.cfg.key.is_some() || s.cfg.piper.is_some(),"agent":s.cfg.chat.is_some(),
         "model":s.cfg.chat.as_ref().map(|m|m.model.as_str()).unwrap_or("Local commands")}),
     );
     if let Some(rx) = &mut snapshots {
-        s.emit(json!({"type":"tasks","items":*rx.borrow_and_update()}));
+        s.emit(rx.event());
+    }
+    if let Some(rx) = &mut task_status {
+        s.emit(json!({"type":"task_status","state":*rx.borrow_and_update()}));
     }
     if let Some(rx) = &mut inference {
         s.emit(rx.borrow_and_update().event());
@@ -304,12 +346,20 @@ pub async fn run(
                     s.emit(inference.as_mut().unwrap().borrow_and_update().event());
                 }
             },
+            update = async { task_status.as_mut().unwrap().changed().await }, if task_status.is_some() => {
+                if update.is_err() {
+                    task_status = None;
+                    s.emit(json!({"type":"task_status","state":"disabled"}));
+                } else {
+                    s.emit(json!({"type":"task_status","state":*task_status.as_mut().unwrap().borrow_and_update()}));
+                }
+            },
             update = async { snapshots.as_mut().unwrap().changed().await }, if snapshots.is_some() => {
                 if update.is_err() {
                     snapshots = None;
                     s.error("Task store unavailable. Background processing stopped.");
                 } else {
-                    s.emit(json!({"type":"tasks","items":*snapshots.as_mut().unwrap().borrow_and_update()}));
+                    s.emit(snapshots.as_mut().unwrap().event());
                 }
             },
             // A buffered Stop or disconnect takes priority over a host
@@ -387,12 +437,13 @@ impl Session {
         self.drive(Input::Tick);
     }
 
-    fn task(&mut self, request: tasks::Request) {
+    fn task(&mut self, command: TaskCommand) {
+        let (request, revision) = command.into_request();
         let Some(tasks) = &self.cfg.tasks else {
             self.error("Background tasks require a configured planner.");
             return;
         };
-        match tasks.request(request) {
+        match tasks.request(request, revision) {
             Ok(reply) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
@@ -439,7 +490,7 @@ impl Session {
                     self.drop_voice();
                 }
             }
-            Client::Task(request @ tasks::Request::Cancel { .. }) => self.task(request),
+            Client::Task(request @ TaskCommand::Cancel { .. }) => self.task(request),
             _ if self.awaiting_stop.is_some() => (),
             Client::Task(request) => self.task(request),
             Client::Stop => self.stop_foreground(),
@@ -580,7 +631,8 @@ impl Session {
         if let Some(objective) = background {
             if done {
                 self.drive(Input::Interrupt);
-                self.task(tasks::Request::Submit {
+                self.task(TaskCommand::Submit {
+                    revision: None,
                     objective: objective.to_owned(),
                 });
             } else {
@@ -761,6 +813,7 @@ impl Session {
 
     fn drive(&mut self, input: Input) {
         let now = self.clock.elapsed().as_millis() as u64;
+        let mut failed = false;
         for effect in self.engine.push(input, now) {
             if self.disconnected {
                 return;
@@ -874,7 +927,20 @@ impl Session {
                     }
                 }
                 Effect::Speak { text } => self.speak(text),
-                Effect::Error { message } => self.error(&message),
+                Effect::Error { message } => {
+                    failed = true;
+                    self.error(&message);
+                }
+                Effect::Done if failed => {
+                    // Error and Done arrive in one scheduler step. Fence late
+                    // PCM and interrupt the panel's partial reply without
+                    // committing it to history or turning off the microphone.
+                    self.reset();
+                    // Existing controllers use a final frame as their turn
+                    // boundary, including after a rejected tool sequence.
+                    self.emit(json!({"type":"reply","text":"","final":true,"interrupted":true}));
+                    self.rest();
+                }
                 Effect::Done => {
                     self.turn.reply_changed = false;
                     self.turn.results.clear();
@@ -1113,6 +1179,92 @@ mod tests {
         assert_eq!(spoken.join(" "), text);
         assert_eq!(s.speech.as_ref().unwrap().bytes, 0);
         assert!(!s.turn.speech_failed);
+    }
+
+    #[tokio::test]
+    async fn planner_failure_interrupts_playback_and_preserves_only_completed_turns() {
+        let (mut s, mut output) = session().await;
+        let history = vec![
+            json!({"role":"user","content":"Earlier question"}),
+            json!({"role":"assistant","content":"Earlier answer"}),
+        ];
+        s.history.clone_from(&history);
+        let (sender, _frames) = mpsc::channel(1);
+        s.mic = Some(Worker {
+            sender,
+            task: tokio::spawn(std::future::pending()),
+        });
+        let mut old = start_speech(&mut s);
+        let generation = s.speech_generation;
+        s.transcript("Give a forecast?".into(), true);
+        let id = s.plan.as_ref().unwrap().0;
+        s.handle(Event::Model(Input::ModelText {
+            id,
+            text: "Cloudy today. Tomorrow".into(),
+        }));
+        assert_eq!(old.try_recv().unwrap(), "Cloudy today.");
+        s.handle(Event::Speech {
+            generation,
+            chunk: vec![1, 0],
+        });
+        s.handle(Event::Model(Input::ModelText {
+            id,
+            text: " it will".into(),
+        }));
+        assert!(s.turn.reply_changed);
+        let mut playing = false;
+        while let Ok(frame) = output.try_recv() {
+            playing |= matches!(frame, Message::Binary(_));
+        }
+        assert!(playing);
+
+        s.handle(Event::Model(Input::ModelError {
+            id,
+            error: "Lost planner stream.".into(),
+        }));
+        assert!(s.speech.is_none() && old.is_closed() && old.is_empty());
+        assert!(s.mic.is_some() && s.plan.is_none());
+        assert_eq!(s.history, history);
+        s.handle(Event::Speech {
+            generation,
+            chunk: vec![2, 0],
+        });
+        s.handle(Event::Model(Input::ModelDone { id, calls: vec![] }));
+        s.tick();
+        let mut events = Vec::new();
+        while let Ok(frame) = output.try_recv() {
+            let Message::Text(text) = frame else {
+                panic!("stale audio crossed the failure");
+            };
+            events.push(serde_json::from_str::<Value>(&text).unwrap());
+        }
+        assert_eq!(
+            events,
+            [
+                json!({"type":"error","message":"Lost planner stream."}),
+                json!({"type":"clear_audio"}),
+                json!({"type":"reply","text":"","final":true,"interrupted":true}),
+                json!({"type":"state","state":"listening"}),
+            ]
+        );
+
+        let mut fresh = start_speech(&mut s);
+        s.transcript("What is two plus two?".into(), true);
+        let next = s.plan.as_ref().unwrap().0;
+        s.handle(Event::Model(Input::ModelText {
+            id: next,
+            text: "Four".into(),
+        }));
+        s.handle(Event::Model(Input::ModelDone {
+            id: next,
+            calls: vec![],
+        }));
+        assert_eq!(fresh.try_recv().unwrap(), "Four");
+        assert!(fresh.is_empty());
+        assert_eq!(s.history.len(), 4);
+        assert_eq!(s.history[..2], history);
+        assert_eq!(s.history[2]["content"], "What is two plus two?");
+        assert_eq!(s.history[3]["content"], "Four");
     }
 
     #[tokio::test]

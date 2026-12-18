@@ -15,6 +15,7 @@ path = "src/main.rs"
 required-features = ["asr"]
 
 [dependencies]
+rt-tasks = { path = "../tasks" }
 rt-local-asr = { path = "../local-asr", optional = true, features = ["whisper"] }
 rt-speech = { path = "../speech" }
 # Cargo unifies whisper-rs with rt-local-asr. Keep the CUDA toolchain isolated

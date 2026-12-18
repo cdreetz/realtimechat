@@ -57,7 +57,9 @@ Reviews expire after 45 seconds. The countdown is an estimate. The server checks
 
 With a planner configured, open **Tasks** to send an objective to the worker model. You can also say “Work in the background on drafting a short introduction.” Workers have no desktop tools. The task list shows the saved objective, state and result. Expand an item to see **Cancel** while it runs, **Retry** for an unfinished task or **Forget** for a completed or stopped one. Confirm removal to delete the saved entry. A retry sends the objective again and can incur charges. The panel’s foreground **Stop** leaves worker tasks alone.
 
-The Rust host stores task state separately from the conversation. On macOS the default directory is `~/Library/Application Support/RealtimeDesktop/Tasks`. On Linux it is `~/.local/state/realtime-desktop`. A task running during a server exit can appear as interrupted at the next launch. Check the state before retrying. A worker provider may retain its own records even after you forget a local task.
+The **Tasks** panel shows which computer saves work. Selecting [server tasks](workers.md) lets the gateway continue after the Mac disconnects. A connection warning indicates that the list may be stale. Controls stay disabled until a fresh, validated view arrives.
+
+By default the Rust host stores task state separately from the conversation. On macOS the default directory is `~/Library/Application Support/RealtimeDesktop/Tasks`. On Linux it is `~/.local/state/realtime-desktop`. A task running during a server exit can appear as interrupted at the next launch. Check the state before retrying. A worker provider may retain its own records even after you forget a local task.
 
 Use **Reconnect** to attach to the same running host after a lost connection. The new session starts with microphone and keyboard streaming off. No input or approvals are replayed. Earlier messages in the tab remain visible for reference. The task list refreshes from the host. If the host restarted, use its new private link or **Restart preview** in the [Mac app](../packaging/macos/README.md).
 

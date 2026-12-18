@@ -10,7 +10,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 | Linux GPU sandbox | Streaming Whisper, agent and tool planning, background model calls, and Piper speech synthesis |
 | Optional API provider | Speech and chat in the OpenAI session mode, or an API planner behind the Linux gateway |
 
-The Mac sends speech frames and provisional text as you speak. The planner can begin before your last word. The Mac checks proposed actions against your request and permissions. Stop clears playback and interrupts the turn locally. The inference server has no desktop access. The persistent task queue currently lives in the desktop helper. It cannot keep scheduling new jobs while the Mac is asleep.
+The Mac sends speech frames and provisional text as you speak. The planner can begin before your last word. The Mac checks proposed actions against your request and permissions. Stop clears playback and interrupts the turn locally. The inference server has no desktop access. The desktop helper owns tasks by default. Select **Save and run background tasks on this server** to keep drafting and reviewing answers on Prime while the Mac sleeps. This [private queue](docs/workers.md) has no desktop tools.
 
 [Watch the 14-second Linux demo](docs/realtime-desktop.mp4). A synthetic voice asks for Calculator and Notes. Watch Calculator appear before the request ends. A typed follow-up proposes a text insertion and the test clicks **Allow once**.
 
@@ -18,7 +18,7 @@ The Mac sends speech frames and provisional text as you speak. The planner can b
 
 An Apple Silicon development ZIP passed native preview, including the controller, silent audio processing and Stop. Its packaged helper exchanged synthetic speech, a preview action and background jobs with a separate Prime server. The Mac microphone, live Accessibility actions, OpenAI credentials and a notarized release still require validation. See the [measurements and remaining release checks](docs/validation.md).
 
-To use the prepared Linux binary, follow [Start from the H200 archive](crates/gateway/README.md#start-from-the-h200-archive). After the server is ready, `python3 packaging/macos/connect.py "$SANDBOX_ID"` opens the development Mac app in preview through a private tunnel. The sandbox is billed independently of the Mac session.
+To use the prepared Linux binary, follow [Start from the H200 archive](crates/gateway/README.md#start-from-the-h200-archive). After the server is ready, `python3 packaging/macos/connect.py "$SANDBOX_ID"` opens the development Mac app in preview through a private tunnel. Add `--server-tasks` to opt into saving and running tasks on Prime. The sandbox is billed independently of the Mac session. Its default disk can disappear on expiry.
 
 For platform-specific setup, see [building and checking the Mac app](packaging/macos/README.md) or [Linux release packaging](packaging/linux/README.md). A Linux archive includes `USAGE.md`, a runtime manifest and third-party notices.
 

@@ -1033,6 +1033,7 @@ dependencies = [
  "rt-local-asr",
  "rt-protocol",
  "rt-speech",
+ "rt-tasks",
  "serde",
  "serde_json",
  "tokio",
@@ -1143,6 +1144,7 @@ dependencies = [
  "reqwest",
  "rt-local-asr",
  "rt-speech",
+ "rt-tasks",
  "serde",
  "serde_json",
  "subtle",
@@ -1182,6 +1184,18 @@ dependencies = [
 name = "rt-speech"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "rt-tasks"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

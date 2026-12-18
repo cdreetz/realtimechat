@@ -4,6 +4,7 @@ mod model;
 mod piper;
 mod realtime;
 mod remote;
+mod remote_tasks;
 mod session;
 mod tasks;
 #[cfg(test)]
@@ -144,6 +145,7 @@ impl Config {
         }
         let server = remote::Server::from_env(api)?;
         let remote = server.is_some();
+        let server_tasks = remote::server_tasks()?;
         let key = if let Some(server) = &server {
             Some(server.key.clone())
         } else if api {
@@ -185,7 +187,15 @@ impl Config {
             // Validate the voice configuration before resuming persisted
             // work. A failed startup must not dispatch an old request.
             piper: piper::Piper::configured()?,
-            tasks: worker.map(tasks::Tasks::start).transpose()?,
+            tasks: if server_tasks {
+                Some(tasks::Tasks::Server(remote_tasks::RemoteTasks::start(
+                    server
+                        .clone()
+                        .ok_or("Server tasks require remote inference.")?,
+                )?))
+            } else {
+                worker.map(tasks::Tasks::start).transpose()?
+            },
             stop: watch::channel(0).0,
             chat,
             inference: runtime.as_ref().map(|r| r.status.clone()),

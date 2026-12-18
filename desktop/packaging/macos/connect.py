@@ -108,7 +108,7 @@ def require_tunnel(process):
         raise Failure("The private tunnel closed. Restart the connection.")
 
 
-def health(process, port, key, model):
+def health(process, port, key, model, server_tasks=False):
     client = http.client.HTTPConnection(HOST, port, timeout=5)
     try:
         client.connect()
@@ -120,6 +120,8 @@ def health(process, port, key, model):
             if len(data) <= 4096:
                 body = json.loads(data)
                 if isinstance(body, dict) and body.get("status") == "ready" and body.get("model") == model:
+                    if server_tasks and body.get("server_tasks") is not True:
+                        raise Failure("Server tasks unavailable. Check the gateway configuration.")
                     return
     except (ValueError, OSError, http.client.HTTPException):
         pass
@@ -128,10 +130,12 @@ def health(process, port, key, model):
     raise Failure("The gateway is unavailable or the token or model did not match.")
 
 
-def launch(port, key, model):
+def launch(port, key, model, server_tasks=False):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", RT_REMOTE_BASE_URL=f"http://{HOST}:{port}/v1",
                RT_REMOTE_API_KEY=key, RT_REMOTE_MODEL=model)
+    if server_tasks:
+        env["RT_REMOTE_TASKS"] = "server"
     return subprocess.Popen([str(APP)], env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -180,6 +184,8 @@ def main(argv):
         parser.add_argument("sandbox")
         parser.add_argument("--model", default="qwen")
         parser.add_argument("--check-only", action="store_true")
+        parser.add_argument("--server-tasks", action="store_true",
+                            help="save tasks and results on the private server and keep working after disconnect")
         args = parser.parse_args(argv)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", args.sandbox):
             raise Failure("Invalid Prime sandbox ID.")
@@ -193,13 +199,13 @@ def main(argv):
         ssh, port = tunnel(args.sandbox)
         key = read_token(ssh, interrupted, events)
         interrupted()
-        health(ssh, port, key, args.model)
+        health(ssh, port, key, args.model, args.server_tasks)
         require_tunnel(ssh)
         interrupted()
         if args.check_only:
             print("Private gateway ready. Model matched.")
             return 0
-        app = launch(port, key, args.model)
+        app = launch(port, key, args.model, args.server_tasks)
         del key
         print("Connected in preview. Quit the app or press Control+C to disconnect.", flush=True)
         while True:

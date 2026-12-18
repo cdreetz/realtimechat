@@ -505,7 +505,24 @@ function metric({ label, ms }) {
   timings.get(label).textContent = Math.round(ms) + " ms";
 }
 
-let workerStates;
+let workerStates, taskRevision, taskConnection;
+function taskAccess(state) {
+  taskConnection = state;
+  const server = capabilities?.server_tasks;
+  const waiting = server && (state !== "ready" || !taskRevision);
+  $("task-location").textContent = server
+    ? "The private server saves requests and results in plain text. Tasks continue when you close the app, while the server runs."
+    : "This computer saves requests and results. The app must stay open for work to continue.";
+  const status = $("task-status");
+  status.hidden = !waiting;
+  status.textContent = !waiting ? "" : state === "unavailable"
+    ? "Disconnected. Task status may be out of date. Reconnecting…"
+    : state === "disabled" ? "Server tasks unavailable. Check the server and restart the session."
+    : "Connecting to the task list…";
+  $("objective").disabled = !!waiting;
+  $("task-form").querySelector("button").disabled = !!waiting;
+  for (const button of $("task-list").querySelectorAll("button")) button.disabled = !!waiting;
+}
 function toggleTasks(open) {
   $("tasks").hidden = !open;
   $("task-toggle").setAttribute("aria-expanded", String(open));
@@ -524,9 +541,10 @@ $("task-form").onsubmit = event => {
     notice("Task too long. Use up to 2,048 UTF-8 bytes.");
     return;
   }
-  if (objective && send({ type: "task", op: "submit", objective })) $("objective").value = "";
+  if (objective && !$("objective").disabled && send({ type: "task", op: "submit", objective, revision: taskRevision })) $("objective").value = "";
 };
-function tasks(items) {
+function tasks(items, revision) {
+  taskRevision = revision;
   const list = $("task-list");
   const changed = items.filter(item => workerStates?.get(item.id) !== item.status);
   const feedback = $("worker-result");
@@ -562,7 +580,7 @@ function tasks(items) {
           button.textContent = "Confirm removal";
           return;
         }
-        send({ type: "task", op, id: item.id });
+        send({ type: "task", op, id: item.id, revision });
       };
       row.append(button);
     }
@@ -570,6 +588,7 @@ function tasks(items) {
   });
   if (!rows.length) rows.push(element("p", "No saved tasks."));
   list.replaceChildren(...rows);
+  taskAccess(taskConnection);
 }
 
 function receive(event) {
@@ -585,6 +604,8 @@ function receive(event) {
     case "ready":
       clearModelStatus();
       capabilities = m;
+      taskRevision = undefined;
+      if (m.tasks) taskAccess(m.server_tasks ? "connecting" : "ready");
       notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "");
       previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
@@ -613,7 +634,8 @@ function receive(event) {
     case "reply": if (turnActive) message(m); break;
     case "preview": if (turnActive) preview(m.actions); break;
     case "action": step(m); break;
-    case "tasks": tasks(m.items); break;
+    case "tasks": tasks(m.items, m.revision); break;
+    case "task_status": taskAccess(m.state); break;
     case "metric": metric(m); break;
     case "native_stop":
       // The server discards older commands until this acknowledgement.

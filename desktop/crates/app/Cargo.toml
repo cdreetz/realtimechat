@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+rt-tasks = { path = "../tasks" }
 rt-local-asr = { path = "../local-asr", optional = true, features = ["whisper"] }
 rt-host = { path = "../host" }
 rt-engine = { path = "../engine" }

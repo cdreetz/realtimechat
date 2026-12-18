@@ -174,6 +174,7 @@ impl Runtime {
             "RT_CHAT_BASE_URL",
             "RT_CHAT_MODEL",
             "RT_CHAT_API_KEY",
+            "RT_PRIME_TEAM_ID",
             "RT_WORKER_BASE_URL",
             "RT_WORKER_MODEL",
             "RT_WORKER_API_KEY",

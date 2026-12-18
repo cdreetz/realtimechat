@@ -57,7 +57,9 @@ nohup bash packaging/prime/voice.sh "$HOME/rt/voice" >"$HOME/rt/voice.log" 2>&1 
 
 Check each log and confirm all three jobs have succeeded before starting the service. The build prints two output paths when done. It compiles a pinned llama.cpp server and the Rust gateway for the selected CUDA device. `RT_BUILD_JOBS` defaults to four. The first build takes minutes. The voice installer creates a new isolated Python directory and writes `voice.env` after checking the CUDA libraries. Reuse a successful install. To retry a failed install, choose a fresh directory.
 
-For the H200 archive, install `patchelf` on the build host and run `packaging/prime/package.sh` from `desktop/` after compilation. Find the tarball and its SHA-256 in `target/packages/`. The packager removes build-directory library paths. It requires a CUDA gateway, an sm90 llama.cpp build and no embedded browser assets.
+For the H200 archive, install `patchelf` on the build host and run `packaging/prime/package.sh` from `desktop/` after compilation. Find the tarball and its SHA-256 in `target/packages/`. When only the Rust service or scripts changed, `packaging/prime/package.sh --reuse-llama /path/to/prior-sm90.tar.gz TRUSTED_SHA256` reuses the pinned llama.cpp binaries and notices from a previously verified build of this project. Supply the digest independently of the file. The packager verifies its contents and commit before copying libraries. It replaces the gateway and scripts and generates new Rust notices and checksums. Always test the new package on real GPU hardware.
+
+The packager removes build-directory library paths. It requires a CUDA gateway, an sm90 llama.cpp build and no embedded browser assets.
 
 The [weights script](../../packaging/prime/models.sh) verifies SHA-256 for Qwen3 1.7B Q8_0, Whisper small.en and the Piper LJSpeech medium voice and configuration. It refuses to replace unexpected files. Set `RT_WHISPER_VARIANT=base.en` when running the script to select base.en instead. The [streaming test](ASR.md) covers the original base.en configuration. Check the licenses for your intended deployment. These are evaluation models. See the [recognition limits](../../docs/acoustic.md) and [measured results](../../docs/validation.md).
 
@@ -94,7 +96,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$(cat "$RT_GATEWAY_TOKEN_FILE")"
   curl --disable --noproxy '*' -fsS --max-time 6 -K - http://127.0.0.1:9041/v1/health
 ```
 
-An authenticated HTTP 200 response with `{"model":"qwen","status":"ready"}` means both planner aliases were found. Test the actual speech path in preview as well. To stop, check that the PID still belongs to the supervisor, then send `kill -TERM "$(cat "$HOME/rt/service.pid")"`. The supervisor stops the model and speech process groups, reaps descendants and removes ephemeral credentials. Destroy the sandbox or stop billing when finished. Rotate the gateway token before sharing or restoring a saved environment.
+An authenticated HTTP 200 response with `{"model":"qwen","status":"ready"}` means both planner aliases were found. Test the actual speech path in preview as well. To stop, check that the PID still belongs to the supervisor, then send `kill -TERM "$(cat "$HOME/rt/service.pid")"`. The supervisor stops the model and speech process groups, reaps descendants and removes ephemeral credentials. Destroy the sandbox or stop billing when finished. Keep each instance private. Never include task stores or tokens in a shared image. A new token for the same store still exposes all of its contents.
 
 ## Connect the Mac
 
@@ -106,7 +108,13 @@ prime --plain sandbox ssh "$SANDBOX_ID" -- -N -L 127.0.0.1:19041:127.0.0.1:9041 
 
 Choose **Session settings → Remote inference** in the Mac app. Enter `http://127.0.0.1:19041/v1`, the gateway token and `qwen`. Use **Check server** and **Apply and restart**. Leave live control disabled for preview. A remote HTTPS deployment needs a trusted TLS proxy with WebSocket upgrades and unbuffered streaming. The gateway is single-user and has no built-in TLS or tenant isolation. Keep the raw ports private.
 
-The CLI equivalent is `RT_REMOTE_BASE_URL`, `RT_REMOTE_API_KEY` and `RT_REMOTE_MODEL` together. Do not mix local model variables, separate provider settings or `--api` with this route. The SSH tunnel closes on disconnect. Jobs are stored in the Mac helper, and interrupted remote jobs require explicit retry after a helper restart.
+The CLI equivalent is `RT_REMOTE_BASE_URL`, `RT_REMOTE_API_KEY` and `RT_REMOTE_MODEL` together. Do not mix local model variables, separate provider settings or `--api` with this route. The SSH tunnel closes on disconnect. The Mac helper stores tasks by default. Select **Save and run background tasks on this server** or set `RT_REMOTE_TASKS=server` to keep tasks running independently of the client.
+
+### Gateway storage
+
+The bundled bootstrap sets `RT_GATEWAY_STATE_DIR` to `$HOME/rt/tasks` by default. In a source deployment, set this variable before running the supervisor to enable the queue. Use an absolute, owner-only directory and a dedicated worker URL separate from the streaming planner. The gateway waits up to 90 seconds for that worker to report its configured model before recovering any queue.
+
+The single bearer token authorizes every item in this directory. Objectives and reviewed answers stay in plain text until forgotten. Choose an empty directory per account. To retain results beyond sandbox expiry, mount private persistent storage that supports file locks, atomic replacement and sync. The supervisor never copies this directory into the temporary model homes. See [recovery and verification](../../docs/workers.md).
 
 ## Service contract
 
@@ -114,9 +122,11 @@ All requests require one bearer credential. Browser-originated requests and redi
 
 | Route | Behavior |
 | --- | --- |
-| GET `/v1/health` | Checks the configured foreground and optional worker model IDs. A failed lookup gives 503. |
+| GET `/v1/health` | Checks the configured foreground and optional worker model IDs. A failed lookup gives 503. A configured queue adds `server_tasks` to the body. A failed writer sets it to false without disabling speech. |
+| GET `/v1/tasks` | Returns the private snapshot with an instance identifier and revision. A matching ETag yields 304. |
+| POST `/v1/tasks` | Accepts an exact snapshot revision and one submit, cancel, retry or forget request. Stale revisions get 409. A missing queue returns 404 and a failed writer returns 503. Refresh before deciding whether to retry. |
 | WS `/v1/realtime?intent=transcription` | Streams signed 16-bit mono 24 kHz speech, cumulative partial text and one final per commit. Segment IDs start at 1 on each connection. Stale revisions cannot open another turn. |
-| POST `/v1/chat/completions` | Forwards bounded streaming foreground requests and non-streaming worker jobs to fixed upstreams. Four foreground and two worker permits. Dropping a client stream releases the upstream response. |
+| POST `/v1/chat/completions` | Forwards bounded streaming foreground requests and non-streaming worker jobs to fixed upstreams. Four foreground and two shared worker permits. Up to two additional worker requests can wait five seconds for a permit. Dropping a client stream releases the upstream response. |
 | WS `/v1/realtime?model=voice` | Accepts one phrase at a time. Returns binary 24 kHz PCM and a terminal event. Closing a socket cancels delivery. See [Piper](../../docs/piper.md). |
 
 For an API planner behind the gateway, run the gateway binary directly with `RT_REQUIRE_CUDA=1`, `RT_GATEWAY_TOKEN` injected by a secret manager, the speech paths above and an HTTPS `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL` and provider-specific `RT_CHAT_API_KEY`. The provider must support the models endpoint, streamed Chat Completions, tool calls and the desktop request parameters. To isolate workers use `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL` and `RT_WORKER_API_KEY`. If the worker URL is absent both roles use the planner. The Mac receives only the gateway token. External API compatibility requires a separate provider check.

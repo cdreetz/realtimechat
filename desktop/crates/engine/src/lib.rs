@@ -55,7 +55,8 @@ pub enum Effect {
     },
     /// Abort playback and outstanding work; discard late ASR from this turn.
     Interrupted,
-    /// Generation is complete. Allow queued audio to finish.
+    /// Generation ended. After Error, discard playback and the unfinished
+    /// answer. Otherwise keep the completed answer and let its audio drain.
     Done,
 }
 
@@ -395,10 +396,7 @@ impl Engine {
         if !self.online || self.turn.intent.complete {
             self.summarize(out);
         } else if self.turn.rounds == MAX_ROUNDS {
-            out.push(Effect::Error {
-                message: "Model round limit reached.".into(),
-            });
-            self.summarize(out);
+            self.model_error("Model round limit reached.".into(), out);
         } else {
             self.start_plan(false, out);
         }
@@ -484,11 +482,13 @@ impl Engine {
             response.push_str("I didn't get a response.");
         }
         self.reply(response, out);
+        self.turn.phrases.flush(out);
         self.finish(out);
     }
 
+    // Only a completed plan or a local summary can release the last phrase.
+    // Stream errors also end the turn, but must discard any unfinished words.
     fn finish(&mut self, out: &mut Vec<Effect>) {
-        self.turn.phrases.flush(out);
         self.turn = Turn::default();
         out.push(Effect::Done);
     }
@@ -497,5 +497,55 @@ impl Engine {
         self.cancel_plan(out);
         self.turn = Turn::default();
         out.push(Effect::Interrupted);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_model_stream_never_flushes_a_partial_phrase() {
+        let mut engine = Engine::new(true);
+        engine.push(Input::SpeechStart, 0);
+        let request = engine.push(
+            Input::Transcript {
+                text: "What is a comet?".into(),
+                is_final: true,
+            },
+            1,
+        );
+        let [Effect::Plan { id, .. }] = request[..] else {
+            panic!("expected committed plan");
+        };
+        let started = engine.push(
+            Input::ModelText {
+                id,
+                text: "A small icy body. When it".into(),
+            },
+            2,
+        );
+        assert!(matches!(
+            started.as_slice(),
+            [Effect::Reply { .. }, Effect::Speak { text }] if text == "A small icy body."
+        ));
+        let failed = engine.push(
+            Input::ModelError {
+                id,
+                error: "Lost planner stream.".into(),
+            },
+            3,
+        );
+        assert!(matches!(
+            failed[..],
+            [
+                Effect::CancelPlan { .. },
+                Effect::Error { .. },
+                Effect::Done
+            ]
+        ));
+        assert!(engine
+            .push(Input::ModelDone { id, calls: vec![] }, 4)
+            .is_empty());
     }
 }

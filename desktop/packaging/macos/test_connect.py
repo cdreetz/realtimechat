@@ -130,6 +130,15 @@ class Launcher(unittest.TestCase):
         for stream in ("stdin", "stdout", "stderr"):
             self.assertEqual(opts[stream], subprocess.DEVNULL)
 
+    def test_server_tasks_only_by_explicit_request(self):
+        body = b'{"status":"ready","model":"qwen","server_tasks":true}'
+        self.assertEqual(self.run_cli("box", "--server-tasks"), 1)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assertEqual(self.run_cli("box", "--server-tasks", body=body), 0)
+        self.assertEqual(self.spawn.call_args.kwargs["env"]["RT_REMOTE_TASKS"], "server")
+        self.assertEqual(self.run_cli("box", body=body), 0)
+        self.assertNotIn("RT_REMOTE_TASKS", self.spawn.call_args.kwargs["env"])
+
     def test_invalid_inputs_never_spawn(self):
         for args in (("box;echo",), ("-L",), ("box", "--live"), ("box", "--check"),
                      ("box", "--model", "bad\nmodel")):

@@ -10,6 +10,7 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
     let base: NSTextField
     let token = NSSecureTextField()
     let alias: NSTextField
+    let serverTasks = NSButton(checkboxWithTitle: "Save and run background tasks on this server", target: nil, action: nil)
     let status = NSTextField(labelWithString: "")
     let button = NSButton(title: "Check server", target: nil, action: nil)
     private let current: RemoteInference?
@@ -26,6 +27,9 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
         token.placeholderString = current == nil ? "Server token for this session" : "Blank reuses the token only for the original server"
         alias.placeholderString = "Chat model name"
         for field in [base, token, alias] { field.delegate = self }
+        serverTasks.state = current?.serverTasks == true ? .on : .off
+        serverTasks.target = self
+        serverTasks.action = #selector(reset)
         button.target = self
         button.action = #selector(test)
         button.toolTip = "Send only an authenticated health check. No conversation data is sent."
@@ -35,7 +39,7 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
 
     func value() throws -> RemoteInference {
         try draft.value(base: base.stringValue, token: token.stringValue,
-                        model: alias.stringValue, current: current)
+                        model: alias.stringValue, current: current, serverTasks: serverTasks.state == .on)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -43,13 +47,14 @@ private final class RemoteFields: NSObject, NSTextFieldDelegate {
         guard let field = notification.object as? NSTextField else { return }
         if field === base {
             draft.addressEdited()
+            serverTasks.state = .off
             token.stringValue = ""
         } else if field === token {
             draft.tokenEdited(base: base.stringValue)
         }
     }
 
-    func reset() {
+    @objc func reset() {
         revision += 1
         check?.cancel()
         check = nil
@@ -221,7 +226,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             speech = "Private server configured"
             voice = speech
             planner = speech
-            workers = speech
+            workers = remote?.serverTasks == true ? "Saved on private server" : "Saved on this Mac"
         } else {
             speech = localModel != nil ? "Local Whisper" : (apiKey != nil ? "OpenAI" : "Off")
             voice = env["RT_PIPER_MODEL"] != nil ? "Local Piper" : (apiKey != nil ? "OpenAI" : "Off")
@@ -366,9 +371,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let privateServer = provider("Remote inference", [
             note("Private server URL · HTTPS or an SSH tunnel on 127.0.0.1"), server.base,
             note("Access token · held in memory only"), server.token,
-            note("Chat model"), server.alias,
+            note("Chat model"), server.alias, server.serverTasks,
             NSStackView(views: [server.button, server.status]),
-            note("This server receives microphone audio, text, background tasks and tool results, including desktop context. It runs recognition, planning and voice synthesis. Your Mac plays replies and controls apps. Use only a server you trust.")
+            note("Your server receives audio, text and tool results. If selected, it stores tasks and answers in plain text and can work while your Mac sleeps. Only your Mac controls apps.")
         ])
         let standard = provider("Keyboard and other providers", fields)
         tabs.selectTabViewItem(remote == nil ? standard : privateServer)

@@ -1,6 +1,7 @@
 //! Incremental Chat Completions adapter. A tool fragment is never executable.
-use crate::{session::Event, setting, tasks::Attempt};
+use crate::{session::Event, setting};
 use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderValue};
 use rt_engine::Input;
 use rt_protocol::Action;
 use serde_json::{json, Value};
@@ -12,6 +13,7 @@ pub struct Planner {
     client: reqwest::Client,
     gate: Option<crate::managed::Gate>,
     endpoint: String,
+    team_id: Option<String>,
     key: Option<String>,
     pub model: String,
 }
@@ -32,19 +34,64 @@ fn validated_base(url: String) -> Result<String, String> {
     Ok(parsed.to_string().trim_end_matches('/').to_owned())
 }
 
+fn optional_setting(name: &str) -> Result<Option<String>, String> {
+    env::var_os(name)
+        .map(|value| value.into_string().map_err(|_| format!("Invalid {name}.")))
+        .transpose()
+}
+
+fn prime_header(
+    raw_base: Option<&str>,
+    key: Option<&str>,
+    team: Option<&str>,
+) -> Result<Option<HeaderValue>, String> {
+    let Some(team) = team else { return Ok(None) };
+    // Match the configured string before URL normalization. A lookalike
+    // origin, explicit port or path rewritten by the parser is not eligible.
+    if !matches!(
+        raw_base,
+        Some("https://api.pinference.ai/api/v1" | "https://api.pinference.ai/api/v1/")
+    ) || !key.is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        return Err(
+            "RT_PRIME_TEAM_ID requires the Prime Inference URL and RT_CHAT_API_KEY.".into(),
+        );
+    }
+    if !(1..=128).contains(&team.len())
+        || !team
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid RT_PRIME_TEAM_ID.".into());
+    }
+    let mut value = HeaderValue::from_str(team).map_err(|_| "Invalid RT_PRIME_TEAM_ID.")?;
+    value.set_sensitive(true);
+    Ok(Some(value))
+}
+
+fn planner_client(team: Option<HeaderValue>) -> Result<reqwest::Client, String> {
+    let mut headers = HeaderMap::new();
+    if let Some(value) = team {
+        headers.insert("x-prime-team-id", value);
+    }
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .tcp_nodelay(true)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(|_| "Cannot configure the planner client.".into())
+}
+
 impl Planner {
     pub fn remote(server: &crate::remote::Server) -> Result<Self, String> {
         Ok(Self {
             gate: None,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .tcp_nodelay(true)
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(25))
-                .build()
-                .map_err(|_| "Cannot configure the remote planner.")?,
+            team_id: None,
+            client: planner_client(None)?,
             endpoint: format!("{}/chat/completions", server.base),
             key: Some(server.key.clone()),
             model: server.model.clone(),
@@ -56,6 +103,7 @@ impl Planner {
         Self {
             client: reqwest::Client::new(),
             gate: None,
+            team_id: None,
             endpoint,
             key: None,
             model: "fixture".into(),
@@ -68,14 +116,19 @@ impl Planner {
             endpoint: "http://localhost/v1/chat/completions".into(),
             key: None,
             gate: Some(gate),
+            team_id: None,
             model: "local".into(),
         }
     }
 
     pub fn from_env(openai: Option<&str>) -> Result<Option<Self>, String> {
-        let (base, key) = match env::var("RT_CHAT_BASE_URL") {
-            Ok(url) => (validated_base(url)?, env::var("RT_CHAT_API_KEY").ok()),
-            Err(_) if openai.is_some() => (
+        let base = optional_setting("RT_CHAT_BASE_URL")?;
+        let key = optional_setting("RT_CHAT_API_KEY")?;
+        let team_id = optional_setting("RT_PRIME_TEAM_ID")?;
+        let team = prime_header(base.as_deref(), key.as_deref(), team_id.as_deref())?;
+        let (base, key) = match base {
+            Some(url) => (validated_base(url)?, key),
+            None if openai.is_some() => (
                 "https://api.openai.com/v1".into(),
                 openai.map(str::to_owned),
             ),
@@ -83,13 +136,8 @@ impl Planner {
         };
         Ok(Some(Self {
             gate: None,
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .tcp_nodelay(true)
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(25))
-                .build()
-                .map_err(|e| e.to_string())?,
+            team_id,
+            client: planner_client(team)?,
             endpoint: format!("{}/chat/completions", base.trim_end_matches('/')),
             key,
             model: setting("RT_CHAT_MODEL", "gpt-5.4-mini"),
@@ -97,19 +145,40 @@ impl Planner {
     }
 
     pub fn worker(&self) -> Result<Self, String> {
-        let mut client = self.clone();
-        if let Ok(url) = env::var("RT_WORKER_BASE_URL") {
-            client.endpoint = format!("{}/chat/completions", validated_base(url)?);
-            client.key = env::var("RT_WORKER_API_KEY").ok();
-        }
-        client.model = setting("RT_WORKER_MODEL", &self.model);
-        Ok(client)
+        let mut worker = self.worker_at(
+            optional_setting("RT_WORKER_BASE_URL")?,
+            optional_setting("RT_WORKER_API_KEY")?,
+        )?;
+        worker.model = setting("RT_WORKER_MODEL", &self.model);
+        Ok(worker)
     }
 
-    pub fn destination(&self) -> &str {
+    fn worker_at(&self, base: Option<String>, key: Option<String>) -> Result<Self, String> {
+        let Some(url) = base else {
+            return Ok(self.clone());
+        };
+        // Explicit worker URLs always have independent credentials and
+        // header defaults, even when the two URLs happen to match.
+        Ok(Self {
+            client: planner_client(None)?,
+            gate: None,
+            team_id: None,
+            endpoint: format!("{}/chat/completions", validated_base(url)?),
+            key,
+            model: self.model.clone(),
+        })
+    }
+
+    // Only a hash of this string enters the store. Switching Prime teams
+    // must not resume a queued objective under the new account.
+    pub fn destination(&self) -> String {
+        if let Some(team) = &self.team_id {
+            return format!("{}\0team={team}", self.endpoint);
+        }
         self.gate
             .as_ref()
             .map_or(&self.endpoint, |g| &g.destination)
+            .clone()
     }
 
     /// Exercise the same fixed prompt prefixes as the first conversation.
@@ -154,72 +223,26 @@ impl Planner {
         Ok(())
     }
 
-    /// Two independent passes with no tools, session memory, desktop context
-    /// or link credentials. Foreground calls never wait on these responses.
     pub(crate) async fn work(
         &self,
         objective: String,
-        attempt: &Attempt,
+        attempt: &rt_tasks::Attempt,
     ) -> Result<String, String> {
-        let model = self.model.as_str();
-        let mut messages = vec![
-            json!({"role":"system","content":"Complete the user's background task using your knowledge. You cannot browse, access their desktop, or take external actions. Be honest about uncertainty. Produce a concise useful draft."}),
-            json!({"role":"user","content":objective}),
-        ];
-        let draft = self.complete(model, &messages, attempt).await?;
-        messages.push(json!({"role":"assistant","content":draft}));
-        messages.push(json!({"role":"user","content":"Check the draft for mistakes and unsupported claims. Return only the corrected final answer to my original task, in fewer than 300 words."}));
-        self.complete(model, &messages, attempt).await
-    }
-
-    async fn complete(
-        &self,
-        model: &str,
-        messages: &[Value],
-        attempt: &Attempt,
-    ) -> Result<String, String> {
-        if let Some(gate) = &self.gate {
-            gate.ready().await?;
-        }
-        let mut req = self.client.post(&self.endpoint).timeout(Duration::from_secs(90))
-            .json(&json!({"model":model,"messages":messages,"stream":false,"max_completion_tokens":1024}));
-        if let Some(key) = &self.key {
-            req = req.bearer_auth(key);
-        }
-        // Admission for each HTTP pass, even while the queue is awaiting disk.
-        if attempt.cancelled() {
-            return Err("Background task cancelled.".into());
-        }
-        let mut response = req
-            .send()
-            .await
-            .map_err(|_| "Worker connection failed or timed out.")?;
-        if !response.status().is_success() {
-            return Err(format!("Worker HTTP {}.", response.status()));
-        }
-        let mut payload = Vec::new();
-        while let Some(bytes) = response
-            .chunk()
-            .await
-            .map_err(|_| "Worker response interrupted.")?
-        {
-            if bytes.len() + payload.len() > 65536 {
-                return Err("Worker response too large.".into());
-            }
-            payload.extend_from_slice(&bytes);
-        }
-        let data: Value =
-            serde_json::from_slice(&payload).map_err(|_| "Invalid worker response.")?;
-        let choice = &data["choices"][0];
-        if choice["finish_reason"] != "stop" {
-            return Err("Worker did not finish the answer.".into());
-        }
-        choice["message"]["content"]
-            .as_str()
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && t.len() <= crate::tasks::MAX_OUTPUT)
-            .map(str::to_owned)
-            .ok_or_else(|| "Invalid or oversized worker answer.".into())
+        rt_tasks::work_at(
+            &self.client,
+            &self.endpoint,
+            self.key.as_deref(),
+            &self.model,
+            objective,
+            attempt,
+            || async {
+                if let Some(gate) = &self.gate {
+                    gate.ready().await?;
+                }
+                Ok(())
+            },
+        )
+        .await
     }
 
     pub async fn generate(
@@ -589,27 +612,100 @@ fn tools() -> Vec<Value> {
 }
 
 #[derive(Default)]
+struct ToolCall {
+    id: Option<String>,
+    name: String,
+    args: String,
+}
+
+#[derive(Default)]
 struct Decoder {
-    calls: BTreeMap<u64, (String, String)>,
+    calls: BTreeMap<u64, ToolCall>,
     reason: Option<String>,
 }
 
 impl Decoder {
+    fn field(value: &Value) -> Result<Option<&str>, String> {
+        match value {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(s)),
+            _ => Err("Unexpected planner field type.".into()),
+        }
+    }
+
+    fn tool(&mut self, call: &Value) -> Result<(), String> {
+        let index = call["index"]
+            .as_u64()
+            .filter(|n| *n < 12)
+            .ok_or("Invalid tool index.")?;
+        let id = Self::field(&call["id"])?;
+        let function = &call["function"];
+        if !call["error"].is_null()
+            || !function["error"].is_null()
+            || !(call["type"].is_null() || call["type"] == "function")
+            || !(function.is_object() || (function.is_null() && id.is_some()))
+        {
+            return Err("Invalid tool fragment.".into());
+        }
+        // Index orders the calls. An ID, when supplied, must keep naming
+        // exactly that call, even across interleaved argument fragments.
+        if let Some(id) = id {
+            if id.is_empty()
+                || id.len() > 256
+                || !id.bytes().all(|b| b.is_ascii_graphic())
+                || self
+                    .calls
+                    .iter()
+                    .any(|(&other, prior)| other != index && prior.id.as_deref() == Some(id))
+            {
+                return Err("Invalid or reused tool ID.".into());
+            }
+        }
+        let name = Self::field(&function["name"])?.unwrap_or_default();
+        let args = Self::field(&function["arguments"])?.unwrap_or_default();
+        let tool = self.calls.entry(index).or_default();
+        if let Some(id) = id {
+            if tool.id.as_deref().is_some_and(|prior| prior != id) {
+                return Err("Tool ID changed mid-call.".into());
+            }
+            tool.id.get_or_insert_with(|| id.to_owned());
+        }
+        if tool.name.len() + name.len() > 32 || tool.args.len() + args.len() > 16384 {
+            return Err("Oversized desktop action.".into());
+        }
+        tool.name.push_str(name);
+        tool.args.push_str(args);
+        Ok(())
+    }
+
     fn push(&mut self, chunk: &Value) -> Result<Option<String>, String> {
         let choice = &chunk["choices"][0];
+        let delta = &choice["delta"];
+        // A 200 stream can carry an error alongside choices or even in
+        // the usage trailer. Never forward the provider's diagnostic.
+        if !chunk["error"].is_null() || !choice["error"].is_null() || !delta["error"].is_null() {
+            return Err("Planner reported a stream error.".into());
+        }
         let choices = chunk["choices"]
             .as_array()
             .ok_or("Missing planner choices.")?;
-        if choices.is_empty() && chunk["usage"].is_object() {
+        // Prime's hosted gpt-oss includes a separate, empty fingerprint
+        // event after finish_reason. It cannot supply a missing finish.
+        if choices.is_empty()
+            && (chunk["usage"].is_object()
+                || self.reason.is_some() && chunk["system_fingerprint"].is_string())
+        {
             return Ok(None);
         }
         if choices.len() != 1
             || !choice.is_object()
             || !(choice["index"].is_null() || choice["index"].as_u64() == Some(0))
+            || !(delta.is_null() || delta.is_object())
+            || !(delta["role"].is_null() || delta["role"] == "assistant")
+            || !delta["function_call"].is_null()
         {
             return Err("Unexpected planner event.".into());
         }
-        let delta = &choice["delta"];
         if let Some(reason) = &self.reason {
             // Prime Inference can repeat the finish marker with service-tier
             // metadata just before the usage trailer. Accept only a duplicate
@@ -627,24 +723,14 @@ impl Decoder {
             }
             return Err("Unexpected planner event after completion.".into());
         }
-        if let Some(calls) = delta["tool_calls"].as_array() {
+        if !delta["tool_calls"].is_null() {
+            let calls = delta["tool_calls"].as_array().ok_or("Invalid tool list.")?;
             for call in calls {
-                let index = call["index"]
-                    .as_u64()
-                    .filter(|n| *n < 12)
-                    .ok_or("Invalid tool index.")?;
-                let (name, args) = self.calls.entry(index).or_default();
-                let f = &call["function"];
-                name.push_str(f["name"].as_str().unwrap_or(""));
-                args.push_str(f["arguments"].as_str().unwrap_or(""));
-                if name.len() > 32 || args.len() > 16384 {
-                    return Err("Oversized desktop action.".into());
-                }
+                self.tool(call)?;
             }
         }
-        self.reason = choice["finish_reason"].as_str().map(str::to_owned);
-        Ok(delta["content"]
-            .as_str()
+        self.reason = Self::field(&choice["finish_reason"])?.map(str::to_owned);
+        Ok(Self::field(&delta["content"])?
             .filter(|s| !s.is_empty())
             .map(str::to_owned))
     }
@@ -655,8 +741,12 @@ impl Decoder {
             _ => return Err("Incomplete model response. No pending action executed.".into()),
         }
         self.calls
-            .into_values()
-            .map(|(name, args)| {
+            .into_iter()
+            .enumerate()
+            .map(|(expected, (index, ToolCall { name, args, .. }))| {
+                if index != expected as u64 {
+                    return Err("Missing tool call.".into());
+                }
                 let mut v: Value =
                     serde_json::from_str(&args).map_err(|_| "Invalid tool arguments.")?;
                 let obj = v.as_object_mut().ok_or("Expected tool arguments.")?;
@@ -677,6 +767,110 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRIME: &str = "https://api.pinference.ai/api/v1";
+
+    #[test]
+    fn hosted_fingerprint_trailer_requires_a_completed_stream() {
+        let trailer = json!({"choices": [], "system_fingerprint":"fp_fixture"});
+        let mut decoder = Decoder::default();
+        assert!(decoder.push(&trailer).is_err());
+        let response = json!({"choices":[{"delta":{"content":"42"},"finish_reason":"stop"}]});
+        assert_eq!(decoder.push(&response).unwrap().as_deref(), Some("42"));
+        assert!(decoder.push(&trailer).unwrap().is_none());
+        let error = json!({"choices": [], "system_fingerprint":"fp_fixture", "error":{}});
+        assert!(decoder.push(&error).is_err());
+    }
+
+    #[test]
+    fn prime_team_requires_an_exact_destination_and_key() {
+        let key = Some("fixture-key");
+        let team = Some("Team_A-42");
+        assert!(prime_header(None, None, None).unwrap().is_none());
+        for url in [PRIME, &format!("{PRIME}/")] {
+            let header = prime_header(Some(url), key, team).unwrap().unwrap();
+            assert_eq!(header, "Team_A-42");
+            assert!(header.is_sensitive());
+        }
+        assert!(prime_header(None, key, team).is_err());
+        for url in [
+            "https://api.openai.com/v1",
+            "https://api.pinference.ai.example.test/api/v1",
+            "https://api.pinference.ai:443/api/v1",
+            "https://api.pinference.ai/api/v1//",
+            "https://api.pinference.ai/api/../api/v1",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            assert!(prime_header(Some(url), key, team).is_err());
+        }
+        for invalid in [None, Some(""), Some("bad key")] {
+            assert!(prime_header(Some(PRIME), invalid, team).is_err());
+        }
+        assert!(prime_header(Some(PRIME), key, Some(&"X".repeat(128))).is_ok());
+        for value in ["", "a b", "a.b", "a\nb", "é", &"X".repeat(129)] {
+            assert!(prime_header(Some(PRIME), key, Some(value)).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn prime_team_is_only_inherited_by_shared_workers() {
+        use axum::{response::Redirect, routing::post, Json, Router};
+
+        let (tx, mut calls) = tokio::sync::mpsc::channel(8);
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move |headers: HeaderMap| {
+                    let tx = tx.clone();
+                    async move {
+                        tx.send(headers).await.unwrap();
+                        Json(json!({"choices": [{"message": {}}]}))
+                    }
+                }),
+            )
+            .route(
+                "/redirect/chat/completions",
+                post(|| async { Redirect::temporary("/v1/chat/completions") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Exercise reqwest's actual send-time defaults using only synthetic
+        // credentials and a private capture endpoint in this test process.
+        let mut planner = Planner::fixture(format!("{origin}/v1/chat/completions"));
+        planner.key = Some("fixture-key".into());
+        let team = prime_header(Some(PRIME), planner.key.as_deref(), Some("Team_A-42")).unwrap();
+        let base_route = planner.destination();
+        planner.team_id = Some("Team_A-42".into());
+        planner.client = planner_client(team).unwrap();
+        let shared = planner.worker_at(None, None).unwrap();
+        assert_ne!(base_route, shared.destination());
+        assert_eq!(planner.destination(), shared.destination());
+        for client in [&planner, &shared] {
+            client.warm(false, false).await.unwrap();
+            let headers = calls.recv().await.unwrap();
+            assert_eq!(headers["x-prime-team-id"], "Team_A-42");
+            assert_eq!(headers["authorization"], "Bearer fixture-key");
+        }
+        for key in [None, Some("worker-only".to_owned())] {
+            let worker = planner
+                .worker_at(Some(format!("{origin}/v1")), key.clone())
+                .unwrap();
+            worker.warm(false, false).await.unwrap();
+            let headers = calls.recv().await.unwrap();
+            assert!(!headers.contains_key("x-prime-team-id"));
+            if key.is_some() {
+                assert_eq!(headers["authorization"], "Bearer worker-only");
+            } else {
+                assert!(!headers.contains_key("authorization"));
+            }
+        }
+        planner.endpoint = format!("{origin}/redirect/chat/completions");
+        assert!(planner.warm(false, false).await.is_err());
+        assert!(calls.try_recv().is_err());
+        server.abort();
+    }
+
     #[test]
     fn immediate_references_do_not_discard_recall_history() {
         let history: Vec<_> = (0..12)
@@ -773,6 +967,108 @@ mod tests {
     fn fragment(name: &str, args: &str, finish: Value) -> Value {
         json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":name,"arguments":args}}]},"finish_reason":finish}]})
     }
+    #[test]
+    fn provider_errors_override_choices_and_usage_without_leaking_diagnostics() {
+        let error = json!({"message":"private diagnostic"});
+        let tool = fragment("open_app", r#"{"app":"calculator"}"#, json!("tool_calls"));
+        let mut mixed = tool.clone();
+        mixed["error"] = error.clone();
+        for chunk in [
+            mixed,
+            json!({"choices":[{"error":error,"delta":{},"finish_reason":"tool_calls"}]}),
+            json!({"choices":[{"delta":{"error":error},"finish_reason":"stop"}]}),
+        ] {
+            let message = Decoder::default().push(&chunk).unwrap_err();
+            assert!(!message.contains("private diagnostic"));
+        }
+        let mut d = Decoder::default();
+        d.push(&tool).unwrap();
+        let trailer = json!({"choices":[],"usage":{"total_tokens":67},"error":error});
+        assert!(d.push(&trailer).is_err());
+    }
+
+    #[test]
+    fn ordinary_content_ignores_separate_reasoning_and_null_tool_fields() {
+        let mut d = Decoder::default();
+        let reasoning = json!({"choices":[{"delta":{"role":"assistant","reasoning":"private",
+            "content":null,"tool_calls":null},"finish_reason":null}]});
+        assert_eq!(d.push(&reasoning).unwrap(), None);
+        let answer = json!({"choices":[{"delta":{"content":"42","reasoning_content":"private"},
+            "finish_reason":"stop"}],"error":null});
+        assert_eq!(d.push(&answer).unwrap().as_deref(), Some("42"));
+        assert!(d.finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn interleaved_tools_allow_repeated_or_omitted_ids_and_fragmented_names() {
+        let mut d = Decoder::default();
+        let start = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"call_a","type":"function","function":{"name":"open_"}},
+            {"index":1,"id":"call_b","type":"function"}
+        ]}}]});
+        d.push(&start).unwrap();
+        let finish = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":1,"id":"call_b","function":{"name":"focus_app","arguments":r#"{"app":"notes"}"#}},
+            {"index":0,"id":null,"type":null,"function":{"name":"app","arguments":r#"{"app":"editor"}"#}}
+        ]},"finish_reason":"tool_calls"}]});
+        d.push(&finish).unwrap();
+        assert_eq!(
+            d.finish().unwrap(),
+            vec![
+                Action::OpenApp {
+                    app: rt_protocol::App::Editor
+                },
+                Action::FocusApp {
+                    app: rt_protocol::App::Notes
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_identity_mismatches_and_missing_indices_cannot_dispatch() {
+        let mut start = fragment("open_app", "", Value::Null);
+        start["choices"][0]["delta"]["tool_calls"][0]["id"] = json!("call_a");
+        for (index, id) in [(0, "call_b"), (1, "call_a")] {
+            let mut d = Decoder::default();
+            d.push(&start).unwrap();
+            let mut end = fragment("", r#"{"app":"calculator"}"#, json!("tool_calls"));
+            let call = &mut end["choices"][0]["delta"]["tool_calls"][0];
+            call["index"] = json!(index);
+            call["id"] = json!(id);
+            assert!(d.push(&end).is_err());
+        }
+        let mut gap = fragment("open_app", r#"{"app":"calculator"}"#, json!("tool_calls"));
+        gap["choices"][0]["delta"]["tool_calls"][0]["index"] = json!(1);
+        let mut d = Decoder::default();
+        d.push(&gap).unwrap();
+        assert!(d.finish().is_err());
+    }
+
+    #[test]
+    fn malformed_tool_fragments_are_never_ignored() {
+        for calls in [
+            json!({}),
+            json!([{"index":0,"type":"custom","function":{}}]),
+            json!([{"index":0,"id":3,"function":{}}]),
+            json!([{"index":0,"id":"","function":{}}]),
+            json!([{"index":0,"function":false}]),
+            json!([{"index":0,"function":{"name":1}}]),
+            json!([{"index":0,"function":{"arguments":{}}}]),
+        ] {
+            let mut d = Decoder::default();
+            d.push(&fragment(
+                "open_app",
+                r#"{"app":"calculator"}"#,
+                Value::Null,
+            ))
+            .unwrap();
+            let end =
+                json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+            assert!(d.push(&end).is_err());
+        }
+    }
+
     #[test]
     fn calls_require_commit_and_exact_schema() {
         let mut d = Decoder::default();

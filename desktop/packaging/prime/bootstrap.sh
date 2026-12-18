@@ -36,6 +36,7 @@ exec 9<"$state"
 flock -n 9 || fail 'Another instance already owns this runtime directory.'
 private_dir "$state/models"
 voice="$state/voice"
+export RT_GATEWAY_STATE_DIR="${RT_GATEWAY_STATE_DIR-$state/tasks}"
 export TMPDIR="$state" RT_GATEWAY_TOKEN_FILE="$state/gateway.token"
 export RT_LLAMA_SERVER="$bin/llama-server" RT_GATEWAY_BIN="$bin/rt-gateway"
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-0}
