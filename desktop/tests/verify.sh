@@ -24,6 +24,7 @@ python3 packaging/macos/test_check_cpu.py
 python3 packaging/macos/test_live_calculator.py
 python3 tests/test_continuous_voice.py
 python3 tests/test_chrome_voice.py
+python3 -IB tests/test_placement_relay.py
 python3 tests/test_heldout_voice.py
 python3 tests/corrected_voice.py --remote --check
 python3 tests/test_compare_continuous.py
