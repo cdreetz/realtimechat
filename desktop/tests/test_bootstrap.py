@@ -186,6 +186,31 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse(list((self.state / "models").glob(".rt-models.*")))
         return err
 
+    def test_packaged_range_downloader_gets_pinned_sizes_and_requires_valid_hashes(self):
+        # Keep the installer's environment, asynchronous digest checks and cleanup.
+        # test_transfer.py separately exercises the actual downloader with a fake curl.
+        self.boot.with_name("transfer.py").write_text(TOOL.split('if Path(sys.argv[0]).name == "curl":')[0] + '''
+assert len(args) == 18
+assert sorted(map(int, args[1::3])) == [4972, 63531379, 147964211, 836180256, 1834426016, 2497281664]
+for name, url in zip(args[::3], args[2::3]):
+    assert url.startswith("https://huggingface.co/") and url.endswith("/" + Path(name).stem + "?download=true")
+    Path(name).write_bytes(b"bad" if mode == "corrupt" else b"weights")
+rendezvous("models", "voice")
+for name in args[::3]:
+    print(name, flush=True)
+if mode == "corrupt":
+    time.sleep(8)
+''')
+        profile = dict(RT_PRIVATE_VISION="1", RT_WHISPER_VARIANT="base.en")
+        err = self.finish(self.start("corrupt", **profile), success=False)
+        self.assertIn(b"SHA-256 mismatch", err)
+        self.assertFalse(list((self.state / "models").iterdir()))
+        for pid in self.state.glob("*.pid"):
+            pid.unlink()
+        report = self.finish(self.start(**profile), success=True)
+        self.assertIn(b"/6 checked before range worker exit", report)
+        self.assertEqual(len(list((self.state / "models").iterdir())), 6)
+
     def test_overlap_then_reuse_verified_cache_and_token(self):
         report = self.finish(self.start("overlap", RT_PRIVATE_VISION="1"), success=True)
         self.assertRegex(report, rb"verification tail [0-9.]+s, [1-6]/6 checked before curl exit")

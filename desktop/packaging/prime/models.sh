@@ -21,6 +21,12 @@ case ${RT_WHISPER_VARIANT-small.en} in
         exit 2
         ;;
 esac
+transfer=
+if [[ ${RT_MODEL_RANGES-0} == 1 ]]; then
+    script=$(/usr/bin/realpath -- "$0")
+    transfer=${script%/*}/transfer.py
+    [[ -f $transfer ]] || { echo "Missing pinned model downloader." >&2; exit 1; }
+fi
 destination=$1
 [[ $destination == /* ]] || destination="$PWD/$destination"
 mkdir -p -- "$destination"
@@ -87,21 +93,32 @@ if (( ${#missing[@]} )); then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    # One curl owns the transfers. Its line-buffered completion notices
+    # The downloader's completion notices
     # allow independent SHA-256 checks to overlap the remaining transfers.
     # stdout belongs exclusively to the verified shell exports below.
-    /usr/bin/python3 -I -B - "$stage" "${missing[@]}" <<'PY'
+    /usr/bin/python3 -I -B - "$stage" "$transfer" "${missing[@]}" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
 import hashlib, os, stat, subprocess, sys, threading, time
 
-stage, *assets = sys.argv[1:]
-if not os.access("/usr/bin/stdbuf", os.X_OK):
+stage, transfer, *assets = sys.argv[1:]
+if not transfer and not os.access("/usr/bin/stdbuf", os.X_OK):
     sys.exit("Install GNU coreutils before downloading weights.")
 command = ["/usr/bin/stdbuf", "-oL", "curl", "--disable", "--fail", "--fail-early",
            "--location", "--silent", "--show-error", "--proto", "=https",
            "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "600",
            "--retry", "3", "--retry-connrefused", "--parallel", "--parallel-max", "3",
            "--no-buffer", "--write-out", "%{filename_effective}\n"]
+if transfer:
+    command = [sys.executable, "-I", "-B", transfer]
+    sizes = {
+        "ggml-small.en.bin": 487614201,
+        "ggml-base.en.bin": 147964211,
+        "en_US-ljspeech-medium.onnx": 63531379,
+        "en_US-ljspeech-medium.onnx.json": 4972,
+        "Qwen3-1.7B-Q8_0.gguf": 1834426016,
+        "Qwen3VL-4B-Instruct-Q4_K_M.gguf": 2497281664,
+        "mmproj-Qwen3VL-4B-Instruct-F16.gguf": 836180256,
+    }
 pins = {}
 for asset in assets:
     expected, source = asset.split()
@@ -109,7 +126,8 @@ for asset in assets:
     target = f"{stage}/{name}.part"
     pins[target] = (name, expected)
     print(f"Downloading {name}", file=sys.stderr)
-    command.extend(["--output", target, "--url", f"https://huggingface.co/{source}?download=true"])
+    url = f"https://huggingface.co/{source}?download=true"
+    command.extend([target, str(sizes[name]), url] if transfer else ["--output", target, "--url", url])
 
 def identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -135,7 +153,7 @@ def failed(check):
     # Wake a reader blocked on a slow peer as soon as any digest fails.
     if check.exception() is not None:
         cancel.set()
-        curl.kill()
+        downloader.terminate()
 
 checks = {}
 def submit(path):
@@ -146,11 +164,11 @@ def submit(path):
 
 start = time.monotonic()
 with ThreadPoolExecutor(max_workers=3) as pool, subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as curl:
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as downloader:
     try:
-        for line in curl.stdout:
+        for line in downloader.stdout:
             submit(os.fsdecode(line.removesuffix(b"\n")))
-        status = curl.wait()
+        status = downloader.wait()
         transferred = time.monotonic()
         if status:
             cancel.set()
@@ -168,15 +186,16 @@ with ThreadPoolExecutor(max_workers=3) as pool, subprocess.Popen(
             if identity(os.lstat(path)) != fingerprint:
                 raise SystemExit("Staged model changed after verification.")
         overlap = sum(finished < transferred for _, finished in results.values())
+        backend = "range worker" if transfer else "curl"
         print(f"Model transfers {transferred-start:.2f}s, verification tail "
-              f"{time.monotonic()-transferred:.2f}s, {overlap}/{len(pins)} checked before curl exit.",
+              f"{time.monotonic()-transferred:.2f}s, {overlap}/{len(pins)} checked before {backend} exit.",
               file=sys.stderr)
     except OSError:
         raise SystemExit("Could not verify a staged model.") from None
     finally:
         cancel.set()
-        if curl.poll() is None:
-            curl.kill()
+        if downloader.poll() is None:
+            downloader.terminate()
 PY
     # Publish only after every download passed. A same-filesystem hard link
     # creates each name atomically and cannot clobber a racing writer.

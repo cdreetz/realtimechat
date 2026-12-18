@@ -180,7 +180,9 @@ try:
                pass_fds=(reserved,), stdout=subprocess.DEVNULL)
     else:
         validate_voice()
-    launch("models", [*clean, variant, vision, scripts + "/models.sh", state / "models"], stdout=exports)
+    ranges = int((Path(scripts) / "transfer.py").is_file())
+    launch("models", [*clean, variant, vision, f"RT_MODEL_RANGES={ranges}",
+                      scripts + "/models.sh", state / "models"], stdout=exports)
     while children:
         if stopping:
             sys.exit(stopping)

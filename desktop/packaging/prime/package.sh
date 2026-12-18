@@ -80,7 +80,7 @@ for executable in "$root"/bin/{llama-server,rt-gateway}; do
     fi
 done
 install -m 755 packaging/prime/{bootstrap.sh,serve.sh,voice.sh,models.sh} "$root/packaging/prime/"
-install -m 644 packaging/prime/supervisor.py "$root/packaging/prime/"
+install -m 644 packaging/prime/{supervisor,transfer}.py "$root/packaging/prime/"
 printf '%s\n' "$commit" >"$root/notices/llama.cpp/revision"
 python3 packaging/notices.py "$root" x86_64-unknown-linux-gnu gateway
 ( cd "$root"; find bin packaging notices third-party.json -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS )
