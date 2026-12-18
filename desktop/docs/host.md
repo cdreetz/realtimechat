@@ -23,6 +23,8 @@ Use the same executable and launcher that will run the session when checking per
 
 The visible windows on the current Space are eligible. Snapping targets the main display in logical points. macOS and apps can constrain the final size, particularly for fixed-size windows, the Dock and menu bar. A successful snap reports request acceptance. Launch Services gets up to 350 ms after dispatch to bring the target window forward. A slow app can still appear after that check times out. A TextEdit document chooser requires manual dismissal or creation of a new document.
 
+When the approval panel takes keyboard focus, macOS may stop reporting a focused window for the target app. The host uses that app's main window only when Accessibility reports that the focused window is absent or unsupported. A timeout, access denial or invalid window aborts the request. The window must belong to the expected process and be a standard, non-minimized window. A control or editable field must have the same owner, and both its `AXWindow` and `AXTopLevelUIElement` must match that window. This rejects a sheet or drawer even when macOS reports its parent as the containing window. Apps that omit the required ownership information cannot use these actions.
+
 ## Linux X11
 
 Use an EWMH window manager with a local X11 display. Native Wayland sessions are unsupported. The backend matches exact WM_CLASS values and launches fixed binaries in `/usr/bin`. Distribution-specific names and sandboxed packages can require additional mappings. Window lists may include minimized clients and windows on other workspaces. The layout uses the window manager's current work area, which may span displays.
@@ -85,4 +87,6 @@ cargo run -p rt-host --example check_host
 cargo run -p rt-host --example check_host -- --calculator
 ```
 
-A Linux builder can type-check the Mac implementation with `rustup target add aarch64-apple-darwin` and `cargo check --target aarch64-apple-darwin -p rt-host`. Runtime behavior and Accessibility permissions still require a Mac session. For manual verification, use an empty TextEdit document, request left and right placement in sequence, then confirm a short insertion. Select text and verify the next insertion is refused. Check that stopping prevents queued actions. Already submitted OS requests cannot be rolled back.
+A Linux builder can run `cargo test -p rt-host ax_policy` to exercise the window fallback and ownership rules with synthetic identities. Use `rustup target add aarch64-apple-darwin` and `cargo check --target aarch64-apple-darwin -p rt-host` to type-check the Mac implementation. Runtime behavior and Accessibility permissions still require a Mac session.
+
+For manual verification on an isolated Mac, use an empty TextEdit document. Request left and right placement in sequence, then confirm a short insertion from the approval panel. Select text and verify the next insertion is refused. Clear the selection, request another insertion and open TextEdit's Save sheet before approving. The pending request should fail with both the document and file name unchanged. Cancel the sheet and verify a fresh request succeeds. Check that stopping prevents queued actions. Already submitted OS requests cannot be rolled back.

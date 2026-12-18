@@ -1,6 +1,8 @@
 //! Native host actions. Dispatch only approved actions on one blocking worker.
 //! No model-supplied program names, shell commands, key chords or clipboard.
 
+#[cfg(any(target_os = "macos", test))]
+mod ax_policy;
 mod controls;
 mod insertion;
 pub use controls::{clear_controls, describe_control, summarize_inspection};

@@ -1,6 +1,7 @@
 //! WindowServer for discovery and direct Accessibility messages for changes.
 //! These APIs work from the action thread without running a Cocoa event loop.
 use super::{
+    ax_policy,
     controls::{safe_label, Control, LIMIT},
     Guard,
 };
@@ -195,11 +196,7 @@ pub(super) fn execute(action: &Action, guard: &Guard) -> Result<String> {
             Ok(format!("Requested focus for {app:?}"))
         }
         Action::SnapWindow { layout, .. } => {
-            let target = Element::app(pid)?;
-            let window = target
-                .child("AXFocusedWindow")
-                .or_else(|_| target.child("AXMainWindow"))?;
-            window.require_standard()?;
+            let window = Element::app(pid)?.standard_window(pid)?;
             let display = CGDisplay::main().bounds();
             let (offset, width) = span(display.size.width as u32, *layout);
             let position = CGPoint::new(display.origin.x + f64::from(offset), display.origin.y);
@@ -309,15 +306,54 @@ impl Element {
         Ok(Some(text.to_string()))
     }
 
+    fn optional_flag(&self, name: &str) -> Result<bool> {
+        let Some(value) = self.optional_attribute(name)? else {
+            return Ok(false);
+        };
+        value
+            .downcast::<CFBoolean>()
+            .map(bool::from)
+            .ok_or_else(|| format!("Invalid {name} attribute"))
+    }
+
     fn child(&self, name: &str) -> Result<Self> {
         Self::new(self.attribute(name)?)
     }
 
-    fn require_standard(&self) -> Result<()> {
-        if self.attribute("AXSubrole")? != CFString::new("AXStandardWindow").into_CFType()
-            || self.attribute("AXMinimized")? != CFBoolean::false_value().into_CFType()
+    fn pid(&self) -> Result<i32> {
+        let mut pid = 0;
+        // SAFETY: the element was checked in new() and pid is a writable slot.
+        check(
+            unsafe { AXUIElementGetPid(self.0.as_CFTypeRef(), &mut pid) },
+            "Read element owner",
+        )?;
+        Ok(pid)
+    }
+
+    fn standard_window(&self, pid: i32) -> Result<Self> {
+        let value = ax_policy::select_window(self.optional_attribute("AXFocusedWindow"), || {
+            self.attribute("AXMainWindow")
+        })?;
+        let window = Self::new(value)?;
+        if window.pid()? != pid
+            || window.attribute("AXRole")? != CFString::new("AXWindow").into_CFType()
+            || window.attribute("AXSubrole")? != CFString::new("AXStandardWindow").into_CFType()
+            || window.attribute("AXMinimized")? != CFBoolean::false_value().into_CFType()
         {
             return Err("The target is not a visible standard window".into());
+        }
+        Ok(window)
+    }
+
+    fn require_member(&self, pid: i32, window: &Element) -> Result<()> {
+        if !ax_policy::belongs_to(
+            pid,
+            self.pid()?,
+            &window.0,
+            &self.child("AXWindow")?.0,
+            &self.child("AXTopLevelUIElement")?.0,
+        ) {
+            return Err("Element outside the target window".into());
         }
         Ok(())
     }
@@ -348,14 +384,14 @@ impl Element {
         if !decoded || range.location < 0 {
             return Err("Cannot verify the text insertion point".into());
         }
-        if range.length != 0
-            || self
-                .attribute("AXSelectedTextRanges")
-                .ok()
-                .and_then(|v| v.downcast::<CFArray>())
-                .is_some_and(|ranges| ranges.len() > 1)
-        {
+        if range.length != 0 {
             return Err("Clear the selection first".into());
+        }
+        if let Some(raw) = self.optional_attribute("AXSelectedTextRanges")? {
+            let ranges = raw.downcast::<CFArray>().ok_or("Unknown selection")?;
+            if ranges.len() > 1 {
+                return Err("Clear the selection first".into());
+            }
         }
         Ok(range.location)
     }
@@ -419,9 +455,7 @@ fn context(
 ) -> Result<(u64, Option<CFType>)> {
     let field = if matches!(app, App::Editor | App::Notes) {
         let node = Element::app(pid)?.child("AXFocusedUIElement")?;
-        if node.child("AXWindow")?.0 != window.0 {
-            return Err("Cannot verify active document".into());
-        }
+        node.require_member(pid, window)?;
         Some(node.0)
     } else {
         None
@@ -440,11 +474,7 @@ fn target(app: App) -> Result<(i32, Element)> {
     if matches.next().is_some() {
         return Err("Keep one visible target window open".into());
     }
-    let owner = Element::app(pid)?;
-    let window = owner
-        .child("AXFocusedWindow")
-        .or_else(|_| owner.child("AXMainWindow"))?;
-    window.require_standard()?;
+    let window = Element::app(pid)?.standard_window(pid)?;
     Ok((pid, window))
 }
 
@@ -512,18 +542,11 @@ impl Element {
             Some("AXRadioButton") => "radio",
             _ => return Err("Unsupported control role".into()),
         };
-        let mut owner = 0;
-        // SAFETY: valid AX element and writable pid slot.
-        check(
-            unsafe { AXUIElementGetPid(self.0.as_CFTypeRef(), &mut owner) },
-            "Read control owner",
-        )?;
-        if owner != pid
-            || self.child("AXWindow")?.0 != window.0
-            || self.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
-            || self.attribute("AXHidden").ok() == Some(CFBoolean::true_value().into_CFType())
+        self.require_member(pid, window)?;
+        if self.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
+            || self.optional_flag("AXHidden")?
             || matches!(
-                self.name("AXSubrole").as_deref(),
+                self.metadata("AXSubrole")?.as_deref(),
                 Some("AXCloseButton" | "AXMinimizeButton" | "AXZoomButton" | "AXFullScreenButton")
             )
             || !self.supports_press()?
@@ -637,11 +660,11 @@ pub(super) fn reserve(app: App, key: &RandomState, guard: &Guard) -> Result<Dest
     let (pid, window) = target(app)?;
     let owner = Element::app(pid)?;
     let field = owner.child("AXFocusedUIElement")?;
+    field.require_member(pid, &window)?;
     if field.name("AXRole").as_deref() != Some("AXTextArea")
-        || field.child("AXWindow")?.0 != window.0
         || field.attribute("AXEnabled")? != CFBoolean::true_value().into_CFType()
-        || field.attribute("AXProtectedContent").ok() == Some(CFBoolean::true_value().into_CFType())
-        || field.name("AXSubrole").as_deref() == Some("AXSecureTextField")
+        || field.optional_flag("AXProtectedContent")?
+        || field.metadata("AXSubrole")?.as_deref() == Some("AXSecureTextField")
     {
         return Err("Expected an editable text area".into());
     }
