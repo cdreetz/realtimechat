@@ -496,6 +496,7 @@ unsafe impl Send for Identity {}
 #[derive(Clone)]
 struct VisibleEdge {
     parent: Element,
+    binding: u64,
     key: &'static str,
     child: Element,
 }
@@ -534,6 +535,20 @@ fn target(app: App) -> Result<(i32, Element)> {
 }
 
 impl Element {
+    fn item_binding(&self, key: &RandomState, role: &str) -> Result<u64> {
+        let identifier = self.metadata("AXIdentifier")?;
+        ax_policy::item_binding(key, role, identifier.as_deref(), || {
+            self.optional_attribute("AXIndex")?
+                .map(|value| {
+                    value
+                        .downcast::<CFNumber>()
+                        .and_then(|n| n.to_i64())
+                        .ok_or_else(|| "Cannot verify item index".to_string())
+                })
+                .transpose()
+        })
+    }
+
     fn children(&self, attribute: &str) -> Result<Option<Vec<Element>>> {
         let key = CFString::new(attribute);
         let mut raw = ptr::null();
@@ -672,6 +687,9 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
         } else if let Ok(Some((attribute, children))) =
             ax_policy::children_for(&native_role, |k| node.children(k))
         {
+            if children.is_empty() {
+                continue;
+            }
             let scoped = attribute != "AXChildren" || !path.is_empty();
             if scoped
                 && (path.len() >= 12
@@ -680,12 +698,21 @@ pub(super) fn scan(app: App, guard: &Guard) -> Result<Vec<Control>> {
             {
                 continue;
             }
+            let binding = if scoped {
+                let Ok(binding) = node.item_binding(&key, &native_role) else {
+                    continue;
+                };
+                Some(binding)
+            } else {
+                None
+            };
             let capacity = 256usize.saturating_sub(queue.len());
             for child in children.into_iter().take(capacity) {
                 let mut branch = path.clone();
-                if scoped {
+                if let Some(binding) = binding {
                     branch.push(VisibleEdge {
                         parent: node.clone(),
+                        binding,
                         key: attribute,
                         child: child.clone(),
                     });
@@ -713,6 +740,10 @@ impl Identity {
                     .is_some_and(|nodes| nodes.iter().any(|n| n.0 == edge.child.0))
             {
                 return Err("Control no longer visible. Inspect again".into());
+            }
+            let role = edge.parent.metadata("AXRole")?.ok_or("Missing item role")?;
+            if edge.parent.item_binding(&self.key, &role)? != edge.binding {
+                return Err("Control changed. Inspect again".into());
             }
         }
         Ok(())

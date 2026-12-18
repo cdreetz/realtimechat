@@ -218,6 +218,7 @@ fn inspected() -> Vec<Value> {
         "rt-ax-test",
         "private selection",
         "private offscreen",
+        "private row",
     ] {
         assert!(!scan.contains(private));
     }
@@ -267,6 +268,17 @@ fn nested_visible_controls() {
         .all(|item| item["label"] != "Row options"));
     fixture.call("scroll-in");
     assert!(execute(&press).is_err());
+
+    // Membership, row view and button are unchanged. Only the row's
+    // private identifier now points at a different underlying item.
+    let press = control("Row options", "menu button");
+    assert_eq!(fixture.call("rebind"), before);
+    assert_eq!(
+        execute(&press).unwrap_err(),
+        "Control changed. Inspect again"
+    );
+    assert!(execute(&press).is_err());
+    assert_eq!(fixture.call("read"), before);
 
     let press = control("Row options", "menu button");
     fixture.call("popup");

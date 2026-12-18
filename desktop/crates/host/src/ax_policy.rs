@@ -1,6 +1,9 @@
 //! AX ownership rules independent of Apple frameworks, also tested on Linux.
 use super::App;
-use std::path::Path;
+use std::{
+    hash::{BuildHasher, RandomState},
+    path::Path,
+};
 
 /// Only the helper's own packaged launcher can be the controller. A shell
 /// parent or another copy of the same bundle must not qualify.
@@ -109,6 +112,22 @@ pub(super) fn children_for<T, E>(
         }
     }
     Ok(None)
+}
+
+/// A list may recycle its visible views without replacing the AX objects.
+/// Keep only a keyed fingerprint of the advertised binding. AXIndex is a
+/// row/column attribute, not the position in a clipped visible child list.
+pub(super) fn item_binding(
+    key: &RandomState,
+    role: &str,
+    identifier: Option<&str>,
+    index: impl FnOnce() -> Result<Option<i64>, String>,
+) -> Result<u64, String> {
+    let position = match role {
+        "AXRow" | "AXColumn" => index()?,
+        _ => None,
+    };
+    Ok(key.hash_one((role, identifier, position)))
 }
 
 /// AX reports the primary selection and the complete list in separate
@@ -238,6 +257,21 @@ mod tests {
             )),
             Ok(Some(("AXChildren", 1)))
         );
+    }
+
+    #[test]
+    fn retained_view_requires_the_same_item_binding() {
+        let key = RandomState::new();
+        let group = |id| item_binding(&key, "AXGroup", id, || panic!()).unwrap();
+        let original = group(Some("first"));
+        assert_eq!(original, group(Some("first")));
+        assert_ne!(original, group(Some("second")));
+        assert_ne!(original, group(None));
+        let row = |i| item_binding(&key, "AXRow", None, || Ok(i)).unwrap();
+        assert_ne!(row(None), group(None));
+        assert_ne!(row(Some(64)), row(Some(65)));
+        assert_ne!(row(Some(64)), row(None));
+        assert!(item_binding(&key, "AXRow", None, || Err("timeout".into())).is_err());
     }
 
     #[test]

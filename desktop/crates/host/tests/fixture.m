@@ -116,6 +116,7 @@
     NSView *group = [[NSView alloc] initWithFrame:self.list.bounds];
     group.accessibilityElement = YES;
     group.accessibilityRole = NSAccessibilityGroupRole;
+    group.accessibilityIdentifier = @"private row A";
     self.list.button = [[ListButton alloc] initWithFrame:group.bounds];
     self.list.button.title = @"Row options";
     self.list.button.target = self;
@@ -169,6 +170,9 @@
     } else if ([op isEqual:@"scroll-out"] || [op isEqual:@"scroll-in"]) {
         self.list.scrolledAway = [op isEqual:@"scroll-out"];
         NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
+    } else if ([op isEqual:@"rebind"]) {
+        // Reuse the same views and label for the next item in the data source.
+        self.list.button.superview.accessibilityIdentifier = @"private row B";
     } else if ([op isEqual:@"popup"]) {
         self.list.button.popup = YES;
         NSAccessibilityPostNotification(self.list, NSAccessibilityLayoutChangedNotification);
