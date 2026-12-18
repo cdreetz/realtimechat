@@ -2519,12 +2519,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spoken_forecast_can_precede_or_follow_an_independent_action() {
+        for (text, mail) in [
+            ("Open a new Chrome window, and while you're at it, check the weather in Texas this weekend.", false),
+            ("Check the weather in Texas this weekend and also open Chrome in a new window.", false),
+            ("Check the weather in Texas this weekend. Meanwhile, find the latest email from Jeff.", true),
+            ("Find the latest email from Jeff and while you do that, check the weather in Texas this weekend.", true),
+        ] {
+            let (mut s, _rx, _out) = live_fixture(false).await;
+            let gate = s.cfg.lifetime.host.clone();
+            let permit = gate.acquire().await.unwrap();
+            let mut speech = start_speech(&mut s);
+            s.turn.voice = true;
+            s.engine.mark_voice();
+            s.transcript(text.into(), false);
+            s.drive(Input::Tick);
+            assert!(s.parallel.is_none() && s.active.is_none() && s.mail.is_none()
+                    && s.turn.forecast.is_none() && s.plan.is_none(), "{text}");
+            s.transcript(text.into(), true);
+            assert!(s.engine.private_input() && s.plan.is_none(), "{text}");
+            let id = s.turn.forecast.as_ref().expect(text).id;
+            s.handle(Event::LocalAnswer {
+                id, text: "Forecast details.".into(), speech: Some("Sunny in Austin.".into()), available: true,
+            });
+            assert_eq!(speech.try_recv().unwrap(), "Sunny in Austin.");
+            assert!(s.history.is_empty());
+            assert_eq!(s.mail.is_some(), mail);
+            if mail {
+                assert!(s.mail.as_ref().unwrap().work.is_none() && s.parallel.is_none());
+            } else {
+                assert!(matches!(s.parallel.as_ref().map(|op| &op.action),
+                    Some(Action::Chrome {mode: rt_protocol::ChromeMode::NewWindow})));
+            }
+            s.client(Client::Stop);
+            assert!(s.mail.is_none() && s.parallel.is_none());
+            gate.close();
+            drop(permit);
+        }
+    }
+
+    #[tokio::test]
     async fn local_questions_never_authorize_related_or_ambiguous_actions() {
         let (mut s, _rx, _out) = live_fixture(false).await;
         for text in [
             "Don't open Chrome and check the weather in Dallas.",
             "Open Gmail and find the last email from Jeff and delete it. Also check the weather in Texas.",
             "Open Calculator and check the forecast for a place I don't know.",
+            "Check the weather in Texas and also do not open Chrome.",
+            "Check the weather in Texas and while you're at it, open Chrome and minimize all windows.",
+            "Find the last email from Jeff and delete it, meanwhile check the weather in Texas.",
+            "Check the weather near my house and meanwhile open a new Chrome window.",
             "Find the last email from Jeff and type his email into notes.",
             "What is the weather here?",
         ] {

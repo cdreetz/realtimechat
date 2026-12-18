@@ -1,5 +1,5 @@
 //! Final-only split for an explicit launch and an independent question.
-//! Only the suffix is a conversation prompt. The caller must enforce
+//! Only the independently validated question is a conversation prompt. The caller must enforce
 //! Access::Conversation even if the provider returns a tool call.
 use crate::model::{self, Access};
 use rt_protocol::Action;
@@ -99,32 +99,88 @@ fn dependent(word: &str) -> bool {
         .any(|w| w == word)
 }
 
+/// Return possible boundaries without deleting words from either clause.
+/// A bare "and" inside a question ("how to ... and open Chrome") does
+/// not authorize an action. A second explicit directive needs a stronger
+/// boundary. The caller must still parse both clauses in their entirety.
+pub(super) struct Clauses<'a> {
+    pub first: &'a str,
+    pub second: &'a str,
+    pub explicit: bool,
+}
+
+pub(super) fn clauses(input: &str) -> impl Iterator<Item = Clauses<'_>> {
+    let text = input.trim();
+    text.match_indices(' ').filter_map(move |(at, _)| {
+        let tail = &text[at + 1..];
+        let (word, rest) = tail.split_once(' ')?;
+        let and = word.eq_ignore_ascii_case("and");
+        let rest = rest.trim_start();
+        let after = if and { rest } else { tail };
+        let marker = [
+            "also",
+            "meanwhile",
+            "at the same time",
+            "while you do that",
+            "while you're doing that",
+            "while you’re doing that",
+            "while you're at it",
+            "while you’re at it",
+        ]
+        .iter()
+        .find_map(|marker| {
+            if !after.get(..marker.len())?.eq_ignore_ascii_case(marker) {
+                return None;
+            }
+            let end = &after[marker.len()..];
+            end.strip_prefix(',')
+                .unwrap_or(end)
+                .strip_prefix(' ')
+                .map(str::trim_start)
+        });
+        let second = marker.or_else(|| and.then_some(rest))?;
+        let first = text[..at]
+            .trim_end()
+            .trim_end_matches([',', '.'])
+            .trim_end();
+        if first.is_empty() || second.is_empty() {
+            return None;
+        }
+        Some(Clauses {
+            first,
+            second,
+            explicit: marker.is_some(),
+        })
+    })
+}
+
 pub(crate) fn split(input: &str) -> Option<(Action, String)> {
     if input.len() > 384 || input.contains(char::is_control) {
         return None;
     }
-    let text = input.trim();
-    let mut remaining = text;
-    while let Some((token, rest)) = remaining.split_once(' ') {
-        let prefix = &text[..text.len() - remaining.len()];
-        remaining = rest.trim_start();
-        if !token.eq_ignore_ascii_case("and") && !token.eq_ignore_ascii_case("also") {
-            continue;
-        }
-        let prefix = prefix.trim_end();
-        let prefix = prefix.strip_suffix([',', '.']).unwrap_or(prefix).trim_end();
-        let mut question = remaining;
-        if token.eq_ignore_ascii_case("and") {
-            if let Some((word, suffix)) = question.split_once(' ') {
-                if word.eq_ignore_ascii_case("also") {
-                    question = suffix.trim_start();
-                }
+    for Clauses {
+        first,
+        second,
+        explicit,
+    } in clauses(input)
+    {
+        if independent(second) {
+            if let Some(action) = launch(first) {
+                return Some((action, second.to_owned()));
             }
         }
-        // A Chrome pair can itself contain "and". Only an entire launch
-        // command followed by an entire question constitutes a boundary.
-        if independent(question) {
-            return launch(prefix).map(|action| (action, question.to_owned()));
+        // "Explain how to X and also open Chrome" can ask for instructions
+        // about both operations. Do not turn an infinitive into a launch.
+        if explicit
+            && independent(first)
+            && !first
+                .split_whitespace()
+                .any(|word| word.eq_ignore_ascii_case("to"))
+        {
+            let command = second.strip_suffix(['.', '!']).unwrap_or(second);
+            if let Some(action) = launch(command) {
+                return Some((action, first.to_owned()));
+            }
         }
     }
     None
@@ -183,8 +239,47 @@ mod tests {
     }
 
     #[test]
+    fn spoken_connectors_isolate_the_question_in_either_order() {
+        let question = "explain gravity";
+        let command = "open Chrome in a new window";
+        let action = Action::Chrome {
+            mode: ChromeMode::NewWindow,
+        };
+        for connector in [
+            ", and while you're at it, ",
+            " and also ",
+            ". Meanwhile, ",
+            " and at the same time ",
+            " while you’re doing that, ",
+            " while you do that ",
+        ] {
+            for text in [
+                format!("{command}{connector}{question}"),
+                format!("{question}{connector}{command}."),
+            ] {
+                assert_eq!(
+                    split(&text),
+                    Some((action.clone(), question.into())),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn no_extra_authority_or_private_context() {
         for input in [
+            "Explain how to sleep and open Chrome",
+            "Explain how to sleep and also open Chrome",
+            "Explain gravity and then open Chrome",
+            "Explain gravity and also open Chrome if convenient",
+            "Explain gravity and also don’t open Chrome",
+            "Explain gravity and while you’re at it, open Chrome then minimize everything",
+            "Explain gravity and meanwhile open Chrome is what he said",
+            "Open Chrome and while you're at it explain my screen",
+            "Open Chrome and while you're at it explain this file",
+            "Open Chrome and while you do that, open Terminal and explain gravity",
+            "Open Chrome and also中 explain gravity",
             "open chrome",
             "tell me to open Chrome and explain gravity",
             "never open Chrome and explain gravity",

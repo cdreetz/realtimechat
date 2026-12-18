@@ -21,23 +21,9 @@ fn split(text: &str) -> Option<(&str, Request)> {
     if text.len() > 768 || text.contains(char::is_control) {
         return None;
     }
-    // Only split on a spoken connector. The left side must independently
-    // match an entire approved command grammar before anything runs.
-    for (i, _) in text.match_indices(' ') {
-        let suffix = text[i..].trim_start();
-        let Some((word, rest)) = suffix.split_once(' ') else {
-            continue;
-        };
-        let word = word.strip_suffix(',').unwrap_or(word);
-        if !(word.eq_ignore_ascii_case("also") || word.eq_ignore_ascii_case("and")) {
-            continue;
-        }
-        let mut left = text[..i].trim_end().trim_end_matches([',', '.']).trim_end();
-        if word.eq_ignore_ascii_case("also") && left.to_ascii_lowercase().ends_with(" and") {
-            left = left[..left.len() - 4].trim_end();
-        }
-        if let Some(q) = weather_intent::parse(rest.trim()) {
-            return Some((left, q));
+    for pair in parallel::clauses(text) {
+        if let Some(q) = weather_intent::parse(pair.second) {
+            return Some((pair.first, q));
         }
     }
     None
@@ -69,6 +55,29 @@ fn route(text: &str) -> Option<(Option<Action>, Query)> {
             }
             if let Some(action) = parallel::launch(prefix) {
                 return Some((Some(action), Query::Weather(forecast)));
+            }
+        }
+        // Only on a final transcript. Both the forecast and the second,
+        // explicit command must stand alone, even when speech was revised.
+        if text.len() <= 768 && !text.contains(char::is_control) {
+            for pair in parallel::clauses(text).filter(|pair| pair.explicit) {
+                let Some(forecast @ Request::Forecast { .. }) = weather_intent::parse(pair.first)
+                else {
+                    continue;
+                };
+                if let Some(sender) = mail_intent::parse(pair.second) {
+                    return Some((
+                        None,
+                        Query::Mail {
+                            sender,
+                            forecast: Some(forecast),
+                        },
+                    ));
+                }
+                let command = pair.second.strip_suffix(['.', '!']).unwrap_or(pair.second);
+                if let Some(action) = parallel::launch(command) {
+                    return Some((Some(action), Query::Weather(forecast)));
+                }
             }
         }
     }
@@ -242,7 +251,7 @@ impl Session {
                             };
                             let completed = format!("{}{suffix}", text.trim_end());
                             let (prefix, req) = split(&completed)?;
-                            Some((&text[..prefix.len()], req))
+                            Some((text.trim_start().get(..prefix.len())?, req))
                         })
                         .filter(|(prefix, _)| parallel::launch(prefix).as_ref() == Some(&op.action))
                 })
