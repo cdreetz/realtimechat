@@ -1142,6 +1142,22 @@ impl Session {
         self.turn.withhold_speculation = false;
         self.turn.finalized = done;
         self.emit(json!({"type":"transcript","text":text,"final":done}));
+        // The scheduler owns this final even if recognition has changed
+        // into a task, mail search, split question or a different command.
+        // It must settle or withdraw the same move before any other route.
+        if done && self.engine.pending_chrome_endpoint() {
+            self.turn.typed = false;
+            self.turn.voice &= !text.trim().is_empty();
+            self.turn.waiting = None;
+            self.pending_city = None;
+            self.state("thinking");
+            self.drive(Input::Transcript {
+                text,
+                is_final: true,
+            });
+            self.turn.voice = false;
+            return;
+        }
         // A visual button request can contain words like "weather", or
         // appear in a mixed request. Keep it out of every parallel route,
         // including speculative chat and a persisted background objective.
@@ -1387,9 +1403,52 @@ impl Session {
             Some(VadEvent::End) => {
                 self.turn.waiting = Some(Instant::now());
                 self.feed_mic(Audio::Commit);
+                self.chrome_endpoint();
             }
             Some(VadEvent::Continue) | None => (),
         }
+    }
+
+    // Only the normal local VAD endpoint can admit this one early follow-up.
+    // Enqueue Commit first so a saturated or closed recognizer cannot act.
+    fn chrome_endpoint(&mut self) {
+        if !self.cfg.remote
+            || self.cfg.limited
+            || !self.turn.voice
+            || self.turn.typed
+            || self.turn.finalized
+            || self.turn.first_action
+            || self.turn.withhold_speculation
+            || self.turn.waiting.is_none()
+            || self.turn.early_chrome.is_some()
+            || self.recovery.link != SpeechLink::Active
+            || self.mic.as_ref().is_none_or(|mic| mic.sender.is_closed())
+            || self.active.is_some()
+            || self.parallel.is_some()
+            || self.plan.is_some()
+            || self.mail.is_some()
+            || self.turn.forecast.is_some()
+            || self.stop_pending()
+            || !self.controller_live()
+        {
+            return;
+        }
+        let Some(source) = self.engine.previous_chrome_source() else {
+            return;
+        };
+        if self.cfg.live
+            && (!self.cfg.mac_app()
+                || self.cfg.lifetime.host.available_permits() == 0
+                || self
+                    .pins
+                    .chrome(source)
+                    .is_none_or(rt_host::WindowPin::expired))
+        {
+            return;
+        }
+        let now = self.clock.elapsed().as_millis() as u64;
+        let effects = self.engine.private_chrome_endpoint(now, &self.vad);
+        self.apply_effects(effects, Some(source));
     }
 
     fn drop_voice(&mut self) {
@@ -1682,7 +1741,7 @@ impl Session {
             input,
             Input::IndependentQuestion { .. } | Input::LocalQuestion
         );
-        let mut failed = false;
+        let awaiting_move = self.engine.pending_chrome_endpoint();
         let effects = match input {
             Input::Tick if self.cfg.voice_quiet_gate => {
                 self.engine.tick_with_quiet_gate(now, &self.vad)
@@ -1690,21 +1749,22 @@ impl Session {
             Input::Transcript {
                 text,
                 is_final: false,
-            } if self.cfg.remote
-                && self.turn.voice
-                && !self.turn.finalized
-                && !self.turn.withhold_speculation
-                && self.turn.input == text
-                && self.mic.is_some()
-                && self.turn.waiting.is_none()
-                && self.recovery.link == SpeechLink::Active
-                && self.parallel.is_none()
-                && !self.stop_pending() =>
-            {
-                if let Some(cutoff) = self.turn.decode_cutoff.take() {
+            } => {
+                let original = self.cfg.remote
+                    && self.turn.voice
+                    && !self.turn.finalized
+                    && !self.turn.withhold_speculation
+                    && self.turn.input == text
+                    && self.mic.is_some()
+                    && self.turn.waiting.is_none()
+                    && self.recovery.link == SpeechLink::Active
+                    && self.parallel.is_none()
+                    && !self.stop_pending();
+                if let Some(cutoff) = self.turn.decode_cutoff.take().filter(|_| original) {
                     self.engine
                         .private_speech_partial(text, now, &self.vad, cutoff)
                 } else {
+                    self.engine.invalidate_chrome_endpoint();
                     self.engine.push(
                         Input::Transcript {
                             text,
@@ -1727,6 +1787,20 @@ impl Session {
                 }
             }
         }
+        if awaiting_move
+            && effects
+                .iter()
+                .any(|e| matches!(e, Effect::Reset { .. } | Effect::Error { .. }))
+        {
+            // A successful receipt can beat a correction or barge-in. Drop
+            // its native pin too, even though the engine revoked its source.
+            self.pins.forget_chrome();
+        }
+        self.apply_effects(effects, None);
+    }
+
+    fn apply_effects(&mut self, effects: Vec<Effect>, endpoint: Option<rt_engine::WindowSource>) {
+        let mut failed = false;
         for effect in effects {
             if !self.controller_live() {
                 return;
@@ -1920,8 +1994,21 @@ impl Session {
                             | Action::PressNamedControl { .. }
                             | Action::DesktopFile { .. }
                     );
-                    let invalid_window =
-                        op.action.local_only() && (early || !self.engine.private_input());
+                    let endpoint_move = endpoint.is_some()
+                        && early
+                        && self.engine.pending_chrome_endpoint()
+                        && self.engine.placement_source(id) == endpoint
+                        && matches!(
+                            op.action,
+                            Action::Chrome {
+                                mode: rt_protocol::ChromeMode::Follow(
+                                    rt_protocol::Layout::Left | rt_protocol::Layout::Right
+                                )
+                            }
+                        );
+                    let invalid_window = (endpoint.is_some() && !endpoint_move)
+                        || (op.action.local_only()
+                            && ((early && !endpoint_move) || !self.engine.private_input()));
                     let prohibited = self.cfg.limited && !launch_only(&op.action);
                     let movement = matches!(
                         op.action,
@@ -3730,6 +3817,217 @@ mod tests {
                 assert!(s.turn.output.contains("Which app should I move?"));
                 assert_eq!(s.turn.output.contains("Calculator"), order == "failure");
             }
+        }
+    }
+
+    const FOLLOW: &str = "Move it right.";
+
+    // Simulate the two-turn split launch + private follow-up, advancing
+    // the clock with the PCM. No native operations or network recognition.
+    async fn endpoint_trial(case: &str) -> (Session, mpsc::Receiver<Message>, u64) {
+        let cfg = crate::transport_tests::fixture_with_mode(
+            case != "other_asr",
+            false,
+            case == "no_pin",
+            case == "limited",
+        )
+        .await;
+        cfg.lifetime.host.close();
+        let (tx, _events) = mpsc::channel(64);
+        let (out, output) = mpsc::channel(128);
+        let mut s = Session::new(cfg, tx, out);
+        s.drive(Input::SpeechStart);
+        s.turn.voice = true;
+        s.engine.mark_voice();
+        s.transcript(
+            "Open a new Chrome window on the left and explain gravity.".into(),
+            true,
+        );
+        let launch = s.parallel.as_ref().map(|op| (op.id, op.wire_id));
+        if let Some((id, _)) = launch {
+            s.handle(Event::Host {
+                id,
+                result: if case == "failed" {
+                    Err("Unverified".into())
+                } else {
+                    Ok("Placed".into())
+                },
+            });
+        }
+        let id = s.plan.as_ref().unwrap().0;
+        s.handle(Event::Model(Input::ModelText {
+            id,
+            text: "Gravity pulls objects together.".into(),
+        }));
+        s.handle(Event::Model(Input::ModelDone { id, calls: vec![] }));
+        if case == "expired" {
+            s.clock -= Duration::from_secs(31);
+        }
+        let source = launch.map_or(0, |(_, wire)| wire);
+        if case == "typed" {
+            for _ in 0..3 {
+                s.client(Client::Text {
+                    text: FOLLOW.into(),
+                    done: false,
+                });
+                s.clock -= Duration::from_millis(200);
+            }
+            return (s, output, source);
+        }
+        let (sender, mut frames) = mpsc::channel(128);
+        s.mic = Some(Worker {
+            sender,
+            task: tokio::spawn(std::future::pending()),
+        });
+        let tone: Vec<u8> = (0..FRAME_SAMPLES)
+            .flat_map(|i| if i % 48 < 24 { 3000i16 } else { -3000i16 }.to_le_bytes())
+            .collect();
+        let quiet = [0; FRAME_SAMPLES * 2];
+        for (i, (sound, silence)) in [(40, 0), (10, 0), (6, 4)].into_iter().enumerate() {
+            for _ in 0..sound {
+                s.frame(&tone);
+            }
+            for _ in 0..silence {
+                s.frame(&quiet);
+            }
+            s.clock -= Duration::from_millis(20 * (sound + silence));
+            s.handle(Event::PrivatePartial {
+                generation: s.asr_generation,
+                decoded_samples: s.vad.segment_samples(),
+                text: FOLLOW.into(),
+            });
+            assert!(s.active.is_none() && s.turn.waiting.is_none(), "{case} {i}");
+        }
+        match case {
+            "legacy" => s.transcript(FOLLOW.into(), false),
+            "revised" => s.transcript("Move it left.".into(), false),
+            "routed" => s.transcript("Check the weather in Texas.".into(), false),
+            "resumed" => s.frame(&tone),
+            "closed" => frames.close(),
+            "stop_pending" => s.awaiting_stop = Some((1, "test".into())),
+            _ => (),
+        }
+        for _ in 0..25 {
+            if s.turn.waiting.is_some() {
+                break;
+            }
+            assert!(s.active.is_none());
+            s.clock -= Duration::from_millis(20);
+            s.frame(&quiet);
+        }
+        assert!(s.turn.waiting.is_some(), "{case}");
+        let mut commits = 0;
+        while let Ok(frame) = frames.try_recv() {
+            commits += usize::from(matches!(frame, Audio::Commit));
+        }
+        assert_eq!(commits, usize::from(case != "closed"));
+        (s, output, source)
+    }
+
+    #[tokio::test]
+    async fn chrome_endpoint_spends_one_verified_receipt_in_either_completion_order() {
+        for case in ["before", "after", "host_failure"] {
+            let (mut s, _out, source) = endpoint_trial(case).await;
+            let op = s.active.as_ref().expect("move at VAD End");
+            assert!(op.early && op.work.is_some() && !s.turn.finalized);
+            assert_eq!(
+                op.action,
+                Action::Chrome {
+                    mode: rt_protocol::ChromeMode::Follow(rt_protocol::Layout::Right)
+                }
+            );
+            let id = op.id;
+            assert_eq!(
+                s.engine.placement_source(id),
+                Some(rt_engine::WindowSource::Parallel(source))
+            );
+            let receipt = || Event::Host {
+                id,
+                result: if case == "host_failure" {
+                    Err("Changed window".into())
+                } else {
+                    Ok("Moved once.".into())
+                },
+            };
+            let history = s.history.len();
+            if case != "after" {
+                s.handle(receipt());
+            }
+            assert!(s.turn.output.is_empty() && s.engine.pending_chrome_endpoint());
+            s.handle(Event::Transcript {
+                generation: s.asr_generation,
+                text: FOLLOW.into(),
+                done: true,
+            });
+            if case == "after" {
+                assert_eq!(s.active.as_ref().unwrap().id, id);
+                s.handle(receipt());
+            }
+            s.handle(receipt());
+            assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+            assert!(!s.engine.pending_chrome_endpoint() && !s.turn.output.is_empty());
+            assert_eq!(s.history.len(), history);
+            assert_eq!(s.engine.stats().actions, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn chrome_endpoint_requires_fresh_uninterrupted_private_speech() {
+        for case in [
+            "typed",
+            "limited",
+            "other_asr",
+            "no_pin",
+            "expired",
+            "failed",
+            "legacy",
+            "revised",
+            "routed",
+            "resumed",
+            "closed",
+            "stop_pending",
+        ] {
+            let (mut s, _out, _) = endpoint_trial(case).await;
+            assert!(s.active.is_none() && s.parallel.is_none(), "{case}");
+            assert!(!s.engine.pending_chrome_endpoint(), "{case}");
+            if matches!(case, "legacy" | "typed" | "other_asr") {
+                s.transcript(FOLLOW.into(), true);
+                assert!(!s.active.as_ref().unwrap().early, "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn chrome_endpoint_rejects_late_or_rerouted_finals_without_new_work() {
+        for changed in [
+            "Stop.",
+            "Move it left.",
+            "Open Calculator and explain gravity.",
+            "Check the weather in Texas.",
+            "Search Gmail for the last email from Jane.",
+            "Work in the background on this new task.",
+        ] {
+            let (mut s, _out, _) = endpoint_trial("before").await;
+            let op = s.active.as_ref().unwrap();
+            let (id, cancelled) = (op.id, op.cancelled.clone());
+            let history = s.history.len();
+            s.handle(Event::Transcript {
+                generation: s.asr_generation,
+                text: changed.into(),
+                done: true,
+            });
+            assert!(cancelled.load(Ordering::Acquire), "{changed}");
+            s.handle(Event::Host {
+                id,
+                result: Ok("Stale".into()),
+            });
+            assert!(s.active.is_none() && s.parallel.is_none() && s.plan.is_none());
+            assert!(s.mail.is_none() && s.turn.forecast.is_none());
+            assert!(s.turn.output.is_empty() && !s.engine.pending_chrome_endpoint());
+            assert_eq!(s.history.len(), history);
+            assert_eq!(s.mic.is_none(), changed == "Stop.");
+            ask(&mut s, FOLLOW);
+            assert!(s.active.is_none() && s.parallel.is_none(), "{changed}");
         }
     }
 

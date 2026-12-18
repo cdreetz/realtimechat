@@ -8,6 +8,9 @@ use super::{
     Action, Effect, Engine, Input, Phase,
 };
 
+mod endpoint;
+pub(super) use endpoint::Endpoint;
+
 #[derive(Clone, Copy)]
 pub(super) struct Observation {
     first_ms: u64,
@@ -32,13 +35,16 @@ impl Observation {
         }
     }
 
+    fn fresh(&self, now: u64, voiced: usize, audio: usize) -> bool {
+        (120..=360).contains(&now.saturating_sub(self.last_ms))
+            && (120..=360).contains(&audio.saturating_sub(self.last_audio))
+            && voiced.saturating_sub(self.last_voiced) >= 40
+    }
+
     fn advance(&mut self, now: u64, voiced: usize, audio: usize) -> bool {
         // The private recognizer normally updates every 200 ms. Ignore
         // packet bursts, silence, sparse updates after a stall and resets.
-        if !(120..=360).contains(&now.saturating_sub(self.last_ms))
-            || !(120..=360).contains(&audio.saturating_sub(self.last_audio))
-            || voiced.saturating_sub(self.last_voiced) < 40
-        {
+        if !self.fresh(now, voiced, audio) {
             *self = Self::first(now, voiced, audio);
             return false;
         }
@@ -71,6 +77,7 @@ impl Engine {
         decoded_samples: usize,
     ) -> Vec<Effect> {
         let prior = self.turn.placement;
+        let endpoint = self.chrome_observation(&text, now, vad, decoded_samples);
         let mut out = self.push(
             Input::Transcript {
                 text,
@@ -78,6 +85,9 @@ impl Engine {
             },
             now,
         );
+        if self.turn.phase == Phase::Listening && !self.pending_chrome_endpoint() {
+            self.turn.chrome_endpoint = endpoint;
+        }
         let t = &self.turn;
         if t.placement_revised
             || !t.voice

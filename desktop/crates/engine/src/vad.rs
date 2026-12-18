@@ -43,6 +43,10 @@ pub struct Vad {
     high_band_frames: usize,
     active_frames: usize,
     voiced_frames: usize,
+    // A normal End clears active_frames. Retain its last voiced cutoff
+    // for that frame only, bound to this detector's speech onset.
+    segment: u64,
+    ended_voice: Option<usize>,
     // Bit 0 is the latest 20 ms frame. Retain no audio for decode matching.
     recent_voice: u32,
     continued: bool,
@@ -61,6 +65,8 @@ impl Default for Vad {
             high_band_frames: 0,
             active_frames: 0,
             voiced_frames: 0,
+            segment: 0,
+            ended_voice: None,
             recent_voice: 0,
             continued: false,
             unfinished: false,
@@ -81,6 +87,17 @@ impl Vad {
     /// Number of 24 kHz input samples in this active chunk, including preroll.
     pub fn segment_samples(&self) -> usize {
         self.active_frames * FRAME_SAMPLES
+    }
+
+    pub(super) fn segment(&self) -> u64 {
+        self.segment
+    }
+
+    pub(super) fn covers_endpoint(&self, segment: u64, decoded: usize) -> bool {
+        self.segment == segment
+            && self
+                .ended_voice
+                .is_some_and(|last| decoded >= last && decoded - last <= 6 * FRAME_SAMPLES)
     }
 
     /// Voiced milliseconds through this decode's sample cutoff, only while
@@ -122,7 +139,10 @@ impl Vad {
 
     /// Discard all buffered microphone data and start fresh.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            segment: self.segment,
+            ..Self::default()
+        };
     }
 
     /// Give an unfinished instruction longer to continue through a pause.
@@ -181,6 +201,7 @@ impl Vad {
     /// Supply exactly 20 ms of signed 16-bit PCM per call. Invalid frame
     /// sizes are ignored. No allocation on the steady-state audio path.
     pub fn push(&mut self, frame: &[i16]) -> Option<VadEvent> {
+        self.ended_voice = None;
         if frame.len() != FRAME_SAMPLES {
             return None;
         }
@@ -229,6 +250,9 @@ impl Vad {
                 SILENCE
             };
             if self.quiet >= limit {
+                if self.quiet == SILENCE && limit == SILENCE && !self.continued {
+                    self.ended_voice = Some((self.active_frames - self.quiet) * FRAME_SAMPLES);
+                }
                 self.active_frames = 0;
                 self.unfinished = false;
                 self.quiet = 0;
@@ -243,6 +267,7 @@ impl Vad {
             if voiced_band && rms >= (self.noise * 2.6).max(180.) {
                 self.onset += 1;
                 if self.onset == ATTACK {
+                    self.segment = self.segment.wrapping_add(1);
                     self.active_frames = self.history.len() / FRAME_SAMPLES;
                     self.voiced_frames = ATTACK;
                     self.recent_voice = (1 << ATTACK) - 1;

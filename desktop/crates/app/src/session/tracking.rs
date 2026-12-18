@@ -57,6 +57,18 @@ impl<T> Pins<T> {
         }
     }
 
+    // A successful launch can lack a verified native window. Check before
+    // considering an early move, without consuming the one-use receipt.
+    pub(super) fn chrome(&self, source: WindowSource) -> Option<&T> {
+        self.0.iter().find_map(|(owner, key, pin)| {
+            (*owner == Owner::Chrome && *key == source).then_some(pin)
+        })
+    }
+
+    pub(super) fn forget_chrome(&mut self) {
+        self.0.retain(|(owner, _, _)| *owner != Owner::Chrome);
+    }
+
     pub(super) fn claim(
         &mut self,
         action: &Action,
@@ -203,15 +215,24 @@ mod tests {
             Some(42),
         );
         pins.record(Owner::Chrome, WindowSource::Parallel(7), Some(51));
+        assert_eq!(pins.chrome(WindowSource::Foreground(7)), None);
+        assert_eq!(pins.chrome(WindowSource::Parallel(8)), None);
+        assert_eq!(pins.chrome(WindowSource::Parallel(7)), Some(&51));
         pins.promote_chrome(8, 11);
         for target in [Target::Direct, Target::Follow(None), fg(7), fg(11), bg(8)] {
             assert!(pins.claim(&chrome, target).is_err());
         }
         assert!(pins.claim(&safari, bg(7)).is_err());
         pins.promote_chrome(7, 11);
+        assert_eq!(pins.chrome(WindowSource::Parallel(7)), None);
+        assert_eq!(pins.chrome(WindowSource::Foreground(11)), Some(&51));
         assert!(pins.claim(&chrome, bg(7)).is_err());
         assert_eq!(pins.claim(&chrome, fg(11)), Ok(Some(51)));
+        assert_eq!(pins.chrome(WindowSource::Foreground(11)), None);
         assert!(pins.claim(&chrome, fg(11)).is_err());
+        pins.record(Owner::Chrome, WindowSource::Foreground(12), Some(52));
+        pins.forget_chrome();
+        assert!(pins.claim(&chrome, fg(12)).is_err());
         assert_eq!(pins.claim(&safari, fg(7)), Ok(Some(42)));
     }
 }

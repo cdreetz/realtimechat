@@ -256,6 +256,7 @@ struct Turn {
     text: String,
     intent: Intent,
     placement: Option<placement::Observation>,
+    chrome_endpoint: placement::Endpoint,
     placement_observed: bool,
     placement_revised: bool,
     timing: speculation::Timing,
@@ -565,6 +566,17 @@ impl Engine {
     /// even if cancellation raced a provider or the desktop.
     pub fn push(&mut self, input: Input, now_ms: u64) -> Vec<Effect> {
         let mut out = Vec::new();
+        // A routed replacement is never authority for another operation
+        // while a Chrome follow-up is awaiting its exact speech final.
+        if self.pending_chrome_endpoint()
+            && matches!(
+                input,
+                Input::LocalQuestion | Input::IndependentQuestion { .. }
+            )
+        {
+            self.resolve_chrome_endpoint("", true, &mut out);
+            return out;
+        }
         if self.parallel_window.is_some()
             && self.turn.phase == Phase::Listening
             && !matches!(input, Input::LocalQuestion)
@@ -773,6 +785,13 @@ impl Engine {
             self.interrupt(out);
             return;
         }
+        if self.pending_chrome_endpoint() {
+            self.resolve_chrome_endpoint(text, is_final, out);
+            return;
+        }
+        // An eligible private decode restores its observation after push.
+        // Ordinary and routed snapshots cannot sustain that sequence.
+        self.invalidate_chrome_endpoint();
         let changed = self.turn.text != text;
         if !changed && !is_final {
             if self.turn.voice {
