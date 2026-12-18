@@ -64,7 +64,7 @@ Restart and quit close the helper’s input pipe first. The launcher waits for e
 
 The launcher reads the session URL on a private stdout pipe. It only accepts an exact loopback origin with a per-launch token and confines navigation to the corresponding controller. It uses a nonpersistent WebKit data store and rejects camera and cross-origin capture.
 
-The launcher sends Stop directly to the authenticated Rust endpoint. The helper interrupts the foreground turn immediately. It ignores queued foreground commands until the panel acknowledges the latest numbered Stop. If the controller disconnects first or fails to acknowledge within 900 ms, the endpoint returns HTTP 503. On disconnect the helper rejects replacement controllers until the original deadline. A delayed login on a socket opened during that interval must discard any queued input before it can act. An acknowledgement from a different connection cannot complete the original request.
+The launcher sends Stop directly to the authenticated Rust endpoint. The helper interrupts the foreground turn immediately. It ignores queued foreground commands until the panel acknowledges the latest Stop with its unique receipt. If the controller disconnects first or fails to acknowledge within 900 ms, the endpoint returns HTTP 503. On disconnect the helper rejects replacement controllers until the original deadline. A delayed login on a socket opened during that interval must discard any queued input before it can act. An acknowledgement from a different connection cannot complete the original request.
 
 The launcher requires HTTP 204 from its own endpoint and closes the helper and panel on failure. The helper also monitors its input pipe for launcher exit. Already submitted OS actions may still finish.
 

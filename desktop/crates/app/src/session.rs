@@ -48,7 +48,7 @@ enum Client {
     },
     Task(tasks::Request),
     AckStop {
-        id: u64,
+        id: String,
     },
     Stop,
 }
@@ -209,7 +209,8 @@ struct Session {
     tx: Sender<Event>,
     outbound: Sender<Message>,
     disconnected: bool,
-    awaiting_stop: Option<u64>,
+    // Internal HTTP sequence and the receipt for this one delivery.
+    awaiting_stop: Option<(u64, String)>,
     clock: Instant,
     started: Instant,
     asr_generation: u64,
@@ -396,11 +397,12 @@ impl Session {
         }
     }
 
-    fn native_stop(&mut self, id: u64) {
-        // HTTP and WebSocket are separate connections. Discard older input
-        // until the controller has seen this exact stop and flushed local work.
-        self.awaiting_stop = Some(id);
+    fn native_stop(&mut self, sequence: u64) {
+        // A delayed login can observe the same Stop as an earlier controller.
+        // Require a fresh receipt before admitting input on this connection.
+        let id = format!("{:032x}", rand::random::<u128>());
         self.emit(json!({"type":"native_stop","id":id}));
+        self.awaiting_stop = Some((sequence, id));
         self.stop_foreground();
     }
 
@@ -412,9 +414,11 @@ impl Session {
     fn client(&mut self, command: Client) {
         match command {
             Client::AckStop { id } => {
-                if self.awaiting_stop == Some(id) {
-                    self.awaiting_stop = None;
-                    self.cfg.controller.lock().unwrap().acknowledge(id);
+                if let Some((sequence, receipt)) = &self.awaiting_stop {
+                    if receipt == &id && self.cfg.controller.lock().unwrap().acknowledge(*sequence)
+                    {
+                        self.awaiting_stop = None;
+                    }
                 }
             }
             // Preferences and cancelling a worker remain valid across Stop.

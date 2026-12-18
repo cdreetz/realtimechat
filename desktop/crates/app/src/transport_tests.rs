@@ -387,7 +387,7 @@ async fn native_stop_requires_private_link_and_revokes_approval() {
         json!({"type":"text","text":"Open Terminal","final":true}),
     )
     .await;
-    command(&mut tab, json!({"type":"ack_stop","id":0})).await;
+    command(&mut tab, json!({"type":"ack_stop","id":"invalid"})).await;
     command(
         &mut tab,
         json!({"type":"text","text":"Open Browser","final":true}),
@@ -438,6 +438,26 @@ async fn native_stop_reports_unresponsive_panel_and_requires_latest_receipt() {
     let stale = read(&mut tab).await;
     assert_eq!(stale["type"], "native_stop");
     assert_eq!(first.await.unwrap().unwrap().status(), 503);
+    // A delayed receipt after HTTP timeout cannot admit queued commands.
+    // An invalid frame elicits a reply even while input is blocked.
+    command(&mut tab, json!({"type":"ack_stop","id":stale["id"]})).await;
+    command(
+        &mut tab,
+        json!({"type":"text","text":"Open Terminal","final":true}),
+    )
+    .await;
+    command(&mut tab, json!({"type":"unknown_fence"})).await;
+    loop {
+        let event = read(&mut tab).await;
+        assert!(!matches!(
+            event["type"].as_str(),
+            Some("transcript" | "action")
+        ));
+        if event["type"] == "error" {
+            assert_eq!(event["message"], "Invalid client message.");
+            break;
+        }
+    }
     let second = tokio::spawn(stop());
     let next = loop {
         let msg = read(&mut tab).await;
@@ -468,6 +488,24 @@ async fn native_stop_reports_unresponsive_panel_and_requires_latest_receipt() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn native_stop_repeated_without_the_disconnected_controller_fails_closed() {
+    let host = fixture().await;
+    let mut first = connect(&host, "private").await;
+    assert_eq!(read(&mut first).await["type"], "ready");
+    let http = reqwest::Client::new();
+    let stop = || {
+        http.post(format!("http://{host}/stop"))
+            .bearer_auth("private")
+            .send()
+    };
+    let waiting = tokio::spawn(stop());
+    assert_eq!(read(&mut first).await["type"], "native_stop");
+    drop(first);
+    assert_eq!(waiting.await.unwrap().unwrap().status(), 503);
+    assert_eq!(stop().await.unwrap().status(), 503);
 }
 
 #[tokio::test]
@@ -513,13 +551,14 @@ async fn native_stop_disconnect_blocks_replacement_until_the_original_deadline()
     let denied = read(&mut replacement).await;
     assert_eq!(denied["type"], "error");
     assert!(denied["message"].as_str().unwrap().contains("Native Stop"));
-    assert_eq!(stop().await.unwrap().status(), 503);
-
     // A socket opened inside the blocked interval may delay auth until it
-    // expires. Its queued input still belongs to the interrupted session.
+    // expires. With no subsequent Stop, the internal sequence is unchanged.
+    // An old receipt must not clear this connection's input barrier.
     let mut delayed = open_socket(host).await;
     tokio::time::sleep_until(deadline).await;
     command(&mut delayed, json!({"type":"auth","token":"private"})).await;
+    let old_id = &barrier["id"];
+    command(&mut delayed, json!({"type":"ack_stop","id":old_id})).await;
     command(
         &mut delayed,
         json!({"type":"text","text":"Open Terminal","final":true}),
@@ -528,6 +567,7 @@ async fn native_stop_disconnect_blocks_replacement_until_the_original_deadline()
     assert_eq!(read(&mut delayed).await["type"], "ready");
     let barrier = read(&mut delayed).await;
     assert_eq!(barrier["type"], "native_stop");
+    assert_ne!(&barrier["id"], old_id);
     command(&mut delayed, json!({"type":"ack_stop","id":barrier["id"]})).await;
     command(
         &mut delayed,

@@ -39,7 +39,7 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(900);
 // channel, so a replacement panel cannot acknowledge its predecessor's Stop.
 #[derive(Default)]
 struct Controller {
-    receipt: Option<watch::Sender<u64>>,
+    receipt: Option<watch::Sender<Option<(u64, Instant)>>>,
     pending: Option<(u64, Instant)>,
 }
 
@@ -68,17 +68,25 @@ impl Controller {
             return Err("Native Stop was not acknowledged. Reconnect in one second.");
         }
         state.pending = None;
-        state.receipt = Some(watch::channel(0).0);
+        state.receipt = Some(watch::channel(None).0);
         Ok(ControllerLease(slot))
     }
 
-    fn acknowledge(&mut self, id: u64) {
-        if self.pending.is_some_and(|(current, _)| current == id) {
-            self.pending = None;
-            if let Some(receipt) = &self.receipt {
-                receipt.send_replace(id);
-            }
+    fn acknowledge(&mut self, id: u64) -> bool {
+        let Some((current, deadline)) = self.pending else {
+            // An upgrade that overlapped Stop carries its own input barrier
+            // even when there was no active controller at the time.
+            return true;
+        };
+        let received = Instant::now();
+        if current != id || received >= deadline {
+            return false;
         }
+        self.pending = None;
+        if let Some(receipt) = &self.receipt {
+            receipt.send_replace(Some((id, received)));
+        }
+        true
     }
 }
 
@@ -314,9 +322,13 @@ async fn stop(headers: HeaderMap, State(config): State<Arc<Config>>) -> StatusCo
     };
     // If the controller is unresponsive, the native launcher must close the
     // helper and WebView. Never claim success simply for queuing the signal.
-    let result = timeout_at(deadline, stopped.wait_for(|n| *n >= id)).await;
+    let result = timeout_at(
+        deadline,
+        stopped.wait_for(|receipt| receipt.is_some_and(|(sequence, _)| sequence >= id)),
+    )
+    .await;
     match result {
-        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+        Ok(Ok(receipt)) if receipt.is_some_and(|(_, at)| at < deadline) => StatusCode::NO_CONTENT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
