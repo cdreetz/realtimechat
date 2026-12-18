@@ -15,6 +15,14 @@ python -IB tests/vision_overlap.py --load-seed "$fixtures/voice.seed" --seed-sha
 
 Pin the digest of the PCM payload. The tagged file has its own, different digest. Only use this test's synthetic files. A replay reuses the recorded input while the separate synthesis request runs normally. Reports count substitutions, omissions, insertions and repetitions without saving the response text. Repeats measure consistency for one recording. Count distinct recordings separately to evaluate recognition across voices or renderings.
 
+To test whether the recognizer depends on alignment within a 20 ms audio frame, use the same tagged seed on an idle private GPU after startup.
+
+```sh
+python -IB tests/recognition_phase.py --load-seed "$fixtures/voice.seed" --seed-sha256 "$DIGEST"
+```
+
+The test runs four shifts in forward and reverse order on each of two clips. One clip is the stored sample. The second is a fresh synthesis of the same sentence. Each shift transfers only added silence from the end to the beginning, keeping all original samples and the frame count fixed. Compare every final and keep the original zero-offset result. The exit code reports test completion. Inspect `asr_match` for recognition success.
+
 ## Select a profile
 
 For a fresh sandbox, pass `--private-vision` to `packaging/macos/provision.py` to add a separate image model. The default provision command keeps text chat, workers and speech. For a manual launch, set `RT_PRIVATE_VISION=1` on the verified `bootstrap.sh` process. Use a clean shell with no custom paths, upstream overrides or hosted planner settings. Direct `serve.sh` launches cannot enable the private vision profile.

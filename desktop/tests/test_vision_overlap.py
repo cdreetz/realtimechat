@@ -15,6 +15,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision_overlap as probe
 
 
+class Alignment(unittest.TestCase):
+    def test_subframe_shift_preserves_pcm_and_frame_count(self):
+        from recognition_phase import align, SHIFTS
+        for samples in (24000, 24001, 24239, 24479):
+            pcm = b"\x01\x02" * samples
+            baseline = align(pcm, 0)
+            for ms in SHIFTS:
+                audio = align(pcm, ms)
+                self.assertEqual(len(audio), len(baseline))
+                self.assertEqual(len(audio) % 960, 0)
+                start = (120 + ms) * 48
+                self.assertEqual(audio[:start], bytes(start))
+                self.assertEqual(audio[start:start + len(pcm)], pcm)
+                tail = audio[start + len(pcm):]
+                self.assertGreaterEqual(len(tail), 225 * 48)
+                self.assertFalse(any(tail))
+        for bad in (-5, 1, 20):
+            with self.assertRaises(ValueError):
+                align(pcm, bad)
+
+
 class Transcript(unittest.TestCase):
     def test_unchanged_pass_rule_and_sanitized_word_edits(self):
         for text, category, count in (

@@ -126,6 +126,8 @@ For the H200 archive, install `patchelf` on the build host and run `packaging/pr
 
 The packager removes build-directory library paths. It requires a CUDA gateway, an sm90 llama.cpp build and no embedded browser assets.
 
+When repackaging on a CPU builder with the CUDA development image, check `ldd target/release/rt-gateway` first. If only `libcuda.so.1` is missing, add the image's NVIDIA compatibility directory `/usr/local/cuda/compat` to `LD_LIBRARY_PATH` for the packaging command. Keep it out of the archive. This covers the loader check only. GPU validation still requires an actual device.
+
 The [weights script](../../packaging/prime/models.sh) verifies SHA-256 for Qwen3 1.7B Q8_0, Whisper small.en and the Piper LJSpeech medium voice and configuration. It refuses to replace unexpected files. Set `RT_WHISPER_VARIANT=base.en` when running the script to select base.en instead. The [streaming test](ASR.md) covers the original base.en configuration. Check the licenses for your intended deployment. These are evaluation models. See the [recognition limits](../../docs/acoustic.md) and [measured results](../../docs/validation.md).
 
 ## Start and stop the service
