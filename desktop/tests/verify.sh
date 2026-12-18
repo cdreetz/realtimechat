@@ -8,6 +8,9 @@ unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER
       RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
 cargo fmt --all --check
 cargo test --locked --workspace
+python3 packaging/macos/test_acceptance.py
+python3 tests/score_voice.py --self-test
+python3 tests/score_voice.py docs/acoustic-replay.jsonl
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo check --locked -p rt-host --target aarch64-apple-darwin
 cargo bench --locked -p rt-engine --bench dispatch
@@ -24,7 +27,10 @@ else
 fi
 sh tests/desktop.sh
 sh tests/controls.sh
+sh tests/insert.sh
 python3 tests/interruptions.py
+python3 tests/recovery.py
+python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs
 node tests/ui-work.cjs
 target/release/realtime-desktop >"$HOME/rt-server-$$.log" 2>&1 &

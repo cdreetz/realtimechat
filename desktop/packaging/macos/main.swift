@@ -1,7 +1,9 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 import WebKit
 
+@MainActor
 final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private let test = CommandLine.arguments.contains("--smoke-test")
     private let state = NSTextField(labelWithString: "Starting preview…")
@@ -17,6 +19,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private weak var modelField: NSTextField?
     private var live = false
     private var generation = 0
+    private let lifetime = ChildLifetime()
+    private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
+    private var exiting = false
+    private var helperTrusted: Bool?
+    private var startupIssue: StartupIssue = .unknown
+    private var lastFailure: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
@@ -39,11 +47,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let stop = NSButton(title: shortcut ? "Stop  ⌃⌘." : "Stop", target: self, action: #selector(self.stop))
         stop.contentTintColor = .systemRed
         let restart = NSButton(title: "Restart preview", target: self, action: #selector(preview))
+        let check = NSButton(title: "Check setup…", target: self, action: #selector(diagnostics))
         state.lineBreakMode = .byTruncatingTail
         state.font = NSFont.systemFont(ofSize: 12)
         state.textColor = .secondaryLabelColor
         state.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [setup, restart, state, stop])
+        state.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView(views: [setup, restart, state, check, stop])
         bar.orientation = .horizontal
         bar.spacing = 10
         for view in [area, bar] {
@@ -78,6 +88,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         main.addItem(appItem)
         main.setSubmenu(appMenu, for: appItem)
         appMenu.addItem(withTitle: "Session settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Check setup…", action: #selector(diagnostics), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Accessibility settings…", action: #selector(accessibilitySettings), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Microphone settings…", action: #selector(microphoneSettings), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Remove saved API key", action: #selector(forgetKey), keyEquivalent: "").target = self
@@ -100,6 +111,57 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     @objc private func microphoneSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    }
+
+    @objc private func diagnostics() {
+        let permission: String
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: permission = "Allowed by macOS"
+        case .denied: permission = "Denied. Open Microphone settings."
+        case .restricted: permission = "Restricted by system policy"
+        case .notDetermined: permission = "Choose Start mic to request access."
+        @unknown default: permission = "Unknown"
+        }
+        let env = ProcessInfo.processInfo.environment
+        let appAccess = AXIsProcessTrusted() ? "Allowed" : "Required for live control"
+        let childAccess = helperTrusted.map { $0 ? "Passed" : "Failed. Reopen the installed app after granting access." }
+            ?? "Checked when enabling live control"
+        let speech = localModel != nil ? "Local Whisper" : (apiKey != nil ? "OpenAI" : "Off")
+        let planner = env["RT_CHAT_BASE_URL"] != nil ? "Custom endpoint" : (apiKey != nil ? "OpenAI" : "Local commands")
+        let workers = apiKey == nil && env["RT_CHAT_BASE_URL"] == nil ? "Off" :
+            (env["RT_WORKER_BASE_URL"] != nil ? "Separate endpoint" : "Same endpoint as planner")
+        let voice = env["RT_PIPER_MODEL"] != nil ? "Local Piper" : (apiKey != nil ? "OpenAI" : "Off")
+        let server = session == nil ? "Not connected" : (live ? "Live control" : "Preview only")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        var rows = [
+            "App version     " + version,
+            "Desktop server     " + server,
+            "Global stop     " + (shortcut ? "Control + Command + period" : "Unavailable. Use the toolbar."),
+            "Accessibility     " + appAccess,
+            "Helper access     " + childAccess,
+            "Microphone     " + permission,
+            "Speech recognition     " + speech,
+            "Planner     " + planner,
+            "Background tasks     " + workers,
+            "Voice replies     " + voice
+        ]
+        if let issue = lastFailure { rows.append("\n" + issue) }
+        let report = NSTextField(wrappingLabelWithString: rows.joined(separator: "\n"))
+        report.preferredMaxLayoutWidth = 390
+        report.isSelectable = true
+        report.frame = NSRect(origin: .zero, size: report.fittingSize)
+        let dialog = NSAlert()
+        dialog.messageText = "Check setup"
+        dialog.informativeText = "Use Session settings to choose speech or live control. This local summary excludes keys, session links, paths and conversation content. Select text to copy it."
+        dialog.accessoryView = report
+        dialog.addButton(withTitle: "Done")
+        dialog.addButton(withTitle: "Accessibility…")
+        dialog.addButton(withTitle: "Microphone…")
+        switch dialog.runModal() {
+        case .alertSecondButtonReturn: accessibilitySettings()
+        case .alertThirdButtonReturn: microphoneSettings()
+        default: break
+        }
     }
 
     @objc private func chooseModel() {
@@ -147,6 +209,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         var disclosure = "OpenAI can receive text, app context and worker requests. Without a local recognizer, enabling OpenAI also sends microphone audio. API usage can cost money."
         if ProcessInfo.processInfo.environment["RT_CHAT_BASE_URL"] != nil {
             disclosure += " A custom planner is enabled in this app’s launch environment even with OpenAI off."
+        }
+        if ProcessInfo.processInfo.environment["RT_WORKER_BASE_URL"] != nil {
+            disclosure += " Background task text goes to a separate worker endpoint."
         }
         let explanation = NSTextField(wrappingLabelWithString: disclosure)
         explanation.preferredMaxLayoutWidth = 385
@@ -209,35 +274,73 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func start() {
-        let previous = service
+        guard !exiting else { return }
         shutDown()
         let id = generation
         state.stringValue = "Starting " + (live ? "live control…" : "preview…")
         state.toolTip = nil
-        // Let the old process release its task-store lock before relaunching.
-        if let previous, previous.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async {
-                previous.waitUntilExit()
-                DispatchQueue.main.async {
-                    if id == self.generation { self.launch(id) }
+        lastFailure = nil
+        startupIssue = .unknown
+        // Even rapid restarts wait for the old task-store owner to exit.
+        lifetime.retiring.notify(queue: .main) {
+            guard id == self.generation else { return }
+            if self.live { self.checkHost(id) }
+            else { self.launch(id) }
+        }
+    }
+
+    // The process sending Accessibility messages can have a different
+    // permission decision than the AppKit launcher. Probe the signed helper
+    // without keys or model configuration and without manipulating windows.
+    private func checkHost(_ id: Int) {
+        let check = Process()
+        check.executableURL = helper
+        check.arguments = ["--check-host"]
+        check.environment = [:]
+        check.standardInput = FileHandle.nullDevice
+        check.standardOutput = FileHandle.nullDevice
+        check.standardError = FileHandle.nullDevice
+        state.stringValue = "Checking desktop access…"
+        check.terminationHandler = { [weak self] child in
+            let allowed = child.terminationReason == .exit && child.terminationStatus == 0
+            DispatchQueue.main.async {
+                guard let self, id == self.generation else { return }
+                self.service = nil
+                self.helperTrusted = allowed
+                if !allowed {
+                    self.live = false
+                    self.lastFailure = "The helper couldn’t access this desktop. Check Accessibility and reopen the installed app."
                 }
+                self.launch(id)
             }
-        } else { launch(id) }
+        }
+        do { try check.run() }
+        catch {
+            failed("Couldn’t run the bundled permission check. Reinstall the app.")
+            return
+        }
+        service = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if self.service === check && self.generation == id {
+                self.failed("Desktop access check timed out. Restart preview and check setup.")
+            }
+        }
     }
 
     private func launch(_ id: Int) {
-        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
         let child = Process()
         let out = Pipe()
         let control = Pipe()
-        child.executableURL = executable
+        let errors = Pipe()
+        let diagnostics = DispatchGroup()
+        child.executableURL = helper
         child.arguments = ["--launcher"] + (live ? ["--live"] : []) + (apiKey == nil ? [] : ["--api"])
         let source = ProcessInfo.processInfo.environment
         var allowed = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "PATH", "SHELL", "LC_ALL"])
         if !test {
             allowed.formUnion(["RT_CHAT_BASE_URL", "RT_CHAT_MODEL", "RT_CHAT_API_KEY", "RT_ASR_MODEL",
                                "RT_VOICE_MODEL", "RT_PIPER_PYTHON", "RT_PIPER_MODEL", "RT_WORKER_BASE_URL",
-                               "RT_WORKER_API_KEY", "RT_WORKER_MODEL", "RT_WARM_PLANNER"])
+                               "RT_WORKER_API_KEY", "RT_WORKER_MODEL", "RT_WARM_PLANNER", "RT_STATE_DIR"])
         }
         var environment = source.filter { allowed.contains($0.key) }
         environment["OPENAI_API_KEY"] = apiKey
@@ -245,21 +348,32 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         child.environment = environment
         child.standardOutput = out
         child.standardInput = control
-        child.standardError = FileHandle.nullDevice
+        child.standardError = errors
+        diagnostics.enter()
         child.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, id == self.generation else { return }
-                self.failed("Server stopped. Check model paths and credentials, then restart preview.")
+                diagnostics.notify(queue: .main) {
+                    if id == self.generation { self.failed(self.startupIssue.rawValue) }
+                }
             }
         }
         do {
             try child.run()
         } catch {
+            diagnostics.leave()
             failed("Couldn’t launch the bundled desktop server. Reinstall the app.")
             return
         }
         service = child
         input = control
+        DispatchQueue.global(qos: .utility).async {
+            let issue = StartupIssue.drain(errors.fileHandleForReading)
+            DispatchQueue.main.async {
+                if id == self.generation { self.startupIssue = issue }
+                diagnostics.leave()
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let handle = out.fileHandleForReading
             var data = Data()
@@ -270,6 +384,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 if data.contains(10) { break }
             }
             let line = String(decoding: data.prefix(while: { $0 != 10 }), as: UTF8.self)
+            // With no stdout, let the termination handler report the cause.
+            if line.isEmpty { return }
             DispatchQueue.main.async {
                 guard id == self.generation else { return }
                 guard let link = Session(line) else {
@@ -300,7 +416,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         area.addSubview(view)
         web = view
         view.load(URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData))
-        state.stringValue = shortcut ? "Global stop enabled" : "Global shortcut unavailable. Use Stop here."
+        if lastFailure != nil {
+            state.stringValue = "Live access failed. Preview only. Check setup."
+        } else if !shortcut {
+            state.stringValue = "Global shortcut unavailable. Use Stop here."
+        } else if !live && apiKey == nil && localModel == nil {
+            state.stringValue = "Choose Session settings to enable voice."
+        } else {
+            state.stringValue = "Global stop enabled"
+        }
+        state.toolTip = lastFailure ?? state.stringValue
     }
 
     @objc private func stop() {
@@ -318,7 +443,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             let ok = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
             DispatchQueue.main.async {
                 guard id == self.generation else { return }
-                if self.test { self.exitTest(ok) }
+                if self.test { return self.exitTest(ok) }
                 if !ok { self.failed("Stop was not acknowledged. The server was closed.") }
             }
         }.resume()
@@ -333,25 +458,29 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         web?.stopLoading()
         web?.removeFromSuperview()
         web = nil
-        try? input?.fileHandleForWriting.close()
+        if let child = service { lifetime.finish(child, input: input) }
         input = nil
-        if let child = service, child.isRunning {
-            child.terminate()
-        }
         service = nil
     }
 
     private func failed(_ message: String) {
-        if test { exitTest(false) }
+        if test { return exitTest(false) }
         shutDown()
+        lastFailure = message
         state.stringValue = message
         state.toolTip = message
     }
 
-    private func exitTest(_ passed: Bool) -> Never {
+    private func exitTest(_ passed: Bool) {
+        guard !exiting else { return }
+        exiting = true
+        let child = service
         shutDown()
-        print(passed ? "Native preview and authenticated stop passed" : "Native preview smoke test failed")
-        exit(passed ? 0 : 1)
+        lifetime.retiring.notify(queue: .main) {
+            let ok = passed && child?.terminationReason == .exit && child?.terminationStatus == 0
+            print(ok ? "Native preview, authenticated stop and graceful shutdown passed" : "Native preview smoke test failed")
+            exit(ok ? 0 : 1)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -389,18 +518,31 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         return false;
         """
         webView.callAsyncJavaScript(check, arguments: [:], in: nil, in: .page) { result in
-            guard case .success(let ready) = result, ready as? Bool == true else { self.exitTest(false) }
+            guard case .success(let ready) = result, ready as? Bool == true else { return self.exitTest(false) }
             self.stop()
         }
     }
 
     func windowWillClose(_ notification: Notification) { shutDown() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !exiting {
+            exiting = true
+            shutDown()
+            lifetime.retiring.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
+    }
     func applicationWillTerminate(_ notification: Notification) { shutDown() }
 }
 
-let application = NSApplication.shared
-let desktop = Desktop()
-application.setActivationPolicy(.regular)
-application.delegate = desktop
-application.run()
+@main
+struct DesktopApplication {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        let desktop = Desktop()
+        _ = application.setActivationPolicy(.regular)
+        application.delegate = desktop
+        withExtendedLifetime(desktop) { application.run() }
+    }
+}

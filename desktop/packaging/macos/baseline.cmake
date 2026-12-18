@@ -1,0 +1,11 @@
+# Prevent local speech builds from inheriting a newer Mac's CPU extensions.
+if(NOT APPLE)
+  message(FATAL_ERROR "This configuration targets macOS")
+endif()
+set(GGML_NATIVE OFF CACHE BOOL "Do not tune for the build host" FORCE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  foreach(flag IN ITEMS AVX_VNNI AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16)
+    set(GGML_${flag} OFF CACHE BOOL "No advanced host CPU extensions" FORCE)
+  endforeach()
+endif()
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Audit generated CPU flags" FORCE)

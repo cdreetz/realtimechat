@@ -6,7 +6,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Current release status
 
-This branch has exercised real X11 applications, local voice recognition and playback, self-hosted planning and restartable workers. See the [measured results and remaining release checks](docs/validation.md) before enabling live control. The Mac build, OS permission flow and live OpenAI path require separate verification.
+This branch has exercised real X11 applications, local voice recognition and playback, self-hosted planning, a hosted Qwen preview exchange and restartable workers. See the [measured results and remaining release checks](docs/validation.md) before enabling live control. The Mac build, OS permission flow and live OpenAI path require separate verification.
 
 For platform-specific setup, see [building and checking the Mac app](packaging/macos/README.md) or [Linux release packaging](packaging/linux/README.md). A Linux archive includes `USAGE.md`, a runtime manifest and third-party notices.
 
@@ -64,7 +64,7 @@ A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_C
 - With `--api` and no local model, [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription) receives gated 24 kHz microphone audio including pre-roll. The default `RT_ASR_MODEL` is `gpt-live-transcribe`. An ASR override must support delta events and client commits.
 - The [streamed tool planner](https://developers.openai.com/api/docs/guides/function-calling) defaults to `RT_CHAT_MODEL=gpt-5.4-mini` in API mode. It can receive provisional or final text, recent turns and action results including app names, dictation and failures. An incomplete sentence can cause a speculative request even if you later stop. Setting `RT_CHAT_BASE_URL` explicitly enables a Chat Completions planner **even without** `--api`. For example, use `http://127.0.0.1:8001/v1` and set `RT_CHAT_MODEL` to a served model with streamed tool support. Custom endpoints use only `RT_CHAT_API_KEY`, never the OpenAI key by default.
 - The [Realtime audio output](https://developers.openai.com/api/docs/guides/realtime-conversations) connection uses `RT_VOICE_MODEL=gpt-realtime-2.1-mini`. It receives committed phrases, never speculative replies. This generative voice can deviate from the visible text. Disable **AI voice** for silent operation.
-- Background objectives and model replies are stored as plain JSON in a private directory. The [task guide](docs/ui.md) describes paths, retention and deletion. A custom worker endpoint receives only the submitted objective and that task's draft. Optional Piper runs on the host.
+- Background objectives and model replies are stored as plain JSON in a private directory. The [worker guide](docs/workers.md) describes paths, retention and deletion. A custom worker endpoint receives only the submitted objective and that task's draft. Optional Piper runs on the host.
 - When you approve an inspection, the planner can receive the app's visible button and menu labels, roles and short-lived handles. These observations are restricted to the current turn. Keep private content out of view before approving.
 - Live control can expose private windows on screen and insert text into applications that autosave or sync. Desktop summaries exclude titles, URLs, screenshots and document contents. The connection checks the loopback Host, browser Origin and a per-launch random token. Keep the printed link private.
 

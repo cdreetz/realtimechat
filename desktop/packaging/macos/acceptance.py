@@ -1,0 +1,257 @@
+"""Validate a trusted Mac release ZIP on a disposable, logged-in Mac."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import zipfile
+
+NAME = "Realtime Desktop.app"
+SMOKE = b"Native preview, authenticated stop and graceful shutdown passed"
+DEVELOPER = ("anchor apple generic and certificate leaf"
+             "[field.1.2.840.113635.100.6.1.13] exists")
+ACCESS_HINT = ("Use a logged-in test desktop. Verify Accessibility for the test launcher "
+               "and app in System Settings, restart them and rerun with --require-host.")
+HINTS = {
+    "arguments": "Run acceptance.py --help for the supported options.",
+    "platform": "Run on a logged-in macOS 13 or newer test host.",
+    "archive": "Use the original trusted ZIP from build.sh or release.sh and confirm its SHA-256.",
+    "extract": "Verify free space and the ZIP. Extract the original archive with ditto.",
+    "bundle": "Rebuild the app with build.sh. Check the bundle ID, versions, icon and microphone description.",
+    "signature": "Rebuild and sign both the launcher and helper. Keep the signed app intact when archiving.",
+    "notarization": "Use the final Developer ID release ZIP after notarization and stapling.",
+    "architecture": "Build the Mac app and helper for the architecture of the test process.",
+    "recognition": "Rebuild in a fresh CARGO_TARGET_DIR with the expected RT_LOCAL_ASR and CPU audit.",
+    "notices": "Rebuild the dependency inventory and include every listed notice with the app.",
+    "smoke": "Use an unlocked graphical session. Close other test copies and check the bundled helper and WebKit.",
+    "host": ACCESS_HINT,
+    "calculator": "Use the basic Calculator layout on the test desktop. Check Accessibility and retry.",
+    "cleanup": "Remove the temporary test copy after closing any remaining test processes.",
+}
+
+
+class Failure(Exception):
+    pass
+
+
+def require(condition):
+    if not condition:
+        raise Failure()
+
+
+class Options(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally echoes the invalid input. Keep the JSON path private.
+        raise Failure()
+
+
+def arguments(argv):
+    parser = Options(description=__doc__)
+    parser.add_argument("archive", type=Path, help="Trusted ZIP produced by build.sh or release.sh")
+    parser.add_argument("--sha256", help="Expected digest obtained separately from the trusted builder")
+    parser.add_argument("--expect-local-asr", action="store_true", help="Require the local Whisper build")
+    parser.add_argument("--require-notarized", action="store_true",
+                        help="Require Developer ID, stapling and Gatekeeper checks")
+    parser.add_argument("--require-host", action="store_true",
+                        help="Treat unavailable Accessibility as a test failure")
+    parser.add_argument("--live-calculator", action="store_true",
+                        help="Require host access, then open or focus Calculator and inspect buttons")
+    return parser.parse_args(argv)
+
+
+def inspect_archive(archive, expected):
+    digest = hashlib.sha256()
+    with archive.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    if expected is not None:
+        require(expected.lower() == digest.hexdigest())
+    with zipfile.ZipFile(archive) as package:
+        seen = set()
+        entries = package.infolist()
+        require(0 < len(entries) <= 50000)
+        require(sum(item.file_size for item in entries) <= 1024 ** 3)
+        for item in entries:
+            name = item.filename.rstrip("/")
+            parts = name.split("/")
+            require(item.orig_filename == item.filename and not item.flag_bits & 1)
+            require(parts[0] in (NAME, "__MACOSX") and "\\" not in name and ":" not in name)
+            require(all(p not in ("", ".", "..") for p in parts))
+            require(stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG, stat.S_IFDIR))
+            key = unicodedata.normalize("NFD", name).casefold()
+            require(key not in seen)
+            seen.add(key)
+        require(f"{NAME}/Contents/Info.plist" in package.namelist())
+    return digest.hexdigest()
+
+
+def inventory(resources, local):
+    rows = json.loads((resources / "third-party.json").read_bytes())
+    require(isinstance(rows, list) and rows)
+    names = set()
+    files = missing = 0
+    for row in rows:
+        name = row["crate"]
+        require(re.fullmatch(r"[a-zA-Z0-9_+.-]+", name) and name not in (".", ".."))
+        require(name not in names and isinstance(row["files"], list))
+        names.add(name)
+        if not row["files"]:
+            missing += 1
+        for file in row["files"]:
+            rel = Path(file)
+            require(rel.parts[:2] == ("notices", name) and ".." not in rel.parts)
+            require((resources / rel).is_file())
+            files += 1
+    require(files and any(name.startswith("whisper-rs-sys-") for name in names) == local)
+    return {"dependencies": len(names), "files": files, "without_notice_files": missing}
+
+
+def run(command, work, timeout=15, capture=None):
+    # Never inherit provider configuration, proxy credentials or DYLD overrides.
+    # Only inspect the fixed smoke marker and host denial reason in memory.
+    # Calculator output is discarded at the OS boundary.
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work)}
+    with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if capture == "smoke" else subprocess.DEVNULL,
+                          stderr=subprocess.PIPE if capture == "host" else subprocess.DEVNULL,
+                          start_new_session=True) as process:
+        try:
+            data, error = process.communicate(timeout=timeout)
+        except BaseException:
+            # Kill only the new process group. A hung smoke test must not leave
+            # a controller or helper running on a shared test host.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        return process.returncode, error if capture == "host" else data
+
+
+def check(command, work, **kwargs):
+    status, output = run(command, work, **kwargs)
+    require(status == 0)
+    return output
+
+
+def audit(app, work, options, report, stage):
+    contents = app / "Contents"
+    helper = contents / "Helpers/realtime-desktop"
+    launcher = contents / "MacOS/RealtimeDesktop"
+    resources = contents / "Resources"
+    stage("bundle")
+    require(app.is_dir() and not app.is_symlink() and not any(p.is_symlink() for p in app.rglob("*")))
+    require(helper.is_file() and launcher.is_file() and (resources / "Realtime.icns").stat().st_size)
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    require(info["CFBundleIdentifier"] == "com.cdreetz.RealtimeDesktop")
+    require(info["CFBundleExecutable"] == launcher.name and info["CFBundlePackageType"] == "APPL")
+    require(info["NSMicrophoneUsageDescription"].strip())
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["CFBundleShortVersionString"]))
+    require(re.fullmatch(r"[0-9]+", info["CFBundleVersion"]))
+    report.update(version=info["CFBundleShortVersionString"], build=info["CFBundleVersion"])
+
+    stage("signature")
+    verify = ["/usr/bin/codesign", "--verify", "--strict"]
+    check([*verify, helper], work)
+    check([*verify, "--deep", app], work)
+    if options.require_notarized:
+        stage("notarization")
+        for item in [app, helper]:
+            check([*verify, "--test-requirement=" + DEVELOPER, item], work)
+        check(["/usr/bin/xcrun", "stapler", "validate", app], work, timeout=60)
+        check(["/usr/sbin/spctl", "--assess", "--type", "execute", app], work, timeout=60)
+
+    stage("architecture")
+    arch = platform.machine()
+    require(arch in ("arm64", "x86_64"))
+    for item in [launcher, helper]:
+        check(["/usr/bin/lipo", item, "-verify_arch", arch], work)
+    report["architecture"] = arch
+
+    stage("recognition")
+    local = info.get("RTLocalASR", False)
+    require(isinstance(local, bool) and (local or not options.expect_local_asr))
+    require(info.get("RTWhisperBaselineVerified", False) is local)
+    report["local_asr"] = local
+
+    stage("notices")
+    report["inventory"] = inventory(resources, local)
+
+    stage("smoke")
+    output = check([launcher, "--smoke-test"], work, capture="smoke", timeout=45)
+    require(SMOKE in output.splitlines())
+
+    stage("host")
+    result, reason = run([helper, "--check-host"], work, capture="host")
+    denied = result == 1 and b"Accessibility denied." in reason
+    if denied and not (options.require_host or options.live_calculator):
+        report["checks"]["host"] = "unavailable"
+        report["hint"] = ACCESS_HINT
+    else:
+        require(result == 0)
+    if options.live_calculator:
+        stage("calculator")
+        check([helper, "--check-calculator"], work, timeout=30)
+
+
+def main(argv):
+    checks = {"notarization": "not_requested", "calculator": "not_requested"}
+    report = {"checks": checks, "status": "failed"}
+    current = "arguments"
+
+    def stage(name):
+        nonlocal current
+        if checks.get(current) == "running":
+            checks[current] = "passed"
+        current = name
+        checks[name] = "running"
+
+    try:
+        options = arguments(argv)
+        if options.live_calculator:
+            checks["calculator"] = "blocked"
+        if options.require_notarized:
+            checks["notarization"] = "blocked"
+        stage("platform")
+        require(sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0]) >= 13)
+        stage("archive")
+        require(options.archive.is_file() and options.archive.stat().st_size <= 1024 ** 3)
+        with tempfile.TemporaryDirectory(prefix="realtime-acceptance-") as tmp:
+            work = Path(tmp).resolve()
+            # Hash, validate and extract the same private copy even if a build
+            # process replaces the original ZIP while acceptance is running.
+            archive = work / "package.zip"
+            shutil.copyfile(options.archive, archive)
+            report["sha256"] = inspect_archive(archive, options.sha256)
+            stage("extract")
+            stage_dir = work / "extracted"
+            stage_dir.mkdir()
+            check(["/usr/bin/ditto", "-x", "-k", archive, stage_dir], work, timeout=60)
+            audit(stage_dir / NAME, work, options, report, stage)
+            stage("cleanup")
+        checks[current] = "passed"
+        report["status"] = "calculator_passed" if options.live_calculator else "preview_passed"
+        code = 0
+    except (Exception, KeyboardInterrupt):
+        # Never serialize child output, the archive path, raw exceptions or
+        # ambient system details. Each stage maps to a fixed recovery action.
+        checks[current] = "failed"
+        report.update(failed_check=current, hint=HINTS[current])
+        code = 1
+    print(json.dumps(report, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

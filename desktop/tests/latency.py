@@ -12,7 +12,7 @@ if not os.getenv("RT_WHISPER_MODEL") or not 1 <= trials <= 100:
     sys.exit("Set RT_WHISPER_MODEL to ggml-tiny.en.bin and choose 1–100 trials.")
 for trial in range(trials):
     run = subprocess.run(
-        ["sh", "tests/desktop.sh"], stdout=subprocess.PIPE,
+        ["sh", "tests/desktop.sh", *sys.argv[2:3]], stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, timeout=40
     )
     match = re.search(

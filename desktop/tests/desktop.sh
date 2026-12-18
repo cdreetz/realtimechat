@@ -15,5 +15,5 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- sh -ec '
         if xprop -root _NET_CLIENT_LIST_STACKING | grep -q WINDOW; then break; fi
         sleep 0.02
     done
-    python3 tests/desktop.py target/release/realtime-desktop
-'
+    python3 tests/desktop.py "$1"
+' sh "${1:-target/release/realtime-desktop}"

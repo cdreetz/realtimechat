@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core \
+            xdotool python3-pyatspi xvfb xauth x11-apps x11-utils xfonts-base openbox mousepad dbus-x11 at-spi2-core \
             libclang-dev cmake sox espeak-ng python3-websockets
           rustup target add aarch64-apple-darwin
           rustup component add clippy rustfmt
@@ -53,8 +53,12 @@ jobs:
           tar xzf target/packages/realtime-desktop-linux-x86_64.tar.gz -C "$stage"
           binary="$stage/realtime-desktop-linux-x86_64/realtime-desktop"
           cmp "$binary" target/dist-v3/release/realtime-desktop
+          RT_WHISPER_MODEL="$RUNNER_TEMP/tiny.en.bin" sh tests/desktop.sh "$binary"
           python3 tests/interruptions.py "$binary"
+          python3 tests/recovery.py "$binary"
+          python3 tests/soak.py --turns 10000 "$binary"
           sh tests/controls.sh "$binary"
+          sh tests/insert.sh "$binary"
           node tests/ui-work.cjs "$binary"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -79,12 +83,9 @@ jobs:
       - name: Build and validate the Mac application
         run: |
           RT_LOCAL_ASR=1 packaging/macos/build.sh
-          packaging/macos/smoke.sh
-          app=$(find dist -name 'Realtime Desktop.app' -type d -print -quit)
-          test -n "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
+          python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip --expect-local-asr
           mkdir -p target/packages
-          ditto -c -k --keepParent "$app" target/packages/realtime-desktop-mac.zip
+          cp dist/RealtimeDesktop-macOS.zip target/packages/realtime-desktop-mac.zip
           cd target/packages
           shasum -a 256 realtime-desktop-mac.zip > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

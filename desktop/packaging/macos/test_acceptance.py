@@ -1,0 +1,142 @@
+"""Offline tests of Mac acceptance logic. No real binaries or desktop access."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import plistlib
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import acceptance as app
+
+
+class Acceptance(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.zip = Path(work.name) / "private-user-supplied-path.zip"
+        self.cmds = []
+        self.info = {
+            "CFBundleIdentifier": "com.cdreetz.RealtimeDesktop",
+            "CFBundleExecutable": "RealtimeDesktop", "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "12", "CFBundleShortVersionString": "1.2.3",
+            "RTLocalASR": True, "RTWhisperBaselineVerified": True,
+            "NSMicrophoneUsageDescription": "Microphone",
+        }
+        self.rows = [{"crate": "whisper-rs-sys-0.1", "files": ["notices/whisper-rs-sys-0.1/LICENSE"]}]
+        self.smoke = app.SMOKE
+        self.host = (0, b"")
+        self.fail = None
+
+    def package(self, bad_entry=None):
+        root = app.NAME + "/Contents/"
+        with zipfile.ZipFile(self.zip, "w") as out:
+            out.writestr(root + "Info.plist", plistlib.dumps(self.info))
+            out.writestr(root + "MacOS/RealtimeDesktop", b"stub")
+            out.writestr(root + "Helpers/realtime-desktop", b"stub")
+            out.writestr(root + "Resources/Realtime.icns", b"icon")
+            out.writestr(root + "Resources/third-party.json", json.dumps(self.rows))
+            out.writestr(root + "Resources/notices/whisper-rs-sys-0.1/LICENSE", b"notice")
+            if bad_entry:
+                out.writestr(bad_entry, b"forbidden")
+
+    def simulate(self, command, work, **options):
+        self.cmds.append(command)
+        if self.fail and self.fail in command:
+            raise RuntimeError("private-user-supplied-path and raw diagnostic")
+        if command[0] == "/usr/bin/ditto":
+            with zipfile.ZipFile(command[-2]) as package:
+                package.extractall(command[-1])
+        if "--smoke-test" in command:
+            self.assertEqual(command[0], work / "extracted" / app.NAME / "Contents/MacOS/RealtimeDesktop")
+            return 0, self.smoke
+        if "--check-host" in command:
+            return self.host
+        if "--check-calculator" in command:
+            self.assertNotIn("capture", options)
+        return 0, None
+
+    def probe(self, *args, failure=None):
+        self.cmds.clear()
+        output = io.StringIO()
+        with patch.object(app.sys, "platform", "darwin"), \
+                patch.object(app.platform, "mac_ver", return_value=("15.0", "", "")), \
+                patch.object(app.platform, "machine", return_value="arm64"), \
+                patch.object(app, "run", side_effect=self.simulate), contextlib.redirect_stdout(output):
+            code = app.main([str(self.zip), *args])
+        body = output.getvalue()
+        self.assertNotIn("private-user", body)
+        self.assertNotIn("raw diagnostic", body)
+        self.assertNotIn(str(self.zip.parent), body)
+        report = json.loads(body)
+        self.assertEqual(report.get("failed_check"), failure, body)
+        self.assertEqual(code, int(failure is not None))
+        return report
+
+    def test_preview_is_default_and_denied_access_is_explicit(self):
+        self.package()
+        self.host = 1, b"Accessibility denied."
+        report = self.probe("--expect-local-asr")
+        self.assertEqual(report["status"], "preview_passed")
+        self.assertEqual(report["checks"]["host"], "unavailable")
+        self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
+        self.probe("--require-host", failure="host")
+        self.probe("--live-calculator", failure="host")
+        self.assertFalse(any("--check-calculator" in cmd for cmd in self.cmds))
+        self.host = 1, b"No WindowServer session. raw diagnostic"
+        self.probe(failure="host")
+
+    def test_explicit_calculator_follows_smoke_and_preflight(self):
+        self.package()
+        report = self.probe("--live-calculator", "--require-notarized")
+        self.assertEqual(report["status"], "calculator_passed")
+        self.assertEqual(report["checks"]["notarization"], "passed")
+        self.assertEqual([cmd[-1] for cmd in self.cmds[-3:]],
+                         ["--smoke-test", "--check-host", "--check-calculator"])
+        self.fail = "--check-calculator"
+        self.probe("--live-calculator", failure="calculator")
+
+    def test_authentication_requires_positive_smoke_marker(self):
+        self.package()
+        self.smoke = b"raw diagnostic"
+        self.probe("--live-calculator", failure="smoke")
+        self.assertFalse(any("--check-host" in cmd for cmd in self.cmds))
+        self.fail = "--smoke-test"
+        self.probe(failure="smoke")
+
+    def test_digest_paths_and_symlinks_rejected_before_extraction(self):
+        self.package()
+        self.probe("--sha256", "0" * 64, failure="archive")
+        self.assertFalse(self.cmds)
+        link = zipfile.ZipInfo(app.NAME + "/link")
+        link.external_attr = 0o120777 << 16
+        for entry in (app.NAME + "/../outside", link):
+            self.package(entry)
+            self.probe(failure="archive")
+            self.assertFalse(self.cmds)
+
+    def test_missing_cpu_audit_notice_or_signature_prevents_launch(self):
+        self.info.pop("RTWhisperBaselineVerified")
+        self.package()
+        self.probe(failure="recognition")
+        self.info["RTWhisperBaselineVerified"] = True
+        self.rows[0]["files"].append("notices/whisper-rs-sys-0.1/missing")
+        self.package()
+        self.probe(failure="notices")
+        self.fail = "/usr/bin/codesign"
+        self.probe(failure="signature")
+        self.assertFalse(any("--smoke-test" in cmd for cmd in self.cmds))
+
+    def test_api_only_archive_requires_matching_configuration(self):
+        self.info.pop("RTWhisperBaselineVerified")
+        self.info.pop("RTLocalASR")
+        self.rows.append({"crate": "serde-1", "files": []})
+        self.package()
+        self.probe("--expect-local-asr", failure="recognition")
+        self.probe(failure="notices")
+
+
+if __name__ == "__main__":
+    unittest.main()

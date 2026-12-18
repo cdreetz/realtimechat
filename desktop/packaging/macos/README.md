@@ -12,18 +12,49 @@ packaging/macos/smoke.sh
 packaging/macos/install.sh
 ```
 
-Use `RT_LOCAL_ASR=1 packaging/macos/build.sh` for the local recognition build. The app accepts the absolute path of a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. The smoke check launches the bundle in preview, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop. It does not contact an external model, enable microphone capture or change windows.
+The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller API-only build. The app accepts a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. The smoke check launches the bundle in preview, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not contact an external model, enable microphone capture or change windows.
 
 The installer verifies the signature and copies the app into `~/Applications`. Quit a previous installation and use `packaging/macos/install.sh --replace` to update it. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
+
+## Test the exact ZIP
+
+Use an isolated, unlocked Mac test account and a trusted ZIP. The check runs code from that ZIP. An ad hoc signature alone cannot authenticate the publisher. Supply a SHA-256 digest obtained independently from the builder when accepting a transferred artifact. Run the following from the desktop directory with Python 3 and the Xcode command line tools.
+
+```sh
+python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip --expect-local-asr
+```
+
+The script extracts a private copy with `ditto`. It verifies both signatures, host architecture, icon, microphone description, dependency inventory and every listed notice. A local Whisper build must include the signed record of the build-time CPU flag audit. The check does not rerun CMake or load a speech model. Omit `--expect-local-asr` to accept an API-only build.
+
+The extracted AppKit launcher must authenticate to its own server, remove the token from the URL, acknowledge Stop and exit cleanly. The script then runs the extracted helper's non-prompting `--check-host`. A normal Accessibility denial is reported as `unavailable` during preview. Add `--require-host` to fail on denial. Other preflight errors always fail.
+
+For a release check, use the final stapled ZIP and configure Accessibility on the isolated test host first. This next command **opens or focuses Calculator** and inspects supported buttons. It leaves Calculator open, presses no buttons and never sends labels to a model. It also requires Developer ID signatures, stapling and Gatekeeper acceptance. The system tools may contact Apple to validate trust. For an ad hoc live test, omit `--require-notarized`.
+
+```sh
+python3 packaging/macos/acceptance.py dist/RealtimeDesktop-macOS.zip \
+  --sha256 "$EXPECTED_SHA256" --expect-local-asr --require-notarized --live-calculator
+```
+
+Standard output contains a single JSON report with fixed check names, artifact metadata and a recovery hint on failure. Exit zero with `preview_passed` covers the preview path. Only `calculator_passed` confirms the optional helper inspection. Exit one identifies the failed check. The report excludes file paths, raw child logs, account names, addresses, session links and control labels. No screenshot or microphone recording is taken. The script passes no provider settings and removes the extracted copy on exit.
+
+Accessibility decisions can differ between a command-line test launcher and an app opened from Finder. Verify the installed app separately with **Check setup** and a microphone, then test an ordinary spoken request and global Stop. The offline tests in `python3 packaging/macos/test_acceptance.py` use simulated system tools and synthetic archives, so they can also run on a Linux build host.
 
 ## First session
 
 1. Open **Realtime Desktop** and try a typed request in preview. **Restart preview** returns to simulated actions, retaining the current model settings. Applying session settings replaces the server and clears the active conversation.
-2. Open **Session settings** with ⌘, to select speech and planning. In the recognition build, enter an absolute local model path for microphone input without an ASR service. To enable OpenAI, enter a key or use a saved key. Keychain storage is optional. With no key and no local model, the app accepts keyboard commands.
+2. Open **Session settings** with Command+comma to select speech and planning. In the recognition build, use **Choose local speech model** for microphone input without an ASR service. To enable OpenAI, enter a key or use a saved key. Keychain storage is optional. With no key and no local model, the app accepts keyboard commands.
 3. Use **Start mic** to request microphone access. If denied, use **Realtime Desktop → Microphone settings**. If macOS lists more than one app, choose the installed copy you launched. A denied request leaves keyboard control available.
-4. To change real windows, select **Enable live desktop control**. Grant the installed application access in **System Settings → Privacy & Security → Accessibility**. Add the app with the plus button if it is missing. Return to session settings and apply the change again. Reopen the app if macOS requires it. Check for **Live control** in the panel.
+4. To change real windows, select **Enable live desktop control**. Grant the installed application access in **System Settings → Privacy & Security → Accessibility**. Add the app with the plus button if it is missing. Return to session settings and apply the change again. Reopen the app if macOS requires it. The launcher checks the actual bundled helper with `--check-host` before enabling actions. A failed check keeps the app in preview. Verify **Live control** in the panel.
 5. Start with “Open Calculator”. Review control labels and destinations before approving inspection, activation or dictation. **Stop** in the toolbar or Control+Command+period stops the foreground turn, including the mic and pending approvals. The toolbar reports conflicts if another app owns this shortcut. Escape works in the panel. **Tasks** has individual cancellation controls for independent workers. Actions already handed to macOS may complete.
 6. Close the window or quit to end the host process. Tasks have durable state. Read [the panel guide](../../docs/ui.md) for retention, cancellation and retry behavior.
+
+## Check setup privately
+
+Open **Check setup** for the local permission state, the last helper access check, provider types and the last launch problem. No request goes to a provider during this check. The app translates the last part of the helper’s error stream into a fixed description and never displays the raw stream. The selectable summary excludes keys, file paths, addresses, task text and transcripts.
+
+If the task store is busy, close another session using the same account before restarting preview. If the recognition model cannot load, select a compatible file or clear the path in **Session settings**. If helper access failed, verify the installed copy in Accessibility settings and reopen it. A microphone permission grant applies to the Mac app. The embedded controller may still prompt when you choose **Start mic**.
+
+Restart and quit close the helper’s input pipe first. The launcher waits for exit off the UI thread before starting a replacement, sends a termination signal after 1.5 seconds if necessary and forces exit after three seconds if the process is still running.
 
 ## Secrets and routing
 
@@ -31,7 +62,7 @@ The launcher reads the session URL on a private stdout pipe. It only accepts an 
 
 An API key stays in the native session and child environment unless you choose to save it. The launcher never inserts the API key into JavaScript, process arguments, preferences or the session link. **Remove saved API key** deletes the app’s Keychain item and returns to preview. It does not revoke the service key. A key supplied separately in the launch environment is still available to that environment.
 
-Explicit environment overrides are intended for managed deployments. `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL`, `RT_CHAT_API_KEY`, `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL`, `RT_WORKER_API_KEY`, `RT_WARM_PLANNER`, `RT_ASR_MODEL`, `RT_VOICE_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL` pass through to the helper. `RT_WHISPER_MODEL` supplies the initial path for local recognition builds. A custom chat endpoint enables planning independently of the OpenAI checkbox. Use trusted endpoints and Python executables only. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. The smoke test ignores all provider configuration.
+Explicit environment overrides are intended for managed deployments. `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL`, `RT_CHAT_API_KEY`, `RT_WORKER_BASE_URL`, `RT_WORKER_MODEL`, `RT_WORKER_API_KEY`, `RT_STATE_DIR`, `RT_WARM_PLANNER`, `RT_ASR_MODEL`, `RT_VOICE_MODEL`, `RT_PIPER_PYTHON` and `RT_PIPER_MODEL` pass through to the helper. `RT_WHISPER_MODEL` supplies the initial path for local recognition builds. A custom chat endpoint enables planning independently of the OpenAI checkbox. Use trusted endpoints and Python executables only. With the OpenAI checkbox enabled and no entered key the app tries the active key, Keychain and then `OPENAI_API_KEY`. The smoke test ignores all provider configuration.
 
 ## Signed distribution
 

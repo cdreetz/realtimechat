@@ -32,19 +32,21 @@ export RT_CHAT_BASE_URL=http://127.0.0.1:8087/v1 RT_CHAT_MODEL=qwen
 export RT_WORKER_BASE_URL=http://127.0.0.1:8088/v1 RT_WORKER_MODEL=qwen
 export RT_PIPER_PYTHON=/opt/piper/bin/python3
 export RT_PIPER_MODEL=/models/en_US-ljspeech-medium.onnx
-export RT_WARM_PLANNER=1
+# Once per newly started model server, before accepting speech.
+./target/release/realtime-desktop --warm-planner
 ./target/release/realtime-desktop
 ```
 
-Omit the Piper variables for text-only replies. The Piper child receives framed text on stdin and emits 24 kHz PCM. It runs with a cleared environment in isolated Python mode, caps ONNX CPU threads and stays loaded across completed turns. A mid-phrase interruption drops the child to prevent stale audio. The next phrase can pay model startup cost. When local recognition and output are configured they take priority over the corresponding OpenAI streams.
+Omit the Piper variables for text-only replies. The Piper child receives framed text on stdin and emits 24 kHz PCM. It runs with a cleared environment in isolated Python mode, caps ONNX CPU threads and stays loaded across completed turns. On interruption, the [Piper supervisor](piper.md) discards audio for the old turn. It gives the in-flight request 120 ms to drain before replacing the worker. When local recognition and output are configured they take priority over the corresponding OpenAI streams.
 
 Use `--live` to allow changes to the host desktop. On Linux the process needs the intended X11 and accessibility sessions. On macOS, use the [bundle guide](../packaging/macos/README.md). A model server on a different machine needs a protected endpoint and its own authentication. Only the Rust process on the target desktop interacts with windows.
 
 ## Routing and failure behavior
 
-- A native grammar handles supported early actions after two agreeing hypotheses and a boundary. A small trained classifier can resolve additional final requests. Ambiguous requests may reach the planner. Common informational questions use a shorter prompt with tools disabled. A malformed or interrupted model tool stream fails closed.
-- `RT_WARM_PLANNER=1` sends one extra fixed greeting with tool definitions at launch, with a one-token output budget. It can incur charges. Set it only when the service benefits from prompt caching. Changes to provisional input can also cause extra inference work.
-- A worker uses the same client and credentials as the planner unless `RT_WORKER_BASE_URL` is set. A separately configured destination uses only `RT_WORKER_API_KEY`. The host never forwards a foreground key to a different worker URL. A new worker destination interrupts saved queued items until explicitly retried.
+- A native grammar handles supported early actions after two agreeing hypotheses and a boundary. A small trained classifier can resolve additional final requests. The driver restricts the tools offered and accepted on every request, including retries. Negation, quoted examples and indirect speech normally route to conversation without tools. Questions about open windows can request a summary. The heuristic covers English only and can misunderstand speech. A malformed or interrupted model tool stream fails closed.
+- For a self-hosted server, `--warm-planner` makes two requests with fixed text and exits. Add `--live` for the live tool prefix. This mode opens no control socket, reads no saved tasks and cannot execute actions. Both requests can incur charges. A successful response does not guarantee a cache hit.
+- `RT_WARM_PLANNER=1` sends one extra fixed greeting with tool definitions at launch, with a one-token output budget. It can incur charges. A cold CPU server can take several seconds to process this request while an incoming conversation waits. Leave it unset when using the separate warm-up command. Changes to provisional input can also cause extra inference work.
+- A worker uses the same client and credentials as the planner unless `RT_WORKER_BASE_URL` is set. A separately configured destination uses only `RT_WORKER_API_KEY`. The host never forwards a foreground key to a different worker URL. A changed worker endpoint or model interrupts saved queued items until explicitly retried. See [worker recovery](workers.md).
 - Up to two workers run, eight wait and 24 records are retained. Objectives are limited to 2,048 bytes and final outputs to 8,192 bytes. **Forget** makes room. The queue is locked to one process and uses an atomic replacement file with user-only permissions. Choose a private absolute `RT_STATE_DIR` to override its location. The state is unencrypted. Do not use secrets as task objectives.
 - Reconnecting restores task state. Restarting resumes queued items at the same destination. A running item becomes interrupted to avoid repeating a provider call. Cancelling drops the outstanding request and suppresses late results. Provider-side computation or billing can continue.
 
@@ -59,3 +61,7 @@ sh tests/providers.sh --repeat 8 --overlap-ms 800
 ```
 
 For a billable OpenAI-only preview check, use a fresh environment with the key and no provider overrides. Use `python3 tests/providers.py --api`. This path needs working transcription, Chat Completions tool use and Realtime audio access. An API fixture or a successful local model run cannot establish that the hosted models work.
+
+## Hosted planner smoke test
+
+With a trusted Chat Completions endpoint, set `RT_CHAT_BASE_URL` and `RT_CHAT_MODEL`. Supply `RT_CHAT_API_KEY` through a private runtime environment if needed. Run `python3 tests/cloud_planner.py` on an isolated test host. This sends a synthetic Calculator instruction with tool schemas and returns the simulated result to the model. Expect two billable requests. It uses a temporary task store, requires preview mode and checks the exact action and final reply. It does not test speech or a real window.

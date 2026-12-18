@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 [[ $(uname -s) == Darwin ]] || { echo "Use a Mac build host." >&2; exit 1; }
 src=packaging/macos
 export MACOSX_DEPLOYMENT_TARGET=13.0
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dist-macos}"
 mkdir -p dist
 temp=$(mktemp -d "$PWD/dist/.mac-build.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
@@ -15,10 +15,15 @@ contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Resources,Helpers} "$temp/Realtime.iconset"
 cp "$src/Info.plist" "$contents/Info.plist"
 args=(build --locked --release -p realtime-desktop)
-if [[ ${RT_LOCAL_ASR:-0} == 1 ]]; then
+case ${RT_LOCAL_ASR:-1} in
+    1)
+    export CMAKE_PROJECT_INCLUDE="$PWD/$src/baseline.cmake"
     args+=(--features local-asr)
     plutil -insert RTLocalASR -bool YES "$contents/Info.plist"
-fi
+    ;;
+    0) ;;
+    *) echo "Use RT_LOCAL_ASR=1 or RT_LOCAL_ASR=0." >&2; exit 1 ;;
+esac
 if [[ -n ${RT_VERSION:-} ]]; then
     [[ "$RT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected RT_VERSION=x.y.z" >&2; exit 1; }
     plutil -replace CFBundleShortVersionString -string "$RT_VERSION" "$contents/Info.plist"
@@ -29,6 +34,14 @@ if [[ -n ${RT_BUILD:-} ]]; then
 fi
 plutil -lint "$contents/Info.plist" "$src/Entitlements.plist"
 cargo "${args[@]}"
+triple=$(rustc -vV | awk '/^host: / {print $2}')
+[[ "$triple" == *-apple-darwin ]] || exit 1
+python3 packaging/notices.py "$contents/Resources" "$triple" "${RT_LOCAL_ASR:-1}"
+if [[ ${RT_LOCAL_ASR:-1} == 1 ]]; then
+    python3 "$src/check_cpu.py" "$CARGO_TARGET_DIR/release/build"
+    # Seal the successful build-time check into the signed bundle.
+    plutil -insert RTWhisperBaselineVerified -bool YES "$contents/Info.plist"
+fi
 install -m 755 "$CARGO_TARGET_DIR/release/realtime-desktop" "$contents/Helpers/realtime-desktop"
 swift=(xcrun --sdk macosx swiftc -swift-version 5 -O)
 "${swift[@]}" "$src/Session.swift" "$src/SessionTests.swift" -o "$temp/session-tests"
@@ -37,9 +50,9 @@ swift=(xcrun --sdk macosx swiftc -swift-version 5 -O)
 "$temp/icon" "$temp/Realtime.iconset"
 iconutil -c icns "$temp/Realtime.iconset" -o "$contents/Resources/Realtime.icns"
 xcrun --sdk macosx clang -O2 -c "$src/HotKey.c" -o "$temp/HotKey.o"
-"${swift[@]}" -import-objc-header "$src/HotKey.h" \
+"${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$temp/HotKey.o" \
-    -framework WebKit -framework AppKit -framework Carbon -framework Security \
+    -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 identity=${RT_SIGN_IDENTITY:--}
 sign=(codesign --force --sign "$identity" --options runtime)

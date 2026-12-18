@@ -1,0 +1,29 @@
+Fresh resident planner, no startup warming
+TRIAL {"final_to_token_ms": 109.19091300002037, "final_to_pcm_ms": 414.66287200000806, "final_to_reply_ms": 281.9632119999369, "model_to_action_ms": 5218.575857999895}
+TRIAL {"final_to_token_ms": 48.8331560000006, "final_to_pcm_ms": 348.9020120000532, "final_to_reply_ms": 227.68928000004962, "model_to_action_ms": 684.2700229999537}
+TRIAL {"final_to_token_ms": 24.210498000229563, "final_to_pcm_ms": 316.11796500010314, "final_to_reply_ms": 200.46430299998974, "model_to_action_ms": 584.7458809998898}
+final_to_token_ms median 48.8 p95 109.2
+final_to_pcm_ms median 348.9 p95 414.7
+final_to_reply_ms median 227.7 p95 282.0
+model_to_action_ms median 684.3 p95 5218.6
+Separate startup priming on fresh planner, workers already active, 5 final only then 5 with 800 ms stable partial
+Desktop warm-up completed in 4481 ms.
+Conversation warm-up completed in 436 ms.
+TRIAL {"final_to_token_ms": 106.81425599977956, "final_to_pcm_ms": 364.7438639995926, "final_to_reply_ms": 281.7399029995613, "model_to_action_ms": 889.6017269998993}
+TRIAL {"final_to_token_ms": 0.11210499997105217, "final_to_pcm_ms": 280.7049120001466, "final_to_reply_ms": 173.98178199982794, "model_to_action_ms": 614.2084230000364}
+TRIAL {"final_to_token_ms": 27.291469999909168, "final_to_pcm_ms": 309.63201299982757, "final_to_reply_ms": 220.6042399998296, "model_to_action_ms": 591.3147369997205}
+TRIAL {"final_to_token_ms": 25.386023999999452, "final_to_pcm_ms": 287.83284100018136, "final_to_reply_ms": 197.99144199987495, "model_to_action_ms": 551.2225110001054}
+TRIAL {"final_to_token_ms": 23.754327000006015, "final_to_pcm_ms": 256.4160250003624, "final_to_reply_ms": 198.01952100033304, "model_to_action_ms": 531.3210240001354}
+final_to_token_ms median 25.4 p95 106.8
+final_to_pcm_ms median 287.8 p95 364.7
+final_to_reply_ms median 198.0 p95 281.7
+model_to_action_ms median 591.3 p95 889.6
+TRIAL {"final_to_token_ms": 27.11237199991956, "final_to_pcm_ms": 291.0740040001656, "final_to_reply_ms": 216.41411400014476, "model_to_action_ms": 0.0783880000199133}
+TRIAL {"final_to_token_ms": 26.649070999610558, "final_to_pcm_ms": 294.9158979999993, "final_to_reply_ms": 204.7533449999719, "model_to_action_ms": 0.12223900012031663}
+TRIAL {"final_to_token_ms": 27.442687999609916, "final_to_pcm_ms": 274.40295399992465, "final_to_reply_ms": 213.45789499991952, "model_to_action_ms": 0.08667000020068372}
+TRIAL {"final_to_token_ms": 23.720710000361578, "final_to_pcm_ms": 287.34474500015494, "final_to_reply_ms": 200.58365700015202, "model_to_action_ms": 0.08156300009432016}
+TRIAL {"final_to_token_ms": 25.0661410000248, "final_to_pcm_ms": 274.5169019999594, "final_to_reply_ms": 209.82801399986784, "model_to_action_ms": 0.0880909997249546}
+final_to_token_ms median 26.6 p95 27.4
+final_to_pcm_ms median 287.3 p95 294.9
+final_to_reply_ms median 209.8 p95 216.4
+model_to_action_ms median 0.1 p95 0.1

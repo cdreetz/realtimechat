@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct SessionTests {
-    static func main() {
+    static func main() throws {
         let key = String(repeating: "Ab19", count: 10)
         let root = "http://127.0.0.1:31415/"
         let suffix = "#token=" + key
@@ -19,6 +19,38 @@ import Foundation
         for bad in ["", "#token=small", suffix + ".", suffix + "&other=1", suffix + "\n", suffix + "%41"] {
             precondition(Session(root + bad) == nil)
         }
-        print("Session origin, token and navigation tests passed")
+        let confidential = "/Users/private/customer.pdf?token=" + key
+        let issues: [(String, StartupIssue)] = [
+            ("Another process owns the task store.", .conflict),
+            ("Cannot create task directory.", .storage),
+            ("Loading speech model failed", .model),
+            ("Cannot launch local Piper voice.", .voice),
+            ("Invalid model endpoint.", .planner),
+            ("No WindowServer session.", .access),
+            ("--api requires OPENAI_API_KEY", .api),
+            ("Unrecognized message", .unknown)
+        ]
+        for (hint, expected) in issues {
+            let issue = StartupIssue.classify(hint + " " + confidential)
+            precondition(issue == expected)
+            precondition(!issue.rawValue.contains(key) && !issue.rawValue.contains("customer.pdf"))
+        }
+        let lifetime = ChildLifetime()
+        for command in ["/bin/cat", "/bin/sleep"] {
+            let child = Process()
+            let input = Pipe()
+            child.executableURL = URL(fileURLWithPath: command)
+            let ignoresEOF = command.hasSuffix("sleep")
+            child.arguments = ignoresEOF ? ["10"] : []
+            child.standardInput = input
+            child.standardOutput = FileHandle.nullDevice
+            try child.run()
+            lifetime.finish(child, input: input)
+            precondition(lifetime.retiring.wait(timeout: .now() + 5) == .success)
+            precondition(!child.isRunning)
+            precondition(child.terminationReason == (ignoresEOF ? .uncaughtSignal : .exit))
+            if !ignoresEOF { precondition(child.terminationStatus == 0) }
+        }
+        print("Origin, navigation, private diagnostics and graceful/forced helper shutdown passed")
     }
 }
