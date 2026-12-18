@@ -927,6 +927,29 @@ async function test() {
     await nativeStop(80);
     assert.deepEqual(commands.slice(disconnect), [{ type: "mic_prepare", id: lost }, { type: "ack_stop", id: 80 }]);
     assert.ok((await tracks()).every(state => state === "ended"));
+
+    // Reconnected panels can receive every Chrome mode. Keep explicit
+    // placement, pinned follow-ups and fresh window creation distinct.
+    const chrome = [
+      ["open", "Open Chrome"],
+      ["new_window", "Open a new Chrome window"],
+      ["pair", "Open two new Chrome windows side by side"],
+      [{ new_window_at: "left" }, "Open a new Chrome window on the left"],
+      [{ open_at: "bottom_right" }, "Open Chrome on the bottom right"],
+      [{ new_window_at: "maximize" }, "Open a new Chrome window and maximize it"],
+      [{ place: "top_right" }, "Move the existing Chrome window to the top right"],
+      [{ follow: "right" }, "Move the same Chrome window to the right"],
+      [{ follow: "maximize" }, "Maximize the same Chrome window"],
+      [{ unknown_mode: "left" }, "Chrome window action"]
+    ];
+    for (const [index, [mode]] of chrome.entries()) {
+      const action = { kind: "chrome", mode };
+      for (const status of ["running", "done"]) {
+        send({ type: "action", id: 200 + index, action, status, ms: 1 });
+      }
+    }
+    await fence("Chrome receipts");
+    assert.deepEqual(await page.locator("#steps .done strong").allTextContents(), chrome.map(([, label]) => label));
     assert.deepEqual(errors, []);
     console.log("Mic restart, spoken Stop at desktop and 375px, native Stop, permission, freeze, history cache, delayed close, heartbeat, private preflight, speech recovery and typed follow-ups passed.");
   } finally {

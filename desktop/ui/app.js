@@ -546,12 +546,35 @@ function message({ type, text, final }) {
   });
 }
 
+function placementLabel(target, layout) {
+  return layout === "maximize" ? "Maximize " + target : "Move " + target + " to the " + layout.replace("_", " ");
+}
+
+function chromeLabel(mode) {
+  if (mode === "open") return "Open Chrome";
+  if (mode === "new_window") return "Open a new Chrome window";
+  if (mode === "pair") return "Open two new Chrome windows side by side";
+  // The layout modes are tagged objects. A follow-up only refers to the
+  // previous verified window and must never look like another launch.
+  if (typeof mode === "object" && mode && Object.keys(mode).length === 1) {
+    const [kind, layout] = Object.entries(mode)[0];
+    if (["left", "right", "top_left", "top_right", "bottom_left", "bottom_right", "maximize"].includes(layout)) {
+      if (kind === "place") return placementLabel("the existing Chrome window", layout);
+      if (kind === "follow") return placementLabel("the same Chrome window", layout);
+      if (kind === "open_at" || kind === "new_window_at") {
+        const launch = kind === "open_at" ? "Open Chrome" : "Open a new Chrome window";
+        return launch + (layout === "maximize" ? " and maximize it" : " on the " + layout.replace("_", " "));
+      }
+    }
+  }
+  return "Chrome window action";
+}
+
 function describe(action) {
   const app = action.app ? action.app[0].toUpperCase() + action.app.slice(1) : "";
   const target = action.target === "it" ? "the last window" : action.target;
   switch (action.kind) {
-    case "chrome": return action.mode === "pair" ? "Open two new Chrome windows side by side" :
-      action.mode === "new_window" ? "Open a new Chrome window" : "Open Chrome";
+    case "chrome": return chromeLabel(action.mode);
     case "look": return "Answer a screen question";
     case "point": return "Locate a visible button";
     case "press_visual": return "Press the matched button";
@@ -562,10 +585,10 @@ function describe(action) {
     case "press_control": return "Press control " + action.number;
     case "list_windows": return "List visible windows";
     case "focus_window": return "Focus " + target;
-    case "place_window": return action.layout === "maximize" ? "Maximize " + target : "Move " + target + " to the " + action.layout.replace("_", " ");
+    case "place_window": return placementLabel(target, action.layout);
     case "open_app": return "Open " + app;
     case "focus_app": return "Focus " + app;
-    case "snap_window": return action.layout === "maximize" ? "Maximize " + app : "Move " + app + " to the " + action.layout.replace("_", " ");
+    case "snap_window": return placementLabel(app, action.layout);
     case "type_text": return "Type in " + app;
     case "inspect_ui": return "Inspect " + app + " controls";
     case "activate_control": return "Activate a control in " + app;

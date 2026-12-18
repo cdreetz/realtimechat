@@ -89,6 +89,7 @@ setsid --wait python3 tests/launcher_exit.py
 setsid --wait python3 tests/controller_timeout.py
 python3 tests/launch_scope.py
 python3 tests/desktop_awareness.py target/release/realtime-desktop
+python3 tests/chrome_layout.py target/release/realtime-desktop
 python3 tests/awareness_live.py target/release/realtime-desktop
 python3 tests/awareness_live.py target/release/realtime-desktop --corners
 python3 tests/awareness_live.py target/release/realtime-desktop --delayed-focus
