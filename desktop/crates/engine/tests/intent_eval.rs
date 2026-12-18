@@ -338,6 +338,65 @@ fn no_control_hint_without_a_populated_live_window_list() {
 }
 
 #[test]
+fn desktop_visibility_speaks_the_inventory_status_but_never_window_names() {
+    const EMPTY: &str = "No visible app windows found.";
+    const WINDOWS: &str = "1. PrivateApp (focused)";
+    for limited in [false, true] {
+        for screen in [false, true] {
+            let mut engine = Engine::new(true)
+                .with_live_guidance(true)
+                .with_available_tools(true, screen, false)
+                .with_launch_guidance(limited);
+            for detail in [WINDOWS, EMPTY] {
+                engine.push(Input::SpeechStart, 0);
+                let actions = engine.push(
+                    Input::Transcript {
+                        text: "Can you see my desktop?".into(),
+                        is_final: true,
+                    },
+                    1,
+                );
+                let [Effect::Execute {
+                    id,
+                    action: Action::ListWindows,
+                    early: false,
+                }] = actions[..]
+                else {
+                    panic!("{actions:?}");
+                };
+                assert!(engine.private_input());
+                let reply = engine.push(
+                    Input::ActionResult {
+                        id,
+                        ok: true,
+                        detail: detail.into(),
+                    },
+                    2,
+                );
+                let [Effect::Reply { text }, Effect::Speak { text: spoken }, Effect::Done] =
+                    reply.as_slice()
+                else {
+                    panic!("{reply:?}");
+                };
+                if detail == EMPTY {
+                    assert_eq!(text, EMPTY);
+                    assert_eq!(spoken, EMPTY);
+                    continue;
+                }
+                assert!(text.contains(WINDOWS));
+                assert!(!spoken.contains("PrivateApp"));
+                for answer in [text, spoken] {
+                    assert!(answer.contains("without reading screen contents"));
+                    assert_eq!(answer.contains("What am I looking at?"), screen);
+                    assert_eq!(answer.contains("before sharing"), screen);
+                    assert_eq!(answer.contains("Inspect window one"), !limited);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn failed_or_withdrawn_desktop_questions_do_not_invent_observations() {
     let mut engine = Engine::new(true).with_live_guidance(true);
     for phrase in [

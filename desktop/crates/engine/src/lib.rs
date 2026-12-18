@@ -1159,7 +1159,16 @@ impl Engine {
             self.finish(out);
             return;
         }
-        let populated = !response.is_empty() && response != "No visible app windows found.";
+        const EMPTY_WINDOWS: &str = "No visible app windows found.";
+        let empty_inventory = response == EMPTY_WINDOWS;
+        let populated = !response.is_empty() && !empty_inventory;
+        // Only this fixed explanation may be spoken. The window list itself
+        // stays in the panel, even when a separate image review is available.
+        let visibility_hint = if self.screen_review {
+            "I checked the window list without reading screen contents. Ask “What am I looking at?” to review a screenshot before sharing it."
+        } else {
+            "This checks window names and focus, without reading screen contents."
+        };
         const INSPECT_HINT: &str = " Say “Inspect window one” to check available controls.";
         if !self.turn.failed {
             match self.turn.intent.question {
@@ -1200,14 +1209,9 @@ impl Engine {
                         "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents."
                     }.into();
                 }
-                Some(intent::Question::Visibility) if !response.is_empty() => {
-                    let hint = if self.screen_review {
-                        "For screen contents, ask “What am I looking at?” and review the screenshot."
-                    } else {
-                        "This checks window names and focus, without reading screen contents."
-                    };
-                    response = format!("{hint} {response}");
-                    if populated && !self.limited {
+                Some(intent::Question::Visibility) if populated => {
+                    response = format!("{visibility_hint} {response}");
+                    if !self.limited {
                         response.push_str(INSPECT_HINT);
                     }
                 }
@@ -1320,15 +1324,14 @@ impl Engine {
                 _ if self.turn.failed => {
                     "I couldn’t complete that window request. Check the panel."
                 }
+                Action::ListWindows if self.live && empty_inventory => EMPTY_WINDOWS,
                 _ if matches!(
                     self.turn.intent.question,
                     Some(intent::Question::Visibility)
                 ) =>
                 {
-                    if self.live && self.screen_review {
-                        "I listed visible windows. For screen contents, ask what you're looking at and review the screenshot."
-                    } else if self.live {
-                        "The panel shows visible windows and focus when available. I haven't read the screen contents."
+                    if self.live {
+                        visibility_hint
                     } else if self.mac_tools {
                         "Preview is on. I haven’t read your desktop. Choose Launch only in Session settings and ask me to list your windows."
                     } else {
@@ -1336,9 +1339,6 @@ impl Engine {
                     }
                 }
                 _ if !self.live => "Preview only. I haven’t accessed your windows.",
-                Action::ListWindows if response == "No visible app windows found." => {
-                    "No visible app windows found."
-                }
                 Action::ListWindows if self.limited => {
                     "The visible windows are listed in the panel."
                 }
