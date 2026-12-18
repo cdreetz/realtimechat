@@ -1,4 +1,5 @@
 """Run the private inference stack as one supervised Linux service."""
+import asyncio
 import ctypes
 import os
 from pathlib import Path
@@ -10,6 +11,14 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+# Includes cold CUDA initialization and the gateway's 90 s worker wait.
+# Installation and weight verification happen before the supervisor starts.
+STARTUP_SECONDS = 180
+PROBE_SECONDS = 2
+PROBE_INTERVAL = 5
+MAX_MISSES = 3
 
 
 class ConfigurationError(Exception):
@@ -137,6 +146,66 @@ def shutdown(children):
     print("Timed out reaping inference workers.", file=sys.stderr)
 
 
+async def probe(role, port):
+    # Probe only local HTTP responsiveness. The gateway's authentication
+    # middleware returns 401 before looking up any local or hosted models.
+    # Never send a credential, follow a redirect, or use a proxy here.
+    path, status = ("/v1/health", b"401") if role == "gateway" else ("/health", b"200")
+    reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=4096)
+    try:
+        writer.write((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                      "Connection: close\r\n\r\n").encode("ascii"))
+        await writer.drain()
+        headers = await reader.readuntil(b"\r\n\r\n")
+        line = headers.split(b"\r\n", 1)[0].split(b" ", 2)
+        return len(line) >= 2 and line[0] in (b"HTTP/1.0", b"HTTP/1.1") and line[1] == status
+    finally:
+        writer.close()
+
+
+async def watchdog(role, port):
+    deadline = time.monotonic() + STARTUP_SECONDS
+    misses = 0
+    while True:
+        try:
+            healthy = await asyncio.wait_for(probe(role, port), PROBE_SECONDS)
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            healthy = False
+        if healthy:
+            deadline = None
+            misses = 0
+        elif deadline is not None:
+            if time.monotonic() >= deadline:
+                return "startup timed out"
+        else:
+            misses += 1
+            if misses >= MAX_MISSES:
+                return "failed consecutive local HTTP probes"
+        await asyncio.sleep(PROBE_INTERVAL)
+
+
+async def monitor(children, ports, stopping):
+    # Probes run independently. A slow listener cannot delay detecting a
+    # sibling's exit or handling a shutdown signal.
+    checks = {role: asyncio.create_task(watchdog(role, ports[role])) for role in children}
+    try:
+        while not stopping():
+            for role, proc in children.items():
+                code = proc.poll()
+                if code is not None:
+                    print(f"{role} exited with status {code}. Stopping inference.", file=sys.stderr)
+                    return 1
+                if checks[role].done():
+                    print(f"{role} {checks[role].result()}. Stopping inference.", file=sys.stderr)
+                    return 1
+            await asyncio.sleep(0.1)
+        return stopping()
+    finally:
+        for check in checks.values():
+            check.cancel()
+        await asyncio.gather(*checks.values(), return_exceptions=True)
+
+
 def run(variant=None):
     if sys.platform != "linux":
         raise ConfigurationError("Use a Linux NVIDIA inference host.")
@@ -176,6 +245,10 @@ def run(variant=None):
         "RT_PIPER_MODEL": voice,
         **hosted,
     }
+    port = gateway_env["RT_GATEWAY_PORT"]
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ConfigurationError("RT_GATEWAY_PORT must be a fixed port between 1 and 65535.")
+    ports = {"gateway": int(port)}
     if "RT_GATEWAY_STATE_DIR" in os.environ:
         directory = os.environ["RT_GATEWAY_STATE_DIR"]
         if not os.path.isabs(directory):
@@ -212,6 +285,7 @@ def run(variant=None):
                 # even when foreground completions use Prime Inference.
                 if hosted and role == "chat":
                     continue
+                ports[role] = port
                 key = secrets.token_hex(32)
                 keyfile = Path(state) / (role + ".key")
                 keyfile.write_text(key + "\n", encoding="ascii")
@@ -233,14 +307,7 @@ def run(variant=None):
                 ], {})
             if not stopping:
                 launch("gateway", [gateway, *profile], gateway_env)
-            while not stopping:
-                for role, proc in children.items():
-                    code = proc.poll()
-                    if code is not None:
-                        print(f"{role} exited with status {code}. Stopping inference.", file=sys.stderr)
-                        return 1
-                time.sleep(0.1)
-            return stopping
+            return asyncio.run(monitor(children, ports, lambda: stopping))
         finally:
             shutdown(children)
 

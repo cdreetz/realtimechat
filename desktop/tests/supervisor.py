@@ -1,4 +1,4 @@
-"""Linux-only lifecycle checks. No model, network, CUDA, or voice dependencies."""
+"""Linux-only lifecycle checks with disposable loopback listeners and no models."""
 import argparse
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ FAKE = r'''#!/usr/bin/python3 -I
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import time
 
@@ -79,7 +80,72 @@ if (root / "stubborn").exists():
         role = "piper"
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
 (root / (role + ".pid")).write_text(str(os.getpid()))
+mode = root / "watchdog"
+if mode.exists():
+    scenario = mode.read_text()
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    port = server.getsockname()[1]
+    marker = root / (role + ".port")
+    tmp = marker.with_suffix(".part")
+    tmp.write_text(str(port))
+    tmp.rename(marker)
+    history = ""
+    while True:
+        conn, _ = server.accept()
+        with conn:
+            conn.settimeout(5)
+            data = b""
+            while not data.endswith(b"\r\n\r\n"):
+                chunk = conn.recv(1024)
+                assert chunk and len(data) < 2048
+                data += chunk
+            path = "/v1/health" if role == "gateway" else "/health"
+            # Exact request shape excludes credentials and user input.
+            assert data == (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                            "Connection: close\r\n\r\n").encode("ascii")
+            status = "401 Unauthorized" if role == "gateway" else "200 OK"
+            event = "+"
+            if role == "gateway" and scenario in ("cold-hang", "stop-hung"):
+                event = "!"
+            if role == "worker" and scenario == "hot-hang":
+                # First two failures recover. Only the consecutive stalls
+                # after the second success should take down the stack.
+                if len(history) in (1, 2):
+                    status, event = "503 Not Ready", "-"
+                elif len(history) >= 4:
+                    event = "!"
+            history += event
+            (root / (role + ".seen")).write_text(history)
+            if event == "!":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Private: " + credential.encode())
+                try:
+                    assert conn.recv(1) == b""
+                except ConnectionResetError:
+                    pass
+            else:
+                conn.sendall(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
 time.sleep(30)
+'''
+
+
+# Only this isolated test harness shortens timers and redirects local ports.
+# The packaged entrypoints accept neither overrides nor external probe URLs.
+WATCHDOG = r'''
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import supervisor
+supervisor.STARTUP_SECONDS = 2
+supervisor.PROBE_INTERVAL = 0.12
+supervisor.PROBE_SECONDS = 30 if Path("watchdog").read_text() == "stop-hung" else 0.2
+original = supervisor.probe
+async def fixture(role, port):
+    assert port == {"chat": 8087, "worker": 8088, "gateway": 9041}[role]
+    return await original(role, int(Path(role + ".port").read_text()))
+supervisor.probe = fixture
+sys.exit(supervisor.run())
 '''
 
 
@@ -104,9 +170,12 @@ def exercise(root, event, *, variant=None, override=None):
                RT_PIPER_MODEL=str(root / "voice.onnx"), UNRELATED_KEY=token,
                RT_MANAGED_PROFILE="prime-small-en-v1")
     roles = ["chat", "worker", "gateway"]
-    invalid = event in ("symlink", "ambiguous", "same-key", "missing-model",
+    watch = event in ("cold-hang", "hot-hang", "stop-hung")
+    invalid = event in ("symlink", "ambiguous", "same-key", "missing-model", "port-zero",
                         "invalid-team", "insecure", "link", "override", "missing-key")
-    if isinstance(event, str) and event not in ("symlink", "crash"):
+    if event == "port-zero":
+        env["RT_GATEWAY_PORT"] = "0"
+    if isinstance(event, str) and not watch and event not in ("symlink", "crash", "port-zero"):
         roles.remove("chat")
         provider = root / "provider"
         provider.write_text((token if event == "same-key" else provider_key) + "\n")
@@ -133,6 +202,9 @@ def exercise(root, event, *, variant=None, override=None):
         keyfile.rename(root / "original")
         keyfile.symlink_to(root / "original")
     command = ["/bin/bash", "-x", ENTRY]
+    if watch:
+        (root / "watchdog").write_text(event)
+        command = ["/usr/bin/python3", "-I", "-B", "-c", WATCHDOG, str(ENTRY.parent)]
     if variant:
         # Reproduce bootstrap's paths and inherited directory descriptor
         # without downloading weights or requiring a CUDA host.
@@ -186,7 +258,12 @@ def exercise(root, event, *, variant=None, override=None):
                 time.sleep(0.025)
             if event == "crash":
                 os.kill(pids["gateway"], signal.SIGKILL)
-            else:
+            elif event == "stop-hung":
+                while not (root / "gateway.seen").exists():
+                    assert service.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.025)
+                service.send_signal(signal.SIGTERM)
+            elif not watch:
                 service.send_signal(signal.SIGTERM if event == "hosted" else event)
         out, err = service.communicate(timeout=8)
         assert token.encode() not in out + err and b"private diagnostic" not in out + err
@@ -195,6 +272,14 @@ def exercise(root, event, *, variant=None, override=None):
             assert service.returncode and not list(root.glob("*.pid"))
         elif event == "crash":
             assert service.returncode == 1 and b"gateway exited with status -9" in err
+        elif event == "cold-hang":
+            assert service.returncode == 1 and b"gateway startup timed out" in err
+            assert (root / "gateway.seen").read_text().startswith("!")
+        elif event == "hot-hang":
+            assert service.returncode == 1 and b"worker failed consecutive local HTTP probes" in err
+            assert (root / "worker.seen").read_text() == "+--+!!!"
+        elif event == "stop-hung":
+            assert service.returncode == 128 + signal.SIGTERM
         else:
             assert service.returncode == 128 + (signal.SIGTERM if event == "hosted" else event)
             if event == "hosted":
@@ -229,6 +314,7 @@ if __name__ == "__main__":
         assert result.returncode and b"RT_REQUIRE_CUDA requires a CUDA gateway build" in result.stderr
         print("CPU gateway rejected before model loading.")
     for scenario in ("symlink", signal.SIGHUP, signal.SIGTERM, signal.SIGINT, "crash",
+                     "port-zero", "cold-hang", "hot-hang", "stop-hung",
                      "hosted", "ambiguous", "same-key", "missing-model", "invalid-team",
                      "insecure", "link", "override", "missing-key"):
         with tempfile.TemporaryDirectory(prefix="supervisor test ") as work:
