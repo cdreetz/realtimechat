@@ -13,6 +13,9 @@ pub(crate) struct Intent {
     pub settled: usize,
     pub complete: bool,
     pub question: Option<Question>,
+    /// Only the final, standalone pronoun grammar can borrow a previous
+    /// built-in app. A named placement is independent even for the same app.
+    pub(super) previous_app: bool,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -360,7 +363,10 @@ fn placed_followup(recent: Option<WindowRef>, layout: Layout) -> Intent {
         ..Intent::default()
     };
     match recent {
-        Some(WindowRef::App(app)) => result.actions.push(Action::SnapWindow { app, layout }),
+        Some(WindowRef::App(app)) => {
+            result.previous_app = true;
+            result.actions.push(Action::SnapWindow { app, layout });
+        }
         Some(WindowRef::Native) => result.actions.push(Action::PlaceWindow {
             target: "it".into(),
             layout,

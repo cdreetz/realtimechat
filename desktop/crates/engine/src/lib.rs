@@ -218,13 +218,21 @@ struct Plan {
     bytes: usize,
 }
 
+/// A logical receipt, never a native handle. The driver must resolve this
+/// exact ID or decline the dependent move, never select another window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSource {
+    Foreground(u64),
+    Parallel(u64),
+}
+
 /// Session-local evidence from a host reply. A failed operation may
 /// explain a clarification, but cannot authorize a later window move.
 #[derive(Clone, Copy)]
 struct WindowResult {
     target: intent::WindowRef,
     at: u64,
-    ok: bool,
+    source: Option<WindowSource>,
 }
 
 // A split request can finish speaking before its host receipt arrives.
@@ -248,6 +256,7 @@ struct Turn {
     text: String,
     intent: Intent,
     placement: Option<placement::Observation>,
+    placement_observed: bool,
     placement_revised: bool,
     timing: speculation::Timing,
     speculations: usize,
@@ -258,14 +267,36 @@ struct Turn {
     rounds: usize,
     pending: VecDeque<Action>,
     active: Option<u64>,
+    active_placement: Option<WindowSource>,
     withdrawn: Option<Action>,
     attempted: Vec<Action>,
     last_result: Option<String>,
     previous_window: Option<WindowResult>,
-    window_result: Option<WindowResult>,
+    // Bounded by MAX_ACTIONS. A non-window response clears the latest
+    // reference but not earlier same-turn receipts for a named correction.
+    window_results: Vec<Option<WindowResult>>,
     failed: bool,
     phrases: Phrases,
     output_bytes: usize,
+}
+
+impl Turn {
+    fn window_result(&self) -> Option<WindowResult> {
+        self.window_results.last().copied().flatten()
+    }
+
+    fn placement_source(&self, app: App) -> Option<WindowSource> {
+        let target = intent::WindowRef::App(app);
+        if self.intent.previous_app {
+            return self.previous_window.filter(|r| r.target == target)?.source;
+        }
+        self.window_results
+            .iter()
+            .rev()
+            .flatten()
+            .find(|r| r.target == target)?
+            .source
+    }
 }
 
 pub struct Engine {
@@ -350,7 +381,7 @@ impl Engine {
             self.turn.previous_window = Some(WindowResult {
                 target: intent::WindowRef::App(app),
                 at: started_ms,
-                ok: false,
+                source: None,
             });
         }
     }
@@ -375,6 +406,28 @@ impl Engine {
             .iter()
             .chain(self.turn.withdrawn.iter())
             .any(|a| matches!(a, Action::SnapWindow { .. }))
+    }
+
+    /// The prior receipt required by this active built-in placement. A
+    /// standalone named move has no dependency on a previous turn.
+    pub fn placement_source(&self, id: u64) -> Option<WindowSource> {
+        if self.turn.active == Some(id) {
+            self.turn.active_placement
+        } else {
+            None
+        }
+    }
+
+    /// Latest verified foreground result for adoption into a split turn.
+    /// Never substitute a previous turn or an earlier, unrelated receipt.
+    pub fn confirmed_window_source(&self, app: App) -> Option<WindowSource> {
+        if self.turn.failed || self.turn.withdrawn.is_some() {
+            return None;
+        }
+        self.turn
+            .window_result()
+            .filter(|r| r.target == intent::WindowRef::App(app))?
+            .source
     }
 
     /// Count only verified, successful early steps in their original order.
@@ -415,8 +468,8 @@ impl Engine {
             if wire.is_none() {
                 self.parallel_window = self
                     .turn
-                    .window_result
-                    .filter(|r| r.ok && r.target == intent::WindowRef::App(app))
+                    .window_result()
+                    .filter(|r| r.source.is_some() && r.target == intent::WindowRef::App(app))
                     .map(ParallelWindow::Received);
             }
         } else if let Some(wire) = wire.filter(|&id| id != 0) {
@@ -458,7 +511,7 @@ impl Engine {
             let result = WindowResult {
                 target: intent::WindowRef::App(app),
                 at: now_ms,
-                ok,
+                source: (ok && !self.limited).then_some(WindowSource::Parallel(wire)),
             };
             if self.turn.phase == Phase::Idle {
                 self.recent_window = Some(result);
@@ -614,16 +667,17 @@ impl Engine {
             }
             Input::ActionResult { id, ok, detail } if self.turn.active == Some(id) => {
                 self.turn.active = None;
-                self.turn.window_result = self
-                    .turn
-                    .attempted
-                    .last()
-                    .and_then(intent::window_ref)
-                    .map(|target| WindowResult {
-                        target,
-                        at: now_ms,
-                        ok,
-                    });
+                let window =
+                    self.turn
+                        .attempted
+                        .last()
+                        .and_then(intent::window_ref)
+                        .map(|target| WindowResult {
+                            target,
+                            at: now_ms,
+                            source: (ok && !self.limited).then_some(WindowSource::Foreground(id)),
+                        });
+                self.turn.window_results.push(window);
                 // A consented visual answer is the response itself, not a
                 // short host receipt. Preserve it up to the reply byte limit.
                 self.turn.last_result = Some(
@@ -692,9 +746,11 @@ impl Engine {
     fn transcript(&mut self, text: String, is_final: bool, now_ms: u64, out: &mut Vec<Effect>) {
         // Only a fresh controller observation may carry evidence across
         // hypotheses. Typed, synthetic and routed prefixes break continuity.
-        if self.turn.placement.take().is_some() && self.turn.text != text {
+        self.turn.placement = None;
+        if self.turn.placement_observed && self.turn.text != text {
             // A conflicting or shortened command may be a correction.
-            // Never rearm repeated-speech placement within this turn.
+            // A stale identical update can clear the sample sequence, but
+            // must not erase the fact that a direction was already heard.
             self.turn.placement_revised = true;
         }
         if text.len() > MAX_INPUT_BYTES {
@@ -738,28 +794,40 @@ impl Engine {
                 .checked_sub(window.at)
                 .is_some_and(|age| age <= WINDOW_REFERENCE_MS)
         });
-        let recent = self.turn.previous_window.filter(|w| w.ok).map(|w| w.target);
+        let recent = self
+            .turn
+            .previous_window
+            .filter(|w| w.source.is_some())
+            .map(|w| w.target);
         let next = intent::parse(text, is_final, self.turn.voice, recent);
         if is_final {
-            self.private_input = matches!(
-                next.question,
-                Some(
-                    intent::Question::WindowControls
-                        | intent::Question::WhichApp(_)
-                        | intent::Question::Placement
-                        | intent::Question::Chrome
-                        | intent::Question::DesktopFile
-                        | intent::Question::Screen
-                        | intent::Question::Point
-                        | intent::Question::Workspaces
+            // A shortened final may omit a move already attempted. A local
+            // summary can still include the earlier receipt.
+            self.private_input = (self.live && self.attempted_placement())
+                || matches!(
+                    next.question,
+                    Some(
+                        intent::Question::WindowControls
+                            | intent::Question::WhichApp(_)
+                            | intent::Question::Placement
+                            | intent::Question::Chrome
+                            | intent::Question::DesktopFile
+                            | intent::Question::Screen
+                            | intent::Question::Point
+                            | intent::Question::Workspaces
+                    )
                 )
-            ) || next.actions.iter().any(|action| {
-                action.local_only()
+                || next.actions.iter().any(|action| {
+                    action.local_only()
+                    // A direct placement can mention a previous window
+                    // and its local verification status. Neither belongs
+                    // in the next unrelated model conversation.
+                    || (self.live && matches!(action, Action::SnapWindow { .. }))
                     || matches!(
                         action,
                         Action::PressNamedControl { .. } | Action::TypeText { .. }
                     )
-            });
+                });
         }
         // Only early actions can be active while listening. A revision can
         // invalidate one even when the replacement is still incomplete.
@@ -898,6 +966,16 @@ impl Engine {
                 });
                 return;
             }
+            self.turn.active_placement = match &action {
+                Action::SnapWindow { app, .. } => self.turn.placement_source(*app),
+                _ => None,
+            };
+            if self.turn.intent.previous_app && self.turn.active_placement.is_none() {
+                // A pronoun must never become a standalone app lookup.
+                self.turn.intent.question = Some(intent::Question::WhichApp(None));
+                self.summarize(out);
+                return;
+            }
             self.next_id += 1;
             // Even a withdrawn early operation may have changed the
             // desktop. A later revision cannot safely borrow the old app.
@@ -1007,7 +1085,7 @@ impl Engine {
         // Publish a reference only once the final agrees with the host.
         // Exclude speculative, retracted, mixed-app and general model calls.
         let intent = &self.turn.intent;
-        self.recent_window = self.turn.window_result.filter(|window| {
+        self.recent_window = self.turn.window_result().filter(|window| {
             intent.complete
                 && intent.question.is_none()
                 && !intent.actions.is_empty()
@@ -1125,7 +1203,7 @@ impl Engine {
                     response = match self.turn.previous_window {
                         Some(WindowResult {
                             target: intent::WindowRef::App(app),
-                            ok: false,
+                            source: None,
                             ..
                         }) if self.turn.attempted.is_empty() => {
                             use rt_protocol::Layout;

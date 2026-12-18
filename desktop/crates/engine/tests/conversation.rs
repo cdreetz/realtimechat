@@ -1,4 +1,4 @@
-use rt_engine::{Effect, Engine, Input};
+use rt_engine::{Effect, Engine, Input, WindowSource};
 use rt_protocol::{Action, App, ChromeMode, Corner, Layout};
 
 fn listening(online: bool) -> Engine {
@@ -364,6 +364,119 @@ fn split_answer(e: &mut Engine, at: u64) {
 }
 
 #[test]
+fn only_a_dependent_move_borrows_the_exact_verified_receipt() {
+    for (request, intent) in [
+        ("Open editor and move it left.", OPEN),
+        (
+            "Focus editor and move it left.",
+            Action::FocusApp { app: App::Editor },
+        ),
+        ("Open editor and move editor left.", OPEN),
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        let launch = dispatch(&e.push(commit(request), 1), intent, false);
+        assert_eq!(e.placement_source(launch), None);
+        assert_eq!(e.confirmed_window_source(App::Editor), None);
+        let first = dispatch(&e.push(result(launch), 2), LEFT, false);
+        let receipt = Some(WindowSource::Foreground(launch));
+        assert_eq!(e.confirmed_window_source(App::Editor), receipt);
+        assert_eq!(e.confirmed_window_source(App::Notes), None);
+        assert_eq!(e.placement_source(first), receipt);
+        assert_eq!(e.placement_source(launch), None);
+        assert!(e.push(result(launch), 3).is_empty());
+        assert_eq!(e.placement_source(first), receipt);
+        e.push(result(first), 4);
+        assert_eq!(e.placement_source(first), None);
+        assert_eq!(e.confirmed_window_source(App::Editor), None);
+
+        e.push(Input::SpeechStart, 5);
+        let second = dispatch(&e.push(commit("Now move it right."), 6), RIGHT, false);
+        assert_eq!(
+            e.placement_source(second),
+            Some(WindowSource::Foreground(first))
+        );
+        e.push(result(second), 7);
+        e.push(Input::SpeechStart, 8);
+        let third = dispatch(&e.push(commit("Move that window left."), 9), LEFT, false);
+        assert_eq!(
+            e.placement_source(third),
+            Some(WindowSource::Foreground(second))
+        );
+        e.push(result(third), 10);
+
+        // A fresh named command may intentionally select a different window.
+        e.push(Input::SpeechStart, 11);
+        let named = dispatch(&e.push(commit("Move editor right."), 12), RIGHT, false);
+        assert_eq!(e.placement_source(named), None);
+        e.push(result(named), 13);
+        e.push(Input::SpeechStart, 14);
+        let last = dispatch(&e.push(commit("Move it left."), 15), LEFT, false);
+        assert_eq!(
+            e.placement_source(last),
+            Some(WindowSource::Foreground(named))
+        );
+        e.push(Input::Interrupt, 16);
+        assert_eq!(e.placement_source(last), None);
+        assert!(e.push(result(last), 17).is_empty());
+        e.push(Input::SpeechStart, 18);
+        needs_window(&e.push(commit("Move it right."), 19));
+    }
+}
+
+#[test]
+fn interleaved_explicit_targets_keep_separate_same_turn_receipts() {
+    let mut e = listening(false);
+    let command = "Open editor and open Notes and move editor left and move Notes right.";
+    let editor = dispatch(&e.push(commit(command), 1), OPEN, false);
+    let notes = dispatch(&e.push(result(editor), 2), NOTES, false);
+    let left = dispatch(&e.push(result(notes), 3), LEFT, false);
+    assert_eq!(e.confirmed_window_source(App::Editor), None);
+    assert_eq!(
+        e.placement_source(left),
+        Some(WindowSource::Foreground(editor))
+    );
+    let right = dispatch(
+        &e.push(result(left), 4),
+        position(App::Notes, Layout::Right),
+        false,
+    );
+    assert_eq!(
+        e.placement_source(right),
+        Some(WindowSource::Foreground(notes))
+    );
+    e.push(result(right), 5);
+    e.push(Input::SpeechStart, 6);
+    needs_window(&e.push(commit("Move it left."), 7));
+}
+
+#[test]
+fn failed_and_launch_only_receipts_cannot_bind_a_native_target() {
+    for limited in [false, true] {
+        let mut e = listening(false)
+            .with_live_guidance(true)
+            .with_launch_guidance(limited);
+        e.push(partial("Open editor"), 1);
+        let id = dispatch(&e.push(partial("Open editor and"), 2), OPEN, true);
+        e.push(
+            Input::ActionResult {
+                id,
+                ok: limited,
+                detail: "Receipt.".into(),
+            },
+            3,
+        );
+        assert_eq!(e.confirmed_window_source(App::Editor), None);
+        e.push(commit("Open editor"), 4);
+        e.push(Input::SpeechStart, 5);
+        let events = e.push(commit("Move it left."), 6);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Effect::Execute { .. })));
+        assert!(events.contains(&Effect::Done));
+    }
+}
+
+#[test]
 fn parallel_window_requires_both_receipts_in_either_order() {
     for host_first in [true, false] {
         for steps in [vec![OPEN], vec![OPEN, LEFT]] {
@@ -391,7 +504,8 @@ fn parallel_window_requires_both_receipts_in_either_order() {
             }
             e.push(Input::SpeechStart, 8);
             no_effects_except_preview(&e.push(partial("Move it right"), 9));
-            dispatch(&e.push(commit("Move it right"), 10), RIGHT, false);
+            let snap = dispatch(&e.push(commit("Move it right"), 10), RIGHT, false);
+            assert_eq!(e.placement_source(snap), Some(WindowSource::Parallel(last)));
         }
     }
 }
@@ -434,7 +548,13 @@ fn completed_early_launch_keeps_its_age_and_only_accepts_an_outstanding_placemen
         let at = if state == "old" { 30_004 } else { 30_003 };
         let events = e.push(commit("Move it right"), at);
         if matches!(state, "done" | "placement") {
-            dispatch(&events, RIGHT, false);
+            let snap = dispatch(&events, RIGHT, false);
+            let source = if state == "done" {
+                WindowSource::Foreground(id)
+            } else {
+                WindowSource::Parallel(8)
+            };
+            assert_eq!(e.placement_source(snap), Some(source));
         } else {
             needs_window(&events);
         }

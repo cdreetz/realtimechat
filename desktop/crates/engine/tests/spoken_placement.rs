@@ -1,6 +1,6 @@
 use rt_engine::{
     vad::{Vad, FRAME_SAMPLES},
-    Effect, Engine, Input,
+    Effect, Engine, Input, WindowSource,
 };
 use rt_protocol::{Action, App, Layout};
 
@@ -117,6 +117,31 @@ fn continued_voice_can_confirm_one_dependent_move_without_a_connector() {
         no_action(&e.push(final_text(text), 1500));
         assert_eq!(e.stats().actions, 2);
         assert_eq!(e.stats().rounds, 0);
+    }
+}
+
+#[test]
+fn a_gap_in_decoder_evidence_cannot_hide_a_later_correction() {
+    for gap in [0, 13] {
+        let (mut e, mut v, _) = start(false, Some(true));
+        no_action(&update(&mut e, &mut v, LEFT, 600));
+        feed(&mut v, 10, false);
+        let cursor = if gap == 0 {
+            0
+        } else {
+            v.segment_samples() - gap * FRAME_SAMPLES
+        };
+        no_action(&e.private_speech_partial(LEFT.into(), 800, &v, cursor));
+        no_action(&update(
+            &mut e,
+            &mut v,
+            "Open Calculator and move it left, actually",
+            1000,
+        ));
+        for t in [1200, 1400, 1600] {
+            no_action(&update(&mut e, &mut v, LEFT, t));
+        }
+        action(&e.push(final_text(LEFT), 1800), MOVE, false);
     }
 }
 
@@ -277,12 +302,16 @@ fn no_extra_authority_for_a_partial_placement_or_a_different_target() {
 fn withdrawn_move_cannot_be_replayed_by_the_final_or_a_late_receipt() {
     for revision in ["", "Open Calculator and move it."] {
         for changed in [false, true] {
-            let (mut e, mut v, _) = start(false, Some(true));
+            let (mut e, mut v, launch) = start(false, Some(true));
             no_action(&update(&mut e, &mut v, LEFT, 600));
             no_action(&update(&mut e, &mut v, LEFT, 800));
             let old = action(&update(&mut e, &mut v, LEFT, 1000), MOVE, true);
+            let prior = Some(WindowSource::Foreground(launch));
+            assert_eq!(e.placement_source(old), prior);
             let events = update(&mut e, &mut v, revision, 1200);
             assert!(events.contains(&Effect::CancelAction { id: old }));
+            assert_eq!(e.placement_source(old), None);
+            assert_eq!(e.confirmed_window_source(App::Calculator), None);
             no_action(&events);
             // A returning hypothesis cannot re-arm the retired operation.
             for at in [1400, 1600, 1800] {
@@ -302,6 +331,7 @@ fn withdrawn_move_cannot_be_replayed_by_the_final_or_a_late_receipt() {
                 };
                 let new = action(&events, right, false);
                 assert_ne!(old, new);
+                assert_eq!(e.placement_source(new), prior);
                 let done = e.push(result(new, true), 2020);
                 no_action(&done);
                 assert!(matches!(done.last(), Some(Effect::Done)));
@@ -338,7 +368,7 @@ fn stop_and_actual_correction_still_own_an_early_move() {
                 final_text("Open Calculator and move it left, actually move it right."),
                 1200,
             );
-            action(
+            let correction = action(
                 &effects,
                 Action::SnapWindow {
                     app: App::Calculator,
@@ -346,7 +376,75 @@ fn stop_and_actual_correction_still_own_an_early_move() {
                 },
                 false,
             );
+            assert_eq!(
+                e.placement_source(correction),
+                Some(WindowSource::Foreground(id))
+            );
             assert_eq!(e.stats().actions, 3);
         }
+    }
+}
+
+#[test]
+fn completed_early_pair_keeps_the_placement_id_across_question_adoption() {
+    let (mut e, mut v, open) = start(false, Some(true));
+    assert_eq!(
+        e.confirmed_window_source(App::Calculator),
+        Some(WindowSource::Foreground(open))
+    );
+    no_action(&update(&mut e, &mut v, LEFT, 600));
+    no_action(&update(&mut e, &mut v, LEFT, 800));
+    let placement = action(&update(&mut e, &mut v, LEFT, 1000), MOVE, true);
+    no_action(&e.push(result(placement, true), 1050));
+    let receipt = Some(WindowSource::Foreground(placement));
+    assert_eq!(e.confirmed_window_source(App::Calculator), receipt);
+    e.bind_parallel_window(&[OPEN, MOVE], None);
+    let question = e.push(Input::LocalQuestion, 1100);
+    let [.., Effect::LocalQuestion { id }] = question.as_slice() else {
+        panic!("expected an independent local question");
+    };
+    assert_eq!(e.confirmed_window_source(App::Calculator), None);
+    e.push(
+        Input::LocalAnswer {
+            id: *id,
+            text: "Answer.".into(),
+            speech: None,
+        },
+        1200,
+    );
+    e.push(Input::SpeechStart, 1300);
+    let right = Action::SnapWindow {
+        app: App::Calculator,
+        layout: Layout::Right,
+    };
+    let follow = action(&e.push(final_text("Move it right."), 1400), right, false);
+    assert_eq!(e.placement_source(follow), receipt);
+}
+
+#[test]
+fn shortened_voice_final_keeps_the_completed_move_out_of_planner_history() {
+    for ok in [true, false] {
+        let (mut e, mut v, _) = start(false, Some(true));
+        no_action(&update(&mut e, &mut v, LEFT, 600));
+        no_action(&update(&mut e, &mut v, LEFT, 800));
+        let id = action(&update(&mut e, &mut v, LEFT, 1000), MOVE, true);
+        let receipt = Input::ActionResult {
+            id,
+            ok,
+            detail: "Private placement verification.".into(),
+        };
+        no_action(&e.push(receipt, 1050));
+
+        // The final no longer mentions the placement, but its receipt
+        // can still supply the local summary. The driver checks this flag
+        // at Done before saving either side of the turn to model history.
+        let events = e.push(final_text("Open Calculator."), 1200);
+        no_action(&events);
+        assert_eq!(events.last(), Some(&Effect::Done));
+        assert!(e.private_input(), "placement success = {ok}");
+        assert_eq!((e.stats().actions, e.stats().rounds), (2, 0));
+
+        e.push(Input::SpeechStart, 1300);
+        assert!(!e.private_input());
     }
 }

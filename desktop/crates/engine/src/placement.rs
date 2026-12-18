@@ -100,8 +100,9 @@ impl Engine {
         };
         if app != same
             || self.confirmed_prefix(&t.intent.actions) != Some(1)
-            || !t.window_result.is_some_and(|r| {
-                r.ok && r.target == intent::WindowRef::App(*app)
+            || !t.window_result().is_some_and(|r| {
+                r.source.is_some()
+                    && r.target == intent::WindowRef::App(*app)
                     && now.checked_sub(r.at).is_some_and(|age| age <= 4000)
             })
         {
@@ -128,6 +129,7 @@ impl Engine {
                 .iter()
                 .any(|p| lower.contains(p))
                 {
+                    self.turn.placement_observed = true;
                     self.turn.placement = Some(Observation::first(now, voiced, audio));
                 }
             }
