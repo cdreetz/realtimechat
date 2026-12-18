@@ -691,6 +691,41 @@ struct ControlReview {
     }
 }
 
+/// A settings draft selects exactly one scope. Receiving a provider
+/// configuration or a new Accessibility grant never changes that selection.
+enum DesktopMode: Int, CaseIterable {
+    case preview, launchOnly, control
+
+    init(live: Bool, launchOnly: Bool) {
+        self = live ? (launchOnly ? .launchOnly : .control) : .preview
+    }
+
+    var live: Bool { self != .preview }
+    var needsWindowAccess: Bool { self == .control }
+
+    var title: String {
+        switch self {
+        case .preview: return "Preview only"
+        case .launchOnly: return "Launch only"
+        case .control: return "Live control"
+        }
+    }
+
+    func explanation(access: ControlAccess) -> String {
+        switch self {
+        case .preview:
+            return "Preview shows what would happen without opening apps. Choose Launch only to open Chrome or Calculator without Accessibility."
+        case .launchOnly:
+            return "Open apps while you speak and list windows without Accessibility. Gmail searches in Chrome and screenshots need approval. This mode can’t move windows, type into apps or send replies."
+        case .control:
+            let accessHint = access.application
+                ? "The helper checks window access on restart."
+                : "Allow Accessibility for this build to move windows."
+            return "Apps can open and move while you speak. Typing, Gmail searches and screenshots need approval. " + accessHint
+        }
+    }
+}
+
 /// Bind the initial panel check to what was actually launched. Never send
 /// the child environment, token or any user input through the WebKit probe.
 struct Panel {
@@ -698,7 +733,7 @@ struct Panel {
     let voice: Bool
     let remote: Bool
     let launchOnly: Bool
-    var mode: String { live ? (launchOnly ? "Launch only" : "Live control") : "Preview only" }
+    var mode: String { DesktopMode(live: live, launchOnly: launchOnly).title }
     enum Connection { case starting, ready, disconnected, invalid }
 
     init(live: Bool, voice: Bool, remote: Bool = false, launchOnly: Bool = false) {
@@ -710,6 +745,10 @@ struct Panel {
 
     func matches(_ controls: [String]?) -> Bool {
         controls == [mode, voice ? "#mic-icon" : "#keyboard", remote ? "true" : "false"]
+    }
+
+    func suggestsLaunchOnly(connection: Connection, access: ControlAccess) -> Bool {
+        connection == .ready && !live && remote && voice && (!access.application || access.helper == false)
     }
 
     func connection(after prior: Connection, controls: [String]?) -> Connection {

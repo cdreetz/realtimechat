@@ -112,6 +112,56 @@ import FoundationNetworking
         precondition(attempts == 3 && lookups == 2 && key.registered)
     }
 
+    static func checkDesktopModes() {
+        let denied = ControlAccess(application: false, helper: nil)
+        let allowed = ControlAccess(application: true, helper: true)
+        let preview = Panel(live: false, voice: true, remote: true)
+        precondition(DesktopMode.allCases.map { $0.title } == ["Preview only", "Launch only", "Live control"])
+        precondition(DesktopMode(rawValue: -1) == nil && DesktopMode(rawValue: 3) == nil)
+        precondition(DesktopMode(live: false, launchOnly: true) == .preview)
+        for state: Panel.Connection in [.starting, .invalid, .disconnected] {
+            precondition(!preview.suggestsLaunchOnly(connection: state, access: denied))
+        }
+        precondition(preview.suggestsLaunchOnly(connection: .ready, access: denied))
+        precondition(preview.suggestsLaunchOnly(connection: .ready, access: ControlAccess(application: true, helper: false)))
+        precondition(!preview.suggestsLaunchOnly(connection: .ready, access: allowed))
+        precondition(!preview.suggestsLaunchOnly(connection: .ready, access: ControlAccess(application: true, helper: nil)))
+        for panel in [
+            Panel(live: true, voice: true, remote: true),
+            Panel(live: true, voice: true, remote: true, launchOnly: true),
+            Panel(live: false, voice: false),
+            Panel(live: false, voice: true),
+            Panel(live: false, voice: false, remote: true)
+        ] {
+            precondition(!panel.suggestsLaunchOnly(connection: .ready, access: denied))
+        }
+        let env = ["RT_REMOTE_BASE_URL": "http://127.0.0.1:19041/v1",
+                   "RT_REMOTE_MODEL": "qwen", "RT_REMOTE_API_KEY": String(repeating: "x", count: 32)]
+        let config = HelperConfiguration(environment: env, smokeTest: false, supportsWhisper: false)
+        for (selected, flags) in [
+            (DesktopMode.preview, ["--launcher"]),
+            (DesktopMode.launchOnly, ["--launcher", "--launch-only"]),
+            (DesktopMode.control, ["--launcher", "--live"])
+        ] {
+            precondition(selected.needsWindowAccess == (selected == .control))
+            let result = config.launch(live: selected.live, launchOnly: selected == .launchOnly,
+                                       apiKey: nil, whisper: nil, remote: config.initialRemote)!
+            precondition(result.arguments == flags && result.environment == env)
+            precondition(result.panel.matches([selected.title, "#mic-icon", "true"]))
+            precondition(DesktopMode(live: result.panel.live, launchOnly: result.panel.launchOnly) == selected)
+            let text = selected.explanation(access: denied)
+            precondition(!text.contains(env["RT_REMOTE_API_KEY"]!))
+            if selected == .preview {
+                precondition(text.contains("Launch only") && text.contains("without Accessibility"))
+            } else {
+                precondition(text.contains("Gmail") && text.contains("approval"))
+            }
+        }
+        // Merely showing the suggestion never changes the actual verified panel.
+        precondition(preview.matches(["Preview only", "#mic-icon", "true"]))
+        precondition(!preview.matches(["Launch only", "#mic-icon", "true"]))
+    }
+
     static func checkControlReview() {
         let current = ControlAccess.settingsPane(macOSMajor: 27)
         precondition(current == "Device Control and Data Access")
@@ -703,6 +753,7 @@ import FoundationNetworking
         checkMailDestination()
         checkWorkspaceLifecycle()
         checkGlobalStop()
+        checkDesktopModes()
         checkControlReview()
         checkHelperConfiguration()
         try checkRemote()

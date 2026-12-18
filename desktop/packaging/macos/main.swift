@@ -255,6 +255,42 @@ private final class SetupShield: NSView {
     override func mouseDown(with event: NSEvent) {}
 }
 
+/// A draft only. Even a move from Preview to Launch only must go through
+/// the existing Stop handshake, settings review and explicit Apply.
+@MainActor
+private final class ModePicker: NSObject {
+    let choices = NSSegmentedControl(labels: DesktopMode.allCases.map { $0.title },
+                                     trackingMode: .selectOne, target: nil, action: nil)
+    let detail = NSTextField(wrappingLabelWithString: "")
+    private let access: ControlAccess
+    var selection: DesktopMode? { DesktopMode(rawValue: choices.selectedSegment) }
+
+    init(mode: DesktopMode, access: ControlAccess) {
+        self.access = access
+        super.init()
+        choices.selectedSegment = mode.rawValue
+        choices.setAccessibilityLabel("Desktop mode")
+        choices.target = self
+        choices.action = #selector(changed)
+        detail.font = .systemFont(ofSize: 12)
+        detail.preferredMaxLayoutWidth = 425
+        detail.widthAnchor.constraint(equalToConstant: 425).isActive = true
+        // Size the alert for every choice before entering the modal loop.
+        let height = DesktopMode.allCases.map { value -> CGFloat in
+            detail.stringValue = value.explanation(access: access)
+            return detail.fittingSize.height
+        }.max() ?? 0
+        detail.heightAnchor.constraint(greaterThanOrEqualToConstant: height).isActive = true
+        choices.widthAnchor.constraint(equalToConstant: 425).isActive = true
+        changed()
+    }
+
+    @objc private func changed() {
+        detail.stringValue = selection?.explanation(access: access) ?? ""
+        choices.setAccessibilityHelp(detail.stringValue)
+    }
+}
+
 @MainActor
 final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private var helperConfig = HelperConfiguration(
@@ -300,6 +336,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var smokePhase = SmokePhase.first
     private let state = NSTextField(labelWithString: "Starting preview…")
     private lazy var setup = NSButton(title: "Session settings…", target: self, action: #selector(settings))
+    private lazy var launchHint: NSStackView = {
+        let button = NSButton(title: "Set up Launch only…", target: self, action: #selector(settings))
+        button.controlSize = .small
+        let help = "Open Session settings, choose Launch only, then Apply and restart."
+        button.toolTip = help
+        button.setAccessibilityHelp(help)
+        let label = NSTextField(labelWithString: "Open Chrome or Calculator without granting window access.")
+        label.font = .systemFont(ofSize: 12)
+        let hint = NSStackView(views: [button, label])
+        hint.orientation = .horizontal
+        hint.spacing = 8
+        hint.isHidden = true
+        return hint
+    }()
     private lazy var restart = NSButton(title: "Restart preview", target: self, action: #selector(preview))
     private lazy var stopButton = NSButton(title: "Stop", target: self, action: #selector(stop))
     private lazy var workspace = test ? NotificationCenter() : NSWorkspace.shared.notificationCenter
@@ -409,15 +459,21 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let bar = NSStackView(views: [setup, restart, state, check, stopButton])
         bar.orientation = .horizontal
         bar.spacing = 10
-        for view in [area, bar] {
+        let header = NSStackView(views: [bar, launchHint])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 4
+        header.detachesHiddenViews = true
+        for view in [area, header] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            area.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            bar.widthAnchor.constraint(equalTo: header.widthAnchor),
+            area.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             area.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             area.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             area.bottomAnchor.constraint(equalTo: root.bottomAnchor)
@@ -705,6 +761,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         if ticket.diagnostics { retryGlobalStop() }
         let access = controls
         let current = session?.panel
+        updateLaunchHint(access)
         if current?.live == true, current?.launchOnly == false, !access.application {
             failed("Window access lost. Open Check setup for this build.")
             return
@@ -712,8 +769,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let step = result == nil && access.application ? "Helper check unavailable. Try Check setup again." : access.nextStep
         if current?.live == true && current?.launchOnly == false && access.passed {
             refreshStatus()
+        } else if current?.launchOnly == true {
+            state.stringValue = "Launch only active · Window control off"
         } else if !access.application {
-            state.stringValue = "App access denied · Check setup"
+            state.stringValue = "Window control needs Accessibility"
         } else if !access.passed {
             state.stringValue = "Helper not verified · Check setup"
         } else {
@@ -870,19 +929,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         guard !test, current(), cancelSettings == nil else { return }
         let dialog = NSAlert()
         dialog.messageText = "Session settings · Build \(build)"
-        dialog.informativeText = controls.nextStep + " Live control can change windows during speech. Leave both modes off for preview."
+        let initial = DesktopMode(live: live, launchOnly: launchOnly)
+        let modes = ModePicker(mode: initial, access: controls)
+        let providerHint = remote == nil ? "" : " · Private server"
+        let currentSession = connection == .ready ? "Current session · \(initial.title)\(providerHint)\n" : ""
+        dialog.informativeText = currentSession + "Apply restarts with the mic off. If voice is available, choose Start mic to speak."
+        func restartSession(_ mode: DesktopMode) {
+            live = mode.live
+            launchOnly = mode == .launchOnly
+            start()
+        }
         let apiTitle = helperConfig.managedModels ? "Use OpenAI for speech" : "Use OpenAI for planning and AI voice"
         let api = NSButton(checkboxWithTitle: apiTitle, target: nil, action: nil)
         api.state = apiKey == nil ? .off : .on
         let openAI = OpenAIFields(active: apiKey, current: current)
         let key = openAI.key
         let save = NSButton(checkboxWithTitle: "Store the new key in this Mac’s Keychain", target: nil, action: nil)
-        let host = NSButton(checkboxWithTitle: "Enable live desktop control for this session", target: nil, action: nil)
-        host.state = live && !launchOnly ? .on : .off
-        let limited = NSButton(checkboxWithTitle: "Launch only · Open apps and list windows\nScreen questions and Gmail sender searches need approval", target: nil, action: nil)
-        limited.cell?.wraps = true
-        limited.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
-        limited.state = live && launchOnly ? .on : .off
         let model = NSTextField(string: localModel ?? "")
         model.placeholderString = "Optional absolute path to a local Whisper GGML model"
         modelField = model
@@ -912,11 +974,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         fields.append(note(disclosure))
         let server = RemoteFields(current: remote)
-        cancelSettings = { [weak dialog, weak server, weak host, weak limited, weak openAI] in
+        cancelSettings = { [weak dialog, weak server, weak modes, weak openAI] in
             server?.invalidate()
             openAI?.invalidate()
-            host?.state = .off
-            limited?.state = .off
+            modes?.choices.isEnabled = false
             dialog?.buttons.first?.isEnabled = false
             if let dialog, NSApp.modalWindow === dialog.window {
                 NSApp.stopModal(withCode: .cancel)
@@ -964,10 +1025,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             (setting == "1" ? "Forecast requests" : "With OpenAI or remote speech, forecast requests") +
             " send city coordinates to the National Weather Service, even in preview.")
         forecast.widthAnchor.constraint(equalToConstant: 425).isActive = true
-        let form = NSStackView(views: [host, limited, tabs, forecast])
+        let form = NSStackView(views: [modes.choices, modes.detail, tabs, forecast])
         form.orientation = .vertical
         form.alignment = .leading
-        form.spacing = 10
+        form.spacing = 8
         form.frame = NSRect(origin: .zero, size: form.fittingSize)
         dialog.accessoryView = form
         dialog.addButton(withTitle: "Apply and restart")
@@ -976,12 +1037,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             guard current() else { return }
             let response = dialog.runModal()
             openAI.reset()
-            guard response == .alertFirstButtonReturn, current() else { return }
-            if host.state == .on && limited.state == .on {
-                alert("Choose one control mode", "Choose either launch only or full desktop control. Leave both off for preview.")
-                continue
-            }
-            if host.state == .on && !AXIsProcessTrusted() {
+            guard response == .alertFirstButtonReturn, current(),
+                  let mode = modes.selection, modes.choices.isEnabled else { return }
+            if mode.needsWindowAccess && !AXIsProcessTrusted() {
                 if showAccessRecovery() { return }
                 // Cancel lets the user correct the mode without losing
                 // provider edits. Suspension invalidates the draft instead.
@@ -995,9 +1053,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 remote = selected
                 apiKey = nil
                 localModel = nil
-                launchOnly = limited.state == .on
-                live = host.state == .on || launchOnly
-                start()
+                restartSession(mode)
                 return
             } catch {
                 alert("Check remote inference", (error as? RemoteInference.Issue)?.rawValue ?? StartupIssue.remote.rawValue)
@@ -1026,11 +1082,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             if current() { alert("Keychain unavailable", error.localizedDescription) }
             return
         }
-        launchOnly = limited.state == .on
-        live = host.state == .on || launchOnly
+        guard current(), let mode = modes.selection, modes.choices.isEnabled else { return }
         localModel = path.isEmpty ? nil : path
         remote = nil
-        start()
+        restartSession(mode)
     }
 
     @objc private func preview() {
@@ -1046,7 +1101,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         retryGlobalStop()
         let id = generation
         helperTrusted = nil
-        state.stringValue = "Starting " + (live ? "live control…" : "preview…")
+        state.stringValue = "Starting " + DesktopMode(live: live, launchOnly: launchOnly).title + "…"
         state.toolTip = nil
         lastFailure = nil
         startupIssue = .unknown
@@ -1252,13 +1307,23 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         checkAccess(diagnostics: false)
     }
 
+    private func updateLaunchHint(_ access: ControlAccess) {
+        launchHint.isHidden = test || exiting || lifecycle.requiresPreview ||
+            session?.panel.suggestsLaunchOnly(connection: connection, access: access) != true
+    }
+
     private func refreshStatus() {
         guard connection == .ready, let panel = session?.panel else { return }
         window.title = title + " · " + panel.mode
-        if panel.live && !panel.launchOnly && !AXIsProcessTrusted() {
-            failed("Window access lost. Open Check setup → Window access.")
-            return
-        } else if lastFailure != nil {
+        if !test {
+            let access = controls
+            updateLaunchHint(access)
+            if panel.live && !panel.launchOnly && !access.application {
+                failed("Window access lost. Open Check setup → Window access.")
+                return
+            }
+        }
+        if lastFailure != nil {
             state.stringValue = "Live access failed. Preview only. Check setup."
         } else if !shortcut.registered {
             state.stringValue = shortcut.status
@@ -1326,6 +1391,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func retireController() {
         window?.title = title
+        launchHint.isHidden = true
         cancelAccessReview()
         helperTrusted = nil
         clearSetupRequest()
@@ -1553,6 +1619,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             }
         case .disconnected:
             if test { return exitTest(false) }
+            launchHint.isHidden = true
             state.stringValue = "Disconnected. Choose Reconnect or restart preview."
             state.toolTip = state.stringValue
         case .invalid: failed("Couldn’t verify the control panel. The session was closed. Restart preview.")
