@@ -38,12 +38,28 @@ fn first(pcm: &[i16]) -> Result<Option<(usize, usize)>, String> {
     Err("missing speech onset".into())
 }
 
+// End is the last frame of the committed utterance, never a partial.
+// These are offline counterfactuals. No engine or input socket survives
+// a Stop. Each longer prefix is a new independent recognition trial.
+fn last_partial(pcm: &[i16]) -> usize {
+    let mut vad = Vad::default();
+    pcm.chunks_exact(FRAME_SAMPLES)
+        .position(|frame| matches!(vad.push(frame), Some(VadEvent::End)))
+        .unwrap_or(pcm.len() / FRAME_SAMPLES)
+}
+
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let path = args.next().ok_or("model")?;
     if args.next().as_deref() != Some(if cfg!(probe_cuda) { "cuda" } else { "cpu" }) {
         return Err("wrong hardware build".into());
     }
+    let steps = if args.peek().is_some_and(|arg| arg == "--separation") {
+        args.next();
+        16 // 320 ms beyond the same eligible 600 ms window.
+    } else {
+        0
+    };
     let pads: Vec<usize> = args.map(|s| s.parse().unwrap()).collect();
     let mut model = Recognizer::load_with_gpu(&path, cfg!(probe_cuda))?;
     model.transcribe_segment(&[0; 14400], false)?;
@@ -59,11 +75,12 @@ fn main() -> Result<(), String> {
         let bounds = first(&pcm)?;
         let mut rows = vec![];
         if let Some((a, b)) = bounds {
-            for slot in 0..pads.len() {
-                let pad = pads[(slot + index) % pads.len()];
+            let last = if steps == 0 { b } else { (b + steps).min(last_partial(&pcm)) };
+            for (end, slot) in (b..=last).flat_map(|end| (0..pads.len()).map(move |s| (end, s))) {
+                let pad = pads[(slot + index + end - b) % pads.len()];
                 PAD.store(pad, Relaxed);
                 let mut segment = Segment::default();
-                segment.push(&pcm[a * FRAME_SAMPLES..b * FRAME_SAMPLES])?;
+                segment.push(&pcm[a * FRAME_SAMPLES..end * FRAME_SAMPLES])?;
                 let start = Instant::now();
                 let text = model.decode_segment(&mut segment, false)?;
                 let us = start.elapsed().as_micros() as u64;
@@ -72,15 +89,19 @@ fn main() -> Result<(), String> {
                 engine.mark_voice();
                 let effects = engine.push(Input::Transcript {
                     text: text.clone(), is_final: false,
-                }, ((b - a) * 20) as u64);
+                }, ((end - a) * 20) as u64);
                 let stop = effects.iter().any(|e| matches!(e, Effect::Interrupted));
                 let executed = effects.iter().any(|e| matches!(e, Effect::Execute { .. }));
                 let preview: Vec<_> = effects.iter().filter_map(|e| match e {
                     Effect::Preview { actions } => Some(actions),
                     _ => None,
                 }).flatten().collect();
-                rows.push(json!({"pad":pad,"us":us,"text":text,"stop":stop,
-                                 "preview":preview,"executed":executed}));
+                let mut row = json!({"pad":pad,"us":us,"text":text,"stop":stop,
+                                     "preview":preview,"executed":executed});
+                if steps > 0 {
+                    row["extra_ms"] = json!((end - b) * 20);
+                }
+                rows.push(row);
             }
         }
         println!("{}", json!({"index":index,"bounds":bounds,"rows":rows}));

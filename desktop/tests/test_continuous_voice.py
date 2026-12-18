@@ -24,6 +24,20 @@ def ordinary(number=1):
 
 
 class ContinuousVoiceTests(unittest.TestCase):
+    def test_planner_failure_classes_are_fixed_and_redacted(self):
+        for prefix, expected in [
+                ("Planner HTTP 502 Bad Gateway.", "planner upstream failure"),
+                ("Planner HTTP 429 Too Many Requests.", "planner throttled"),
+                ("Planner HTTP 503 Service Unavailable.", "planner unavailable"),
+                ("Planner connection failed or timed out.", "planner connection failure"),
+                ("Incomplete planner stream.", "planner incomplete stream"),
+                ("Lost planner stream.", "planner stream lost"),
+                ("Planner reported a stream error.", "planner stream error"),
+                ("Unrecognized planner problem.", "planner error")]:
+            with self.assertRaises(voice.Check) as error:
+                event(voice.Probe(None, 0), 0, type="error", message=prefix + " private string")
+            self.assertEqual(str(error.exception), expected)
+
     def test_remote_excludes_local_models_and_ambient_credentials(self):
         server = dict(RT_REMOTE_BASE_URL="http://127.0.0.1:9041/v1",
                       RT_REMOTE_API_KEY="test-only-private", RT_REMOTE_MODEL="model")

@@ -326,6 +326,19 @@ class Probe:
         if kind == "error":
             # Never log server-provided error text, paths or credentials.
             message = event["message"].lower()
+            # A forwarded HTTP failure, a transport timeout and an invalid
+            # stream require different diagnoses. Keep diagnostics finite.
+            for prefix, category in (
+                ("planner http 429 ", "planner throttled"),
+                ("planner http 502 ", "planner upstream failure"),
+                ("planner http 503 ", "planner unavailable"),
+                ("planner connection failed or timed out.", "planner connection failure"),
+                ("lost planner stream.", "planner stream lost"),
+                ("incomplete planner stream.", "planner incomplete stream"),
+                ("planner reported a stream error.", "planner stream error"),
+            ):
+                if message.startswith(prefix):
+                    raise Check(category)
             category = next((key for key in ["model", "voice", "speech", "task", "planner", "mic", "worker"]
                              if key in message), "server")
             raise Check(category + " error")
