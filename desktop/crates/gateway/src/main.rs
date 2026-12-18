@@ -1,5 +1,6 @@
 //! Private single-user Linux inference server. Keep the listener on loopback
 //! behind SSH or a TLS reverse proxy. Never expose the model's own HTTP port.
+mod cooldown;
 mod jobs;
 mod voice;
 
@@ -13,6 +14,7 @@ use axum::{
     serve::ListenerExt,
     Json, Router,
 };
+use cooldown::Cooldown;
 use reqwest::{header::HeaderValue, Client, Url};
 use rt_gateway::Asr;
 use serde_json::{json, Value};
@@ -85,6 +87,7 @@ struct Provider {
     team: Option<HeaderValue>,
     model: String,
     client: Client,
+    cooldown: Cooldown,
 }
 
 fn base_url(raw: &str) -> Result<String, String> {
@@ -151,6 +154,7 @@ impl Provider {
             key,
             team,
             client,
+            cooldown: Cooldown::default(),
         })
     }
 
@@ -264,32 +268,48 @@ fn validate(body: &Value, alias: &str) -> Option<bool> {
 
 async fn chat(
     State(service): State<Shared>,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> Result<Response, StatusCode> {
     let stream = validate(&body, &service.planner.model).ok_or(StatusCode::BAD_REQUEST)?;
-    let permit = service.capacity.admit(stream).await?;
     let backend = if stream {
         &service.planner
     } else {
         service.worker.as_ref().unwrap_or(&service.planner)
     };
+    forward(backend, &service.capacity, stream, body).await
+}
+
+async fn forward(
+    backend: &Provider,
+    capacity: &Capacity,
+    stream: bool,
+    mut body: Value,
+) -> Result<Response, StatusCode> {
+    if let Some(rejection) = backend.cooldown.rejection() {
+        return Ok(rejection);
+    }
+    // Local capacity rejections carry no upstream rate-limit information.
+    let permit = capacity.admit(stream).await?;
     body["model"] = json!(backend.model);
     let request = backend
         .client
         .post(format!("{}/chat/completions", backend.base))
         .timeout(Duration::from_secs(if stream { 25 } else { 90 }))
         .json(&body);
+    // A concurrent 429 may arrive during worker admission or serialization.
+    if let Some(rejection) = backend.cooldown.rejection() {
+        return Ok(rejection);
+    }
     let upstream = backend
         .authenticated(request)
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if upstream.status() == StatusCode::TOO_MANY_REQUESTS {
+        return Ok(backend.cooldown.limited(upstream.headers()));
+    }
     if !upstream.status().is_success() {
-        return Err(if upstream.status() == StatusCode::TOO_MANY_REQUESTS {
-            StatusCode::TOO_MANY_REQUESTS
-        } else {
-            StatusCode::BAD_GATEWAY
-        });
+        return Err(StatusCode::BAD_GATEWAY);
     }
     // Body owns the upstream response and its permit. Client disconnect drops
     // both without waiting for the rest of a speculative completion.
@@ -423,6 +443,62 @@ async fn main() -> Result<(), String> {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[tokio::test]
+    async fn cooldown_rejects_revisions_and_final_before_admission_but_not_workers() {
+        use axum::body::to_bytes;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let chat_calls = calls.clone();
+        let upstream = Router::new()
+            .route(
+                "/chat/completions",
+                post(move || {
+                    let calls = chat_calls.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "0020"), ("x-private", "sensitive")],
+                            "provider diagnostics",
+                        )
+                    }
+                }),
+            )
+            .route("/worker/chat/completions", post(|| async { "ok" }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let planner = Provider::new(&base, None, "chat".into(), None).unwrap();
+        let worker = Provider::new(&format!("{base}/worker"), None, "job".into(), None).unwrap();
+        let pool = Capacity::new(Duration::from_secs(5));
+        let body = json!({"stream":true, "messages":[{"role":"user","content":"question"}]});
+        let first = forward(&planner, &pool, true, body.clone()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(first.headers()[header::RETRY_AFTER], "20");
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(!first.headers().contains_key("x-private"));
+        assert!(to_bytes(first.into_body(), 1).await.unwrap().is_empty());
+
+        for busy in [false, true] {
+            let _slots = busy.then(|| pool.foreground.try_acquire_many(4).unwrap());
+            let request = forward(&planner, &pool, true, body.clone());
+            let Poll::Ready(Ok(reply)) = futures_util::poll!(Box::pin(request)) else {
+                panic!("rate-limited foreground request should finish immediately");
+            };
+            assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
+            let delay = reply.headers()[header::RETRY_AFTER].to_str().unwrap();
+            assert!((1..=20).contains(&delay.parse::<u64>().unwrap()));
+        }
+        let mut background = body;
+        background["stream"] = json!(false);
+        let reply = forward(&worker, &pool, false, background).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(to_bytes(reply.into_body(), 16).await.unwrap(), "ok");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
 
     #[test]
     fn prime_team_is_scoped_to_the_configured_planner_for_models_and_chat() {
