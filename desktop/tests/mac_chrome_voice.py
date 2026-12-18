@@ -5,6 +5,8 @@ Requires Python 3.11+, websockets 15 and a trusted Build 39+ archive.
 in an already-running Chrome. The native observer must prove both placements
 before it may close that blank. Errors can leave a window open. No retries.
 No microphone, speakers, screenshots, user-supplied text or approval clicks.
+Add --early-test --spoken-followup PATH for a second fixed recording on the
+same connection. Only the exact final can move the verified new window.
 """
 import argparse
 import asyncio
@@ -26,6 +28,82 @@ from mac_placement import Check, connect, require
 
 LEFT = "Opened a new Google Chrome window. Placed Google Chrome on the left."
 RIGHT = "Placed Google Chrome on the right."
+
+
+async def two_turn_trial(helper, env, root, pcm, row, port, token, tunnel, follow):
+    from chrome_conversation import conversation, verified
+    from two_turn_relay import Guarded
+
+    live = row["live"]
+    require(verified(helper) == int(row["build"]), "Unverified packaged helper.")
+    right = RIGHT if live else speech.PREVIEW
+    observer = None
+
+    async def before_open():
+        require(not row.get("admitted") and not relay.failed.is_set(), "Unexpected first admission.")
+        if live:
+            await chrome.verify(observer, "preflight")
+        tunnel()
+        row["admitted"] = True
+
+    async def after_left():
+        require(row.get("admitted") and not relay.failed.is_set(), "Missing opening admission.")
+        if live:
+            row["stage"] = "left"
+            await chrome.verify(observer, "left")
+            row["left_verified"] = True
+        tunnel()
+
+    async def before_move():
+        require(row.get("admitted") and row["first"].get("complete") and not row.get("move_admitted")
+                and not relay.failed.is_set(), "Unexpected motion admission.")
+        if live:
+            require(row.get("left_verified"), "Unverified left window.")
+            await chrome.verify(observer, "recheck-left")
+            row["left_rechecked"] = True
+        tunnel()
+        row["move_admitted"] = True
+
+    async def after_right():
+        require(row.get("move_admitted") and not relay.failed.is_set(), "Missing motion admission.")
+        if live:
+            row["stage"] = "right"
+            await chrome.verify(observer, "right")
+            row["right_verified"] = True
+            row["stage"] = "cleanup"
+            await chrome.verify(observer, "cleanup")
+            row["originals_and_focus_restored"] = True
+
+    relay = Guarded(port, token, tunnel, pcm, follow, before_open, before_move, right)
+    try:
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(relay)
+            row["stage"] = "helper"
+            command = [helper, "--launcher"] + (["--live"] if live else [])
+            proc = await stack.enter_async_context(host.child(command, root, dict(env, **relay.env)))
+            ws = await stack.enter_async_context(host.audio_panel(proc, live=live))
+            if live:
+                # Start the fixed 12-second observer window after connecting.
+                # No frames have been sent. The first action still needs a
+                # preflight after fresh speech and the second an exact match.
+                row["stage"] = "observer"
+                observer = await stack.enter_async_context(host.child([root / "observer"], root, env))
+                await chrome.verify(observer)
+            await conversation(ws, relay, pcm, follow, row, left=LEFT if live else speech.PREVIEW,
+                               right=right, after_left=after_left, after_right=after_right)
+            row["stop_confirmed"] = True
+        tunnel()
+        m = relay.metrics
+        require(not relay.failed.is_set() and m["rejected"] == 0
+                and m["asr_connections"] == m["chat_requests"] == 1
+                and m["asr_commits"] == m["asr_finals"] == m["tts_upgrades"] == 2
+                and m["tts_speaks"] == m["tts_done"] >= 2 and m["withheld"] > 0
+                and m["asr_partials"] >= 2 and not row["follow"]["panel_trace"],
+                "Invalid two-turn sequence.")
+    finally:
+        row["relay"] = {k: v for k, v in relay.metrics.items() if k != "tts_connections"}
+        if relay.reason:
+            row["relay_refusal"] = relay.reason
 
 
 async def trial(helper, env, root, pcm, row, port, token, tunnel):
@@ -113,6 +191,10 @@ def run(args, row):
     else:
         digest = CLIP_SHA
     pcm = speech.recording(argparse.Namespace(clip=args.clip, sha256=digest))
+    if args.spoken_followup:
+        from chrome_conversation import read_follow
+        follow = read_follow(args.spoken_followup)
+        row["spoken_followup"] = True
     row.update(input_sha256=digest, input_ms=len(pcm) // 48)
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
@@ -138,7 +220,10 @@ def run(args, row):
 
         row["profile"] = connect.health(proc, monitor, port, token, "qwen", True)
         require(row["profile"] in connect.PRIVATE_VISION, "Expected a private gateway.")
-        asyncio.run(asyncio.wait_for(trial(helper, env, root, pcm, row, port, token, tunnel), 22))
+        args_for_trial = (helper, env, root, pcm, row, port, token, tunnel)
+        session = (two_turn_trial(*args_for_trial, follow) if args.spoken_followup
+                   else trial(*args_for_trial))
+        asyncio.run(asyncio.wait_for(session, 22))
 
 
 def main():
@@ -147,12 +232,15 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--clip", type=Path, required=True)
+    parser.add_argument("--spoken-followup", type=Path, help="Use the pinned recording of Move it right.")
     parser.add_argument("--early-test", action="store_true",
                         help="Use the longer pinned fixture. Allow its exact spoken prefixes before final.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview", action="store_true")
     mode.add_argument("--new-window-and-cleanup", action="store_true")
     args = parser.parse_args()
+    if args.spoken_followup and not args.early_test:
+        parser.error("A spoken follow-up requires the --early-test recording.")
     if (not __debug__ or not re.fullmatch("[a-z0-9]{24}", args.sandbox)
             or not re.fullmatch("[a-f0-9]{64}", args.sha256)):
         parser.error("Require assertions, a Prime ID and trusted archive digest.")

@@ -272,6 +272,9 @@ private func run() throws {
         case ("left", "left"):
             try trial.check(right: false)
             next = "right"
+        case ("right", "recheck-left"):
+            guard trial.pinned != nil else { throw Failure.identity }
+            try trial.check(right: false)
         case ("right", "right"):
             try trial.check(right: true)
             next = "cleanup"
