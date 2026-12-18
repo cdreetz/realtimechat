@@ -8,6 +8,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write},
     path::PathBuf,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -303,9 +304,20 @@ impl Store {
     }
 }
 
+// One entry per accepted, unprocessed Cancel (including duplicates). Bounded by
+// the command channel. Only admission and dispatch share this lock, never I/O.
+type PendingCancels = Arc<Mutex<Vec<u64>>>;
+
 pub struct Tasks {
     commands: mpsc::Sender<Command>,
+    cancels: PendingCancels,
     pub snapshots: watch::Receiver<Vec<Item>>,
+}
+
+struct Inbox {
+    commands: mpsc::Receiver<Command>,
+    cancels: PendingCancels,
+    updates: watch::Sender<Vec<Item>>,
 }
 
 impl Tasks {
@@ -330,34 +342,66 @@ impl Tasks {
         store
             .save(&state)
             .map_err(|_| "Cannot persist task recovery.")?;
+        let (tasks, inbox) = Self::channel(&state);
+        tokio::spawn(run(
+            state,
+            inbox,
+            move |snapshot| store.save(snapshot),
+            move |objective| {
+                let client = planner.clone();
+                async move { client.work(objective).await }
+            },
+        ));
+        Ok(tasks)
+    }
+
+    fn channel(state: &State) -> (Self, Inbox) {
         let (commands, rx) = mpsc::channel(16);
         let (updates, snapshots) = watch::channel(state.items.clone());
-        tokio::spawn(run(store, state, planner, rx, updates));
-        Ok(Self {
-            commands,
-            snapshots,
-        })
+        let cancels = PendingCancels::default();
+        let inbox = Inbox {
+            commands: rx,
+            cancels: cancels.clone(),
+            updates,
+        };
+        (
+            Self {
+                commands,
+                cancels,
+                snapshots,
+            },
+            inbox,
+        )
     }
 
     pub fn request(&self, request: Request) -> Result<oneshot::Receiver<Outcome>, String> {
         let (tx, rx) = oneshot::channel();
-        self.commands
-            .try_send((request, tx))
+        let slot = self
+            .commands
+            .try_reserve()
             .map_err(|_| "Task service is busy or unavailable.")?;
+        if let Request::Cancel { id } = request {
+            let mut pending = self.cancels.lock().unwrap();
+            pending.push(id);
+            slot.send((request, tx));
+        } else {
+            slot.send((request, tx));
+        }
         Ok(rx)
     }
 }
 
-async fn run(
-    store: Store,
+async fn run<F>(
     mut state: State,
-    planner: Planner,
-    mut rx: mpsc::Receiver<Command>,
-    updates: watch::Sender<Vec<Item>>,
-) {
+    mut inbox: Inbox,
+    save: impl Fn(&State) -> io::Result<()> + Send + Sync + 'static,
+    work: impl Fn(String) -> F + Send + 'static,
+) where
+    F: std::future::Future<Output = Result<String, String>> + Send + 'static,
+{
     let mut jobs = JoinSet::new();
     let mut active = HashMap::new();
-    let store = std::sync::Arc::new(store);
+    let store = Arc::new(save);
     let mut ack: Option<oneshot::Sender<Outcome>> = None;
     loop {
         // Commit Running before issuing any billable call. A crash cannot
@@ -380,7 +424,7 @@ async fn run(
         let disk = store.clone();
         let snapshot = state.clone();
         if !matches!(
-            tokio::task::spawn_blocking(move || disk.save(&snapshot)).await,
+            tokio::task::spawn_blocking(move || disk(&snapshot)).await,
             Ok(Ok(()))
         ) {
             if let Some(tx) = ack {
@@ -388,28 +432,26 @@ async fn run(
             }
             return;
         }
-        updates.send_replace(state.items.clone());
+        inbox.updates.send_replace(state.items.clone());
         if let Some(tx) = ack.take() {
             let _ = tx.send(Ok(()));
         }
         for (id, objective) in start {
-            let client = planner.clone();
-            let handle = jobs.spawn(async move { client.work(objective).await });
+            // A cancel may already be behind the command that freed this slot,
+            // or it may have arrived during fsync. Leave the committed Running
+            // record for that command to cancel in FIFO order, without billing.
+            let pending = inbox.cancels.lock().unwrap();
+            if pending.contains(&id) {
+                continue;
+            }
+            let handle = jobs.spawn(work(objective));
             active.insert(handle.id(), (id, handle));
         }
         loop {
             tokio::select! {
-                command = rx.recv() => {
-                    let Some((request,tx)) = command else { return };
-                    let cancel = if let Request::Cancel{id} = &request {Some(*id)} else {None};
-                    if let Err(e) = state.apply(request) {let _ = tx.send(Err(e)); continue}
-                    if let Some(id)=cancel {
-                        active.retain(|_,(task,handle)| {
-                            if *task==id {handle.abort(); false} else {true}
-                        });
-                    }
-                    ack = Some(tx);
-                }
+                // Drain ready joins first even under a continuous command flood.
+                // The work queue is bounded and only commands can replenish it.
+                biased;
                 Some(result) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let (job,output) = match result {
                         Ok(pair) => pair,
@@ -417,12 +459,32 @@ async fn run(
                     };
                     // Join IDs, unlike logical IDs, cannot match a later retry.
                     let Some((id,_))=active.remove(&job) else {continue};
+                    if inbox.cancels.lock().unwrap().contains(&id) {
+                        continue;
+                    }
                     if let Some(item) = state.items.iter_mut().find(|i| i.id==id) {
                         match output {
                             Ok(answer) => item.update(Status::Done,answer),
                             Err(error) => item.update(Status::Failed,error),
                         }
                     }
+                }
+                command = inbox.commands.recv() => {
+                    let Some((request, tx)) = command else { return };
+                    if let Request::Cancel { id } = request {
+                        let mut pending = inbox.cancels.lock().unwrap();
+                        let index = pending.iter().position(|&n| n == id).unwrap();
+                        pending.swap_remove(index);
+                        drop(pending);
+                        active.retain(|_, (task, handle)| {
+                            if *task == id { handle.abort(); false } else { true }
+                        });
+                    }
+                    if let Err(e) = state.apply(request) {
+                        let _ = tx.send(Err(e));
+                        continue;
+                    }
+                    ack = Some(tx);
                 }
             }
             break;
@@ -592,6 +654,89 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn accepted_cancels_win_before_dispatch_and_during_persistence() {
+        timeout(Duration::from_secs(5), async {
+            let dir = Directory::new();
+            let (store, mut state) = Store::open(dir.0.clone()).unwrap();
+            for objective in ["first", "second", "queued", "saving"] {
+                state.apply(submit(objective)).unwrap();
+            }
+            let (tasks, inbox) = Tasks::channel(&state);
+            let (pause, paused) = oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let gate = Mutex::new(Some((pause, wait)));
+            let (dispatch, mut starts) = mpsc::unbounded_channel();
+            let runner = tokio::spawn(run(
+                state,
+                inbox,
+                move |snapshot| {
+                    let saving = snapshot
+                        .items
+                        .iter()
+                        .any(|i| i.id == 4 && i.status == Status::Running);
+                    if saving {
+                        if let Some((pause, wait)) = gate.lock().unwrap().take() {
+                            pause.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                        }
+                    }
+                    store.save(snapshot)
+                },
+                move |objective| {
+                    // Observe dispatch synchronously, even if abort wins before
+                    // a newly spawned worker gets its first poll.
+                    dispatch.send(objective).unwrap();
+                    std::future::pending()
+                },
+            ));
+            assert_eq!(starts.recv().await.unwrap(), "first");
+            assert_eq!(starts.recv().await.unwrap(), "second");
+            // Current-thread runtime: both commands arrive before the actor can
+            // process the one that frees slot 1 and promotes the queued item.
+            let free = tasks.request(Request::Cancel { id: 1 }).unwrap();
+            let mut queued = tasks.request(Request::Cancel { id: 3 }).unwrap();
+            paused.await.unwrap();
+            free.await.unwrap().unwrap();
+            assert!(matches!(
+                queued.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert_ne!(tasks.snapshots.borrow()[2].status, Status::Cancelled);
+
+            // The second cancellation of 4 belongs to its retry. Neither
+            // attempt may escape while the transaction for 3 is blocked.
+            let saving = tasks.request(Request::Cancel { id: 4 }).unwrap();
+            let retry = tasks.request(Request::Retry { id: 4 }).unwrap();
+            let again = tasks.request(Request::Cancel { id: 4 }).unwrap();
+            let invalid = tasks.request(Request::Cancel { id: 5 }).unwrap();
+            let fresh = tasks.request(submit("fresh")).unwrap();
+            while tasks.commands.capacity() > 0 {
+                drop(tasks.request(Request::Forget { id: 99 }).unwrap());
+            }
+            assert!(tasks.request(Request::Cancel { id: 5 }).is_err());
+            release.send(()).unwrap();
+            for ack in [queued, saving, retry, again, fresh] {
+                ack.await.unwrap().unwrap();
+            }
+            assert!(invalid.await.unwrap().is_err());
+            // Neither the invalid cancel nor the rejected one can poison a
+            // later allocation of that ID.
+            assert_eq!(starts.recv().await.unwrap(), "fresh");
+            drop(tasks);
+            runner.await.unwrap();
+            assert!(starts.recv().await.is_none());
+            let (_, saved) = Store::open(dir.0.clone()).unwrap();
+            for id in [1, 3, 4] {
+                let item = saved.items.iter().find(|i| i.id == id).unwrap();
+                assert_eq!(item.status, Status::Cancelled);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn two_slots_cancel_retry_complete_and_fail_in_isolation() {
         let dir = Directory::new();

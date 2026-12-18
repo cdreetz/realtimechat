@@ -2,7 +2,9 @@
 
 Submit a short objective from **Tasks** or begin a request with “Work in the background on …”. A worker drafts a response, then asks the model to check the draft. These are two separate model requests. The worker has no tools, microphone, desktop controls or foreground history. Two objectives can run concurrently, eight more can wait, and the panel retains up to 24 records. Objectives have a 2,048-byte limit and each accepted answer is limited to 8,192 bytes.
 
-The host owns the queue. Closing the browser leaves work running. **Stop** interrupts the foreground conversation. To stop a worker, use **Cancel** on its row. The model provider may still finish or charge for a request it already received.
+The host owns the queue. Closing the browser leaves work running. **Stop** interrupts the foreground conversation. To stop a worker, use **Cancel** on its row.
+
+The host records each accepted cancellation in memory as it enters the command queue. If that happens before the host starts the worker, the job cannot start, even while the host is saving its running marker. A full queue returns an error. The panel shows **Cancelled** only after the host saves the change. A worker already dispatched can be aborted, and a late result cannot overwrite a retry. The provider may still finish or charge for a request it received.
 
 ## If the host exits
 
