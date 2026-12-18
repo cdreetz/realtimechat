@@ -352,13 +352,21 @@ impl Engine {
         self
     }
 
+    /// Keep the UI and voice response tied to the current launcher's mode names.
+    pub fn launch_restriction(&self) -> &'static str {
+        if self.mac_tools {
+            "Launch only. Open Check setup for Accessibility. Then choose Live control in Session settings and click Apply and restart."
+        } else {
+            "Launch only. Start a full live control session to use this command."
+        }
+    }
+
     /// Fixed wording for a denied movement receipt and its spoken reply.
     /// Never repeat a window label, file name or desktop observation here.
     pub fn movement_guidance(&self) -> Option<&'static str> {
         match (self.limited, self.live, self.mac_tools) {
-            (true, _, true) => Some("Launch only. In Session settings, turn off Launch only, enable live desktop control and apply. Allow Accessibility in System Settings if prompted."),
-            (true, _, false) => Some("Launch only. Start a full live control session to move windows. On Mac, allow Accessibility in System Settings."),
-            (false, false, true) => Some("Preview only. No window moved. To move windows, enable live desktop control in Session settings and allow Accessibility in System Settings."),
+            (true, _, _) => Some(self.launch_restriction()),
+            (false, false, true) => Some("Preview only. No window moved. Open Check setup for Accessibility. Then choose Live control in Session settings and click Apply and restart."),
             _ => None,
         }
     }
@@ -1156,10 +1164,14 @@ impl Engine {
         if !self.turn.failed {
             match self.turn.intent.question {
                 Some(intent::Question::Help) => {
-                    response = if self.limited {
+                    response = if self.limited && self.mac_tools {
+                        "Launch only is on. I can open Calculator or Chrome and list visible windows by app name. Choose Live control in Session settings to move windows, type or press buttons."
+                    } else if self.limited {
                         "Launch only is on. I can open apps and list windows. For moving windows, typing or pressing buttons, enable live desktop control with Accessibility."
                     } else if self.live {
                         "I can check open windows, launch and arrange supported apps, and ask before typing or pressing buttons. Try “List my windows” or “Open Calculator.”"
+                    } else if self.mac_tools {
+                        "Preview is on. I can show you the steps without changing your desktop. To try “Open Calculator” or “List my windows” for real, choose Launch only in Session settings."
                     } else {
                         "Preview is on. I can show you planned actions without changing your desktop. Try “Open Calculator.” In live control, ask “List my windows” to see visible apps."
                     }.into();
@@ -1182,7 +1194,11 @@ impl Engine {
                     }
                 }
                 Some(intent::Question::Visibility) if !self.live => {
-                    response = "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents.".into();
+                    response = if self.mac_tools {
+                        "Preview is on. I haven’t read your desktop. Choose Launch only in Session settings, then ask “List my windows” to see app names. Reading screen contents requires a separate screenshot review."
+                    } else {
+                        "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus. I can’t see screen contents."
+                    }.into();
                 }
                 Some(intent::Question::Visibility) if !response.is_empty() => {
                     let hint = if self.screen_review {
@@ -1198,7 +1214,7 @@ impl Engine {
                 Some(intent::Question::WindowControls | intent::Question::DesktopFile)
                     if self.limited =>
                 {
-                    response = "Launch only is on. Enable live desktop control with Accessibility for that request.".into();
+                    response = self.launch_restriction().into();
                 }
                 Some(intent::Question::Chrome) if self.limited => {
                     response = "Ask me to open Chrome. Creating or arranging windows requires full live control.".into();
@@ -1313,6 +1329,8 @@ impl Engine {
                         "I listed visible windows. For screen contents, ask what you're looking at and review the screenshot."
                     } else if self.live {
                         "The panel shows visible windows and focus when available. I haven't read the screen contents."
+                    } else if self.mac_tools {
+                        "Preview is on. I haven’t read your desktop. Choose Launch only in Session settings and ask me to list your windows."
                     } else {
                         "Preview is on. I haven’t read your desktop. In live control I can list visible windows and check focus."
                     }

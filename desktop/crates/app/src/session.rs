@@ -1690,10 +1690,7 @@ impl Session {
             placement,
         };
         if self.cfg.limited && (!launch_only(&op.action) || op.placement.is_some()) {
-            self.emit(op.update(
-                "failed",
-                "Launch only. Enable live desktop control with Accessibility to use this command.",
-            ));
+            self.emit(op.update("failed", self.engine.launch_restriction()));
         } else if self.parallel.is_some() || self.active.is_some() {
             self.emit(op.update(
                 "failed",
@@ -2048,15 +2045,9 @@ impl Session {
                         || (op.action.local_only()
                             && ((early && !endpoint_move) || !self.engine.private_input()));
                     let prohibited = self.cfg.limited && !launch_only(&op.action);
-                    let movement = matches!(
-                        op.action,
-                        Action::SnapWindow { .. } | Action::PlaceWindow { .. }
-                    );
                     self.active = Some(op);
                     if prohibited {
-                        let detail = self.engine.movement_guidance().filter(|_| movement).unwrap_or(
-                            "Launch only. Enable live desktop control with Accessibility to use this command.",
-                        );
+                        let detail = self.engine.launch_restriction();
                         self.finish_action(Err(detail.into()), false);
                         continue;
                     }
@@ -4708,6 +4699,8 @@ mod tests {
                 let answer = &s.turn.output;
                 assert!(answer.starts_with(mode), "{text}: {answer}");
                 assert!(answer.contains("Session settings") && answer.contains("Accessibility"));
+                assert!(answer.contains("Check setup") && answer.contains("Live control"));
+                assert!(answer.contains("Apply and restart") && !answer.contains("turn off"));
                 assert!(!answer.contains("XClock"));
                 assert_eq!(&speech.try_recv().unwrap(), answer);
                 assert!(s.active.is_none() && s.plan.is_none());

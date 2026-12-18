@@ -258,6 +258,47 @@ fn spoken_question_wrappers_never_reparse_commands_or_quotations() {
 }
 
 #[test]
+fn mac_preview_explains_the_no_grant_option_before_asking_for_window_control() {
+    for online in [true, false] {
+        let mut engine = Engine::new(online).with_available_tools(true, false, false);
+        for text in ["What can you help me with?", "Can you see my desktop?"] {
+            engine.push(Input::SpeechStart, 0);
+            let mut events = engine.push(
+                Input::Transcript {
+                    text: text.into(),
+                    is_final: true,
+                },
+                1,
+            );
+            if text.starts_with("Can") {
+                let [Effect::Execute {
+                    id,
+                    action: Action::ListWindows,
+                    early: false,
+                }] = events[..]
+                else {
+                    panic!("{events:?}");
+                };
+                events = engine.push(
+                    Input::ActionResult {
+                        id,
+                        ok: true,
+                        detail: "Preview only. No desktop changes.".into(),
+                    },
+                    2,
+                );
+            }
+            assert!(!events.iter().any(|e| matches!(e, Effect::Plan { .. })));
+            assert!(events.iter().any(|e| matches!(e, Effect::Reply { text }
+                if text.contains("Preview") && text.contains("Launch only")
+                   && text.contains("Session settings") && text.contains("List my windows"))));
+            assert!(events.iter().any(|e| matches!(e, Effect::Speak { text }
+                if text.contains("Launch only"))));
+        }
+    }
+}
+
+#[test]
 fn no_control_hint_without_a_populated_live_window_list() {
     for (live, detail) in [
         (true, "No visible app windows found."),
