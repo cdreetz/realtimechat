@@ -273,6 +273,37 @@ def reveal(bundle):
         raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")
 
 
+def recheck_window_access(bundle, identity, pane):
+    """One user-triggered check of the same app, without reopening Settings."""
+    if not (sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty()):
+        return 0
+    build = identity[0]
+    try:
+        choice = input(f"After enabling Build {build}, return here and press Return to check window "
+                       "access once, or type q to finish. ")
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    if choice.strip():
+        return 0
+    if identify() != (bundle, identity):
+        raise FAIL(CHANGED)
+    app, helper = window_status(bundle, build)
+    if identify() != (bundle, identity):
+        raise FAIL(CHANGED)
+    if not app:
+        print(f"Build {build} still needs access. In {pane}, click +, press Shift-Command-G "
+              "and paste this path. Keep any other copies enabled.")
+        print(str(bundle))
+        return 1
+    if not helper:
+        print(helper_step(build))
+        return 1
+    print(f"Window control passed for Build {build}. The app and its desktop helper both have access.")
+    print("Save any drafts in older copies. Open Try Realtime Voice.command, then choose "
+          "Live control in Session settings to move windows.")
+    return 0
+
+
 def guide(check_only, *, reveal_only=False, window_build=None):
     if sys.platform != "darwin":
         raise FAIL("Run this shortcut on the Mac.")
@@ -343,11 +374,13 @@ def guide(check_only, *, reveal_only=False, window_build=None):
     print("If you use +, press Shift-Command-G and paste the full app path printed above.")
     print("If the switch is on but access still fails, remove and re-add only the entry "
           "you can identify by the exact path above. Leave other entries in place.")
-    print("Quit any running copy after granting access. Run setup again to check the next step.",
-          flush=True)
+    print("Save your work before quitting any older copy.", flush=True)
     reveal(bundle)
     if voice.local_tool(["/usr/bin/open", BASE + target]).returncode:
         raise FAIL(f"Open System Settings → Privacy & Security → {pane}.")
+    if target == "Accessibility":
+        return recheck_window_access(bundle, identity, pane)
+    print("Quit and reopen after granting access. Run setup again to check screen access.")
     return 0
 
 

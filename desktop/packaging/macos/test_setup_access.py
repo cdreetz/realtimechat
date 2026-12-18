@@ -13,6 +13,7 @@ class SetupTests(TestCase):
         self.expected = self.bundle, ("28", (1,))
         for obj, key, result in [
             (setup.sys, "platform", "darwin"),
+            (setup.sys, "stdin", None),
             (setup.platform, "mac_ver", Mock(return_value=("27.2",))),
             (setup, "identify", Mock(return_value=self.expected)),
             (setup, "print", Mock()),
@@ -240,6 +241,45 @@ class SetupTests(TestCase):
             messages = "\n".join(str(call.args[0]) for call in setup.print.call_args_list)
             for word in (str(self.bundle), "Mac Build 28", "Realtime Desktop.app", "Shift-Command-G"):
                 self.assertIn(word, messages)
+
+    def test_interactive_return_rechecks_only_window_access_and_never_opens_another_pane(self):
+        for result, receipt, expected in [
+                (0, "allowed | Helper passed", "Window control passed for Build 28"),
+                (1, "needed | Helper unavailable", "Build 28 still needs access"),
+                (1, "allowed | Helper unavailable", "the desktop helper failed")]:
+            self.answers()
+            setup.probe.side_effect = [
+                *setup.probe.side_effect,
+                f"Build 28 | Accessibility {receipt}\n".encode()]
+            setup.print.reset_mock()
+            setup.probe.reset_mock()
+            setup.voice.local_tool.reset_mock()
+            with patch.object(setup.sys, "stdin", Mock(isatty=lambda: True)), \
+                    patch.object(setup.sys, "stdout", Mock(isatty=lambda: True)), \
+                    patch("builtins.input", return_value="") as answer:
+                self.assertEqual(setup.main([]), result)
+            answer.assert_called_once()
+            self.assertEqual(setup.probe.call_count, 3)
+            setup.probe.assert_called_with(self.bundle, "--check-access")
+            self.assertEqual(setup.voice.local_tool.call_count, 2)
+            self.assertIn(expected.lower(), self.messages().lower())
+
+    def test_recheck_cancels_on_input_and_rejects_replacement_before_or_after_probe(self):
+        wrong = self.bundle, ("28", (2,))
+        with patch.object(setup.sys, "stdin", Mock(isatty=lambda: True)), \
+                patch.object(setup.sys, "stdout", Mock(isatty=lambda: True)), \
+                patch("builtins.input", side_effect=["q", EOFError(), KeyboardInterrupt(), "", ""]):
+            for _ in range(3):
+                self.assertEqual(setup.recheck_window_access(*self.expected, "Accessibility"), 0)
+            setup.identify.assert_not_called()
+            setup.identify.side_effect = [wrong, self.expected, wrong]
+            self.answers(True, True)
+            for _ in range(2):
+                with self.assertRaisesRegex(setup.FAIL, "changed"):
+                    setup.recheck_window_access(*self.expected, "Accessibility")
+            setup.probe.assert_called_once_with(self.bundle, "--check-access")
+            self.assertNotIn("Window control passed", self.messages())
+            setup.voice.local_tool.assert_not_called()
 
     def test_direct_status_never_starts_a_session_on_an_older_launcher(self):
         for build in ("22", "27", "", "changed"):
