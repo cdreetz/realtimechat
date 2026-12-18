@@ -1,5 +1,41 @@
 # Desktop validation
 
+## Speech boundaries and connection reuse
+
+**December 18 UTC, Apple Silicon development ZIP `4b440013`.** The [test results and hashes](segment-validation.json) cover the app through `a7cb6dd` and a timing extension in `241c939`. The Mac helper ran in preview over SSH to a fresh Prime H200 with Qwen3 1.7B Q8, Whisper small.en and Piper. All speech inputs were synthetic. The Linux desktop tests ran separately.
+
+| Mac preview test | Result |
+| --- | --- |
+| Eight paced requests, including five follow-up measurements | 24 actions in order. Median first partial 740 ms and first completed preview 1,873 ms after clip start. The preview led the final transcript by 2,208 ms and the estimated end of speech by 1,447 ms. |
+| Two spoken Calculator button requests | Both reached approval once, 0.31 and 0.41 ms after the final transcript. No planner starts. Preview does not inspect the Mac. |
+| 40 intentional spoken Stops | All 40 matched the expected phrase and cleared audio. 39 matched on a partial. Median 792 ms from first input frame to the clear event, with 0.03 ms from match to clear. The slowest trial waited for the final transcript and took 1,511 ms. |
+| First text after typing the same arithmetic question | Six alternating pairs, each after a task sync. Reuse occurred on six of six new helpers and zero of six baseline helpers. Median time to first text fell from 140.65 to 71.98 ms. Including initial sync, the medians were 439 and 360 ms. All six pairs improved. |
+| Job recovery and spoken answer | Two server jobs ran after disconnect. Submission acknowledgments took 69.58 and 70.36 ms. Reattachment took 282 ms in each case. Two local jobs recovered. A spoken arithmetic answer produced its first audio packet 406 ms after the final transcript. |
+
+In the first three paced runs, one first action took 2,511 ms. Five additional runs used the [same pinned clip](../tests/remote_action.py) with separate markers for recognition and dispatch. “Calculator” first appeared at 1,346–1,466 ms. The partial containing “Calculator” followed by “and” arrived at 1,746–2,530 ms. Dispatch followed within 0.04–1.45 ms in all five runs. Preview completion took a further 0.02–0.13 ms. This locates the variation before dispatch. The cause of the changing transcript timing is unknown. The last 20 ms frame above RMS 300 ends at 3,320 ms, our estimate of the end of speech.
+
+The [earlier comparison](preflight-validation.json) with ZIP `247e2993` also showed faster typed responses in six of six matched pairs, with median first text dropping from 158 to 71 ms. These results concern an idle connection already established by task sync. They do not establish a general model speedup.
+
+### Permission, interruption and repeated segments
+
+The private client can open a connection while the user considers the microphone prompt. With a 200 ms artificial handshake and 300 ms simulated permission wait, the latest Linux loopback test measured 202.06 ms from grant to session update with ordinary startup and 0.22 ms with preparation. The unclaimed connection expired after 4,001 ms. In the Mac Stop trials, median first partial after the first input frame was 751 ms without preparation and 752 ms with it, excluding one final-only trial. No gain after capture began was established.
+
+The old helper could send a session update despite a transcript bundled with the HTTP upgrade. Checking the first segment alone still let a second transcript arrive before its audio when the server bundled it with the first final. The updated helper checks for buffered input before session setup and before each segment's first audio. [The regression test](../tests/speech_prepare.py) reproduced both failures against earlier binaries. It passed the full suite and five additional runs on the new helper, including a valid continuation.
+
+### Prime validation and release limits
+
+On a 12-vCPU Debian 12 sandbox, the full suite took 199.26 s. It passed 210 release Rust tests excluding seven timing-feature repeats, 23 Node audio tests, Chromium, a 200-turn soak and isolated X11. A real X11 window was confirmed 1,674 ms into a paced trial, 2,149 ms before the final transcript. No stale actions occurred in 500 interruptions. Median Stop-to-clear time was 0.142 ms through the native endpoint and 0.059 ms through the panel, excluding speech recognition.
+
+The separate [Gedit keypad test](../tests/controls-keypad.sh) passed once and then ten consecutive times in isolated X11 sessions. Planner inspection returned 24 controls. Local lookup successfully pressed a later button after approval, rejected an ambiguous label and checked a fresh press. Partial reads of an app's accessibility tree can still hide duplicates. The AppKit counterpart passed a syntax check only.
+
+The low-priority, two-job Mac build took 31.58 s and reported 864,354,304 bytes maximum resident memory. The ad hoc archive audit passed in 2.22 s. Accessibility was unavailable. Physical microphone, playback, sleep and wake, live Mac actions, Developer ID signing and notarization remain unverified. The last direct OpenAI check returned HTTP 401. The private route uses separate credentials.
+
+### Earlier recognition experiment
+
+**Kept the 600 ms policy.** The [offline H200 replay](fresh-onset-h200.jsonl) covered 42 cases per synthetic voice. Only 15 per voice qualified for the extra 480 ms pass, including five intentional Stop cases per voice. That pass caught six of ten Stops where the 600 ms pass caught eight. Each additional pass cost about 84 ms at the median. One exceeded the 120 ms available by 15.48 ms. Both voices failed the [acceptance checks](../tests/asr_fresh.py).
+
+The simulated fallback reused the baseline result. Its eight combined hits cannot establish how a busy live server handles later audio. Three existing false Stops on buffered Piper controls persisted across the full set, with no new ones in this replay. These negative examples are distinct from the 40 intentional Stops above.
+
 ## Reviewed controls and early actions
 
 **December 18 UTC, app sources through `2407183`.** The [measurements and hashes](control-validation.json) cover the Apple Silicon development ZIP beginning `d78b136c`, a fresh private Prime H200 using the previously verified Linux archive beginning `0b4497a8`, and a separate Debian desktop. The Mac tests used the packaged helper in preview with synthetic speech. Only the isolated Linux desktop controlled real windows.
