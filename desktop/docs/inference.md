@@ -13,6 +13,29 @@ The Linux verification environment used the following software on a 12-vCPU host
 | Background | A second llama.cpp server for two concurrent draft and review jobs |
 | Voice | Python 3.11, piper-tts 1.9.2, ONNX Runtime 1.32.0, en_US-ljspeech-medium |
 
+### Let the app run the local models
+
+Build the Rust executable with `--features local-asr` for Whisper. Install a trusted llama-server matching the revision above, a GGUF model with streamed tool support and, for local replies, [Piper and its voice files](piper.md). Start with a clean environment. The executable and weights run under your account. This is process management, not a sandbox for untrusted models.
+
+```sh
+export RT_LLAMA_SERVER=/opt/llama/bin/llama-server
+export RT_GGUF_MODEL=/models/agent.gguf
+export RT_WHISPER_MODEL=/models/ggml-base.en.bin
+export RT_PIPER_PYTHON=/opt/piper/bin/python3
+export RT_PIPER_MODEL=/models/en_US-ljspeech-medium.onnx
+./target/release/realtime-desktop
+```
+
+The example starts in preview. Use `--live` on the intended desktop after checking preview. The two model paths work independently of the speech settings. With `--api`, the local planner and workers stay local and OpenAI can handle speech input or output for which you have no local override. Leave out `--api` for the fully local setup. Do not combine the two paths with `RT_CHAT_BASE_URL`, `RT_CHAT_MODEL`, `RT_CHAT_API_KEY`, the three corresponding `RT_WORKER_*` variables, `RT_WARM_PLANNER` or `--warm-planner`.
+
+The planner has three slots and four CPU threads. Workers share a separate two-slot, two-thread server. Budget for two copies of the weights, attention caches, speech and the desktop. The tested llama.cpp build supports Unix sockets, `--load-mode none`, `--no-slots`, `--no-ui`, `--jinja` and `--reasoning off`. The app assigns each process a private 0700 directory, clears inherited credentials and disables HTTP proxies, redirects and automatic request retries for the model clients.
+
+The panel shows the two services independently. The planner prepares the fixed tool and conversation prompts before accepting user content. Native window commands can run while that happens. Requests waiting for a model time out after 90 seconds. Stop cancels a waiting foreground request. Cancel a background job in its own row.
+
+Three consecutive failed health probes or a process exit trigger a restart of that role. The supervisor allows three consecutive unsuccessful starts or short runs, with 250 and 500 ms between attempts. A full minute of healthy service resets the count. A changed model or executable blocks restart. After a failure, verify paths, permissions, free memory and server compatibility, then restart the app. An in-flight request can fail and is never automatically replayed. See [task recovery](workers.md).
+
+### Run separate HTTP servers
+
 Use trusted weight files and check their terms before distribution. Weights, Python and llama.cpp are separate. On the model host, serve the model with the following settings. Keep these unauthenticated test endpoints on loopback in an isolated environment. The port numbers are examples.
 
 ```sh

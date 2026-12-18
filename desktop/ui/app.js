@@ -46,6 +46,32 @@ function notice(message) {
 }
 $("dismiss").onclick = () => notice("");
 
+const modelStates = new Map([
+  ["loading", "loading"], ["warming", "warming up"], ["ready", "ready"],
+  ["restarting", "restarting"], ["failed", "failed"]
+]);
+
+function clearModelStatus() {
+  for (const id of ["foreground", "background", "command-hint", "model", "platform"]) {
+    $(id).textContent = "";
+    delete $(id).dataset.state;
+  }
+}
+
+function inference({ foreground, background }) {
+  // A custom endpoint can also name a model "local". Only the managed
+  // runtime sends lifecycle events. Never show a raw provider status here.
+  if (capabilities?.model !== "local") return;
+  if (!modelStates.has(foreground) || !modelStates.has(background)) return;
+  if ($("foreground").dataset.state === foreground && $("background").dataset.state === background) return;
+  $("model").textContent = "Local GGUF";
+  for (const [id, label, state] of [["foreground", "Planner", foreground], ["background", "Workers", background]]) {
+    $(id).dataset.state = state;
+    $(id).textContent = label + " " + modelStates.get(state);
+  }
+  $("command-hint").textContent = foreground === "ready" ? "" : "Window commands still work.";
+}
+
 function status() {
   const on = !!capabilities;
   const voice = capabilities?.voice;
@@ -550,6 +576,7 @@ function receive(event) {
   const m = JSON.parse(event.data);
   switch (m.type) {
     case "ready":
+      clearModelStatus();
       capabilities = m;
       notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "");
       previousConnection = true;
@@ -557,6 +584,7 @@ function receive(event) {
       $("platform").textContent = m.platform;
       setVoice(!!m.tts);
       break;
+    case "inference": inference(m); break;
     case "state":
       phase = m.state;
       if (phase === "hearing") {
@@ -604,6 +632,7 @@ function receive(event) {
 
 function endSession() {
   capabilities = null;
+  clearModelStatus();
   micTransitions.length = 0;
   toggleTasks(false);
   tts = false;
@@ -668,6 +697,7 @@ for (const node of [canvas, copy, controls]) resize.observe(node);
 
 function connect() {
   if (!token || (socket && socket.readyState < WebSocket.CLOSING)) return;
+  clearModelStatus();
   $("connection").textContent = "Connecting";
   $("reconnect").hidden = true;
   actions.clear();
@@ -677,6 +707,7 @@ function connect() {
   $("metrics").querySelector("dl").replaceChildren();
   $("metrics").hidden = true;
   $("task-list").replaceChildren();
+  $("task-toggle").textContent = "Tasks";
   workerStates = null;
   $("worker-result").hidden = true;
   const url = new URL("/ws", location.href);

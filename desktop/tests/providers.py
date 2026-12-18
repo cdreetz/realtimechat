@@ -37,6 +37,8 @@ class Probe:
         self.events.append((elapsed, item))
         kind = item["type"]
         assert kind != "error", item
+        if kind == "inference":
+            assert "failed" not in (item["foreground"], item["background"]), item
         if kind == "tasks":
             self.items = item["items"]
             print(f"{elapsed:.3f}s tasks", [(i["id"], i["status"]) for i in self.items], flush=True)
@@ -133,6 +135,7 @@ async def run_app(args, state, restore):
         if not os.environ.get("RT_HOST_TEST") == "1" or args.api:
             raise RuntimeError("Use the isolated providers.sh harness for real window testing")
         command.append("--live")
+    start = time.monotonic()
     proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, env=env)
     try:
@@ -143,6 +146,7 @@ async def run_app(args, state, restore):
             test = Probe(ws)
             await test.send(type="auth", token=token)
             ready = await test.receive()
+            launch_ms = (time.monotonic() - start) * 1000
             assert ready["voice"] and ready["agent"] and ready["tasks"] and ready["tts"] and ready["live"] == args.isolated_x11
             await test.wait(lambda x: x.get("type") == "tasks")
             metrics = None
@@ -152,7 +156,16 @@ async def run_app(args, state, restore):
                     await test.send(type="task", op="forget", id=item["id"])
                 await test.wait(lambda _: not test.items)
             else:
+                startup = {"launcher_ready_ms": launch_ms}
+                if env.get("RT_LLAMA_SERVER"):
+                    def warmed(item):
+                        return item.get("type") == "inference" and item["foreground"] == item["background"] == "ready"
+                    if not any(warmed(event) for _, event in test.events):
+                        await test.wait(warmed)
+                    startup["inference_ready_ms"] = (time.monotonic() - start) * 1000
+                    print("Managed startup", startup, flush=True)
                 metrics = await test.run(args.isolated_x11, args.overlap_ms)
+                metrics.update(startup)
             proc.stdin.close()
             assert await asyncio.wait_for(proc.wait(), 5) == 0, "EOF failed to terminate app"
             return metrics

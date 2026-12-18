@@ -177,6 +177,7 @@ pub(super) async fn fixture_config() -> Arc<Config> {
         #[cfg(feature = "local-asr")]
         recognizer: None,
         chat: Some(model::Planner::fixture(format!("http://{authority}/chat"))),
+        inference: None,
         realtime_url: format!("ws://{authority}/speech"),
         asr_model: "fixture".into(),
         voice_model: "voice".into(),

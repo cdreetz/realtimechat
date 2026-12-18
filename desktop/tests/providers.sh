@@ -4,6 +4,8 @@ set -eu
 unset OPENAI_API_KEY RT_CHAT_API_KEY RT_WORKER_API_KEY DBUS_SESSION_BUS_ADDRESS RT_STATE_DIR
 case "${RT_CHAT_BASE_URL:-}" in
     http://127.0.0.1:*|http://localhost:*) ;;
+    "") : "${RT_LLAMA_SERVER:?Set local server and model paths or RT_CHAT_BASE_URL}"
+        : "${RT_GGUF_MODEL:?Set the local GGUF path}" ;;
     *) echo "Set RT_CHAT_BASE_URL to the local chat server in this sandbox" >&2; exit 1;;
 esac
 export RT_HOST_TEST=1 XDG_SESSION_TYPE=x11

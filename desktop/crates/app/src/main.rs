@@ -1,4 +1,5 @@
 //! One process, one loopback controller, one serialized desktop.
+mod managed;
 mod model;
 mod piper;
 mod realtime;
@@ -96,6 +97,7 @@ struct Config {
     recognizer: Option<Arc<tokio::sync::Mutex<rt_local_asr::Recognizer>>>,
     key: Option<String>,
     chat: Option<model::Planner>,
+    inference: Option<watch::Receiver<managed::Status>>,
     tasks: Option<tasks::Tasks>,
     stop: watch::Sender<u64>,
     realtime_url: String,
@@ -127,7 +129,11 @@ impl Config {
         }
     }
 
-    fn new(authority: String, live: bool, api: bool) -> Result<Self, String> {
+    fn new(
+        authority: String,
+        live: bool,
+        api: bool,
+    ) -> Result<(Self, Option<managed::Runtime>), String> {
         if live {
             #[cfg(target_os = "macos")]
             rt_host::accessibility_preflight()?;
@@ -144,12 +150,19 @@ impl Config {
         } else {
             None
         };
-        let chat = model::Planner::from_env(key.as_deref())?;
         #[cfg(not(feature = "local-asr"))]
         if env::var_os("RT_WHISPER_MODEL").is_some() {
             return Err("RT_WHISPER_MODEL requires a build with --features local-asr".into());
         }
-        Ok(Self {
+        let (chat, worker, runtime) = if managed::configured() {
+            let (runtime, foreground, background) = managed::Runtime::start(live)?;
+            (Some(foreground), Some(background), Some(runtime))
+        } else {
+            let chat = model::Planner::from_env(key.as_deref())?;
+            let worker = chat.as_ref().map(|m| m.worker()).transpose()?;
+            (chat, worker, None)
+        };
+        let config = Self {
             live,
             #[cfg(feature = "local-asr")]
             recognizer: env::var_os("RT_WHISPER_MODEL")
@@ -162,12 +175,10 @@ impl Config {
             // Validate the voice configuration before resuming persisted
             // work. A failed startup must not dispatch an old request.
             piper: piper::Piper::configured()?,
-            tasks: chat
-                .as_ref()
-                .map(|m| tasks::Tasks::start(m.worker()?))
-                .transpose()?,
+            tasks: worker.map(tasks::Tasks::start).transpose()?,
             stop: watch::channel(0).0,
             chat,
+            inference: runtime.as_ref().map(|r| r.status.clone()),
             authority,
             realtime_url: "wss://api.openai.com/v1/realtime".into(),
             asr_model: setting("RT_ASR_MODEL", "gpt-live-transcribe"),
@@ -179,12 +190,20 @@ impl Config {
                 .collect(),
             controller: Mutex::default(),
             host: Arc::new(Semaphore::new(1)),
-        })
+        };
+        Ok((config, runtime))
     }
 }
 
+fn main() -> Result<(), String> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--local-model-child")) {
+        return managed::child();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), String> {
+async fn serve() -> Result<(), String> {
     let (mut live, mut api, mut launcher) = (false, false, false);
     let mut warm = false;
     for option in env::args().skip(1) {
@@ -206,6 +225,7 @@ async fn main() -> Result<(), String> {
             "-h" | "--help" => {
                 println!("realtime-desktop [--live] [--api] [--check-host]
 --warm-planner [--live] submits two short requests to RT_CHAT_BASE_URL and exits without accessing the desktop.
+Set RT_LLAMA_SERVER and RT_GGUF_MODEL to absolute paths for managed local planning and workers.
 --check-host checks accessibility. On macOS, --check-calculator opens and inspects Calculator.\nBy default, preview typed commands. --live allows real OS actions. --api enables OpenAI speech and planning via OPENAI_API_KEY. See desktop/README.md.");
                 return Ok(());
             }
@@ -213,7 +233,7 @@ async fn main() -> Result<(), String> {
         }
     }
     if warm {
-        if launcher || api {
+        if launcher || api || managed::configured() {
             return Err("Use --warm-planner separately with RT_CHAT_BASE_URL.".into());
         }
         let planner =
@@ -231,11 +251,8 @@ async fn main() -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
-    let config = Arc::new(Config::new(
-        listener.local_addr().unwrap().to_string(),
-        live,
-        api,
-    )?);
+    let (config, runtime) = Config::new(listener.local_addr().unwrap().to_string(), live, api)?;
+    let config = Arc::new(config);
     if setting("RT_WARM_PLANNER", "0") == "1" {
         if let Some(chat) = config.chat.clone() {
             tokio::spawn(async move {
@@ -259,7 +276,7 @@ async fn main() -> Result<(), String> {
     } else {
         println!("{} · {} · Ctrl+C to exit\nOpen this private session link in your browser\nhttp://{}/#token={}",
         if live { "LIVE desktop control" } else { "Preview only" },
-        if api { "OpenAI enabled" } else if config.chat.is_some() { "Custom planner" } else { "Local commands" },
+        if runtime.is_some() && api { "Managed GGUF · OpenAI speech enabled" } else if runtime.is_some() { "Managed GGUF" } else if api { "OpenAI enabled" } else if config.chat.is_some() { "Custom planner" } else { "Local commands" },
         config.authority, config.token);
     }
     // Consecutive status, transcript and tool messages are small. Waiting
@@ -270,7 +287,7 @@ async fn main() -> Result<(), String> {
         }
     });
     let emergency = config.stop.clone();
-    axum::serve(listener, router(config))
+    let result = axum::serve(listener, router(config))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => (),
@@ -279,7 +296,11 @@ async fn main() -> Result<(), String> {
             emergency.send_modify(|n| *n = n.wrapping_add(1));
         })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    if let Some(runtime) = runtime {
+        runtime.shutdown().await;
+    }
+    result
 }
 
 fn router(config: Arc<Config>) -> Router {

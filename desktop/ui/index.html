@@ -32,18 +32,25 @@
     </button>
   </header>
   <main>
-    <section class="console" aria-label="Voice controls">
-      <canvas id="scope" aria-hidden="true"></canvas>
-      <div class="console-copy">
-        <div id="mode">Connecting</div>
-        <h1 id="status">Starting session</h1>
-        <p id="hint">Checking desktop and voice access…</p>
+    <div class="session-header">
+      <section class="console" aria-label="Voice controls">
+        <canvas id="scope" aria-hidden="true"></canvas>
+        <div class="console-copy">
+          <div id="mode">Connecting</div>
+          <h1 id="status">Starting session</h1>
+          <p id="hint">Checking desktop and voice access…</p>
+        </div>
+        <div class="controls">
+          <button id="mic" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
+          <button id="stop" disabled title="Stop and turn off the mic (Escape)"><b aria-hidden="true"></b>Stop<kbd>Esc</kbd></button>
+        </div>
+      </section>
+      <div id="inference" role="status" aria-live="polite" aria-atomic="true">
+        <span id="foreground"></span>
+        <span id="background"></span>
+        <span id="command-hint"></span>
       </div>
-      <div class="controls">
-        <button id="mic" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
-        <button id="stop" disabled title="Stop and turn off the mic (Escape)"><b aria-hidden="true"></b>Stop<kbd>Esc</kbd></button>
-      </div>
-    </section>
+    </div>
     <div id="notice" role="alert" hidden>
       <span></span>
       <button id="dismiss" aria-label="Dismiss notice">×</button>

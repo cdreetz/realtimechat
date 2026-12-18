@@ -128,6 +128,7 @@ async function test() {
     assert.deepEqual(errors, []);
     console.log("Chromium native Stop, task cancellation, retry, persistence, forget, inspect consent, dictation edit and reconnect passed");
     await require("./ui-speech.cjs")(browser, url);
+    await require("./ui-inference.cjs")(browser, url);
   } finally {
     await browser?.close();
     child.stdin.end();

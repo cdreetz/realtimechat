@@ -75,9 +75,9 @@ header { min-height: clamp(66px, 10vh, 96px); display: flex; align-items: center
 #speaker:not(:disabled):hover { background: white; }
 
 main { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 16px; }
+.session-header { flex: none; }
 .console {
   display: flex;
-  flex: none;
   position: relative;
   align-items: center;
   justify-content: space-between;
@@ -112,6 +112,22 @@ h1 { font-size: clamp(30px, 3.25vw, 44px); letter-spacing: -.045em; line-height:
 #stop b { width: 10px; height: 10px; border-radius: 2px; background: #ffab99; }
 #stop:hover { background: #683d39; }
 kbd { font: 11px var(--mono); border: 1px solid #ffffff50; padding: 3px 4px; border-radius: 5px; color: #d8e8e3; }
+
+#inference {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 18px;
+  padding-inline: 6px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+#inference span:empty { display: none; }
+#inference span { display: flex; align-items: center; gap: 7px; margin-top: 9px; }
+#inference [data-state] { font-weight: 550; color: var(--amber); }
+#inference [data-state]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+#inference [data-state="ready"] { color: var(--jade); }
+#inference [data-state="failed"] { color: #a02d1a; }
+#command-hint { margin-inline-start: auto; }
 
 #notice, #approval {
   background: #fff7e9;
@@ -301,6 +317,9 @@ dd { text-align: right; font: 12px var(--mono); }
   .console { border-radius: 14px; padding: 16px; }
   h1 { margin: 5px 0; font-size: 26px; }
   #hint { font-size: 12px; max-width: 58vw; }
+  #inference { column-gap: 12px; font-size: 12px; }
+  #inference span { margin-top: 6px; }
+  #command-hint { margin-inline-start: 0; }
   .controls { flex-direction: column; width: 110px; gap: 7px; }
   .controls button { width: 100%; padding: 0; height: 38px; font-size: 13px; }
   main { gap: 10px; }

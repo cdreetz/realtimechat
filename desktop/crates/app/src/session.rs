@@ -273,6 +273,7 @@ pub async fn run(
         }
     });
     let mut snapshots = cfg.tasks.as_ref().map(|t| t.snapshots.clone());
+    let mut inference = cfg.inference.clone();
     let mut s = Session::new(cfg, tx, outbound);
     s.emit(
         json!({"type":"ready","platform":std::env::consts::OS,"live":s.cfg.live,"local_asr":s.cfg.local_asr(),
@@ -281,6 +282,9 @@ pub async fn run(
     );
     if let Some(rx) = &mut snapshots {
         s.emit(json!({"type":"tasks","items":*rx.borrow_and_update()}));
+    }
+    if let Some(rx) = &mut inference {
+        s.emit(rx.borrow_and_update().event());
     }
     let mut time = tokio::time::interval(Duration::from_millis(16));
     time.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -293,6 +297,13 @@ pub async fn run(
             },
             _ = &mut writer => break,
             _ = time.tick() => s.tick(),
+            update = async { inference.as_mut().unwrap().changed().await }, if inference.is_some() => {
+                if update.is_err() {
+                    inference = None;
+                } else {
+                    s.emit(inference.as_mut().unwrap().borrow_and_update().event());
+                }
+            },
             update = async { snapshots.as_mut().unwrap().changed().await }, if snapshots.is_some() => {
                 if update.is_err() {
                     snapshots = None;

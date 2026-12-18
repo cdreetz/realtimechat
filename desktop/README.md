@@ -52,6 +52,8 @@ This configuration uses local recognition, a local command grammar and visible r
 
 ## Plan, speak and work in parallel
 
+For local planning, set both `RT_LLAMA_SERVER` and `RT_GGUF_MODEL` to trusted absolute paths. The app starts a planner and a separate worker service on private Unix sockets. The panel shows when each service is ready. Native commands remain available during warm-up. The [setup guide](docs/inference.md#let-the-app-run-the-local-models) lists the required llama.cpp options, speech settings and recovery behavior.
+
 A Chat Completions endpoint enables open-ended requests and **Tasks**. Set `RT_CHAT_BASE_URL` to a trusted HTTPS or loopback URL including `/v1`. Supply `RT_CHAT_MODEL` and, when needed, `RT_CHAT_API_KEY`. Use a model that supports incremental function calls. [The local inference guide](docs/inference.md) covers the tested Qwen, Whisper and Piper setup.
 
 - Say “Work in the background on drafting a short introduction” or submit an objective from **Tasks**. Workers draft and check their answers without desktop tools or foreground history. They persist across browser disconnects. Cancel a worker from its own task row. An interrupted task needs an explicit retry.

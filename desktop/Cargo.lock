@@ -1025,6 +1025,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "libc",
  "rand 0.9.5",
  "reqwest",
  "rt-engine",

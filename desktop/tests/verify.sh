@@ -4,7 +4,8 @@
 set -eu
 SPEECH_SAMPLE="${SPEECH_SAMPLE:-../sample/female.wav}"
 LOCAL_MODEL="${LOCAL_MODEL:-}"
-unset RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
+unset RT_LLAMA_SERVER RT_GGUF_MODEL RT_CHAT_MODEL RT_WORKER_MODEL \
+      RT_CHAT_BASE_URL RT_CHAT_API_KEY RT_WHISPER_MODEL OPENAI_API_KEY RT_WORKER_API_KEY \
       RT_WORKER_BASE_URL RT_STATE_DIR RT_WARM_PLANNER RT_PIPER_PYTHON RT_PIPER_MODEL
 cargo fmt --all --check
 cargo test --locked --workspace
@@ -35,6 +36,7 @@ sh tests/insert.sh
 python3 tests/interruptions.py
 python3 tests/speech_burst.py
 python3 tests/recovery.py
+python3 tests/managed.py target/release/realtime-desktop
 python3 tests/soak.py --turns 200
 node --test ui/tests/audio.test.cjs
 node ui/tests/mic-restart.cjs

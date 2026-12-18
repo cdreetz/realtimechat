@@ -10,6 +10,7 @@ use tokio::sync::mpsc::Sender;
 #[derive(Clone)]
 pub struct Planner {
     client: reqwest::Client,
+    gate: Option<crate::managed::Gate>,
     endpoint: String,
     key: Option<String>,
     pub model: String,
@@ -36,9 +37,20 @@ impl Planner {
     pub fn fixture(endpoint: String) -> Self {
         Self {
             client: reqwest::Client::new(),
+            gate: None,
             endpoint,
             key: None,
             model: "fixture".into(),
+        }
+    }
+
+    pub fn local(client: reqwest::Client, gate: crate::managed::Gate) -> Self {
+        Self {
+            client,
+            endpoint: "http://localhost/v1/chat/completions".into(),
+            key: None,
+            gate: Some(gate),
+            model: "local".into(),
         }
     }
 
@@ -52,6 +64,7 @@ impl Planner {
             _ => return Ok(None),
         };
         Ok(Some(Self {
+            gate: None,
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .tcp_nodelay(true)
@@ -76,7 +89,9 @@ impl Planner {
     }
 
     pub fn destination(&self) -> &str {
-        &self.endpoint
+        self.gate
+            .as_ref()
+            .map_or(&self.endpoint, |g| &g.destination)
     }
 
     /// Exercise the same fixed prompt prefixes as the first conversation.
@@ -145,6 +160,9 @@ impl Planner {
         messages: &[Value],
         attempt: &Attempt,
     ) -> Result<String, String> {
+        if let Some(gate) = &self.gate {
+            gate.ready().await?;
+        }
         let mut req = self.client.post(&self.endpoint).timeout(Duration::from_secs(90))
             .json(&json!({"model":model,"messages":messages,"stream":false,"max_completion_tokens":1024}));
         if let Some(key) = &self.key {
@@ -193,6 +211,9 @@ impl Planner {
         access: Access,
         tx: &Sender<Event>,
     ) -> Result<Vec<Action>, String> {
+        if let Some(gate) = &self.gate {
+            gate.ready().await?;
+        }
         let mut body = json!({
             "model": self.model, "stream": true, "messages": messages,
             "max_completion_tokens":768
