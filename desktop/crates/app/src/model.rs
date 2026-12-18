@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, time::Duration};
 use tokio::sync::mpsc::Sender;
 
+pub(super) const PLANNER_TIMEOUT: Duration = Duration::from_secs(25);
+
 #[derive(Clone)]
 pub struct Planner {
     client: reqwest::Client,
@@ -53,7 +55,7 @@ fn planner_client(team: Option<HeaderValue>) -> Result<reqwest::Client, String> 
         .retry(reqwest::retry::never())
         .tcp_nodelay(true)
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(25))
+        .timeout(PLANNER_TIMEOUT)
         .build()
         .map_err(|_| "Cannot configure the planner client.".into())
 }
@@ -63,7 +65,10 @@ impl Planner {
         Ok(Self {
             gate: None,
             team_id: None,
-            client: planner_client(None)?,
+            client: match server.planner_pool() {
+                Some(pool) => pool,
+                None => planner_client(None)?,
+            },
             endpoint: format!("{}/chat/completions", server.base),
             key: Some(server.key.clone()),
             model: server.model.clone(),

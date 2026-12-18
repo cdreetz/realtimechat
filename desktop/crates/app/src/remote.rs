@@ -1,6 +1,7 @@
 //! One explicitly configured origin for the desktop's private inference service.
 //! A partial configuration must not fall through to another provider.
-use std::{env, ffi::OsStr};
+use reqwest::Client;
+use std::{env, ffi::OsStr, time::Duration};
 
 const SETTINGS: [&str; 3] = ["RT_REMOTE_BASE_URL", "RT_REMOTE_API_KEY", "RT_REMOTE_MODEL"];
 
@@ -10,6 +11,7 @@ pub struct Server {
     pub speech: String,
     pub key: String,
     pub model: String,
+    pub task_client: Option<Client>,
 }
 
 pub fn configured() -> bool {
@@ -22,16 +24,6 @@ fn task_mode(value: Option<&OsStr>) -> Result<bool, String> {
         Some(value) if value == "server" => Ok(true),
         _ => Err("Set RT_REMOTE_TASKS to server or unset it.".into()),
     }
-}
-
-pub fn server_tasks() -> Result<bool, String> {
-    if !task_mode(env::var_os("RT_REMOTE_TASKS").as_deref())? {
-        return Ok(false);
-    }
-    // Validate all three settings, including provider conflicts, even when
-    // queried separately from the foreground configuration.
-    Server::from_env(false)?.ok_or("Server tasks require RT_REMOTE settings.")?;
-    Ok(true)
 }
 
 impl Server {
@@ -67,10 +59,15 @@ impl Server {
             return Err("Use RT_REMOTE settings without --api or other provider settings.".into());
         }
         let [base, key, model] = SETTINGS.map(|name| env::var(name).unwrap_or_default());
-        Self::parse(&base, key, model).map(Some)
+        Self::parse(&base, key, model, tasks).map(Some)
     }
 
-    fn parse(raw: &str, key: String, model: String) -> Result<Self, String> {
+    pub(super) fn parse(
+        raw: &str,
+        key: String,
+        model: String,
+        tasks: bool,
+    ) -> Result<Self, String> {
         let message = "Use an HTTPS inference URL ending in /v1 or a loopback tunnel.";
         let mut url = reqwest::Url::parse(raw).map_err(|_| message)?;
         let scheme = match url.scheme() {
@@ -111,12 +108,38 @@ impl Server {
         let base = url.to_string();
         url.set_scheme(scheme).map_err(|_| message)?;
         url.set_path("/v1/realtime");
+        let task_client = if tasks {
+            Some(
+                Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .tcp_nodelay(true)
+                    .connect_timeout(Duration::from_secs(3))
+                    .timeout(crate::model::PLANNER_TIMEOUT)
+                    .build()
+                    .map_err(|_| "Cannot configure server tasks.")?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             base,
             speech: url.to_string(),
             key,
             model,
+            task_client,
         })
+    }
+
+    // The initial task GET can warm the first foreground request through
+    // the same private SSH forward. A busy HTTP/1 socket is never reserved
+    // for another request. HTTPS clients retain separate pools.
+    pub fn planner_pool(&self) -> Option<Client> {
+        self.task_client
+            .as_ref()
+            .filter(|_| self.base.starts_with("http://127.0.0.1:"))
+            .cloned()
     }
 }
 
@@ -125,7 +148,12 @@ mod tests {
     use super::*;
 
     fn parse(url: &str) -> Result<Server, String> {
-        Server::parse(url, "private-test-key".into(), "org/model:version".into())
+        Server::parse(
+            url,
+            "private-test-key".into(),
+            "org/model:version".into(),
+            false,
+        )
     }
 
     #[test]
@@ -146,6 +174,22 @@ mod tests {
         assert_eq!(s.speech, "ws://127.0.0.1:9300/v1/realtime");
     }
 
+    #[tokio::test]
+    async fn only_tunnel_server_tasks_share_the_foreground_pool() {
+        for (url, tunnel) in [
+            ("http://127.0.0.1:9300/v1", true),
+            ("https://127.0.0.1:9300/v1", false),
+            ("https://example.org/v1", false),
+        ] {
+            for enabled in [false, true] {
+                let server =
+                    Server::parse(url, "private-test-key".into(), "chat".into(), enabled).unwrap();
+                assert_eq!(server.task_client.is_some(), enabled);
+                assert_eq!(server.planner_pool().is_some(), enabled && tunnel);
+            }
+        }
+    }
+
     #[test]
     fn refuse_mixed_routes_and_credentials_in_addresses() {
         for bad in [
@@ -164,7 +208,7 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         for bad in ["", "bad", "untrusted\ncredentials", "untrusted credentials"] {
-            assert!(Server::parse("https://test/v1", bad.into(), "chat".into()).is_err());
+            assert!(Server::parse("https://test/v1", bad.into(), "chat".into(), false).is_err());
         }
     }
 }

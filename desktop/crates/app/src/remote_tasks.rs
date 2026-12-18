@@ -61,22 +61,15 @@ fn valid_tag(tag: &str) -> bool {
 }
 
 impl RemoteTasks {
-    pub fn start(server: Server) -> Result<Self, String> {
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| "Cannot configure server tasks.")?;
+    pub fn start(server: &Server) -> Result<Self, String> {
+        let client = server.task_client.clone().ok_or("Server tasks disabled.")?;
         let (commands, inbox) = mpsc::channel(1);
         let (updates, snapshots) = watch::channel((Vec::new(), None));
         let (state, status) = watch::channel("connecting");
         let queue = Queue {
             client,
             endpoint: format!("{}/tasks", server.base),
-            key: server.key,
+            key: server.key.clone(),
             updates,
             state,
         };
@@ -158,6 +151,9 @@ impl Queue {
             (None, None) => self.client.get(&self.endpoint),
         };
         let mut response = call
+            // Shared tunnel clients also serve 25 s planner streams. Keep
+            // this deadline through the last byte of each GET and POST.
+            .timeout(Duration::from_secs(8))
             .bearer_auth(&self.key)
             .send()
             .await
@@ -344,13 +340,9 @@ mod tests {
             let base = format!("http://{}/v1", listener.local_addr().unwrap());
             let app = Router::new().route("/v1/tasks", route);
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let tasks = RemoteTasks::start(Server {
-                base,
-                key: "test-credentials".into(),
-                model: "unused".into(),
-                speech: String::new(),
-            })
-            .unwrap();
+            let settings =
+                Server::parse(&base, "test-credentials".into(), "unused".into(), true).unwrap();
+            let tasks = RemoteTasks::start(&settings).unwrap();
             Self {
                 tasks,
                 calls,

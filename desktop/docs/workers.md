@@ -26,6 +26,8 @@ python3 packaging/macos/connect.py "$SANDBOX_ID" --server-tasks
 
 For a direct helper launch, use `RT_REMOTE_TASKS=server` alongside `RT_REMOTE_BASE_URL`, `RT_REMOTE_API_KEY` and `RT_REMOTE_MODEL`. Unset `RT_REMOTE_TASKS` to keep the queue on the desktop. Invalid settings fail startup.
 
+When using server tasks through a private loopback tunnel, the planner can reuse the idle HTTP connection from the initial task read. If a task request is in flight, the planner can open another connection without waiting for it. The task deadline remains eight seconds and the planner deadline is 25 seconds. A new shared connection has three seconds to connect. Speech uses separate WebSockets. Direct HTTPS connections retain separate HTTP pools.
+
 ### After sleep or a network interruption
 
 While the helper remains open it retries reads automatically. Treat disconnected results as stale. Mac sleep, display sleep and fast user switching end the local session. On return, choose **Restart preview** or relaunch the private connection if SSH dropped. This creates a fresh client. Accepted server jobs continue independently. Jobs owned by the retired helper follow the recovery rules below. If the gateway restarted or changed, verify the destination before reconnecting.

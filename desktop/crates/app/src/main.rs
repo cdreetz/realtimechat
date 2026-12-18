@@ -247,7 +247,6 @@ impl Config {
         }
         let server = remote::Server::from_env(api)?;
         let remote = server.is_some();
-        let server_tasks = remote::server_tasks()?;
         let key = if let Some(server) = &server {
             Some(server.key.clone())
         } else if api {
@@ -292,12 +291,9 @@ impl Config {
             piper: piper::Piper::configured()?,
             tasks: if lifetime.revoked() {
                 None
-            } else if server_tasks {
-                Some(tasks::Tasks::Server(remote_tasks::RemoteTasks::start(
-                    server
-                        .clone()
-                        .ok_or("Server tasks require remote inference.")?,
-                )?))
+            } else if let Some(server) = server.as_ref().filter(|s| s.task_client.is_some()) {
+                let queue = remote_tasks::RemoteTasks::start(server)?;
+                Some(tasks::Tasks::Server(queue))
             } else {
                 worker
                     .map(|planner| tasks::Tasks::start(planner, &lifetime))
