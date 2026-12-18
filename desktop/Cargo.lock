@@ -1177,6 +1177,7 @@ dependencies = [
 name = "rt-local-asr"
 version = "0.1.0"
 dependencies = [
+ "rt-engine",
  "whisper-rs",
 ]
 

@@ -8,6 +8,28 @@ The 33-tap low-pass filter needs samples on both sides of each output. At the pr
 
 An interim hypothesis first becomes eligible at 600 ms including pre-roll. The interval remains 200 ms through four seconds and about 340 ms through eight seconds on a 20 ms capture clock. For longer inputs it grows with the segment duration divided by 24, capped at 640 ms. The final always bypasses this timer. The decoder still processes the entire accumulated 16 kHz input each time. Reducing full neural passes on long requests can delay a late interim update by up to another 300 ms when the worker is idle. It does not reduce the cost of the final neural pass.
 
+## Experimental CUDA onset cadence
+
+The [Build 50 replays](../../docs/validation.md#how-repeatable-was-early-dispatch) showed different partials when identical speech arrived after different amounts of quiet. A recognizer that samples every 200 ms from the start of the buffer can cut the same word at different points. Even on identical cuts, preceding noise, transport delays and model variability can still affect the result.
+
+The optional `onset-cadence` feature changes only the cumulative CUDA worker. On the first partial it runs a fresh instance of the desktop speech detector over at most 300 ms of received audio. This estimates how many frames preceded the sustained voice onset. The detector can identify speech against nonzero background noise. It has no access to the desktop's earlier noise history, so its estimate can differ. If it finds no onset in that interval, scheduling stays unchanged.
+
+The first second retains the ordinary 600, 800 and 1,000 ms eligibility points. The experiment shifts the later schedule by the estimated lead modulo 200 ms, capped at 80 ms. For example, with 40 ms of lead, the next eligible cut moves from 1,200 to 1,240 ms and the last short-stride cut from 4,000 to 4,040 ms. This is a single adjustment. A worker that already decoded past the adjusted origin continues from its latest cut. No audio is removed or added. Sample cursors, final input, commit priority, cancellation and Stop handling stay intact. A command first recognized after one second could arrive later, so include spoken Stop and negative controls in any evaluation.
+
+On a provisioned Linux CUDA build host, use the same checkout and architecture for both binaries. These are isolated diagnostics. Leave the feature off for releases.
+
+```sh
+cargo test --locked --release -p rt-local-asr --lib --features onset-cadence
+out=$(mktemp -d)
+cargo build --locked --release -p rt-gateway --features cuda,asr-timing
+cp "${CARGO_TARGET_DIR:-target}/release/rt-gateway" "$out/standard"
+cargo build --locked --release -p rt-gateway --features cuda,asr-timing,rt-local-asr/onset-cadence
+cp "${CARGO_TARGET_DIR:-target}/release/rt-gateway" "$out/onset"
+sha256sum "$out/standard" "$out/onset"
+```
+
+Use [private timing traces](../gateway/ASR.md#diagnose-slow-partials-with-synthetic-audio) to compare the actual `samples` cutoffs at each lead. A 40 ms shift is 960 samples at 24 kHz. Verify matched speech content, alternating run order and checking both delivered hypotheses and final actions. The [Chrome preview](../../tests/early_chrome_voice.py) checks literal growth separately from early dispatch. The [placement probe](../../tests/placement_onsets.py) tests other phrases at five offsets. Neither adaptive scheduling nor the success of one synthetic clip establishes real microphone accuracy.
+
 ## Reproduce on the build host
 
 From `desktop/`, run the signal-processing check and the optional neural comparison.

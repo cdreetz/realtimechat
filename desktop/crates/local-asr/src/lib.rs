@@ -117,6 +117,8 @@ pub struct Segment {
     decoded: usize,
     #[cfg(any(test, feature = "whisper"))]
     mono: Vec<f32>,
+    #[cfg(feature = "onset-cadence")]
+    onset_delay: usize,
 }
 
 impl Segment {
@@ -128,18 +130,69 @@ impl Segment {
         Ok(())
     }
 
+    // Diagnostic only. Re-run the capture detector on at most its preroll
+    // once per segment. A cold detector may differ from the microphone's
+    // running noise estimate. Never use this estimate to edit audio or
+    // decide which speech is safe to act on.
+    #[cfg(all(feature = "onset-cadence", any(test, feature = "whisper")))]
+    fn align_onset(&mut self, cuda: bool, done: bool) {
+        use rt_engine::vad::{Vad, VadEvent, FRAME_MS, FRAME_SAMPLES};
+
+        if !cuda || done || self.decoded != 0 {
+            return;
+        }
+        let mut detector = Vad::default();
+        for block in self
+            .samples
+            .as_chunks::<FRAME_SAMPLES>()
+            .0
+            .iter()
+            .take(300 / FRAME_MS)
+        {
+            if let Some(VadEvent::Start { preroll }) = detector.push(block) {
+                // On the Start frame, active speech counts only the attack.
+                // Keep a whole-frame clock, independent of packet boundaries.
+                if let Some(attack_ms) = detector.active_decode_ms(preroll.len()) {
+                    let attack = attack_ms / FRAME_MS * FRAME_SAMPLES;
+                    let lead = preroll.len().saturating_sub(attack);
+                    // A complete 200 ms stride is already in phase. Never
+                    // spend more than 80 ms waiting for a closer alignment.
+                    self.onset_delay = (lead % (INPUT_HZ / 5)).min(80 * INPUT_HZ / 1000);
+                }
+                break;
+            }
+        }
+    }
+
     /// Return true when decoding a new hypothesis is useful. A commit always
     /// bypasses the timer. Preserve the original schedule for short clauses,
     /// then bound repeated full encoder work as the input grows. At 24 s a
     /// 640 ms stride saves nearly half the passes versus 340 ms.
     pub fn due(&self, done: bool) -> bool {
+        if done {
+            return true;
+        }
         let len = self.samples.len();
+        let elapsed = len - self.decoded;
+        // Preserve the 600/800/1000 ms cuts. After that, move the origin
+        // of the schedule once. A busy decoder already past the origin
+        // pays no additional wait. All public cursors remain actual PCM.
+        #[cfg(feature = "onset-cadence")]
+        let (len, elapsed) = if self.decoded >= INPUT_HZ && self.onset_delay > 0 {
+            let origin = INPUT_HZ + self.onset_delay;
+            (
+                len - self.onset_delay,
+                len.saturating_sub(self.decoded.max(origin)),
+            )
+        } else {
+            (len, elapsed)
+        };
         let stride = if len <= 4 * INPUT_HZ {
             INPUT_HZ / 5
         } else {
             (len / 24).clamp(INPUT_HZ / 3, INPUT_HZ * 640 / 1000)
         };
-        done || (len >= INPUT_HZ * 3 / 5 && len - self.decoded >= stride)
+        len >= INPUT_HZ * 3 / 5 && elapsed >= stride
     }
 
     /// Compatibility API for consumers that require ownership of 24 kHz
@@ -241,6 +294,103 @@ mod tests {
                 (state >> 16) as i16
             })
             .collect()
+    }
+
+    #[cfg(feature = "onset-cadence")]
+    mod onset {
+        use super::*;
+        use rt_engine::vad::FRAME_SAMPLES as FRAME;
+
+        fn audio(lead: usize, frames: usize) -> Vec<i16> {
+            // Nonzero quiet frames, then a sustained voice-band tone with
+            // the same noise. Neither frame boundaries nor silence markers
+            // are supplied to the detector.
+            signal(frames * FRAME)
+                .into_iter()
+                .enumerate()
+                .map(|(i, sample)| {
+                    let noise = sample / 512;
+                    if i < lead * FRAME {
+                        noise
+                    } else {
+                        noise + if i % 48 < 24 { 3000 } else { -3000 }
+                    }
+                })
+                .collect()
+        }
+
+        #[test]
+        fn noisy_phase_shifts_late_cuts_once_and_preserves_early_cuts() {
+            for (lead, shift) in [
+                (0, 0),
+                (1, 1),
+                (2, 2),
+                (3, 3),
+                (4, 4),
+                (8, 4),
+                (10, 0),
+                (12, 2),
+            ] {
+                let mut segment = Segment::default();
+                let mut cuts = Vec::new();
+                let pcm = audio(lead, 225);
+                for (n, frame) in pcm.as_chunks::<FRAME>().0.iter().enumerate() {
+                    segment.push(frame).unwrap();
+                    assert!(segment.due(true));
+                    if segment.due(false) {
+                        segment.align_onset(true, false);
+                        cuts.push(segment.snapshot(false).unwrap().len() / FRAME);
+                        assert_eq!(cuts.last(), Some(&(n + 1)));
+                    }
+                }
+                let mut expected = vec![30, 40, 50];
+                expected.extend((60..=200).step_by(10).map(|n| n + shift));
+                expected.push(217 + shift);
+                assert_eq!(cuts, expected, "lead frames: {lead}");
+                assert_eq!(segment.snapshot(true).unwrap(), pcm);
+                assert_eq!(segment.onset_delay, 0);
+            }
+        }
+
+        #[test]
+        fn cpu_finals_and_uncertain_onsets_keep_the_original_clock() {
+            for (lead, cuda, done) in [
+                (4, false, false),
+                (4, true, true),
+                (13, true, false), // Attack extends beyond the preroll.
+                (30, true, false), // Noise alone.
+            ] {
+                let mut segment = Segment::default();
+                segment.push(&audio(lead, 30)).unwrap();
+                segment.align_onset(cuda, done);
+                assert_eq!(segment.onset_delay, 0);
+            }
+        }
+
+        #[test]
+        fn late_worker_consumes_delay_and_commit_keeps_every_sample() {
+            let mut segment = Segment::default();
+            let pcm = audio(4, 67);
+            // An unaligned packet boundary and a coalesced first decode
+            // at 1120 ms. No extra hold on the next 200 ms stride.
+            for chunk in pcm[..56 * FRAME].chunks(733) {
+                segment.push(chunk).unwrap();
+            }
+            segment.align_onset(true, false);
+            assert_eq!(segment.onset_delay, 4 * FRAME);
+            segment.prepare();
+            segment.push(&pcm[56 * FRAME..66 * FRAME - 1]).unwrap();
+            assert!(!segment.due(false));
+            segment.push(&pcm[66 * FRAME - 1..66 * FRAME]).unwrap();
+            assert!(segment.due(false));
+            segment.prepare();
+            segment.push(&pcm[66 * FRAME..]).unwrap();
+            assert!(!segment.due(false) && segment.due(true));
+            let mut full = Vec::new();
+            resample(&pcm, &mut full);
+            assert_eq!(segment.prepare(), full.as_slice());
+            assert_eq!(segment.snapshot(true).unwrap(), pcm);
+        }
     }
 
     #[test]

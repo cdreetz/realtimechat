@@ -7,8 +7,11 @@ publish = false
 [features]
 default = []
 whisper = ["dep:whisper-rs"]
+# Diagnostic cadence only. Activation also requires a CUDA recognizer.
+onset-cadence = ["dep:rt-engine"]
 
 [dependencies]
+rt-engine = { path = "../engine", optional = true }
 whisper-rs = { version = "0.15", optional = true, default-features = false, features = ["raw-api"] }
 
 [[example]]

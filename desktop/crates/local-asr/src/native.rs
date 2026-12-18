@@ -201,6 +201,8 @@ impl Recognizer {
         done: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<String, String> {
+        #[cfg(feature = "onset-cadence")]
+        segment.align_onset(self.cuda, done);
         let result = self.recognize(segment.prepare(), done, cancel);
         if done {
             *segment = Segment::default();
