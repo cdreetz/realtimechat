@@ -39,6 +39,10 @@ def probe(bundle, flag):
 
 
 def status(bundle, build):
+    if not build.isdecimal() or int(build) < 28:
+        # Older launchers do not recognize the screen probe and can open a
+        # regular session instead of immediately returning a status line.
+        raise FAIL(UNKNOWN)
     prefix = b"Build " + build.encode("ascii") + rb" \| "
     app = re.fullmatch(prefix + rb"Accessibility (allowed|needed) \| Helper (passed|unavailable)\n",
                        probe(bundle, "--check-access"))
@@ -58,7 +62,7 @@ def guide(check_only):
     pane = "Device Control and Data Access" if major >= 27 else "Accessibility"
     bundle, identity = identify()
     build = identity[0]
-    print(f"Realtime Desktop · Build {build}\n{bundle}", flush=True)
+    print(f"Realtime Desktop · Build {build} · Finder launch\n{bundle}", flush=True)
     app, helper, screen = status(bundle, build)
     if identify() != (bundle, identity):
         raise FAIL(CHANGED)
@@ -66,7 +70,8 @@ def guide(check_only):
     print(f"Desktop helper · {'Passed' if helper else 'Unavailable'}")
     print(f"Screen Recording · {'Allowed' if screen else 'Needed'}")
     if app and helper and screen:
-        print("Both permissions passed. Quit older copies, then open Try Realtime Voice.command.")
+        print("Finder access passed for this copy. Quit older copies, then open Try Realtime Voice.command.")
+        print("In that session, click Check setup to confirm the app, helper and screen access.")
         return 0
     if check_only:
         return 1
@@ -77,9 +82,11 @@ def guide(check_only):
         return 1
     elif not screen:
         target, pane = "ScreenCapture", "Screen & System Audio Recording"
-    print(f"\nIn Privacy & Security → {pane}, enable Realtime Desktop.")
-    print("Finder will select the exact app. Drag it into the list or use + to choose it.")
-    print("Quit the app after granting access. Run this shortcut again to check the next step.",
+    print(f"\nDrag Realtime Desktop.app from the selected Mac Build {build} folder")
+    print(f"into Privacy & Security → {pane}, then turn on its switch.")
+    print("If you use +, press Shift-Command-G and paste the full app path printed above.")
+    print("Other builds have the same name. Use the selected copy even if another is already enabled.")
+    print("Quit that app after granting access. Run this shortcut again to check the next step.",
           flush=True)
     if voice.local_tool(["/usr/bin/open", "-R", str(bundle)]).returncode:
         raise FAIL("Open the folder printed above in Finder and select Realtime Desktop.app.")

@@ -36,6 +36,15 @@ class SetupTests(TestCase):
             self.assertEqual([call.args[0] for call in setup.voice.local_tool.call_args_list], [
                 ["/usr/bin/open", "-R", str(self.bundle)], ["/usr/bin/open", setup.BASE + pane],
             ])
+            messages = "\n".join(str(call.args[0]) for call in setup.print.call_args_list)
+            for word in (str(self.bundle), "Mac Build 28", "Realtime Desktop.app", "Shift-Command-G"):
+                self.assertIn(word, messages)
+
+    def test_direct_status_never_starts_a_session_on_an_older_launcher(self):
+        for build in ("22", "27", "", "changed"):
+            with self.assertRaises(setup.FAIL):
+                setup.status(self.bundle, build)
+        setup.probe.assert_not_called()
 
     def test_check_only_ready_or_unavailable_helper_never_opens_settings(self):
         for flags, check, expected in [
