@@ -1,0 +1,172 @@
+{
+  "macos": "27.2.1",
+  "source": "e569408",
+  "build": {
+    "seconds": 36.07,
+    "maximum_resident_bytes": 946765824,
+    "jobs": 2,
+    "signing": "ad hoc"
+  },
+  "acceptance": {
+    "architecture": "arm64",
+    "build": "21",
+    "checks": {
+      "architecture": "passed",
+      "archive": "passed",
+      "bundle": "passed",
+      "calculator": "not_requested",
+      "cleanup": "passed",
+      "deployment": "passed",
+      "entitlements": "passed",
+      "extract": "passed",
+      "host": "unavailable",
+      "launch_services": "passed",
+      "notarization": "not_requested",
+      "notices": "passed",
+      "platform": "passed",
+      "recognition": "passed",
+      "restart": "passed",
+      "signature": "passed",
+      "smoke": "passed"
+    },
+    "hint": "Use a logged-in test desktop. Verify Accessibility for the test launcher and app in System Settings, restart them and rerun with --require-host.",
+    "inventory": {
+      "dependencies": 138,
+      "files": 249,
+      "without_notice_files": 0
+    },
+    "local_asr": false,
+    "minimum_macos": "13.0",
+    "sha256": "f723702e77235687970716c1556b2c36ab8370e26b30e62ccd02092aef440a64",
+    "status": "preview_passed",
+    "version": "0.1.0"
+  },
+  "launch_only": {
+    "calculator": "opened",
+    "chrome": "in_front",
+    "accessibility": "denied",
+    "ms": {
+      "calculator": 61,
+      "chrome": 100
+    },
+    "restrictions": {
+      "chrome": "blocked",
+      "focus_window": "blocked",
+      "place_window": "blocked",
+      "inspect_window": "blocked",
+      "press_control": "blocked",
+      "activate_control": "blocked",
+      "type_text": "blocked"
+    },
+    "passed": true
+  },
+  "forecast": {
+    "mixed_cold": {
+      "review_ms": 0.18,
+      "running_ms": 0.19,
+      "lookup_ms": 71,
+      "available": true,
+      "answer_ms": 72.07,
+      "cities": 3,
+      "periods": 6,
+      "declined": true
+    },
+    "direct_repeat": {
+      "running_ms": 0.16,
+      "lookup_ms": 0,
+      "available": true,
+      "answer_ms": 0.22,
+      "cities": 3,
+      "periods": 6
+    },
+    "stopped": true,
+    "same_forecast": true,
+    "calculator": {
+      "transcript_ms": 0.2,
+      "launch_start_ms": 0.21,
+      "running_ms": 0.23,
+      "order": [
+        "forecast",
+        "answer",
+        "launch"
+      ],
+      "forecast_receipt_ms": 0.23,
+      "lookup_ms": 0,
+      "first_text_ms": 0.24,
+      "cities": 3,
+      "periods": 6,
+      "answer_ms": 0.29,
+      "same_forecast": true,
+      "receipt_ms": 58.68,
+      "launch_ms": 58,
+      "launch": "opened"
+    },
+    "chrome": {
+      "transcript_ms": 0.29,
+      "launch_start_ms": 0.31,
+      "running_ms": 0.32,
+      "order": [
+        "forecast",
+        "answer",
+        "launch"
+      ],
+      "forecast_receipt_ms": 0.34,
+      "lookup_ms": 0,
+      "first_text_ms": 0.39,
+      "cities": 3,
+      "periods": 6,
+      "answer_ms": 0.4,
+      "same_forecast": true,
+      "receipt_ms": 105.23,
+      "launch_ms": 104,
+      "launch": "in_front"
+    },
+    "passed": true
+  },
+  "mail": {
+    "platform_stub_checks": 27,
+    "wrong_parent_exit_code": 1,
+    "approved_in_real_browser": false
+  },
+  "window_check": {
+    "calculator": "opened",
+    "chrome": "in_front",
+    "accessibility": "denied",
+    "ms": {
+      "calculator": 69,
+      "chrome": 110
+    },
+    "restrictions": {
+      "chrome": "blocked",
+      "focus_window": "blocked",
+      "place_window": "blocked",
+      "inspect_window": "blocked",
+      "press_control": "blocked",
+      "activate_control": "blocked",
+      "type_text": "blocked"
+    },
+    "visibility": [
+      {
+        "question": "Can you see my desktop?",
+        "status": "done",
+        "ms": 1,
+        "listed": {
+          "calculator": true,
+          "chrome": true
+        },
+        "answer_ms": 1.32
+      },
+      {
+        "question": "Hey, can you see my desktop, please?",
+        "status": "done",
+        "ms": 7,
+        "listed": {
+          "calculator": true,
+          "chrome": true
+        },
+        "answer_ms": 7.98
+      }
+    ],
+    "passed": true
+  }
+}

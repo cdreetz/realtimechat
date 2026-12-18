@@ -2,7 +2,13 @@
 
 Use the session link printed by the Rust app. The token is in the URL fragment and the panel removes the fragment on load. The panel keeps it in session storage so you can reload the tab while the same server is running. Treat the original link like a password. No API key goes into the page.
 
-**Preview only** means actions are simulated. **Live control** means they can change the host running the Rust app. The browser’s own desktop can be a different machine. Check the mode before speaking or turning on streaming input. The text above the controls names the mode even when the agent is busy.
+**Preview only** simulates desktop changes. Configured providers, background jobs and enabled weather requests still use real services. **Live control** allows changes to the host running the Rust app. The browser’s own desktop can be a different machine. Check the mode before speaking or turning on streaming input. The text above the controls names the mode even when the agent is busy.
+
+## Try a question during a review
+
+1. Check **Details** to see whether online forecasts are on. In **Launch only** or **Live control** on a Mac, say “Find the latest email from Jeff and check the weather in Texas this weekend.”
+2. Leave the sender review open. The forecast can arrive while you decide. It reports a three-city sample. A missing or stale result is labeled unavailable. If you only ask “What's the weather tomorrow?”, answer the city prompt within 30 seconds with a supported city such as “San Antonio, Texas.”
+3. Choose **Decline** to leave Gmail closed. **Open search once** asks signed Chrome to open matching Gmail results in account slot zero. Verify the account yourself. You still choose the message and write any reply. Approval expires after 45 seconds. A new request or **Stop** cancels it. Chrome may finish navigation already submitted.
 
 ## Try the overlap
 

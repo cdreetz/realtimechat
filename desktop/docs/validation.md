@@ -1,5 +1,46 @@
 # Desktop validation
 
+## Build 21 on Apple Silicon
+
+**The test launcher reported Accessibility denied.** Launch only still brought Calculator and Chrome to the front and returned both app names for the original desktop question. This describes window metadata. Reading the pixels requires a separate capture and sharing decision.
+
+The command-line result cannot establish access for a copy opened in Finder. In that copy, use **Check setup** to confirm Build 21 and **Accessibility — Allowed**. In **Session settings**, enable live desktop control, leave **Launch only** off and choose **Apply and restart**. Check for **Helper access — Passed**. A pending check means the helper has yet to run its live control preflight.
+
+The [Mac results](build21-mac.json) are for the arm64 development ZIP built from `e569408`. SHA-256 is `f723702e77235687970716c1556b2c36ab8370e26b30e62ccd02092aef440a64`. Two build jobs took 36.07 seconds. On macOS 27.2.1 the freshly extracted app passed deployment target 13.0, Launch Services, signature, silent preview, Stop and restart checks. The signature is ad hoc.
+
+| Typed input on the Mac | Observed outcome |
+| --- | --- |
+| “Open Calculator” and “Open Chrome” | Verified in front in 61 and 100 ms in one pass, 69 and 110 ms in another. These can be warm launches. |
+| “Can you see my desktop?” | Local window list included both apps. Final reply in 1.32 ms. “Hey, can you see my desktop, please?” took 7.98 ms. The check discarded the window list. |
+| Chrome, the latest email from Jeff and weather in Texas this weekend | A sender review appeared at 0.18 ms. Six forecast periods for Dallas, Austin and Houston returned in 72.07 ms while the review stayed open. The test declined it and used Stop on a fresh review. |
+| Launch plus cached forecast | The answer arrived at 0.29 ms for Calculator and 0.40 ms for Chrome. Launch confirmations arrived at 58.68 and 105.23 ms. These use the same helper's warm forecast cache. |
+
+The [launch test](../tests/launch_only.py) uses `--allow-calculator --allow-chrome --allow-window-check`. It checks for local window metadata with no planner configured. The [forecast check](../tests/forecast.py) uses `--live-weather --allow-calculator --allow-chrome`. It only permits negative Gmail decisions. Both take `--helper` followed by the absolute path to the bundled helper. They leave launched apps open. Earlier results are retained for [Build 19](build19-mac.json) and [Build 20](build20-mac.json).
+
+The native mail test exercised 27 cases using a real pipe and a simulated browser interface. The installed launcher refused a direct call from the wrong parent. There was no live positive handoff to Gmail. Approving in the app only requests search results. The helper does not read mail, verify which item is newest or send messages.
+
+**Remaining Mac checks** include moving Calculator, creating and tiling two genuinely new Chrome windows, approved control presses, opening a Finder file by position, real screenshot capture and sharing, microphone and speaker behavior, global Stop and sleep recovery. The app cannot switch Spaces or minimize a desktop. Developer ID signing and notarization are outstanding.
+
+### What changed during speech testing
+
+The [earlier H200 probes](forecast-voice-h200.json) include failures. A short audio fragment was recognized as “What's the way?” before “What's the weather?” A longer request first sounded like “Hey can you open?” Both triggered an unnecessary chat attempt. The test relay rejected those requests. Voice speculation now waits on ambiguous fragments. A separate test edit accidentally replaced the audio task handle with a pattern string. The corrected test reran successfully.
+
+The original Texas weekend response took a median 24.73 seconds to play for the short combined request across five Build 18 runs. The two Build 20 runs took 11.53 seconds at the same playback rate. Keeping all six daytime highs on screen and speaking daily ranges and any reported hazards shortened the audio by about 53%. This comparison uses the same synthetic input recording. An overnight low or missing city or day keeps the full reading.
+
+### Build 21 speech and interruption checks on Prime Linux
+
+The [Build 21 speech measurements](build21-voice-h200.json) cover nine pairs of requests through the [speech harness](../tests/forecast_voice.py) on one H200 host. Each pair used a fresh helper for the first request, then repeated it and interrupted the reply with a spoken Stop. All nine passed. The harness streamed synthetic Piper speech in 20 ms frames through Whisper small.en, queried the National Weather Service and received Piper audio over loopback. It used no personal data. No planner request ran. The combined command waited for the final transcript and the mail step ended at review.
+
+These are independent medians in milliseconds for the first request in each pair, three trials per row. Silence starts with the first padding frame. The last column ends when the helper received audio, before any laptop network, output device or speaker delay.
+
+| Request | Silence to speech endpoint | Endpoint to final transcript | Final transcript to first audio | Silence to first audio |
+| --- | ---: | ---: | ---: | ---: |
+| Weather, 2.34 s | 300.63 | 178.27 | 343.54 | 822.90 |
+| Sender search and weather, 4.38 s | 300.95 | 271.56 | 330.72 | 904.21 |
+| Extended Chrome, email and weather, 9.32 s | 300.68 | 584.15 | 343.60 | 1,225.72 |
+
+The [full suite](../tests/verify.sh) finished in 218.709 seconds on a separate Prime Linux CPU host. It passed 327 release Rust tests, another nine with recognition timing enabled, 23 Node audio tests and Chromium checks. Of 200 simulated turns, 120 completed, 60 were stopped and 20 were abandoned as intended. No stale model or approval action appeared across 500 interruptions. The median and p95 times from Stop to the audio-clear event were 0.161 and 0.255 ms for the native control and 0.074 and 0.101 ms for the panel, with 250 trials each. These times measure event delivery inside the test setup.
+
 ## Build 16 on Apple Silicon
 
 **The packaged helper opened Calculator and activated Chrome on macOS 27.2.1. Full desktop control still needs a native test.** The [Mac measurements](build16-mac.json) cover the ad hoc arm64 ZIP with SHA-256 `9b5eb05d891d07164eacb473689d334506578fca6f8cc140cbdcd7db41353d99`. The two-job build took 29 seconds. Fresh extraction, Launch Services, deployment target 13.0, signatures, silent WebKit preview, Stop and simulated restart passed.

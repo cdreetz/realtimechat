@@ -1,0 +1,131 @@
+{
+  "macos": "27.2.1",
+  "source": "dbec9bc",
+  "build": {
+    "seconds": 35.96,
+    "maximum_resident_bytes": 889896960,
+    "jobs": 2,
+    "signing": "ad hoc"
+  },
+  "acceptance": {
+    "architecture": "arm64",
+    "build": "19",
+    "checks": {
+      "architecture": "passed",
+      "archive": "passed",
+      "bundle": "passed",
+      "calculator": "not_requested",
+      "cleanup": "passed",
+      "deployment": "passed",
+      "entitlements": "passed",
+      "extract": "passed",
+      "host": "unavailable",
+      "launch_services": "passed",
+      "notarization": "not_requested",
+      "notices": "passed",
+      "platform": "passed",
+      "recognition": "passed",
+      "restart": "passed",
+      "signature": "passed",
+      "smoke": "passed"
+    },
+    "hint": "Use a logged-in test desktop. Verify Accessibility for the test launcher and app in System Settings, restart them and rerun with --require-host.",
+    "inventory": {
+      "dependencies": 138,
+      "files": 249,
+      "without_notice_files": 0
+    },
+    "local_asr": false,
+    "minimum_macos": "13.0",
+    "sha256": "9219b2199757f3a7a6965f76f3f5c03f3ccb5f17e2f1b0ff1fa3ca38a658a50a",
+    "status": "preview_passed",
+    "version": "0.1.0"
+  },
+  "launch_only": {
+    "calculator": "opened",
+    "chrome": "in_front",
+    "accessibility": "denied",
+    "ms": {
+      "calculator": 58,
+      "chrome": 110
+    },
+    "restrictions": {
+      "chrome": "blocked",
+      "focus_window": "blocked",
+      "place_window": "blocked",
+      "inspect_window": "blocked",
+      "press_control": "blocked",
+      "activate_control": "blocked",
+      "type_text": "blocked"
+    },
+    "passed": true
+  },
+  "forecast": {
+    "mixed_cold": {
+      "review_ms": 0.18,
+      "running_ms": 0.19,
+      "lookup_ms": 90,
+      "available": true,
+      "answer_ms": 90.93,
+      "cities": 3,
+      "periods": 6,
+      "declined": true
+    },
+    "direct_repeat": {
+      "running_ms": 0.17,
+      "lookup_ms": 0,
+      "available": true,
+      "answer_ms": 0.23,
+      "cities": 3,
+      "periods": 6
+    },
+    "stopped": true,
+    "same_forecast": true,
+    "calculator": {
+      "transcript_ms": 0.22,
+      "launch_start_ms": 0.23,
+      "running_ms": 0.24,
+      "order": [
+        "forecast",
+        "answer",
+        "launch"
+      ],
+      "forecast_receipt_ms": 0.25,
+      "lookup_ms": 0,
+      "first_text_ms": 0.26,
+      "cities": 3,
+      "periods": 6,
+      "answer_ms": 0.31,
+      "same_forecast": true,
+      "receipt_ms": 57.84,
+      "launch_ms": 57,
+      "launch": "opened"
+    },
+    "chrome": {
+      "transcript_ms": 0.25,
+      "launch_start_ms": 0.26,
+      "running_ms": 0.27,
+      "order": [
+        "forecast",
+        "answer",
+        "launch"
+      ],
+      "forecast_receipt_ms": 0.32,
+      "lookup_ms": 0,
+      "first_text_ms": 0.33,
+      "cities": 3,
+      "periods": 6,
+      "answer_ms": 0.34,
+      "same_forecast": true,
+      "receipt_ms": 115.08,
+      "launch_ms": 114,
+      "launch": "in_front"
+    },
+    "passed": true
+  },
+  "mail": {
+    "platform_stub_checks": 27,
+    "wrong_parent_exit_code": 1,
+    "approved_in_real_browser": false
+  }
+}
