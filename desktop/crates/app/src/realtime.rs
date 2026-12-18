@@ -2,7 +2,7 @@
 //! connection a generation. A disconnected turn can never commit into a later one.
 use crate::{session::Event, Config};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -302,6 +302,48 @@ async fn dial_asr(cfg: &Config) -> Result<Socket, RemoteFailure> {
     dial(req).await.map_err(remote_failure)
 }
 
+fn remote_close(code: Option<CloseCode>) -> RemoteFailure {
+    match code {
+        None | Some(CloseCode::Normal | CloseCode::Away | CloseCode::Restart) => {
+            RemoteFailure::Lost
+        }
+        _ => RemoteFailure::Fatal("Private speech session rejected.".into()),
+    }
+}
+
+// A peer may bundle a transcript with the HTTP upgrade response or a
+// preceding segment's final. Reject buffered application frames before
+// the first audio of each segment can win a race against the reader.
+fn before_audio(
+    packet: Option<Result<Message, WsError>>,
+    controls: &mut usize,
+) -> Result<(), RemoteFailure> {
+    match packet.ok_or(RemoteFailure::Lost)?.map_err(remote_failure)? {
+        Message::Ping(_) | Message::Pong(_) if *controls < 8 => {
+            *controls += 1;
+            Ok(())
+        }
+        Message::Close(frame) => Err(remote_close(frame.map(|f| f.code))),
+        _ => Err(RemoteFailure::Fatal(
+            "Unexpected speech before microphone activation.".into(),
+        )),
+    }
+}
+
+fn check_buffered_input(
+    socket: &mut Socket,
+    mut heartbeat: Option<&mut Heartbeat>,
+) -> Result<(), RemoteFailure> {
+    let mut controls = 0;
+    while let Some(packet) = socket.next().now_or_never() {
+        if let (Some(link), Some(Ok(Message::Pong(bytes)))) = (heartbeat.as_mut(), &packet) {
+            link.pong(bytes, Instant::now());
+        }
+        before_audio(packet, &mut controls)?;
+    }
+    Ok(())
+}
+
 /// A single private transport for an explicit pending mic gesture. No
 /// recognizer, input channel or session.update exists before the grant.
 pub struct PreparedMic {
@@ -336,6 +378,9 @@ impl PreparedMic {
                 }
                 opened = &mut dial => match opened {
                     Ok(ws) => ws,
+                    // Nothing was granted or captured. Discard a broken
+                    // transport. Only a subsequent grant can try again.
+                    Err(RemoteFailure::Lost) => return,
                     Err(error) => {
                         let _ = reply.send(Err(error));
                         return;
@@ -345,19 +390,18 @@ impl PreparedMic {
             // Never buffer a transcript on an unclaimed socket. A remote
             // close before activation discards this transport without
             // starting a reconnect loop or replaying any audio.
+            let mut controls = 0;
             loop {
                 tokio::select! {
                     biased;
                     _ = tokio::time::sleep_until(expires) => return,
-                    packet = socket.next() => match packet {
-                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
-                        Some(Ok(Message::Text(_) | Message::Binary(_))) => {
-                            let _ = reply.send(Err(RemoteFailure::Fatal(
-                                "Unexpected speech before microphone activation.".into(),
-                            )));
+                    packet = socket.next() => match before_audio(packet, &mut controls) {
+                        Ok(()) => (),
+                        Err(RemoteFailure::Lost) => return,
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
                             return;
                         }
-                        _ => return,
                     },
                     grant = &mut claimed => {
                         if grant.is_ok() {
@@ -396,6 +440,7 @@ pub async fn remote_transcribe(
         },
         None => dial_asr(&cfg).await?,
     };
+    check_buffered_input(&mut ws, None)?;
     let update = Message::Text(transcription_session(&cfg).to_string().into());
     remote_send(&mut ws, update, None).await?;
     let mut heartbeat = Heartbeat::new(Instant::now());
@@ -430,6 +475,9 @@ pub async fn remote_transcribe(
                 match frame {
                     Some(Audio::Pcm(samples)) if !samples.is_empty() => {
                         let pcm: Vec<_> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+                        if !segment.sent_pcm {
+                            check_buffered_input(&mut ws, Some(&mut heartbeat))?;
+                        }
                         remote_send(&mut ws, Message::Binary(pcm.into()), deadline).await?;
                         segment.sent_pcm = true;
                     }
@@ -448,12 +496,7 @@ pub async fn remote_transcribe(
                 match packet {
                     Message::Ping(_) => (), // tungstenite queues the matching pong
                     Message::Pong(bytes) => heartbeat.pong(&bytes, Instant::now()),
-                    Message::Close(frame) => {
-                        return Err(match frame.map(|f| f.code) {
-                            None | Some(CloseCode::Normal | CloseCode::Away | CloseCode::Restart) => Lost,
-                            _ => Fatal("Private speech session rejected.".into()),
-                        });
-                    }
+                    Message::Close(frame) => return Err(remote_close(frame.map(|f| f.code))),
                     Message::Text(text) => {
                         // The deadline and socket can wake together. Never
                         // publish text from an already expired link.
