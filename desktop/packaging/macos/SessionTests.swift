@@ -8,6 +8,10 @@ import Foundation
         guard let valid = Session(root + suffix) else { fatalError("valid link refused") }
         precondition(valid.port == 31415 && valid.token == key)
         precondition(valid.allows(valid.url) && valid.allows(URL(string: root)))
+        precondition(valid.acknowledgesStop(status: 204, at: URL(string: root + "stop")))
+        precondition(!valid.acknowledgesStop(status: 200, at: valid.stopURL))
+        precondition(!valid.acknowledgesStop(status: 204, at: URL(string: root)))
+        precondition(!valid.acknowledgesStop(status: 204, at: URL(string: "http://127.0.0.1:31234/stop")))
         for bad in [
             "https://127.0.0.1:31415/", "http://localhost:31415/",
             "http://127.0.0.1:31415@login.example/", "http://login.example@127.0.0.1:31415/",

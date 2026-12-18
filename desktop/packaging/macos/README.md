@@ -4,7 +4,7 @@ The application opens a private controller in an AppKit window. The embedded Rus
 
 ## Build, verify and install
 
-Use a macOS 13 or newer build host with Xcode command line tools, a current Rust toolchain and a logged-in graphical session. Build for the host architecture. For local speech recognition also install CMake, Clang and libclang. Run these commands from the desktop directory.
+Use a macOS 13 or newer build host with Xcode command line tools, Python 3, a current Rust toolchain and a logged-in graphical session. Build for the host architecture. For local speech recognition also install CMake, Clang and libclang. Run these commands from the desktop directory.
 
 ```sh
 packaging/macos/build.sh
@@ -12,7 +12,9 @@ packaging/macos/smoke.sh
 packaging/macos/install.sh
 ```
 
-The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller API-only build. The app accepts a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. The smoke check launches the bundle in preview, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not contact an external model, enable microphone capture or change windows.
+The default build includes local recognition. Set `RT_LOCAL_ASR=0` for a smaller API-only build. The app accepts a trusted GGML Whisper model. Weights are separate. The script produces `dist/Realtime Desktop.app` and `dist/RealtimeDesktop-macOS.zip`. It checks URL validation, diagnostic redaction and child shutdown, generates the icon, compiles the Swift launcher and Rust helper, signs both and verifies the result. Development builds are signed ad hoc. A successful development build replaces any previous release in `dist` and removes its obsolete checksum.
+
+The smoke check launches the bundle in preview, verifies that WebKit recognizes the navigation and media permission delegates, requires the panel to authenticate, checks that the address fragment is gone and verifies the native emergency stop and clean helper exit. It does not register the global shortcut, contact an external model, enable microphone capture or change windows.
 
 The installer verifies the signature and copies the app into `~/Applications`. Quit a previous installation and use `packaging/macos/install.sh --replace` to update it. Ad hoc updates may require a fresh privacy grant. For distribution to other Macs, use a Developer ID build and the notarization step below.
 
@@ -68,4 +70,4 @@ Explicit environment overrides are intended for managed deployments. `RT_CHAT_BA
 
 Use a trusted Mac with a Developer ID Application certificate and a preconfigured notarytool Keychain profile. The build requires a dotted three-part release version and a monotonically increasing numeric build number. Set `RT_SIGN_IDENTITY`, `RT_NOTARY_PROFILE`, `RT_VERSION` and `RT_BUILD` in that environment, then run `packaging/macos/release.sh`. No secret belongs in the repository or command history.
 
-This explicit release step submits the signed archive to Apple, waits for acceptance and validates the stapled ticket and Gatekeeper assessment. Only distribute the final ZIP and matching SHA-256 checksum after the command succeeds. It does not upload to a public distribution channel. Run the live microphone, Calculator and stop checks on a second Mac before release. The smoke test covers neither microphone permissions nor Accessibility behavior.
+This explicit release step builds in a private staging directory, submits the signed archive to Apple, waits for an accepted result and validates the stapled ticket and Gatekeeper assessment. The previous output stays in place during these checks. Only distribute the final ZIP and matching SHA-256 checksum after the command succeeds. Verify the pair with `shasum -a 256 -c RealtimeDesktop-macOS.zip.sha256` from the folder containing both files. The script does not upload to a public distribution channel. Run the live microphone, Calculator and global Stop checks on a second Mac before release. The smoke test covers neither microphone permissions nor Accessibility behavior.

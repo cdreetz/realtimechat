@@ -10,6 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 import acceptance as app
+import publish
 
 
 class Acceptance(unittest.TestCase):
@@ -136,6 +137,32 @@ class Acceptance(unittest.TestCase):
         self.package()
         self.probe("--expect-local-asr", failure="recognition")
         self.probe(failure="notices")
+
+    def test_failed_archive_replacement_rolls_back_bundle_and_checksum(self):
+        output = self.zip.parent
+        stage = output / "new-build"
+        stage.mkdir()
+        for folder, value in [(output, "old"), (stage, "new")]:
+            (folder / publish.APP).mkdir()
+            (folder / publish.APP / "version").write_text(value)
+            (folder / publish.ZIP).write_text(value)
+        (output / publish.CHECKSUM).write_text("old checksum")
+        replace = Path.replace
+
+        def fail_archive(source, target):
+            if source == stage / publish.ZIP:
+                raise OSError("simulated failed archive replacement")
+            return replace(source, target)
+
+        with patch.object(Path, "replace", fail_archive), self.assertRaises(OSError):
+            publish.publish(stage, output)
+        self.assertEqual((output / publish.APP / "version").read_text(), "old")
+        self.assertEqual((output / publish.ZIP).read_text(), "old")
+        self.assertEqual((output / publish.CHECKSUM).read_text(), "old checksum")
+        publish.publish(stage, output)
+        self.assertEqual((output / publish.APP / "version").read_text(), "new")
+        self.assertEqual((output / publish.ZIP).read_text(), "new")
+        self.assertFalse((output / publish.CHECKSUM).exists())
 
 
 if __name__ == "__main__":

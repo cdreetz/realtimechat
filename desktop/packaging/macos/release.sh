@@ -7,18 +7,27 @@ cd "$(dirname "$0")/../.."
 : "${RT_VERSION:?Set the release version x.y.z}"
 : "${RT_BUILD:?Set the build number}"
 [[ "$RT_SIGN_IDENTITY" != - ]] || exit 1
-packaging/macos/build.sh
-packaging/macos/smoke.sh
-app='dist/Realtime Desktop.app'
-zip='dist/RealtimeDesktop-macOS.zip'
-codesign --verify --deep --strict --test-requirement='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
-xcrun notarytool submit "$zip" --keychain-profile "$RT_NOTARY_PROFILE" --wait
+mkdir -p dist
+temp=$(mktemp -d "$PWD/dist/.mac-release.XXXXXXXX")
+trap 'rm -rf "$temp"' EXIT
+packaging/macos/build.sh "$temp"
+app="$temp/Realtime Desktop.app"
+archive=RealtimeDesktop-macOS.zip
+zip="$temp/$archive"
+packaging/macos/smoke.sh "$app"
+for item in "$app" "$app/Contents/Helpers/realtime-desktop"; do
+    codesign --verify --strict --test-requirement='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
+done
+xcrun notarytool submit "$zip" --keychain-profile "$RT_NOTARY_PROFILE" --wait --output-format json > "$temp/submission.json"
+if [[ $(plutil -extract status raw -o - "$temp/submission.json") != Accepted ]]; then
+    echo "Apple did not accept the submission. Check notarytool history before retrying." >&2
+    exit 1
+fi
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=2 "$app"
-temp=$(mktemp -d "$PWD/dist/.mac-release.XXXXXXXX")
-trap 'rm -rf "$temp"' EXIT
 ditto -c -k --keepParent --sequesterRsrc "$app" "$temp/release.zip"
 mv "$temp/release.zip" "$zip"
-shasum -a 256 "$zip" > "$zip.sha256"
+(cd "$temp"; shasum -a 256 "$archive" > "$archive.sha256")
+python3 packaging/macos/publish.py "$temp" dist
 echo "Stapled release archive and checksum ready in dist."

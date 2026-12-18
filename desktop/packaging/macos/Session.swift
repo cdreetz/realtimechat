@@ -29,6 +29,11 @@ struct Session {
     }
 
     var root: String { "http://127.0.0.1:\(port)/" }
+    var stopURL: URL { URL(string: root + "stop")! }
+
+    func acknowledgesStop(status: Int, at endpoint: URL?) -> Bool {
+        status == 204 && endpoint == stopURL
+    }
 
     func allows(_ request: URL?) -> Bool {
         request == url || request?.absoluteString == root

@@ -293,6 +293,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // permission decision than the AppKit launcher. Probe the signed helper
     // without keys or model configuration and without manipulating windows.
     private func checkHost(_ id: Int) {
+        helperTrusted = nil
         let check = Process()
         check.executableURL = helper
         check.arguments = ["--check-host"]
@@ -430,17 +431,23 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     @objc private func stop() {
         guard let link = session else { return }
+        guard service?.isRunning == true else {
+            failed("The desktop server is no longer running. Restart preview.")
+            return
+        }
         let id = generation
         web?.evaluateJavaScript("document.getElementById('stop')?.click()")
-        var req = URLRequest(url: URL(string: link.root + "stop")!)
+        var req = URLRequest(url: link.stopURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 1.5
         req.setValue("Bearer " + link.token, forHTTPHeaderField: "Authorization")
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         let transport = URLSession(configuration: config)
-        transport.dataTask(with: req) { _, response, _ in
-            let ok = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+        transport.dataTask(with: req) { _, response, error in
+            let ok = error == nil && (response as? HTTPURLResponse).map {
+                link.acknowledgesStop(status: $0.statusCode, at: $0.url)
+            } == true
             DispatchQueue.main.async {
                 guard id == self.generation else { return }
                 if self.test { return self.exitTest(ok) }
@@ -484,29 +491,41 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let safe = action.targetFrame?.isMainFrame == true && session?.allows(action.request.url) == true
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let safe = webView === web && action.targetFrame?.isMainFrame == true && session?.allows(action.request.url) == true
         decisionHandler(safe ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        let valid = type == .microphone && frame.isMainFrame && origin.protocol == "http" &&
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        let valid = webView === web && type == .microphone && frame.isMainFrame && origin.protocol == "http" &&
             origin.host == "127.0.0.1" && origin.port == session?.port
         decisionHandler(valid ? .prompt : .deny)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === web else { return }
         failed("The control panel stopped. Restart preview to reconnect.")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === web else { return }
         failed("Unable to reach the private controller. Restart preview.")
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === web else { return }
+        failed("The control panel failed to load. Restart preview.")
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard test else { return }
+        guard test, webView === web else { return }
+        // Both gates are optional Objective-C delegate methods. A signature
+        // mismatch can silently select WebKit's permissive defaults.
+        guard responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")),
+              responds(to: NSSelectorFromString("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"))
+        else { return exitTest(false) }
         let check = """
         for (let i=0; i<100; i++) {
           if (document.querySelector('#connection.online')) {

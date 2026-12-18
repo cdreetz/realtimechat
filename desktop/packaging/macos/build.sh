@@ -6,8 +6,10 @@ cd "$(dirname "$0")/../.."
 src=packaging/macos
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dist-macos}"
-mkdir -p dist
-temp=$(mktemp -d "$PWD/dist/.mac-build.XXXXXXXX")
+# release.sh supplies a private output directory until notarization succeeds.
+output="${1:-$PWD/dist}"
+mkdir -p "$output"
+temp=$(mktemp -d "$output/.mac-build.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
 name='Realtime Desktop.app'
 app="$temp/$name"
@@ -60,8 +62,6 @@ if [[ "$identity" != - ]]; then sign+=(--timestamp); fi
 "${sign[@]}" "$contents/Helpers/realtime-desktop"
 "${sign[@]}" --entitlements "$src/Entitlements.plist" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-if [[ -e "dist/$name" ]]; then mv "dist/$name" "$temp/previous.app"; fi
-mv "$app" "dist/$name"
-ditto -c -k --keepParent --sequesterRsrc "dist/$name" "$temp/archive.zip"
-mv "$temp/archive.zip" dist/RealtimeDesktop-macOS.zip
-echo "Built dist/$name and dist/RealtimeDesktop-macOS.zip"
+ditto -c -k --keepParent --sequesterRsrc "$app" "$temp/RealtimeDesktop-macOS.zip"
+python3 "$src/publish.py" "$temp" "$output"
+echo "Built $output/$name and $output/RealtimeDesktop-macOS.zip"
