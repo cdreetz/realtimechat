@@ -634,17 +634,25 @@ struct ControlAccess {
         return "The app and helper passed the desktop access checks."
     }
 
+    var recoveryAction: String? { application ? nil : "Show App in Finder & Open Settings" }
+
     func recovery(pane: String) -> String {
-        let explain = !application
-            ? "macOS denies window control to this running app. An enabled entry can belong to another build. A successful check in Terminal only tests that launch."
-            : nextStep
+        if application {
+            let step: String
+            switch helper {
+            case true?: step = "Window access is ready. You can change control modes in Session settings."
+            case false?: step = nextStep + " Leave this app’s permission on."
+            case nil: step = "This app has permission. Choose Check setup to verify the bundled helper."
+            }
+            return summary + "\n\n" + step
+        }
         return """
         \(summary)
-        \(explain)
+        macOS denied window control for this copy. An enabled entry can belong to another build.
 
-        Open Settings selects this app in Finder. In System Settings, go to Privacy & Security → \(pane).
+        Use the app selected in Finder. In System Settings → Privacy & Security → \(pane), add that app and turn it on.
 
-        If access is missing, add the selected app and turn it on. If it’s already on but still denied, remove only the stale Realtime Desktop entry, then add this copy and enable it.
+        If this exact copy is already on but still denied, remove only the stale Realtime Desktop entry for this path and add it again.
 
         Return here to recheck. If macOS asks, quit and reopen this copy. To enable Live control, turn off Launch only and apply in Session settings.
         """

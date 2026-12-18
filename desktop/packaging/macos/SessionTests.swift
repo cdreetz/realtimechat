@@ -123,6 +123,22 @@ import FoundationNetworking
                 precondition(access.summary.contains(app ? "App: Allowed" : "App: Denied"))
                 precondition(access.summary.contains(helper.map { $0 ? "helper: Passed" : "helper: Failed" }
                     ?? "helper: Not verified"))
+                let guidance = access.recovery(pane: current)
+                precondition(guidance.contains(access.summary))
+                if app {
+                    precondition(access.recoveryAction == nil)
+                    precondition(!guidance.contains("System Settings") && !guidance.contains("remove"))
+                    if helper == false {
+                        precondition(guidance.contains("helper failed") && guidance.contains("Check setup"))
+                        precondition(guidance.contains("Leave this app’s permission on"))
+                    } else if helper == nil {
+                        precondition(guidance.contains("Check setup") && !guidance.contains("helper failed"))
+                    }
+                } else {
+                    precondition(access.recoveryAction?.contains("Finder") == true)
+                    precondition(access.recoveryAction?.contains("Open Settings") == true)
+                    precondition(guidance.contains(current))
+                }
             }
         }
         let denied = ControlAccess(application: false, helper: true)

@@ -2,7 +2,40 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 import CryptoKit
+import Security
 import WebKit
+
+/// Verify the copy shown in the dialog or checked by the setup shortcut.
+/// Multiple development builds can have the same name and bundle ID.
+private func verifiedAccessApp(_ app: URL) -> Bool {
+    let flags = SecCSFlags(rawValue: 0)
+    let offline = SecCSFlags(rawValue: 1 << 29) // kSecCSNoNetworkAccess
+    let expected = app.appendingPathComponent("Contents/MacOS/RealtimeDesktop")
+    var actual = [CChar](repeating: 0, count: 4096)
+    var code: SecCode?
+    var requirement: SecRequirement?
+    var disk: SecStaticCode?
+    var image: SecStaticCode?
+    func digest(_ code: SecStaticCode) -> Data? {
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, flags, &info) == errSecSuccess,
+              let fields = info as? [String: Any] else { return nil }
+        return fields[kSecCodeInfoUnique as String] as? Data
+    }
+    guard let path = realpath(expected.path, nil) else { return false }
+    defer { free(path) }
+    guard proc_pidpath(getpid(), &actual, UInt32(actual.count)) > 0,
+          let executable = String(validatingUTF8: actual), executable == String(validatingUTF8: path),
+          SecCodeCopySelf(flags, &code) == errSecSuccess, let code,
+          SecRequirementCreateWithString(#"identifier "com.cdreetz.RealtimeDesktop""# as CFString,
+                                         flags, &requirement) == errSecSuccess, let requirement,
+          SecCodeCheckValidity(code, offline, requirement) == errSecSuccess,
+          SecCodeCopyStaticCode(code, flags, &image) == errSecSuccess, let image,
+          SecStaticCodeCreateWithPath(app as CFURL, flags, &disk) == errSecSuccess, let disk,
+          SecStaticCodeCheckValidity(disk, offline, requirement) == errSecSuccess,
+          let hash = digest(image), !hash.isEmpty else { return false }
+    return digest(disk) == hash
+}
 
 /// Use the same executable and environment as the live preflight. This
 /// command never launches a controller, reads credentials or changes focus.
@@ -18,6 +51,7 @@ private func desktopProbe(_ helper: URL) -> Process {
 }
 
 private func accessReport() -> Never {
+    guard verifiedAccessApp(Bundle.main.bundleURL) else { exit(2) }
     let app = AXIsProcessTrusted()
     let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/realtime-desktop")
     let check = desktopProbe(executable)
@@ -477,27 +511,41 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private func showAccessRecovery() -> Bool {
         let id = generation
         guard !test, !exiting, lifecycle.accepts(id) else { return false }
+        let access = controls
+        let app = Bundle.main.bundleURL
         let dialog = NSAlert()
         dialog.messageText = "Window control · Build \(build)"
-        dialog.informativeText = controls.recovery(pane: controlPane)
+        dialog.informativeText = access.recovery(pane: controlPane)
         // The exact location is visible only in this local dialog. It never
         // enters the copyable diagnostics report or the helper environment.
-        let location = NSPathControl(frame: NSRect(x: 0, y: 0, width: 410, height: 26))
-        location.url = Bundle.main.bundleURL
-        location.toolTip = Bundle.main.bundleURL.path
-        location.isEditable = false
+        let location = NSTextField(wrappingLabelWithString: app.path)
+        location.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        location.lineBreakMode = .byCharWrapping
+        location.preferredMaxLayoutWidth = 410
+        location.isSelectable = true
+        location.setAccessibilityLabel("Running app path")
+        location.frame = NSRect(origin: .zero, size: location.fittingSize)
         dialog.accessoryView = location
-        dialog.addButton(withTitle: "Open Settings")
-        dialog.addButton(withTitle: "Cancel")
+        if let action = access.recoveryAction {
+            dialog.addButton(withTitle: action)
+            dialog.addButton(withTitle: "Cancel")
+        } else {
+            dialog.addButton(withTitle: "Done")
+        }
         let previous = cancelSettings
         cancelSettings = { [weak dialog] in
             previous?()
             if let dialog, NSApp.modalWindow === dialog.window { NSApp.stopModal(withCode: .cancel) }
         }
         defer { cancelSettings = previous }
-        guard dialog.runModal() == .alertFirstButtonReturn, !exiting, lifecycle.accepts(id) else { return false }
+        guard dialog.runModal() == .alertFirstButtonReturn, access.recoveryAction != nil,
+              !exiting, lifecycle.accepts(id), !AXIsProcessTrusted() else { return false }
+        guard verifiedAccessApp(app) else {
+            alert("Couldn’t verify this copy", "The app may have moved or changed. Quit and reopen the intended copy, then choose Check setup.")
+            return false
+        }
         accessReview.openedSettings(in: lifecycle)
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        NSWorkspace.shared.activateFileViewerSelecting([app])
         guard !exiting, lifecycle.accepts(id) else { return false }
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
         if !NSWorkspace.shared.open(url) {
