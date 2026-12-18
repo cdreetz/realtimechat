@@ -4,6 +4,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
+**[Build 42](docs/validation.md#build-42-on-macos) understood “Move it right” as a second spoken request.** In three Mac previews, the same private speech connection carried both recordings. The client received two complete audio replies per run. A separate live test moved a new Chrome window during the first recording and used a typed follow-up. The test archives leave the selected voice app and its permissions alone.
+
 **[Build 41](docs/validation.md#build-41-on-macos) placed a new Chrome window while the speaker was still talking.** In three Mac tests, placement finished a median 1.20 seconds before the last audible frame of a fixed recording. The test used a private speech server and a separately launched helper. The Finder app needs its own window access.
 
 **[Build 39](docs/validation.md#build-39-on-macos) can open a new Chrome window on the left and move that same window right.** Try “Open a new Chrome window on the left and explain gravity.” After the placement succeeds, say “Move it right.” This requires full Mac control. The voice shortcut continues to open its selected build. A development ZIP in `dist` does not change that selection.

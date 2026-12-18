@@ -1,5 +1,36 @@
 # Desktop validation
 
+## Build 42 on macOS
+
+**Three previews delivered two complete spoken replies apiece using one recognition connection per run.** The [measurements](build42-conversation.json) separate this preview from the real Chrome check. These are development results from an Apple silicon Mac and a private Prime H200. The ad hoc signed Mac app passed packaged preview, streamed interaction and restart checks. Its Finder permission check still required window access.
+
+### Two spoken requests
+
+The [preview test](../tests/chrome_conversation.py) sent the same 5,020 ms recording used in Build 41, then a 960 ms recording of “Move it right.” It waited until the client had received the complete first response. The test compared the words, ordered speech completions and SHA-256 digests of the audio at the gateway and client. All 3,412,790 bytes matched across the three runs. No interim transcript was withheld. Each run made one chat request. The Mac handled the follow-up locally after transcription.
+
+| Median | First recording | Spoken follow-up |
+| --- | ---: | ---: |
+| Final transcript from start of recording | 5,702 ms | 1,506 ms |
+| Simulated placement relative to final audible frame | 1,475 ms earlier | 587 ms later |
+| First reply audio from start of recording | 6,255 ms | 1,834 ms |
+| Duration of synthesized reply | 20.25 s | 2.60 s |
+
+The second action waited about 380 ms for the end of speech, then another 204 ms from recognition commit to final transcript. The median simulated move took 0.52 ms after the final. The first answer started 161 ms after the final as text and 559 ms after the final as nonsilent audio. The device microphone and speaker stayed off. This test measures delivery to the client, so it cannot establish how the answer sounds, how long a listener would wait or how playback handles an interruption.
+
+### Real window and cancellation
+
+The stricter test relay rejected one interim transcript during preview, with zero chat requests. The offending text was not retained. The unfiltered preview and a second restricted preview both passed. The same restrictions were kept for the single real Chrome trial.
+
+The packaged helper created and placed the window **1,104 ms before the last audible input frame**. A typed follow-up moved the same window right in 53 ms. The observer verified both positions, closed only the new blank and confirmed the original windows and focus. Stop passed. This test used three matching interim transcripts and withheld sixteen others. It interrupted the answer after audio onset.
+
+Build 42 discards unconfirmed placement evidence if the speaker pauses between two recognition updates. A regression checks both renewed speech and final-only dispatch. In another unfiltered preview, Stop cleared the turn in 2.29 ms. The sender continued for 2,704 ms without a stale event.
+
+### Setup and integration
+
+The installer refused an attempt to install a build that differed from the voice selection. The check left existing copies and permissions unchanged. See [installing a selected build](../packaging/macos/README.md#build-verify-and-install). The production release still needs an appropriate signing identity, notarization and a verified session from the installed app.
+
+The first Linux run stopped because the packaged WebSocket library lacked its synchronous client. With the [test environment](#reproduce), the Prime suite took 288 seconds and passed 450 release tests, 11 timing checks and 23 panel tests. No stale action appeared across 500 interruptions. Median native and panel clear times were 0.154 and 0.063 ms. A separate Python run passed 24 installer and speech checks, some also in the main suite. The H200 took 128 seconds from request to authenticated readiness.
+
 ## Build 41 on macOS
 
 **The Mac placed one new Chrome window on the left before the sentence ended in three out of three trials.** The median lead was 1.20 seconds. The [test record](build41-speech.json) includes each run, two missed early actions in Build 40 and results from the Prime H200. The development archives are ad hoc signed. Use the setup check for the exact copy you launch.
