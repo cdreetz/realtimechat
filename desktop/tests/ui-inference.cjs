@@ -99,6 +99,7 @@ async function testInference(browser, url) {
   const listing = { type: "action", status: "done", id: 9, action: {kind: "list_windows"},
     windows: [{number: 1, owner: "<i>Slack</i>", focused: true}, {number: 2, owner: "Notes", focused: false}] };
   const badge = page.locator("#model-toggle");
+  const activity = () => page.locator("#connection").evaluate(el => JSON.parse(el.dataset.activity));
   const details = page.locator("#pipeline");
   const guide = page.locator("#waiting");
   async function checkGuide(expected, absent) {
@@ -396,15 +397,23 @@ async function testInference(browser, url) {
     const forecast = { type: "action", id: 24, early: false, action: { kind: "forecast" } };
     send({ ...forecast, status: "running" });
     await page.locator("#steps .running").getByText("Check the forecast").waitFor();
+    assert.deepEqual(await activity(), ["off", "0", "0", "1", "0", "1", "0"],
+      "Only status flags cross the native bridge during simultaneous approval and tools");
+    assert.equal(await page.locator("#status").textContent(), "Review action");
+    assert.equal(await page.locator("#tools-state").textContent(), "Running");
+    assert.equal(await page.locator("#steps .running code").textContent(), "forecast");
     send({ ...forecast, status: "done" });
     const answer = "Synthetic weekend forecast for Austin: sunny.";
     send({ type: "reply", text: answer, final: true });
     await page.locator("#messages .assistant").getByText(answer, { exact: true }).waitFor();
     await page.locator("#steps .done").getByText("Check the forecast").waitFor();
+    assert.deepEqual(await activity(), ["off", "0", "0", "0", "0", "1", "0"]);
+    assert.equal(await page.locator("#tools-state").textContent(), "Review");
     await checkSearch();
     assert.deepEqual(decisions, beforeMail);
     await openSearch.click();
     await page.locator("#steps .done").getByText(mailTitle, { exact: true }).waitFor();
+    assert.deepEqual(await activity(), ["off", "0", "0", "0", "0", "0", "0"]);
     await clearedSearch();
     await requestSearch(25);
     const expectedMail = [...beforeMail, { type: "approve", id: 23, allow: true }];

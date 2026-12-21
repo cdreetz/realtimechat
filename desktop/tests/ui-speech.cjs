@@ -105,12 +105,15 @@ module.exports = async function testSpeech(browser, url) {
     await page.locator("#close-tasks").click();
     await begin("First turn");
     await speak();
+    const activity = () => page.locator("#connection").evaluate(el => JSON.parse(el.dataset.activity));
+    assert.deepEqual(await activity(), ["off", "0", "1", "0", "1", "0", "0"]);
     await page.locator("#stop").click();
     // These frames are already in transit when the browser sends Stop.
     transcript("obsolete turn", true);
     wire.send(tone);
     approval(1);
     await expectSilence();
+    assert.deepEqual(await activity(), ["off", "0", "0", "0", "0", "0", "0"]);
     assert.equal(await page.locator("#approval").isVisible(), false);
     assert.equal(await page.locator("#messages").getByText("obsolete turn").count(), 0);
 
@@ -132,7 +135,7 @@ module.exports = async function testSpeech(browser, url) {
     assert.deepEqual(decisions, [{ type: "approve", id: 3, allow: false }]);
     await speak();
     await page.locator("#mic").click();
-    await page.locator('#mic[aria-pressed="true"] span').filter({ hasText: "Mic off" }).waitFor();
+    await page.locator('#mic[aria-pressed="true"] span').filter({ hasText: "Mute mic" }).waitFor();
     assert.equal(await Promise.race([microphoneStarted, new Promise((_, reject) => {
       setTimeout(() => reject(Error("Mic sent no frames")), 5000).unref();
     })]), 960);

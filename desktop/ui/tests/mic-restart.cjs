@@ -124,10 +124,13 @@ async function test() {
     await page.goto("http://127.0.0.1:" + server.address().port + "/#token=synthetic");
     await page.locator("#connection.online").waitFor();
     const mic = page.locator("#mic");
+    const activity = () => page.locator("#connection").evaluate(el => JSON.parse(el.dataset.activity));
+    const quiet = micState => [micState, "0", "0", "0", "0", "0", "0"];
+    assert.deepEqual(await activity(), quiet("off"));
     async function start() {
       await mic.click();
       try {
-        await mic.locator("span").filter({ hasText: "Mic off" }).waitFor();
+        await mic.locator("span").filter({ hasText: "Mute mic" }).waitFor();
       } catch {
         throw Error(JSON.stringify({ commands, errors, notice: await page.locator("#notice span").textContent(),
           label: await mic.textContent(), tracks: await tracks() }));
@@ -135,7 +138,9 @@ async function test() {
     }
     const tracks = () => page.evaluate(() => window.tracks.map(track => track.readyState));
     await start();
+    assert.deepEqual(await activity(), quiet("starting"), "Do not report listening before the helper acknowledges");
     await page.locator("#stop").click();
+    assert.deepEqual(await activity(), quiet("off"));
     await start();
     assert.deepEqual(await tracks(), ["ended", "live"]);
     // Both starts are still in flight. Release the old start, a spoken
@@ -148,6 +153,7 @@ async function test() {
     ack(true);
     send({ type: "metric", label: "Restart acknowledged", ms: 1 });
     await page.getByText("Restart acknowledged", { exact: true }).waitFor();
+    assert.deepEqual(await activity(), quiet("listening"));
     assert.deepEqual(commands, [
       { type: "mic", enabled: true }, { type: "stop" }, { type: "mic", enabled: true }
     ]);
@@ -162,7 +168,7 @@ async function test() {
     await mic.click();
     await start();
     // The old recognizer can restart at a speech boundary, then report a
-    // failure before the server processes the explicit Mic off → Start pair.
+    // failure before the server processes the explicit Mute mic → Start pair.
     ack(true);
     speak("Superseded recognizer");
     ack(false);
@@ -229,8 +235,11 @@ async function test() {
     await page.evaluate(() => { window.delayPermission = true; });
     await mic.click();
     await page.waitForFunction(() => !!window.grantPermission);
+    assert.deepEqual(await activity(), quiet("starting"));
+    assert.equal(await mic.getAttribute("aria-pressed"), "true");
     const before = commands.length;
     await nativeStop(71);
+    assert.deepEqual(await activity(), quiet("off"));
     await page.evaluate(() => window.grantPermission());
     await page.waitForFunction(() => window.tracks.every(track => track.readyState === "ended"));
     assert.deepEqual(commands.slice(before), [{ type: "ack_stop", id: 71 }]);
@@ -540,12 +549,14 @@ async function test() {
     wire.send(Buffer.alloc(240000, 32));
     send(review);
     await page.locator("#approval").waitFor();
+    assert.deepEqual((await activity()).slice(4), ["1", "1", "1"], "Speaking, approval and error can overlap");
     const started = await page.evaluate(() => {
       window.oldApprove = document.querySelector("#approval button:last-child");
       return window.sourceStarts;
     });
     link("reconnecting");
     await hint.filter({ hasText: "speech is discarded" }).waitFor();
+    assert.deepEqual(await activity(), ["paused", "0", "0", "0", "0", "0", "1"]);
     assert.equal(await page.evaluate(() => window.longSourceStopped), true);
     assert.equal(await page.locator("#approval").isVisible(), false);
     await page.evaluate(() => window.oldApprove.click());
@@ -586,6 +597,8 @@ async function test() {
     send({ type: "transcript", text: "Unfinished voice", final: false });
     send({ type: "preview", actions: [{ kind: "open_app", app: "notes" }] });
     await page.locator("#tentative").waitFor();
+    assert.deepEqual(await activity(), ["listening", "1", "0", "0", "0", "0", "1"],
+      "A tentative action during transcription must not appear as running");
     link("reconnecting");
     await hint.filter({ hasText: "Reconnecting" }).waitFor();
     assert.equal(await page.locator("#tentative").isVisible(), false);
@@ -676,6 +689,7 @@ async function test() {
       assert.equal(await mic.getAttribute("aria-pressed"), "false");
       assert.equal(await mic.locator("span").textContent(), "Start mic");
       assert.equal(await page.locator("#status").textContent(), "Microphone off");
+      assert.deepEqual(await activity(), quiet("off"));
       if (phrase === "never mind") {
         await checkStopPanel();
         await page.setViewportSize({ width: 375, height: 812 });
@@ -785,7 +799,7 @@ async function test() {
 
     const nextGrant = await pending();
     await page.evaluate(() => window.grantPermission());
-    await mic.locator("span").filter({ hasText: "Mic off" }).waitFor();
+    await mic.locator("span").filter({ hasText: "Mute mic" }).waitFor();
     assert.deepEqual((await log()).at(-1), { type: "mic_start", id: nextGrant });
     ack(false); // delayed off for the previous start
     ack(true);

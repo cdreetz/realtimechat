@@ -106,9 +106,11 @@ function monitor(attempt) {
   return true;
 }
 
-function notice(message) {
+function notice(message, warning = true) {
   $("notice").querySelector("span").textContent = message;
   $("notice").hidden = !message;
+  $("notice").classList.toggle("warning", !!message && warning);
+  publishActivity();
 }
 $("dismiss").onclick = () => notice("");
 
@@ -231,6 +233,44 @@ function recoverSpeech(state) {
   status();
 }
 
+// Snapshot for the debug strip and the native status item. The isolated
+// WebKit observer sees only these fixed tokens, never content or audio.
+// Do not report listening before the helper accepts the capture request.
+function publishActivity() {
+  const input = !capabilities || mic === "off" ? "off" :
+    mic === "pending" || micTransitions.length ? "starting" :
+    speechLink === "reconnecting" || speechLink === "waiting" ? "paused" : "listening";
+  const transcribing = input === "listening" && phase === "hearing" && turnActive;
+  const thinking = !!capabilities && phase === "thinking" && turnActive;
+  // A final desktop launch can outlive its turn and run alongside another.
+  const acting = !!capabilities && !!$("steps").querySelector("li.running");
+  const review = !!approvals.size;
+  const warning = $("notice").classList.contains("warning");
+  const snapshot = [input, ...[transcribing, thinking, acting, playing, review, warning]
+    .map(active => active ? "1" : "0")];
+  const encoded = JSON.stringify(snapshot);
+  const connection = $("connection");
+  if (connection.dataset.activity !== encoded) connection.dataset.activity = encoded;
+
+  function stage(id, value, state) {
+    const item = $(id);
+    if (item.textContent !== value) item.textContent = value;
+    if (item.dataset.state !== state) item.dataset.state = state;
+  }
+  const live = "active", idle = "idle", alert = "waiting";
+  stage("input-state", input[0].toUpperCase() + input.slice(1),
+    input === "listening" ? live : input === "off" ? idle : alert);
+  stage("asr-state", transcribing ? "Active" : input === "paused" ? "Paused" : "Idle",
+    transcribing ? live : input === "paused" ? alert : idle);
+  stage("agent-state", thinking ? "Working" : "Idle", thinking ? live : idle);
+  // The headline already names the review. Keep concurrent work visible.
+  stage("tools-state", acting ? "Running" : review ? "Review" : "Idle",
+    acting ? live : review ? alert : idle);
+  stage("output-state", playing ? "Speaking" : tts ? "Ready" : "Off", playing ? live : idle);
+  $("scope").hidden = mic !== "active";
+  return input;
+}
+
 function status() {
   const on = !!capabilities;
   const voice = capabilities?.voice;
@@ -239,7 +279,7 @@ function status() {
   for (const button of examples) button.disabled = !on;
   $("mic").querySelector("use").setAttribute("href", !on || voice ? "#mic-icon" : "#keyboard");
   $("mic").querySelector("span").textContent = on && !voice ? "Type" :
-    mic === "pending" ? "Cancel" : mic === "off" ? "Start mic" : "Mic off";
+    mic === "pending" ? "Cancel" : mic === "off" ? "Start mic" : "Mute mic";
   $("mic").setAttribute("aria-pressed", String(mic !== "off"));
   $("speaker").disabled = !capabilities?.tts;
   $("task-toggle").hidden = !capabilities?.tasks;
@@ -263,10 +303,11 @@ function status() {
   $("list-windows").hidden = !capabilities?.live || mic !== "off";
   $("list-windows").disabled = approvals.size > 0;
   $("platform").hidden = !$("list-windows").hidden;
+  const input = publishActivity();
   $("status").textContent =
     !on ? "Session ended" :
     approvals.size ? "Review action" :
-    mic === "pending" ? "Starting mic…" :
+    input === "starting" ? "Starting mic…" :
     speechLink === "reconnecting" || speechLink === "waiting" ? "Speech paused" :
     phase === "hearing" ? (mic === "off" ? "Reading…" : "Hearing you") :
     playing ? "Speaking" :
@@ -407,6 +448,10 @@ function stopAll(notify = true) {
   cutSpeech();
   if (notify && send({ type: "stop" }) && mic === "active") micTransitions.push(false);
   interruptMessages();
+  for (const row of $("steps").querySelectorAll("li.running")) {
+    row.className = "cancelled";
+    row.querySelector("small").textContent = "Stop requested";
+  }
   phase = "idle";
   // Stop already closes capture server-side. A second mic-off would leave
   // an extra acknowledgment racing the next permission request.
@@ -808,7 +853,7 @@ function showApproval() {
       draft.rows = Math.min(4, draft.value.split("\n").length);
       status();
       draft.focus();
-      notice("Original request declined. Edit the text, then send it for a new review. Shift+Enter adds a line break.");
+      notice("Original request declined. Edit the text, then send it for a new review. Shift+Enter adds a line break.", false);
     };
     panel.append(edit);
   }
@@ -973,6 +1018,9 @@ function step(event) {
       else label = row.querySelector("strong")?.textContent || label;
     }
     row.replaceChildren(element("small", meta.join(" · ")), element("strong", label));
+    // Keep the protocol name visible without serializing arguments. The
+    // existing review flow owns sensitive fields such as text and images.
+    if (/^[a-z][a-z_]{0,31}$/.test(action.kind)) row.append(element("code", action.kind));
     expireControls();
     if (action.kind === "list_windows" ||
         (action.kind === "minimize_window" && capabilities.live && !capabilities.limited)) {
@@ -1126,7 +1174,7 @@ function receive(event) {
       if (!monitor(socket)) return;
       taskRevision = undefined;
       if (m.tasks) taskAccess(m.server_tasks ? "connecting" : "ready");
-      notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "");
+      notice(previousConnection ? "New session. Earlier messages are still visible here. Microphone and keyboard streaming are off." : "", false);
       previousConnection = true;
       $("model").textContent = m.agent ? m.model : "Local commands";
       $("platform").textContent = m.platform;
@@ -1179,12 +1227,14 @@ function receive(event) {
       turnActive = false;
       cutSpeech();
       interruptMessages();
+      publishActivity();
       break;
     case "mic":
       if (m.enabled === micTransitions[0]) micTransitions.shift();
       // Ignore older acknowledgements, but still release the current device
       // on an unsolicited server shutdown or recognizer failure.
       if (!micTransitions.length && !m.enabled && mic === "active") stopMic(false, m);
+      else status();
       break;
     case "error": notice(m.message); break;
   }
@@ -1228,53 +1278,17 @@ function endSession(notify = false) {
   status();
 }
 
-// A resting waveform is decorative. During capture its amplitude follows
-// measured RMS. Don't run an animation loop while idle or hidden.
-let amplitude = 0, lastPaint = 0;
-const canvas = $("scope");
-const copy = document.querySelector(".console-copy");
-const controls = document.querySelector(".controls");
+// Show measured input only while debugging. A hidden view keeps capture
+// running and pays no animation, layout, or meter update cost.
+let lastPaint = 0;
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 function scope(rms, force = false) {
+  if (!force && (document.hidden || reduced.matches)) return;
   const now = performance.now();
-  if (!force && (reduced.matches || document.hidden || now - lastPaint < 30)) return;
+  if (!force && now - lastPaint < 80) return;
   lastPaint = now;
-  amplitude = force ? 0 : Math.max(Math.min(1, rms * 8), amplitude * 0.83);
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  const ratio = Math.min(devicePixelRatio, 2);
-  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
-    canvas.width = Math.round(w * ratio);
-    canvas.height = Math.round(h * ratio);
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  // Keep the waveform in the space left by the current label and buttons.
-  const start = copy.offsetLeft + copy.offsetWidth + 16;
-  const width = controls.offsetLeft - start - 16;
-  if (width < 48) return;
-  ctx.translate(start, h * .49);
-  ctx.scale(width, h * (.52 + amplitude * .33));
-  const color = ctx.createLinearGradient(0, 0, 1, 0);
-  color.addColorStop(0, "#77ffbf00");
-  color.addColorStop(.36, "#56f4cb99");
-  color.addColorStop(.63, "#b0fad8e0");
-  color.addColorStop(1, "#a2efe000");
-  ctx.strokeStyle = color;
-  ctx.globalAlpha = w < 760 ? .27 : .8;
-  ctx.lineWidth = 1 / width;
-  for (let i = 0; i < 33; i++) {
-    const d = i / 32;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.bezierCurveTo(.21, 0, .25, .33 - d * .63, .37, .08);
-    ctx.bezierCurveTo(.49, .44 - d * 1.2, .51, d * 1.19 - .59, .64, .02);
-    ctx.bezierCurveTo(.79, .39 - d * .77, .85, 0, 1, 0);
-    ctx.stroke();
-  }
+  $("scope").value = force ? 0 : Math.min(1, rms * 8);
 }
-const resize = new ResizeObserver(() => scope(0, true));
-for (const node of [canvas, copy, controls]) resize.observe(node);
 
 function connect() {
   if (!token || suspended || socket) return;

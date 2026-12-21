@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Realtime Desktop</title>
+  <title>Realtime Desktop · Debug</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -22,7 +22,7 @@
   <header>
     <div class="brand">
       <svg viewBox="0 0 30 30" aria-hidden="true"><path d="M3 12v6m6-11v16m6-20v24m6-19v14m6-10v6"/></svg>
-      Realtime <span>Desktop</span>
+      Realtime <span>Debug</span>
     </div>
     <div class="connection" id="connection" role="status">Connecting</div>
     <button type="button" id="reconnect" hidden>Reconnect</button>
@@ -34,17 +34,23 @@
   <main>
     <div class="session-header">
       <section class="console" aria-label="Voice controls">
-        <canvas id="scope" aria-hidden="true"></canvas>
         <div class="console-copy">
-          <div id="mode">Connecting</div>
           <h1 id="status">Starting session</h1>
-          <p id="hint">Checking desktop and voice access…</p>
+          <div id="mode">Connecting</div>
         </div>
         <div class="controls">
           <button id="mic" aria-describedby="speech-link" disabled><svg aria-hidden="true"><use href="#mic-icon"/></svg><span>Start mic</span></button>
           <button id="stop" disabled title="Stop and turn off the mic (Escape)"><b aria-hidden="true"></b>Stop<kbd>Esc</kbd></button>
         </div>
       </section>
+      <dl id="activity" aria-label="Session activity">
+        <div><dt>Microphone</dt><dd id="input-state">Off</dd><meter id="scope" aria-label="Microphone level" min="0" max="1" value="0" hidden></meter></div>
+        <div><dt>Transcription</dt><dd id="asr-state">Idle</dd></div>
+        <div><dt>Agent</dt><dd id="agent-state">Idle</dd></div>
+        <div><dt>Tools</dt><dd id="tools-state">Idle</dd></div>
+        <div><dt>Voice</dt><dd id="output-state">Off</dd></div>
+      </dl>
+      <p id="hint">Checking desktop and voice access…</p>
       <p id="speech-link" role="status" aria-live="polite" aria-atomic="true"></p>
       <div id="inference" role="status" aria-live="polite" aria-atomic="true">
         <span id="foreground"></span>
@@ -121,11 +127,6 @@
         <div id="tentative" aria-live="polite" hidden><h3>Proposed · waiting for intent</h3><p></p></div>
         <div id="actions" class="scroll">
           <div id="waiting" role="status" aria-atomic="true">
-            <svg viewBox="0 0 100 72" aria-hidden="true">
-              <rect x="8" y="6" width="68" height="47" rx="5"/>
-              <path d="M8 17h68M16 12h.1M22 12h.1M28 12h.1" />
-              <path class="pointer" d="M57 31l32 13-12 4 8 12-6 4-8-13-8 10z"/>
-            </svg>
             <strong id="action-example">Checking desktop access…</strong>
             <p id="action-scope"></p>
             <p id="action-next"></p>
