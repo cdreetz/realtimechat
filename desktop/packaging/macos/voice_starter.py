@@ -95,6 +95,32 @@ def start(build, offline, report):
     return failure
 
 
+def support_path(build):
+    if build not in release.ARCHIVES or int(build) < 53:
+        raise voice.provision.Failure("Unknown Mac release.")
+    return Path.home() / "Library/Application Support/Realtime Voice" / f"Build {build}"
+
+
+def configure(info):
+    # The installed launcher never loads code or archives from Documents.
+    # Its signed origin is used only to recognize an older running process.
+    origin = info.get("RTDevelopmentDist")
+    if origin is None:
+        voice.DIST = HERE.parents[2]
+        voice.DEVELOPMENT_DIST = None
+    else:
+        if HERE.parents[1] != Path.home() / "Applications/Start Realtime Voice.app":
+            raise voice.provision.Failure("Unexpected starter location.")
+        folder = support_path(info["RTVoiceBuild"])
+        if folder.resolve(strict=True) != folder:
+            raise voice.provision.Failure("Unexpected voice install location.")
+        for path in (folder.parent, folder):
+            release._directory(path)
+        voice.DIST = folder
+        voice.DEVELOPMENT_DIST = Path(origin)
+    voice.BUNDLE = voice.DIST / voice.BUNDLE.name
+
+
 def main():
     if sys.platform != "darwin" or sys.argv[1:] not in ([], ["--preflight"]):
         return APP
@@ -102,8 +128,10 @@ def main():
     if not offline and not stat.S_ISFIFO(os.fstat(0).st_mode):
         return SETUP
     info = plistlib.loads((HERE.parent / "Info.plist").read_bytes())
-    voice.DIST = HERE.parents[2]
-    voice.BUNDLE = voice.DIST / voice.BUNDLE.name
+    try:
+        configure(info)
+    except Exception:
+        return APP
     # Keep the parent's pipe private even if a dependency writes to fd 1.
     output = os.dup(1)
     with open(os.devnull, "wb") as sink:

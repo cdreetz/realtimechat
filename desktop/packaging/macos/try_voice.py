@@ -25,6 +25,7 @@ import connect
 import provision
 
 DIST = Path(__file__).resolve().parents[2] / "dist"
+DEVELOPMENT_DIST = None  # Only the sealed Finder installer may name a previous copy for review.
 BUNDLE = DIST / "realtime-inference-linux-sm90.tar.gz"
 # This development launcher uses the tested non-instrumented release archive.
 EXPECTED = "e02088a836459d623534207ab00b084863d9d5c3c473c152d0fa014f9bfb172f"
@@ -369,9 +370,14 @@ def running_build(pid):
         if not record:
             return None
         path, started = record
-        match = re.fullmatch(re.escape(os.fsencode(DIST)) +
-                             rb"/(?:Mac Build ([1-9][0-9]{0,11})/)?Realtime Desktop\.app/Contents/MacOS/RealtimeDesktop",
-                             path)
+        for root in (DIST, DEVELOPMENT_DIST):
+            if root is None:
+                continue
+            match = re.fullmatch(re.escape(os.fsencode(root)) +
+                                 rb"/(?:Mac Build ([1-9][0-9]{0,11})/)?Realtime Desktop\.app/Contents/MacOS/RealtimeDesktop",
+                                 path)
+            if match:
+                break
         # Compare the process path before Path can collapse duplicate
         # separators or ".". No other copy in Applications is eligible.
         if not match and path != os.fsencode(installed_bundle() / "Contents/MacOS/RealtimeDesktop"):
@@ -416,6 +422,8 @@ def running_identity(copy):
     # have a development dist directory beside the setup script.
     installed = installed_bundle()
     root = installed.parent.parent if contents.parent == installed else DIST
+    if DEVELOPMENT_DIST is not None and DEVELOPMENT_DIST in contents.parents:
+        root = DEVELOPMENT_DIST
     for directory in (root, contents.parent.parent, contents.parent, contents,
                       copy.app.parent, helper.parent):
         info = directory.lstat()

@@ -63,8 +63,12 @@ private struct Copy: Decodable {
         let dist = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("dist")
-        let roots = [dist, dist.appendingPathComponent("Mac Build \(build)"),
-                     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var roots = [dist, dist.appendingPathComponent("Mac Build \(build)"),
+                     home.appendingPathComponent("Applications")]
+        #if RT_FINDER_STARTER
+        roots.append(home.appendingPathComponent("Library/Application Support/Realtime Voice/Build \(build)/Mac Build \(build)"))
+        #endif
         guard validBuild(build), executable.rangeOfCharacter(from: .controlCharacters) == nil,
               roots.contains(where: { $0.path + "/Realtime Desktop.app/Contents/MacOS/RealtimeDesktop" == executable }),
               let path = realpath(executable, nil) else { return false }

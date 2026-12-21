@@ -51,9 +51,9 @@ private func launcher(offline: Bool) -> Process? {
 
 private func reason(_ code: Int32) -> String {
     switch code {
-    case 10: return "Choose the matching build in Use Tested Build.command."
-    case 11: return "Check the signed desktop app, matching ZIP and Prime CLI in dist."
-    case 12: return "The private GPU archive in dist is missing or has changed."
+    case 10: return "The starter and the selected desktop build don’t match."
+    case 11: return "Check the signed desktop app, matching ZIP and Prime CLI installation."
+    case 12: return "The private GPU archive is missing or has changed."
     case 13: return "Open Try Realtime Voice.command to review the expired server."
     case 14: return "Quit the current voice session before starting another."
     case 15: return "Quit other copies of Realtime Desktop and try again."

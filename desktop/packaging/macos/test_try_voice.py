@@ -926,6 +926,19 @@ class Bundle(unittest.TestCase):
                 voice.select_launcher()
             self.assertEqual(marker.read_text(), text)
 
+    def test_installed_starter_can_review_origin_but_cannot_select_it(self):
+        origin = voice.DIST
+        self.record.return_value = (os.fsencode(self.app), 2**63)
+        with patch.object(voice, "DIST", origin / "other"):
+            self.assertIsNone(voice.running_build(123))
+            with patch.object(voice, "DEVELOPMENT_DIST", origin):
+                copy = voice.running_build(123)
+                self.assertEqual(copy.app, self.app)
+                self.assertEqual(voice.running_identity(copy), voice.app_identity(self.app))
+                self.assertNotEqual(voice.selected_bundle(None), self.app.parents[2])
+                self.record.return_value = (os.fsencode(origin) + b"/./Realtime Desktop.app/Contents/MacOS/RealtimeDesktop", 2**63)
+                self.assertIsNone(voice.running_build(123))
+
     def test_running_installed_and_dist_copies_with_same_version_stay_distinct(self):
         installed = self.installed_copy()
         self.pgrep = 0
@@ -1232,6 +1245,29 @@ class Hints(unittest.TestCase):
 
 
 class FinderRelease(unittest.TestCase):
+    def test_installed_start_uses_private_directory_and_rejects_redirect(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(voice, "DIST"), \
+                patch.object(voice, "BUNDLE", Path("server.tar.gz")), \
+                patch.object(voice, "DEVELOPMENT_DIST"), patch.object(Path, "home", return_value=Path(tmp).resolve()):
+            origin = Path.home() / "Documents/old/dist"
+            info = {"RTVoiceBuild": "53", "RTDevelopmentDist": str(origin)}
+            folder = starter.support_path("53")
+            folder.mkdir(parents=True)
+            with self.assertRaises(voice.provision.Failure):
+                starter.configure(info)
+            here = Path.home() / "Applications/Start Realtime Voice.app/Contents/Resources"
+            with patch.object(starter, "HERE", here):
+                starter.configure(info)
+                self.assertEqual(voice.DIST, folder)
+                self.assertEqual(voice.BUNDLE, folder / "server.tar.gz")
+                self.assertEqual(voice.DEVELOPMENT_DIST, origin)
+                folder.rmdir()
+                folder.symlink_to(Path.home())
+                with self.assertRaises(voice.provision.Failure):
+                    starter.configure(info)
+                with self.assertRaises(voice.provision.Failure):
+                    starter.support_path("../53")
+
     def test_exact_pinned_app_only(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(voice, "DIST", Path(tmp)):
             marker = Path(tmp, ".voice-build")
