@@ -2,7 +2,40 @@
 
 Use the Mac app with a private Linux inference server running on NVIDIA GPUs. The Mac captures speech, plays replies, handles built-in desktop commands and controls your apps. The server runs streaming speech recognition, planning, background model requests and voice synthesis. **The packaged client needs no local model files, CUDA setup or Python environment.**
 
+## Start Realtime Voice
+
+On the development Mac, open **Start Realtime Voice** in your home Applications folder. If another copy is running, save its drafts before choosing **Quit and Continue**. The launcher checks the app, local files and SDK before allocating a private Prime H200. A cold start took about 100 seconds in one test. Use **Cancel** to abandon setup.
+
+![Compact voice control with microphone on](../../docs/voice53/hud-listen.png)
+
+The 236 × 48 point bar sits at the top right, stays above other windows and leaves the keyboard with the front app. You can drag the bar, or use the menu bar icon. **Start voice** offers these modes.
+
+| Mode | What happens |
+| --- | --- |
+| Listen & open apps | Say “Open Calculator.” macOS can activate an app without granting window control. You can ask which apps have visible windows. |
+| Listen & control windows | Try “Open two new Chrome windows side by side.” This option requires window access. |
+| Listen in preview only | Speech and configured online services run. Desktop actions are simulated. |
+
+Allow the microphone if prompted. The microphone stays off until you choose to listen. The bar shows the current mode. Click the listening label to mute, or the red square to stop voice and actions. The global Stop shortcut is **⌃⌘.** when registered. Choose **… → Quit Realtime Voice** to close the connection and release the GPU. Muting and Stop leave the server allocated. The server has a 45-minute limit.
+
+**Missing window control?** Choose **Start voice → Set up window control…** or **… → Window access…**. Click **Show App in Finder & Open Settings**. Drag the app icon from the guide into **Device Control and Data Access** (Accessibility on older systems), enable it, then click **Check access**. Grant permission to the exact copy of **Realtime Desktop** shown by the guide. After the check passes, turn off the mic and select **… → Listen & control windows**.
+
+**See what happened.** Choose **… → Show debug view** to see microphone, transcription, agent, tool and voice state, the transcript and individual tool receipts. Closing that window returns to the bar without starting a second session. Click a pending review on the bar to inspect it. “What am I looking at?” requires Screen Recording permission and a one-time screenshot review. Use **… → Check setup…** for screen and microphone access. The app does not watch the screen continuously.
+
+### Rebuild the local Finder launcher
+
+This is a locally signed installation for one Mac. It uses the Prime CLI installed via uv and its signed-in account. The commands below run from `desktop` and require the pinned ZIP, matching selected controller and verified GPU archive in `desktop/dist`.
+
+```sh
+bash packaging/macos/build_voice_starter.sh 53 --install
+"$HOME/Applications/Start Realtime Voice.app/Contents/MacOS/StartRealtimeVoice" --preflight
+```
+
+The installer refuses to replace existing apps. It stages and verifies the numbered payload under `~/Library/Application Support/Realtime Voice/Build 53/`. The installed launcher uses this copy even when a development checkout selects another build. Its signed origin allows the duplicate-session dialog to identify a running development copy. Offline preflight requests no server. Omit `--install` to build a checkout-only launcher in `dist`.
+
 ## Start in preview
+
+The following instructions cover the standalone controller and older development builds. In Build 53, open **… → Show debug view** for the keyboard panel and **… → Session settings…** to change providers.
 
 1. Use a trusted build for your Mac’s architecture on macOS 13 or later. For distribution, use the Developer ID signed and notarized ZIP. Verify its SHA-256 checksum, extract **Realtime Desktop.app** and move it to `~/Applications`. Ad hoc builds are for development. See [build and install](#build-verify-and-install) for the source workflow.
 2. Open **Realtime Desktop**. A fresh launch with no provider settings starts in **Preview only** with keyboard commands. Type “Open Calculator” and check that the action appears in the panel while your windows stay unchanged. This works without an inference server, provider token, microphone or Accessibility access.

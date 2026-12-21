@@ -1,5 +1,11 @@
 # Voice and keyboard controls
 
+On macOS, [Start Realtime Voice](../packaging/macos/README.md#start-realtime-voice) opens a small bar and a menu bar icon. Choose **Start voice** to select a mode. The red square stops speech and actions. Choose **… → Show debug view** for the panel described below. Closing debug returns to the bar.
+
+![An action waiting for review](voice53/hud-review.png)
+
+## Browser and debug panel
+
 Use the session link printed by the Rust app. The token is in the URL fragment and the panel removes the fragment on load. The panel keeps it in session storage so you can reload the tab while the same server is running. Treat the original link like a password. No API key goes into the page.
 
 **Preview only** simulates desktop changes. Configured providers, background jobs and enabled weather requests still use real services. **Live control** allows changes to the host running the Rust app. The browser’s own desktop can be a different machine. Check the mode before speaking or turning on streaming input. The text above the controls names the mode even when the agent is busy.

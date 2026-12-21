@@ -1,0 +1,440 @@
+{
+  "date": "2026-12-21",
+  "scope": "Mac was locked. Recorded input, muted output and preview actions. No real user audio, personal desktop screenshots, Gmail access or live clicks.",
+  "mac": {
+    "system": "27.2.1",
+    "app_source": "f245b88",
+    "starter_source": "89bb641",
+    "helper_sha256": "cfe3323b57b4d9fe53e8862a5e537afdcd0b42571fb25a945c5d0523b9bddfa9",
+    "audit": {
+      "architecture": "arm64",
+      "build": "53",
+      "checks": {
+        "app_access": "unavailable",
+        "architecture": "passed",
+        "archive": "passed",
+        "bundle": "passed",
+        "calculator": "not_requested",
+        "cleanup": "passed",
+        "deployment": "passed",
+        "entitlements": "passed",
+        "extract": "passed",
+        "host": "unavailable",
+        "launch_bridge": "passed",
+        "launch_services": "passed",
+        "notarization": "not_requested",
+        "notices": "passed",
+        "platform": "passed",
+        "recognition": "passed",
+        "restart": "passed",
+        "signature": "passed",
+        "smoke": "passed",
+        "streamed_preview": "passed"
+      },
+      "inventory": {
+        "dependencies": 139,
+        "files": 251,
+        "without_notice_files": 0
+      },
+      "launch_services_access": {
+        "application": "needed",
+        "helper": "unavailable"
+      },
+      "minimum_macos": "13.0",
+      "sha256": "84296cf1c89434d84421284f8ce7fd8d195946f314b7d079a9330ef5b6c6d51d",
+      "status": "preview_passed",
+      "version": "0.1.0"
+    },
+    "installed_checks": {
+      "codesign": "passed",
+      "offline_launcher": "passed",
+      "launch_services_offline_launcher": "passed",
+      "installed_accessibility": "needed",
+      "installed_screen_recording": "needed",
+      "launch_services_probe": "passed",
+      "older_build_confirmed_read_only": "22",
+      "preview_smoke": "passed",
+      "installer_unittest": {
+        "passed": 214,
+        "skipped": 3
+      }
+    }
+  },
+  "prime": {
+    "gpu": "H200",
+    "profile": "prime-vision-small-en-v1",
+    "archive_sha256": "e02088a836459d623534207ab00b084863d9d5c3c473c152d0fa014f9bfb172f",
+    "assignment_ms": 13933,
+    "creation_to_authenticated_connection_ms": 100708,
+    "note": "One cold provision including a harness retry. No Finder click-to-ready measurement."
+  },
+  "webkit": {
+    "test": "tests/mac_voice_preview.py --via-bridge",
+    "request": "Open Calculator and move it left and explain gravity.",
+    "note": "The app used the compact bar with the debug window closed. PCM is scheduled audio in the silent harness.",
+    "runs": [
+      {
+        "passed": true,
+        "via_bridge": true,
+        "live": false,
+        "closed": true,
+        "transcript_ms": 864,
+        "open_ms": 1762,
+        "place_ms": 2813,
+        "final_ms": 4677,
+        "answer_ms": 4855,
+        "pcm_ms": 5345,
+        "followup_ms": 7,
+        "stop_ms": 2,
+        "interrupted": true,
+        "clean": true,
+        "on_topic": true,
+        "recognized": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 106560,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "passed": true,
+        "via_bridge": true,
+        "live": false,
+        "closed": true,
+        "transcript_ms": 771,
+        "open_ms": 1736,
+        "place_ms": 2813,
+        "final_ms": 4639,
+        "answer_ms": 4796,
+        "pcm_ms": 5202,
+        "followup_ms": 5,
+        "stop_ms": 2,
+        "interrupted": true,
+        "clean": true,
+        "on_topic": true,
+        "recognized": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 3,
+          "tts_bytes": 783536,
+          "tts_done": 2,
+          "chat_requests": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "passed": true,
+        "via_bridge": true,
+        "live": false,
+        "closed": true,
+        "transcript_ms": 771,
+        "open_ms": 1736,
+        "place_ms": 2810,
+        "final_ms": 4635,
+        "answer_ms": 4776,
+        "pcm_ms": 5219,
+        "followup_ms": 8,
+        "stop_ms": 4,
+        "interrupted": true,
+        "clean": true,
+        "on_topic": true,
+        "recognized": true,
+        "relay": {
+          "asr_connections": 1,
+          "asr_bytes": 209280,
+          "asr_partials": 18,
+          "asr_commits": 1,
+          "withheld": 0,
+          "asr_finals": 1,
+          "tts_connections": 1,
+          "tts_speaks": 1,
+          "tts_bytes": 48960,
+          "tts_done": 0,
+          "chat_requests": 1,
+          "rejected": 0
+        }
+      }
+    ]
+  },
+  "chrome_pair": {
+    "test": "tests/early_chrome_voice.py --pair",
+    "scope": "Packaged helper in Preview",
+    "passed": true,
+    "profile": "prime-vision-small-en-v1",
+    "input_sha256": "41c6897d1fdc3e0def2891ba8f8e03a18fc608a1ee37663d522052e0273f94cb",
+    "reference": "Open two new Chrome windows side by side and explain how gravity works on planet Earth.",
+    "input_ms": 5800,
+    "first_partial_ms": 721.61,
+    "dispatch_ms": 4443.88,
+    "early": true,
+    "done_ms": 4443.9,
+    "pair_operations": 1,
+    "last_audible_sent_ms": 5762.11,
+    "last_input_sent_ms": 5782.13,
+    "final_ms": 6374.27,
+    "dispatch_before_audio_end_ms": 1318.23,
+    "done_before_audio_end_ms": 1318.21,
+    "final_to_audible_pcm_ms": 584.6
+  },
+  "mail_weather": {
+    "test": "tests/mac_mail_voice.py --preview --live-weather",
+    "scope": "Packaged helper. Simulated Chrome and Gmail, real weather service.",
+    "passed": true,
+    "live": false,
+    "profile": "prime-vision-small-en-v1",
+    "input_sha256": "9ddb6ff8967ef8bc13343f2e7a02b1477dfb0b7df97507fb82cd18e1b6aa4bff",
+    "timing": {
+      "input_frames": 466,
+      "padding_frames": 51,
+      "max_send_lag_ms": 7.06,
+      "asr_bytes": 462720,
+      "asr_partials": 23,
+      "asr_commits": 1,
+      "asr_finals": 1,
+      "last_input_scheduled_ms": 9300,
+      "asr_first_pcm_ms": 178.34,
+      "asr_partial_ms": 786.79,
+      "last_input_sent_ms": 9300.77,
+      "first_padding_sent_ms": 9322.11,
+      "asr_commit_ms": 9622.12,
+      "asr_final_ms": 10323.9,
+      "helper_final_ms": 10324.3,
+      "helper_text_ms": 10419.19,
+      "speak_ms": 10419.72,
+      "gateway_pcm_ms": 10769.04,
+      "helper_pcm_ms": 10769.23,
+      "helper_pcm_packets": 52,
+      "audible_chunk_ms": 10769.23
+    },
+    "stages": {
+      "asr_first_pcm_to_asr_partial_ms": 608.44,
+      "last_input_sent_to_asr_commit_ms": 321.35,
+      "first_padding_sent_to_asr_commit_ms": 300.01,
+      "asr_commit_to_asr_final_ms": 701.78,
+      "asr_final_to_helper_final_ms": 0.4,
+      "helper_final_to_speak_ms": 95.42,
+      "speak_to_gateway_pcm_ms": 349.33,
+      "gateway_pcm_to_helper_pcm_ms": 0.19,
+      "first_padding_sent_to_helper_pcm_ms": 1447.12,
+      "helper_text_to_speak_ms": 0.53,
+      "helper_pcm_to_audible_chunk_ms": 0
+    },
+    "chrome_running_ms": 4120.06,
+    "chrome_done_ms": 4120.1,
+    "chrome_preview": true,
+    "chrome_before_input_end_ms": 5180.71,
+    "final_ms": 10324.3,
+    "mail_preview": true,
+    "final_to_mail_ms": 0.4,
+    "cities": 3,
+    "periods": 6,
+    "final_to_text_ms": 94.89,
+    "final_to_pcm_ms": 444.93
+  },
+  "spoken_stop": {
+    "test": "tests/remote_stop.py",
+    "scope": "Five synthesized eSpeak phrases and one Piper phrase, two repetitions each",
+    "runs": [
+      {
+        "phrase": "Stop.",
+        "attempt": 1,
+        "matched_ms": 745.7,
+        "mic_off_ms": 745.71,
+        "clear_ms": 745.72,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop.",
+        "attempt": 2,
+        "matched_ms": 721.9,
+        "mic_off_ms": 721.91,
+        "clear_ms": 721.92,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop now.",
+        "attempt": 1,
+        "matched_ms": 1155.18,
+        "mic_off_ms": 1155.2,
+        "clear_ms": 1155.2,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop now.",
+        "attempt": 2,
+        "matched_ms": 1155,
+        "mic_off_ms": 1155.02,
+        "clear_ms": 1155.02,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Cancel.",
+        "attempt": 1,
+        "matched_ms": 755.93,
+        "mic_off_ms": 755.95,
+        "clear_ms": 755.95,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Cancel.",
+        "attempt": 2,
+        "matched_ms": 777.97,
+        "mic_off_ms": 777.98,
+        "clear_ms": 777.99,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Never mind.",
+        "attempt": 1,
+        "matched_ms": 773.7,
+        "mic_off_ms": 773.71,
+        "clear_ms": 773.72,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Never mind.",
+        "attempt": 2,
+        "matched_ms": 754.93,
+        "mic_off_ms": 754.94,
+        "clear_ms": 754.94,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop everything.",
+        "attempt": 1,
+        "matched_ms": 1139.45,
+        "mic_off_ms": 1139.46,
+        "clear_ms": 1139.47,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop everything.",
+        "attempt": 2,
+        "matched_ms": 1160.17,
+        "mic_off_ms": 1160.2,
+        "clear_ms": 1160.2,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop now.",
+        "attempt": 1,
+        "matched_ms": 753.55,
+        "mic_off_ms": 753.55,
+        "clear_ms": 753.56,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      },
+      {
+        "phrase": "Stop now.",
+        "attempt": 2,
+        "matched_ms": 754.34,
+        "mic_off_ms": 754.35,
+        "clear_ms": 754.36,
+        "reason_confirmed": true,
+        "exact_phrase": true
+      }
+    ]
+  },
+  "server_task": {
+    "scope": "Synthetic task on the private server after helper exit",
+    "running_after_exit": true,
+    "submit_to_ack_ms": 68.41,
+    "ack_to_done_ms": 1126.44,
+    "reattach_ms": 281.55
+  },
+  "vision": {
+    "test": "tests/mac_visual_button.py --synthetic-only --repeat 2",
+    "scope": "Separate test executable. Synthetic images only. Two missing-target checks per run.",
+    "results": [
+      {
+        "share_to_answer_ms": 619
+      },
+      {
+        "timer_ms": 645,
+        "x": 746,
+        "y": 253
+      },
+      {
+        "review_ms": 538,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      },
+      {
+        "share_to_answer_ms": 388
+      },
+      {
+        "timer_ms": 545,
+        "x": 749,
+        "y": 255
+      },
+      {
+        "review_ms": 529,
+        "decisions": 3,
+        "simulated_presses": 1
+      },
+      {
+        "no_usable_point": 2,
+        "local_color_veto": 0
+      }
+    ]
+  },
+  "prime_cpu": {
+    "test": "tests/verify.sh",
+    "seconds": 264.796,
+    "status": "passed",
+    "note": "Debug, release and feature-specific runs include overlapping tests. The Finder installation changes were tested separately.",
+    "rust_test_executions": {
+      "passed": 955,
+      "ignored": 20
+    },
+    "web_audio": {
+      "passed": 23
+    },
+    "additional_installation_unittest": {
+      "passed": 217
+    },
+    "interruption": {
+      "native": {
+        "n": 250,
+        "median_ms": 0.148,
+        "p95_ms": 0.35
+      },
+      "panel": {
+        "n": 250,
+        "median_ms": 0.054,
+        "p95_ms": 0.094
+      },
+      "stale": 0
+    },
+    "voice_barge_in_to_clear_ms": 40.7
+  }
+}

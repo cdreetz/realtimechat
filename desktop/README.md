@@ -4,7 +4,20 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Mac client and Linux inference
 
-**Start on the Mac.** The private voice shortcut opens in Preview, where the actions are simulated. Choose the mode that fits the task.
+**Build 53 on the development Mac** opens from `~/Applications/Start Realtime Voice.app`. It starts one private Prime H200 for up to 45 minutes. No Terminal window is needed. Wait for the little bar at the top right.
+
+![Start voice in preview](docs/voice53/hud-off.png)
+
+1. Choose **Start voice → Listen & open apps** and allow the microphone. Say “Open Calculator.” This mode can launch an app without window access.
+2. For placement, use **… → Window access…** and follow the guide for the exact installed copy. Then choose **Listen & control windows** with the mic off. Say “Open Calculator and move it to the top right.”
+3. Use the red square to stop. **… → Quit Realtime Voice** also releases the GPU. **… → Show debug view** reveals the transcript, model details and individual tool calls.
+
+[Setup and controls](packaging/macos/README.md#start-realtime-voice) · [What we verified on this build](docs/validation.md#build-53-on-macos)
+
+<details>
+<summary>Older development shortcuts that use the repository’s dist folder</summary>
+
+These instructions refer to the older panel. The Finder launcher above keeps its own selected build. Changing the checkout’s selection does not affect that installation.
 
 | I want to | What to do |
 | --- | --- |
@@ -14,6 +27,8 @@ Talk through a request and watch windows move as each instruction becomes clear.
 | Talk to the agent | Save drafts in other copies. Double-click [Try Realtime Voice.command](Try%20Realtime%20Voice.command). It can start a billed Prime H200. In Build 43, keep **Remote inference** selected. For window placement after the check passes, clear **Launch only**, check **Enable live desktop control for this session**, then **Apply and restart → Start mic**. |
 
 Screen Recording is only needed for image-based features. The [Mac setup guide](packaging/macos/README.md#choose-a-verified-development-build) explains which app has permission, how to change versions and how to reconnect. The optional [Build 51](docs/validation.md#build-51-on-macos) adds a draggable app icon and a window-access check.
+
+</details>
 
 <details>
 <summary>Earlier Mac builds and the actions tested in each one</summary>

@@ -1,5 +1,31 @@
 # Desktop validation
 
+## Build 53 on macOS
+
+**The compact bar passed all three recorded voice runs on December 21, 2026.** The Mac was locked. These runs used the real WebKit audio pipeline and private H200 models with simulated desktop actions. No user microphone input, audible speaker output, personal screenshots, real Gmail searches or live window placement were tested on this build.
+
+The [measurement file](build53-mac.json) records the archive digest, acceptance results, per-run timings and test scope. The Apple silicon ZIP at `f245b88` passed direct and Launch Services preview checks. The installer at `89bb641` passed its offline preflight from the user's Applications folder. The installed controller passed signature, launch probe, compact preview, ordered receipts, Stop, suspension and restart checks. The starter verified a running Build 22 for its confirmation dialog without quitting it. Launch Services reported that this installed copy needs Accessibility for window control and Screen Recording for vision. It is signed ad hoc and has no notarization.
+
+| Measurement | Result | Where it ran |
+| --- | --- | --- |
+| First partial transcript | 771 ms median | Mac voice bar → H200, three replays of “Open Calculator and move it left and explain gravity” |
+| Preview open / placement | 1,736 / 2,813 ms median | Same replays, measured from input start |
+| Placement lead over final transcript | 1,826 ms median | Per-replay differences |
+| First scheduled reply audio | 584 ms median after final transcript | Silent WebKit sink, 5,219 ms median from input start |
+| Spoken interruption | 12/12, 765 ms median to recognition | Six synthesized recordings twice through private ASR and helper |
+| Chrome pair | 1,318 ms before last audible sample | One recorded compound command, packaged helper in Preview |
+| Chrome and weather | Chrome started 5,181 ms before input ended. Forecast audio arrived 445 ms after final transcript. | One Preview run, simulated Chrome and mail, live National Weather Service |
+| Reviewed screenshot question | 619 and 388 ms | Separate Mac test executable, synthetic cards and private vision. Two simulated presses succeeded and four missing targets were rejected |
+| Stop to audio clear | Native 0.148 ms, panel 0.054 ms medians | Linux CPU fixture, 250 each, zero stale actions. Excludes speech recognition and device playback |
+
+One cold server took 100.7 seconds from allocation request to authenticated connection, including a harness retry. The mixed weather case took 1.47 seconds from the last input frame to first reply audio. About 0.32 seconds went to detecting the end of speech and 0.70 seconds to finishing the transcript. These are single observations.
+
+The Prime Linux suite passed in 4m25s after rebuilding a stale cached executable that contained the old UI. Rust reported 955 passing executions and 20 ignored across overlapping debug, release and gateway configurations. All 23 Web Audio tests and the browser flows passed. The final packaging suite passed 217/217 on Linux and 214 with three platform skips on macOS.
+
+![Native listening state](voice53/hud-listen.png)
+
+The [debug view example](voice53/design53-activeLive.png) uses synthetic data for layout testing. Its displayed numbers are fixtures.
+
 ## Build 51 on macOS
 
 **All three replays of the previously failing Chrome request issued one early simulated pair and answered the question.** Two still missed the strict transcript-growth check. This is a development preview. [Measurements and checks](build51-mac.json) · [Setup instructions](../packaging/macos/README.md#choose-a-verified-development-build).
