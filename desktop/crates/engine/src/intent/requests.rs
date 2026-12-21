@@ -45,8 +45,10 @@ fn chrome_windows<'a, 'b>(words: &'a [&'b str], noun: &'static str) -> Option<&'
 }
 
 fn chrome_layout(words: &[&str]) -> Option<Layout> {
-    let (layout, tail) = placement(words)?;
-    screen_tail(tail).then_some(layout)
+    let (layout, []) = placement(words)? else {
+        return None;
+    };
+    Some(layout)
 }
 
 // A typed hypothesis may end inside "Chrome" or a qualifier. This is
@@ -99,7 +101,7 @@ fn single_chrome(tail: &[&str], new: bool) -> Option<ChromeMode> {
             let rest = tail.strip_prefix(&[","]).unwrap_or(tail);
             let rest = match rest {
                 ["and", "then", rest @ ..] | ["and" | "then", rest @ ..] => rest,
-                _ => return None,
+                _ => rest,
             };
             let ([verb, "it", position @ ..] | [verb, "that", "window", position @ ..]) = rest
             else {
@@ -107,7 +109,7 @@ fn single_chrome(tail: &[&str], new: bool) -> Option<ChromeMode> {
             };
             match (*verb, position) {
                 ("maximize", []) => Layout::Maximize,
-                ("put" | "move" | "snap", words) => chrome_layout(words)?,
+                ("put" | "place" | "move" | "snap", words) => chrome_layout(words)?,
                 _ => return None,
             }
         }
@@ -156,6 +158,21 @@ fn chrome(words: &[&str]) -> Option<ChromeMode> {
         _ => return None,
     };
     let words = words.strip_prefix(&["the"]).unwrap_or(words);
+    // ASR may turn a pause into a full stop instead of a comma. Preserve
+    // the clause boundary and require a complete move of the same window
+    // through single_chrome. Do not normalize the rest of the transcript.
+    let mut joined;
+    let words = if let Some(i) = words
+        .iter()
+        .position(|word| matches!(*word, "window." | "chrome." | "browser."))
+    {
+        joined = words.to_vec();
+        joined[i] = words[i].strip_suffix('.')?;
+        joined.insert(i + 1, ",");
+        joined.as_slice()
+    } else {
+        words
+    };
     if let Some(rest) = chrome_name(words) {
         return match rest {
             ["in", "a", "new" | "fresh", "window", tail @ ..]
@@ -240,7 +257,7 @@ fn side(words: &[&str], direction: &str) -> bool {
     screen_tail(tail.strip_prefix(&["side"]).unwrap_or(tail))
 }
 
-fn screen_tail(tail: &[&str]) -> bool {
+pub(super) fn screen_tail(tail: &[&str]) -> bool {
     matches!(
         tail,
         [] | [

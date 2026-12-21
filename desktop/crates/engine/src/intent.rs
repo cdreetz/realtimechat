@@ -313,6 +313,10 @@ fn placement_question(text: &str) -> Option<Question> {
                 | "top-left"
                 | "bottom-left"
                 | "bottom-right"
+                | "upper-left"
+                | "upper-right"
+                | "lower-left"
+                | "lower-right"
                 | "center"
                 | "centre"
                 | "fullscreen"
@@ -465,6 +469,24 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
             result.question = Some(question);
             if is_final && matches!(question, Question::Visibility) {
                 result.actions.push(Action::ListWindows);
+            }
+            return result;
+        }
+    }
+    // A greeting alone is not a wake word. Only an explicit request
+    // ("Hey, can you ...") may launch one named app. Parse the complete
+    // final separately so no label, second app or partial can inherit it.
+    if is_final
+        && ["hey", "ok", "okay"]
+            .iter()
+            .any(|word| first.eq_ignore_ascii_case(word))
+    {
+        let body = text.strip_suffix(['.', '!', '?']).unwrap_or(text);
+        if let Some((app, layout)) = launch_command(body) {
+            result.complete = true;
+            result.actions.push(Action::OpenApp { app });
+            if let Some(layout) = layout {
+                result.actions.push(Action::SnapWindow { app, layout });
             }
             return result;
         }
@@ -668,6 +690,10 @@ fn grammar(text: &str, is_final: bool, voice: bool, recent: Option<WindowRef>) -
                         | "top-right"
                         | "bottom-left"
                         | "bottom-right"
+                        | "upper-left"
+                        | "upper-right"
+                        | "lower-left"
+                        | "lower-right"
                         | "maximized"
                         | "screen"
                 )
@@ -1095,6 +1121,11 @@ pub(super) fn target(action: &Action) -> Option<App> {
 /// one launch and one placement of that same app, without the classifier,
 /// correction folding or any window reference from a previous turn.
 pub fn launch_placement(text: &str) -> Option<(App, Layout)> {
+    let (app, layout) = launch_command(text)?;
+    Some((app, layout?))
+}
+
+fn launch_command(text: &str) -> Option<(App, Option<Layout>)> {
     if text.len() > 192
         || !text
             .bytes()
@@ -1105,6 +1136,14 @@ pub fn launch_placement(text: &str) -> Option<(App, Layout)> {
     let lower = text.to_ascii_lowercase().replace(',', " , ");
     let words: Vec<_> = lower.split_whitespace().collect();
     let request = match words.as_slice() {
+        ["hey" | "ok" | "okay", tail @ ..] => {
+            let ["can" | "could" | "would" | "will", "you", rest @ ..] =
+                tail.strip_prefix(&[","]).unwrap_or(tail)
+            else {
+                return None;
+            };
+            rest
+        }
         ["can" | "could" | "would", "you", rest @ ..] => rest,
         rest => rest,
     };
@@ -1124,7 +1163,10 @@ pub fn launch_placement(text: &str) -> Option<(App, Layout)> {
         let (name, tail) = words.split_first()?;
         Some((app(name)?, tail))
     }
-    let (target, tail) = named(rest)?;
+    let (target, tail) = named(rest.strip_prefix(&["up"]).unwrap_or(rest))?;
+    if tail.is_empty() {
+        return Some((target, None));
+    }
     let layout = if let Some((layout, [])) = placement(tail) {
         layout
     } else if tail == ["maximized"] {
@@ -1161,21 +1203,29 @@ pub fn launch_placement(text: &str) -> Option<(App, Layout)> {
             }
         }
     };
-    Some((target, layout))
+    Some((target, Some(layout)))
 }
 
 fn placement<'a, 'b>(words: &'a [&'b str]) -> Option<(Layout, &'a [&'b str])> {
     let words = match words {
-        ["on" | "to", "the", rest @ ..] | ["on" | "to", rest @ ..] => rest,
+        ["on" | "to" | "in", "the", rest @ ..] | ["on" | "to" | "in", rest @ ..] => rest,
         _ => words,
     };
     let (layout, tail) = match words {
         ["left", rest @ ..] => (Layout::Left, rest),
         ["right", rest @ ..] => (Layout::Right, rest),
-        ["top", "left", rest @ ..] | ["top-left", rest @ ..] => (Layout::TopLeft, rest),
-        ["top", "right", rest @ ..] | ["top-right", rest @ ..] => (Layout::TopRight, rest),
-        ["bottom", "left", rest @ ..] | ["bottom-left", rest @ ..] => (Layout::BottomLeft, rest),
-        ["bottom", "right", rest @ ..] | ["bottom-right", rest @ ..] => (Layout::BottomRight, rest),
+        ["top" | "upper", "left", rest @ ..] | ["top-left" | "upper-left", rest @ ..] => {
+            (Layout::TopLeft, rest)
+        }
+        ["top" | "upper", "right", rest @ ..] | ["top-right" | "upper-right", rest @ ..] => {
+            (Layout::TopRight, rest)
+        }
+        ["bottom" | "lower", "left", rest @ ..] | ["bottom-left" | "lower-left", rest @ ..] => {
+            (Layout::BottomLeft, rest)
+        }
+        ["bottom" | "lower", "right", rest @ ..] | ["bottom-right" | "lower-right", rest @ ..] => {
+            (Layout::BottomRight, rest)
+        }
         _ => return None,
     };
     let tail = if matches!(layout, Layout::Left | Layout::Right) {
@@ -1186,7 +1236,16 @@ fn placement<'a, 'b>(words: &'a [&'b str]) -> Option<(Layout, &'a [&'b str])> {
     } else {
         tail.strip_prefix(&["corner"]).unwrap_or(tail)
     };
-    Some((layout, tail))
+    // Only an exact trailing display qualifier. A numbered or different
+    // monitor, another direction or an extra command is not this suffix.
+    Some((
+        layout,
+        if requests::screen_tail(tail) {
+            &[]
+        } else {
+            tail
+        },
+    ))
 }
 
 // Bind a single explicit replacement to a complete, single-app request.

@@ -94,6 +94,16 @@ fn dependent_window_requires_one_exact_app_and_layout() {
             App::Calculator,
             Layout::Maximize,
         ),
+        (
+            "Hey, can you open the calculator and move it to the upper-right corner of my screen",
+            App::Calculator,
+            Layout::TopRight,
+        ),
+        (
+            "Please open the calculator and move it to the left side of the screen",
+            App::Calculator,
+            Layout::Left,
+        ),
     ] {
         assert_eq!(launch_placement(input), Some((app, layout)), "{input}");
     }
@@ -107,6 +117,8 @@ fn dependent_window_requires_one_exact_app_and_layout() {
         "Open the last app and move it right",
         "Open Calculator then type left",
         "Open Calculator or move it left",
+        "Hey, can you open Calculator and move it left on the second screen",
+        "Open Calculator and move it to the left side of my screen or the other monitor",
     ] {
         assert_eq!(launch_placement(input), None, "{input}");
     }
@@ -1246,6 +1258,14 @@ fn one_turn_calculator_launch_and_position_wait_for_host_success() {
             "Open Calculator, then move it to the bottom-right corner.",
             Layout::BottomRight,
         ),
+        (
+            "Open Calculator, then put it in the upper right corner of my screen.",
+            Layout::TopRight,
+        ),
+        (
+            "Please open the Calculator and move it to the left side of the screen.",
+            Layout::Left,
+        ),
     ] {
         let mut e = listening(true);
         e.mark_voice();
@@ -1267,6 +1287,70 @@ fn one_turn_calculator_launch_and_position_wait_for_host_success() {
             Some(Effect::Done)
         ));
         assert_eq!(e.stats().actions, 2);
+    }
+}
+
+#[test]
+fn spoken_greeting_only_admits_an_explicit_launch_request_and_its_own_move() {
+    for (text, layout) in [
+        ("Hey, could you open the calculator?", None),
+        (
+            "Hey can you open up Calculator and move it to the upper-right corner of my screen?",
+            Some(Layout::TopRight),
+        ),
+        (
+            "Okay, would you please launch Calculator in the lower left of the display?",
+            Some(Layout::BottomLeft),
+        ),
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        hold_every_prefix(&mut e, text);
+        let id = dispatch(&e.push(commit(text), 40_000), CALCULATOR, false);
+        let events = e.push(result(id), 40_100);
+        let previous = if let Some(layout) = layout {
+            let next = dispatch(&events, position(App::Calculator, layout), false);
+            assert_eq!(e.placement_source(next), Some(WindowSource::Foreground(id)));
+            e.push(result(next), 40_120);
+            next
+        } else {
+            assert!(events.contains(&Effect::Done));
+            id
+        };
+        e.push(Input::SpeechStart, 40_200);
+        e.mark_voice();
+        let move_id = dispatch(
+            &e.push(
+                commit("Put it in the upper left corner of my monitor."),
+                40_400,
+            ),
+            position(App::Calculator, Layout::TopLeft),
+            false,
+        );
+        assert_eq!(
+            e.placement_source(move_id),
+            Some(WindowSource::Foreground(previous))
+        );
+        assert_eq!((e.stats().rounds, e.stats().speculations), (0, 0));
+    }
+    for request in [
+        "Hey, open Calculator.",
+        "Hey, can you open Calculator if it's installed?",
+        "Hey, would you open Calculator, then move Notes left?",
+        "Hey, could you open Calculator and move it left, actually never mind.",
+        "Hey, can you open Calculator and press seven?",
+        "Hey, can you open Calculator and move it to the left side of my other screen?",
+        "Hey, can you open Calculator and move it to the right of my screen and open Notes?",
+        "Hey, can you open Calculator and move it to the upper left or lower right?",
+        "Hey, can you open Calculator and move it left? Stop.",
+        "She asked, hey can you open Calculator and move it left?",
+    ] {
+        let mut e = listening(true).with_live_guidance(true);
+        e.mark_voice();
+        let events = e.push(commit(request), 100);
+        assert!(
+            !events.iter().any(|e| matches!(e, Effect::Execute { .. })),
+            "{request}: {events:?}"
+        );
     }
 }
 
@@ -2895,6 +2979,22 @@ fn chrome_modes_are_distinct_and_never_launch_the_default_browser() {
             ChromeMode::NewWindowAt(Layout::Left),
         ),
         (
+            "Open a new Chrome window. Move it to the left.",
+            ChromeMode::NewWindowAt(Layout::Left),
+        ),
+        (
+            "Open a new window in Google Chrome. Then put that window in the upper right corner of my screen.",
+            ChromeMode::NewWindowAt(Layout::TopRight),
+        ),
+        (
+            "Open Chrome in a new window, put it on the lower-left corner of the display.",
+            ChromeMode::NewWindowAt(Layout::BottomLeft),
+        ),
+        (
+            "Open Chrome. And then move it left.",
+            ChromeMode::OpenAt(Layout::Left),
+        ),
+        (
             "Open a new window in Chrome, then move it to the bottom left.",
             ChromeMode::NewWindowAt(Layout::BottomLeft),
         ),
@@ -3085,6 +3185,7 @@ fn chrome_follow_uses_only_the_latest_successful_single_window_receipt() {
         "Open a new Chrome window.",
         "Open Chrome on the right.",
         "Open another Chrome window on the right.",
+        "Open a new Chrome window. Move it to the left side of my screen.",
         "Move Chrome to the top right.",
     ] {
         let mut e = listening(true).with_live_guidance(true);
@@ -3255,6 +3356,16 @@ fn chrome_partial_launch_does_not_survive_a_space_change_or_cancel() {
         "Open Chrome and put it on the left, actually right.",
         "Open a new Chrome window on the left, never mind.",
         "Open Chrome and move Safari left.",
+        "Open a new Chrome window. Move Safari left.",
+        "Open a new Chrome window. Move it left and open another one.",
+        "Open Chrome. Move it to the left of the second display.",
+        "Open Chrome, left.",
+        "Open a new Chrome window. Left.",
+        "Open Chrome. Move it to the left, actually cancel.",
+        "Open Chrome. Don't move it to the top right.",
+        "Open Chrome left. Move it to the right.",
+        "Open Chrome. Move it left. Click Send.",
+        "Open Chrome... Move it left.",
         "Open Chrome and put it on the right and open Notes.",
         "Move Google Chrome right now.",
         "Move Chrome if it is open.",
