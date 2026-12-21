@@ -292,7 +292,7 @@ def close(process):
     print("Session shutdown timed out. Check the app and SSH session.", file=sys.stderr)
 
 
-def main(argv, *, provisioned_profile=None, verify_target=None):
+def main(argv, *, provisioned_profile=None, verify_target=None, on_connected=None):
     stopping = 0
 
     def stop(sig, _frame):
@@ -339,6 +339,8 @@ def main(argv, *, provisioned_profile=None, verify_target=None):
             print("Private gateway ready. Model matched.")
             return 0
         bridge = bridge_for(APP)
+        if on_connected is not None and bridge is None:
+            raise Failure("The menu requires a verified Launch Services bridge.")
         if verify_target is not None:
             verify_target(APP)
         require_tunnel(ssh, monitor)
@@ -347,6 +349,8 @@ def main(argv, *, provisioned_profile=None, verify_target=None):
         del key
         if bridge is not None:
             confirm_launch(app, ssh, events, monitor, interrupted)
+            if on_connected is not None:
+                on_connected()
         print("Opening preview. Wait for Controller connected. Quit the app or press Control+C to disconnect.",
               flush=True)
         while True:

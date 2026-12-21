@@ -490,7 +490,7 @@ def check_duplicate(build):
     raise provision.Failure("\n".join(lines))
 
 
-def review_copies(build, pids, *, check_only=True):
+def review_copies(build, pids, *, check_only=True, finder=False):
     """Request a normal Quit only through the user's native confirmation.
 
     Reject the entire set if even one launcher cannot be identified. Send
@@ -513,6 +513,10 @@ def review_copies(build, pids, *, check_only=True):
         with os.fdopen(os.open(request, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
             json.dump(dict(selected=build, copies=copies), out)
         args = ["/usr/bin/xcrun", "swift", "-swift-version", "5", str(script)]
+        if finder:
+            # The sealed Finder starter ships a compiled version of this same
+            # review, so it never needs to start a compiler or use Terminal.
+            args = [str(Path(__file__).resolve().parents[1] / "Helpers/RecoverVoice")]
         if check_only:
             args.append("--check")
         result = local_tool([*args, str(request)], timeout=30 if check_only else 180)
@@ -540,9 +544,9 @@ def wait_for_quit(pids):
                 continue  # This process already exited.
 
 
-def interactive_preflight():
+def interactive_preflight(*, finder=False):
     """Return the verified app and server together. Never reselect after Quit."""
-    if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not finder and (not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty()):
         return preflight(diagnose=True), choose_server()
     pids = running_pids()
     if not pids:
@@ -557,7 +561,7 @@ def interactive_preflight():
     if route != server_route():
         raise provision.Failure("Voice setup changed. Reopen this shortcut. " + NO_BILLING)
     try:
-        review_copies(before[0], pids, check_only=False)
+        review_copies(before[0], pids, check_only=False, finder=finder)
         wait_for_quit(pids)
     except (OSError, subprocess.SubprocessError):
         raise provision.Failure("Unable to review the running copies. " + QUIT_HELP) from None
@@ -617,6 +621,9 @@ def recheck_target(path, identity):
 
 def preview_steps(build):
     """Describe the shipped Mac controls. The bridge always starts in preview."""
+    if int(build) >= 53:
+        return ("Use the Realtime Desktop menu bar icon to start listening or stop. "
+                "Check the control mode before you speak. Preview makes no desktop changes.")
     if int(build) < 28:
         return "Wait for Controller connected. Check Session settings before starting the mic."
     if int(build) < 48:
@@ -726,11 +733,12 @@ def finish_request():
         raise KeyboardInterrupt
 
 
-def run(client, existing=None, check_only=False, *, identity=None):
+def run(client, existing=None, check_only=False, *, identity=None, progress=None):
     # The Terminal prompt can stay open while a different build starts.
     before = preflight(check_only)
     if identity is not None and identity != before:
         raise provision.Failure("The Mac build changed. Reopen this shortcut. " + NO_BILLING)
+    report = progress or (lambda _phase: None)
     owned = None
     try:
         if existing is not None:
@@ -742,6 +750,7 @@ def run(client, existing=None, check_only=False, *, identity=None):
             if not verified_archive():
                 raise provision.Failure("Missing or changed GPU archive. No sandbox requested.")
             print("Starting one billed Prime H200 for up to 45 minutes…", flush=True)
+            report("creating")
             try:
                 with finish_request():
                     sandbox = create(client)
@@ -752,13 +761,16 @@ def run(client, existing=None, check_only=False, *, identity=None):
                 raise provision.Failure("Could not confirm GPU creation. Check Prime for a pending "
                                         "rt-voice sandbox before trying again.") from None
             print("Waiting for Prime to assign the GPU…", flush=True)
+            report("assigning")
             try:
                 client.wait_for_creation(sandbox, max_attempts=90)
             except Exception:
                 raise provision.Failure("Prime could not make the H200 available. Check GPU capacity.") from None
             print("Preparing speech, chat and private screenshot models on Prime…", flush=True)
+            report("preparing")
             if provision.main([sandbox, "--archive", str(BUNDLE), "--sha256", EXPECTED, "--private-vision"]):
                 return 1
+        report("loading")
         if owned:
             ready(sandbox, cold=True)
         else:
@@ -774,11 +786,15 @@ def run(client, existing=None, check_only=False, *, identity=None):
         if not check_only:
             def verify_target(path):
                 recheck_target(path, before)
+                report("opening")
                 print(f"Opening Realtime Desktop · Build {before[0]} with private voice. "
                       "Keep this window open. Quit the app to disconnect.", flush=True)
                 print(preview_steps(before[0]), flush=True)
 
             options["verify_target"] = verify_target
+            if progress is not None:
+                options["on_connected"] = lambda: report("connected")
+        report("connecting")
         return connect.main(args, **options)
     finally:
         if owned:
@@ -786,6 +802,7 @@ def run(client, existing=None, check_only=False, *, identity=None):
                 with finish_request():
                     client.delete(owned)
             except Exception:
+                report("release_failed")
                 raise provision.Failure("Could not confirm shutdown. Check Prime sandbox " + owned +
                                         ". The 45-minute limit still applies.") from None
             print("Temporary Prime server released.", flush=True)

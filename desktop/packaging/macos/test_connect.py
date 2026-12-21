@@ -166,7 +166,7 @@ class BridgeHandshake(unittest.TestCase):
 class Launcher(unittest.TestCase):
     def run_cli(self, *args, token=TOKEN, status=200, body=READY, action=None,
                 platform="darwin", monitor_error=False, provisioned_profile=None, forecasts=None,
-                bridge_reply=None, invalid_build=False, verify_target=None):
+                bridge_reply=None, invalid_build=False, verify_target=None, on_connected=None):
         output = io.StringIO()
         reader, writer = os.pipe()
         with contextlib.ExitStack() as stack:
@@ -240,7 +240,8 @@ class Launcher(unittest.TestCase):
                 os.environ["RT_FORECASTS"] = forecasts
             stack.enter_context(contextlib.redirect_stdout(output))
             stack.enter_context(contextlib.redirect_stderr(output))
-            code = connect.main(list(args), provisioned_profile=provisioned_profile, verify_target=verify_target)
+            code = connect.main(list(args), provisioned_profile=provisioned_profile, verify_target=verify_target,
+                                on_connected=on_connected)
         self.assertNotIn(KEY, output.getvalue())
         self.output = output.getvalue()
         self.assertEqual(self.blocks, int(action is not None))
@@ -315,6 +316,22 @@ class Launcher(unittest.TestCase):
         self.assertIn("Opening preview", self.output)
         self.assertEqual(self.order, [(True, False, 8)])
         self.kill.assert_not_called()
+
+    def test_finder_reports_ready_only_after_the_selected_panel_acknowledges(self):
+        connected = Mock()
+        self.assertEqual(self.run_cli("box", on_connected=connected), 1)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assertEqual(self.run_cli("box", bridge_reply=b"READY\nextra", on_connected=connected), 1)
+        connected.assert_not_called()
+
+        def finish(_):
+            connected.assert_called_once_with()
+            self.app.poll.return_value = 0
+            signal.raise_signal(signal.SIGCHLD)
+
+        self.assertEqual(self.run_cli("box", bridge_reply=b"READY\n", action=finish,
+                                      on_connected=connected), 0)
+        connected.assert_called_once_with()
 
     def test_target_changes_after_handshake_never_start_a_child(self):
         check = Mock(side_effect=connect.Failure("Selected app changed"))

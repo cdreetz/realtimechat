@@ -1,5 +1,6 @@
 """Offline voice shortcut tests. No real apps, keyboard events, SDK or sandboxes."""
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,11 +8,14 @@ import plistlib
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 import try_voice as voice
+import voice_starter as starter
 
 
 class Trial(unittest.TestCase):
@@ -87,6 +91,26 @@ class Trial(unittest.TestCase):
                                              verify_target=unittest.mock.ANY)
         self.connect.call_args.kwargs["verify_target"](voice.connect.APP)
         self.client.delete.assert_called_once_with(self.sandbox)
+
+    def test_finder_stages_confirm_connection_then_delete_the_owned_host(self):
+        phases = []
+        self.preflight.return_value = ("53", ("identity",))
+
+        def attach(args, **options):
+            self.assertEqual(args, [self.sandbox])
+            options["verify_target"](voice.connect.APP)
+            options["on_connected"]()
+            self.client.delete.assert_not_called()
+            return 0
+
+        self.connect.side_effect = attach
+        self.assertEqual(voice.run(self.client, progress=phases.append), 0)
+        self.assertEqual(phases, ["creating", "assigning", "preparing", "loading", "connecting",
+                                  "opening", "connected"])
+        self.client.delete.assert_called_once_with(self.sandbox)
+        self.assertEqual(len(set(starter.PHASES.values())), len(starter.PHASES))
+        self.assertTrue(all(len(starter.PHASES[p]) == 1 for p in phases))
+        self.assertIn("menu bar", voice.preview_steps("53"))
 
     def test_cold_check_only_releases_on_unconfirmed_vision(self):
         self.connect.return_value = 1
@@ -394,6 +418,17 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.preflight.call_args_list, [unittest.mock.call(check_only=True),
                                                         unittest.mock.call(diagnose=True)])
         self.assertEqual(self.server.call_count, 3)
+        self.create.assert_not_called()
+
+    def test_finder_recovery_uses_nested_consent_helper_even_without_tty(self):
+        self.stdin.stdin.isatty.return_value = self.stdin.stdout.isatty.return_value = False
+        self.tool.return_value = subprocess.CompletedProcess([], 3, b"")
+        with self.assertRaisesRegex(voice.provision.Failure, "cancelled"):
+            voice.interactive_preflight(finder=True)
+        args = self.tool.call_args.args[0]
+        self.assertEqual(len(args), 2)
+        self.assertTrue(args[0].endswith("/Helpers/RecoverVoice"))
+        self.wait.assert_not_called()
         self.create.assert_not_called()
 
     def test_expired_hint_requires_explicit_new_before_offering_to_quit(self):
@@ -1194,6 +1229,89 @@ class Hints(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "RT_READY_TO_AUTH\n")
             self.assertEqual(result.stderr.splitlines(), probes)
+
+
+class FinderRelease(unittest.TestCase):
+    def test_exact_pinned_app_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(voice, "DIST", Path(tmp)):
+            marker = Path(tmp, ".voice-build")
+            marker.write_text("53\n")
+            marker.chmod(0o600)
+            archive = Path(tmp, "RealtimeDesktop-53-macOS.zip")
+            with zipfile.ZipFile(archive, "w") as data:
+                data.writestr("Realtime Desktop.app/Contents/MacOS/RealtimeDesktop", b"fixture")
+                data.writestr("__MACOSX/unused", b"meta")
+            archive.chmod(0o600)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            files = {"Contents": None, "Contents/MacOS/RealtimeDesktop": hashlib.sha256(b"fixture").hexdigest()}
+            with patch.dict(starter.release.ARCHIVES, {"53": digest}), \
+                    patch.object(starter.release, "_verify", return_value=files):
+                starter.verify_copy("53")
+                files["Contents/extra"] = "untrusted"
+                with self.assertRaises(voice.provision.Failure):
+                    starter.verify_copy("53")
+                del files["Contents/extra"]
+                archive.write_bytes(b"wrong")
+                with self.assertRaises(voice.provision.Failure):
+                    starter.verify_copy("53")
+
+
+class FinderStarter(unittest.TestCase):
+    def setUp(self):
+        self.sdk = Mock()
+        self.client = self.sdk.SandboxClient.return_value
+        self.stages = []
+        self.identity = ("53", ("test",))
+        from contextlib import ExitStack, nullcontext
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.verify = stack.enter_context(patch.object(starter, "verify_copy"))
+        stack.enter_context(patch.dict(sys.modules, {"prime_sandboxes": self.sdk}))
+        stack.enter_context(patch.object(voice, "voice_lock", return_value=nullcontext()))
+        stack.enter_context(patch.object(voice, "select_launcher", return_value="53"))
+        stack.enter_context(patch.object(voice, "preflight", return_value=self.identity))
+        stack.enter_context(patch.object(voice.connect, "bridge_for", return_value=Path("/bridge")))
+        self.archive = stack.enter_context(patch.object(voice, "verified_archive", return_value=True))
+        self.route = stack.enter_context(patch.object(voice, "server_route", return_value=(None, None)))
+        self.check = stack.enter_context(patch.object(voice, "interactive_preflight",
+                                                      return_value=(self.identity, None)))
+        self.launch = stack.enter_context(patch.object(voice, "run", return_value=0))
+
+    def test_offline_no_credentials_or_session(self):
+        self.assertEqual(starter.start("53", True, self.stages.append), 0)
+        self.verify.assert_called_once_with("53")
+        self.sdk.APIClient.assert_not_called()
+        self.check.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_unsafe_inputs_do_not_create_sdk_or_quit_any_apps(self):
+        self.assertEqual(starter.start("54", False, self.stages.append), starter.WRONG_COPY)
+        self.archive.return_value = False
+        self.assertEqual(starter.start("53", False, self.stages.append), starter.ARCHIVE)
+        self.archive.return_value = True
+        self.route.return_value = (None, "invalid")
+        self.assertEqual(starter.start("53", False, self.stages.append), starter.ROUTE)
+        self.sdk.APIClient.assert_not_called()
+        self.check.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_recheck_before_opening_and_release_failure(self):
+        self.check.return_value = (("53", ("changed",)), None)
+        self.assertEqual(starter.start("53", False, self.stages.append), starter.SETUP)
+        self.check.return_value = (self.identity, "another")
+        self.assertEqual(starter.start("53", False, self.stages.append), starter.SETUP)
+        self.launch.assert_not_called()
+        self.check.return_value = (self.identity, None)
+        self.assertEqual(starter.start("53", False, self.stages.append), 0)
+        self.launch.assert_called_once_with(self.client, None, identity=self.identity, progress=unittest.mock.ANY)
+
+        def fail(*args, **kwargs):
+            kwargs["progress"]("release_failed")
+            raise voice.provision.Failure("private")
+
+        self.launch.side_effect = fail
+        self.assertEqual(starter.start("53", False, self.stages.append), starter.RELEASE)
+        self.assertEqual(self.stages, ["release_failed"])
 
 
 if __name__ == "__main__":
