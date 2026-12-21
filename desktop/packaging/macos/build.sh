@@ -76,7 +76,7 @@ xcrun --sdk macosx clang -target "$target" -O2 -c "$src/HotKey.c" -o "$temp/HotK
     -o "$contents/Helpers/LaunchBridge"
 "${swift[@]}" -parse-as-library -import-objc-header "$src/HotKey.h" \
     "$src/main.swift" "$src/Session.swift" "$src/Credentials.swift" "$src/Vision.swift" "$src/VoicePreview.swift" "$src/Mail.swift" "$temp/HotKey.o" \
-    "$src/AccessGuide.swift" "$src/BridgePeer.swift" "$src/BridgeWire.swift" \
+    "$src/VoiceHUD.swift" "$src/AccessGuide.swift" "$src/BridgePeer.swift" "$src/BridgeWire.swift" \
     -framework WebKit -framework AppKit -framework AVFoundation -framework Carbon -framework Security \
     -framework ApplicationServices -o "$contents/MacOS/RealtimeDesktop"
 /usr/bin/lipo "$contents/MacOS/RealtimeDesktop" -verify_arch "$arch"

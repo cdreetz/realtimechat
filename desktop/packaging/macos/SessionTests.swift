@@ -4,6 +4,32 @@ import FoundationNetworking
 #endif
 
 @main struct SessionTests {
+    static func checkVoiceActivity() {
+        precondition(VoiceActivity.idle.title == nil)
+        for bad in [[], ["off"], ["listening","0","0","0","0","0","0","0"],
+                    ["off","1","0","0","0","0","0"], ["paused","0","0","0","0","0","2"],
+                    ["secret","0","0","0","0","0","1"]] {
+            precondition(VoiceActivity(bad) == nil)
+        }
+        for (data, title) in [
+            (["starting","0","0","0","0","0","0"], "Starting mic…"),
+            (["listening","0","0","0","0","0","0"], "Listening"),
+            (["paused","0","0","0","0","0","0"], "Speech paused"),
+            (["listening","1","0","1","0","0","0"], "Transcribing"),
+            (["listening","0","1","1","1","0","0"], "Speaking"),
+            (["listening","0","1","1","1","1","1"], "Review request"),
+            (["off","0","0","0","0","0","1"], "Check status")
+        ] { precondition(VoiceActivity(data)?.title == title) }
+        for scope in DesktopMode.allCases {
+            let start = VoiceStart(generation: 9, mode: scope)
+            for mode in DesktopMode.allCases {
+                let panel = Panel(live: mode.live, voice: true, launchOnly: mode == .launchOnly)
+                precondition(start.matches(9, panel) == (mode == scope))
+                precondition(!start.matches(10, panel))
+                precondition(!start.matches(9, Panel(live: mode.live, voice: false)))
+            }
+        }
+    }
     static func checkMailDestination() {
         let prefix = "https://mail.google.com/mail/u/0/#search/from%3A%22"
         for (name, encoded) in [
@@ -785,6 +811,7 @@ import FoundationNetworking
         precondition(ControlAccess(application: true, helper: nil).nextStep.contains("Apply live control"))
         precondition(ControlAccess(application: true, helper: false).nextStep.contains("helper failed"))
         precondition(ControlAccess(application: true, helper: true).nextStep.contains("passed"))
+        checkVoiceActivity()
         checkMailDestination()
         checkWorkspaceLifecycle()
         checkGlobalStop()

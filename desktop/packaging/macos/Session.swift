@@ -743,6 +743,51 @@ enum PreviewSetup: Equatable {
     }
 }
 
+/// The compact surface never receives transcript text, tool arguments, or
+/// server-provided labels. Activity updates cannot authorize a command.
+struct VoiceActivity: Equatable {
+    enum Input: String { case off, starting, listening, paused }
+    let input: Input
+    let transcribing, thinking, acting, speaking, review, warning: Bool
+    static let idle = VoiceActivity(["off", "0", "0", "0", "0", "0", "0"])!
+
+    init?(_ data: [String]) {
+        guard data.count == 7, let mic = Input(rawValue: data[0]),
+              data.dropFirst().allSatisfy({ $0 == "0" || $0 == "1" }),
+              data[1] != "1" || mic == .listening else { return nil }
+        input = mic
+        transcribing = data[1] == "1"
+        thinking = data[2] == "1"
+        acting = data[3] == "1"
+        speaking = data[4] == "1"
+        review = data[5] == "1"
+        warning = data[6] == "1"
+    }
+
+    var title: String? {
+        if review { return "Review request" }
+        if input == .paused { return "Speech paused" }
+        if input == .starting { return "Starting mic…" }
+        if transcribing { return "Transcribing" }
+        if speaking { return "Speaking" }
+        if acting { return "Working" }
+        if thinking { return "Thinking" }
+        if warning { return "Check status" }
+        return input == .listening ? "Listening" : nil
+    }
+}
+
+/// One manual start can cross one helper restart. If a preflight falls
+/// back to preview, or another session replaces it, do not start capture.
+struct VoiceStart {
+    let generation: Int
+    let mode: DesktopMode
+    func matches(_ id: Int, _ panel: Panel) -> Bool {
+        generation == id && panel.voice &&
+            mode == DesktopMode(live: panel.live, launchOnly: panel.launchOnly)
+    }
+}
+
 /// Bind the initial panel check to what was actually launched. Never send
 /// the child environment, token or any user input through the WebKit probe.
 struct Panel {

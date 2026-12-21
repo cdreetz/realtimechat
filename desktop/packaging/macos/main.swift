@@ -373,6 +373,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var stopRequests: [UUID: URLSessionTask] = [:]
     private let area = NSView()
     private var window: NSWindow!
+    private var hud: VoiceHUD!
+    private var activity = VoiceActivity.idle
+    private var pendingStart: VoiceStart?
+    private var startID: UUID?
+    private var debugOpen = false
+    private var receivedActivity = false
+    private var sawSpeech = false
+    private var fixtureStart = false
     private var web: WKWebView?
     private var service: Process?
     private var input: Pipe?
@@ -452,10 +460,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             installMenus()
         }
         let root = NSView()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 830),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 644),
+                          styleMask: [.titled, .closable, .resizable],
                           backing: .buffered, defer: false)
-        window.minSize = NSSize(width: 620, height: 750)
+        window.minSize = NSSize(width: 620, height: 490)
         window.title = title
         window.isReleasedWhenClosed = false
         window.isRestorable = false
@@ -496,13 +504,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         ])
         observeWorkspace()
         window.center()
-        if voiceTest {
-            window.ignoresMouseEvents = true
-            for button in [setup, restart, check, stopButton] { button.isEnabled = false }
-            window.orderFrontRegardless()
+        hud = VoiceHUD(testing: test)
+        if test {
+            hud.ignoresMouseEvents = true
         } else {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            hud.primary = { [weak self] in self?.primaryAction() }
+            hud.halt = { [weak self] in self?.stop() }
+            hud.options = { [weak self] in self?.voiceMenu() ?? NSMenu() }
+        }
+        hud.orderFrontRegardless()
+        if voiceTest {
+            for button in [setup, restart, check, stopButton] { button.isEnabled = false }
         }
         localModel = helperConfig.supportsWhisper ? helperConfig.initialWhisper : nil
         remote = helperConfig.initialRemote
@@ -513,6 +525,256 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 self.exitTest(false)
             }
         }
+    }
+
+    // The audio page stays attached to a visible window. Expanding Debug
+    // never starts a second client or replays a request.
+    private func mountController(_ page: WKWebView) {
+        if debugOpen {
+            page.frame = area.bounds
+            page.autoresizingMask = [.width, .height]
+            area.addSubview(page, positioned: .below, relativeTo: shield)
+        } else {
+            hud.mount(page)
+        }
+    }
+
+    @objc private func showDebug() {
+        guard !exiting, !test else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        if !debugOpen {
+            debugOpen = true
+            if let web { mountController(web) }
+        }
+    }
+
+    @objc private func hideDebug() {
+        guard debugOpen else { return }
+        debugOpen = false
+        window.makeFirstResponder(nil)
+        if let web { mountController(web) }
+        window.orderOut(nil)
+    }
+
+    private func voiceMenu(starting: Bool = false) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        @discardableResult
+        func item(_ label: String, _ action: Selector?, _ active: Bool = true) -> NSMenuItem {
+            let entry = menu.addItem(withTitle: label, action: action, keyEquivalent: "")
+            entry.isEnabled = action != nil && active
+            entry.target = self
+            return entry
+        }
+        let ready = connection == .ready && session != nil && !lifecycle.requiresPreview
+        let mayListen = ready && receivedActivity && session?.panel.voice == true && startID == nil &&
+            pendingStart == nil && activity.input == .off && pendingSetup == nil && !activity.review
+        let micOn = activity.input != .off
+        let allowSetup = !lifecycle.requiresPreview && pendingSetup == nil && cancelSettings == nil
+        if starting || mayListen {
+            item(session?.panel.remote == true ? "Audio goes to the private server" : "Voice session", nil)
+            let windowAccess = controls.application && helperTrusted != false
+            if windowAccess {
+                item("Listen & control windows", #selector(startControl), mayListen)
+            }
+            item("Listen & open apps", #selector(startLaunchOnly), mayListen)
+            item("Listen in preview only", #selector(startPreviewVoice), mayListen)
+            if starting && !windowAccess {
+                menu.addItem(.separator())
+                item("Set up window control…", #selector(accessibilitySettings), allowSetup)
+            }
+            if starting { return menu }
+        } else {
+            let mode = lifecycle.requiresPreview ? "Paused" : (session?.panel.mode ?? "Connecting")
+            item("Realtime Voice · " + mode, nil)
+            if micOn { item("Turn off microphone", #selector(muteInput), ready) }
+        }
+        menu.addItem(.separator())
+        let stopping = item("Stop everything", #selector(stop), ready || pendingStart != nil)
+        if shortcut.registered {
+            stopping.keyEquivalent = "."
+            stopping.keyEquivalentModifierMask = [.control, .command]
+        }
+        if activity.review { item("Review pending action…", #selector(showDebug)) }
+        if debugOpen && !window.isMiniaturized {
+            item("Hide debug view", #selector(hideDebug))
+        } else {
+            item("Show debug view", #selector(showDebug))
+        }
+        item("Move bar to top right", #selector(resetBar))
+        menu.addItem(.separator())
+        item("Session settings…", #selector(settings), allowSetup)
+        item("Check setup…", #selector(diagnostics), allowSetup)
+        item("Window access…", #selector(accessibilitySettings), allowSetup)
+        item("Microphone access…", #selector(microphoneSettings), allowSetup)
+        item("Restart preview", #selector(preview), lifecycle.canRestart)
+        menu.addItem(.separator())
+        item("Quit Realtime Voice", #selector(quitVoice))
+        return menu
+    }
+
+    @objc private func quitVoice() { NSApp.terminate(nil) }
+    @objc private func resetBar() { hud.alignToScreen(); hud.orderFrontRegardless() }
+    @objc private func startControl() { beginListening(.control) }
+    @objc private func startLaunchOnly() { beginListening(.launchOnly) }
+    @objc private func startPreviewVoice() { beginListening(.preview) }
+    @objc private func muteInput() {
+        guard activity.input != .off else { return }
+        cancelVoiceStart()
+        requestMic(false)
+    }
+
+    private func primaryAction() {
+        guard !test, !exiting, pendingSetup == nil, cancelSettings == nil else { return }
+        if lifecycle.requiresPreview || connection == .disconnected || session == nil {
+            if lifecycle.canRestart { preview() }
+            return
+        }
+        guard connection == .ready, let panel = session?.panel else { return }
+        if activity.review { showDebug(); return }
+        if activity.input != .off { return muteInput() }
+        if !panel.voice { settings(); return }
+        if lastFailure != nil { diagnostics(); return }
+        if activity.warning {
+            let auth = AVCaptureDevice.authorizationStatus(for: .audio)
+            if auth == .denied || auth == .restricted { return microphoneSettings() }
+            return showDebug()
+        }
+        if panel.live {
+            beginListening(panel.launchOnly ? .launchOnly : .control)
+        } else {
+            // A grant is not a live-mode selection. Ask once at the start
+            // of a new helper session, not for each desktop command.
+            hud.popup(voiceMenu(starting: true))
+        }
+    }
+
+    private func beginListening(_ mode: DesktopMode) {
+        guard !test, !exiting, !lifecycle.requiresPreview, connection == .ready,
+              let panel = session?.panel, panel.voice, receivedActivity, activity.input == .off,
+              pendingSetup == nil, cancelSettings == nil, stopRequests.isEmpty,
+              pendingStart == nil, startID == nil, !activity.review else { return }
+        if mode.needsWindowAccess && !controls.application { return accessibilitySettings() }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .denied, .restricted: return microphoneSettings()
+        default: break
+        }
+        if mode != DesktopMode(live: panel.live, launchOnly: panel.launchOnly) {
+            live = mode.live
+            launchOnly = mode == .launchOnly
+            start(listen: mode)
+        } else {
+            requestMic(true)
+        }
+    }
+
+    private func cancelVoiceStart() {
+        pendingStart = nil
+        startID = nil
+    }
+
+    private func resumeVoiceStart() {
+        guard connection == .ready, receivedActivity, let panel = session?.panel,
+              let start = pendingStart else { return }
+        pendingStart = nil
+        guard start.matches(generation, panel), activity == .idle, !test,
+              !exiting, !lifecycle.requiresPreview, lastFailure == nil else { return updateHUD() }
+        requestMic(true)
+    }
+
+    private func requestMic(_ enable: Bool) {
+        guard (!test || (voiceTest && fixtureStart && enable && !live)),
+              connection == .ready, let page = web, let link = session,
+              link.panel.voice, page.url?.absoluteString == link.root,
+              !lifecycle.requiresPreview, !exiting else { return }
+        let ticket = UUID()
+        let id = generation
+        startID = enable ? ticket : nil
+        updateHUD()
+        func apply(_ allowed: Bool) {
+            guard self.web === page, self.lifecycle.accepts(id), self.connection == .ready,
+                  !self.exiting, self.pendingSetup == nil, !enable || self.startID == ticket else { return }
+            if !allowed {
+                self.cancelVoiceStart()
+                self.updateHUD()
+                return
+            }
+            let script = """
+            const button = document.querySelector('#mic');
+            if (!button || button.disabled || location.hash ||
+                !document.querySelector('#connection')?.classList.contains('online') ||
+                button.getAttribute('aria-pressed') !== (enable ? 'false' : 'true')) return false;
+            button.click();
+            return true;
+            """
+            page.callAsyncJavaScript(script, arguments: ["enable": enable], in: nil, in: .defaultClient) {
+                [weak self, weak page] result in
+                guard let self, let page, page === self.web, self.lifecycle.accepts(id),
+                      !enable || self.startID == ticket else { return }
+                guard case .success(let clicked) = result, clicked as? Bool == true else {
+                    self.cancelVoiceStart()
+                    if !enable && self.activity.input != .off { self.stop() }
+                    self.updateHUD()
+                    return
+                }
+                if enable {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                        guard let self, self.startID == ticket, self.lifecycle.accepts(id) else { return }
+                        self.stop()
+                    }
+                }
+            }
+        }
+        if voiceTest {
+            // The test's mediaDevices is synthetic. The native media
+            // permission delegate unconditionally denies every test.
+            apply(fixtureStart && enable)
+        } else if enable && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { allowed in
+                DispatchQueue.main.async { apply(allowed) }
+            }
+        } else {
+            apply(!enable || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        }
+    }
+
+    private func updateHUD() {
+        guard let hud, !exiting else { return }
+        if lifecycle.requiresPreview {
+            let ready = lifecycle.canRestart
+            return hud.update(ready ? "Reconnect" : "Paused", "Microphone off", symbol: "pause.fill",
+                tint: .idle, help: "Restart in preview", enabled: ready, canStop: false)
+        }
+        if session == nil && lastFailure != nil || connection == .disconnected {
+            return hud.update("Reconnect", "Session ended", symbol: "arrow.clockwise", tint: .attention,
+                              help: lastFailure ?? "Restart in preview", canStop: false)
+        }
+        guard connection == .ready, let panel = session?.panel, receivedActivity else {
+            return hud.update("Connecting…", pendingStart == nil ? "Realtime Voice" : "Starting voice",
+                              symbol: "waveform", tint: .idle, help: "Waiting for the local controller",
+                              enabled: false, canStop: pendingStart != nil)
+        }
+        let input = activity.input
+        let liveMic = input == .listening
+        let starting = startID != nil || pendingStart != nil
+        let issue = activity.review || activity.warning || input == .paused || lastFailure != nil
+        let micPermission = AVCaptureDevice.authorizationStatus(for: .audio)
+        let denied = panel.voice && (micPermission == .denied || micPermission == .restricted)
+        let fallback = !panel.voice ? "Set up voice" : denied ? "Mic access" : "Start voice"
+        let title = activity.title ?? (starting ? "Starting mic…" : (lastFailure == nil ? fallback : "Check access"))
+        let icon = activity.review ? "hand.raised.fill" : issue ? "exclamationmark.circle" :
+            liveMic ? "waveform" : denied ? "mic.slash" : "mic.fill"
+        let tint: VoiceHUD.Tint = issue || denied ? .attention : liveMic ? .listening : .idle
+        let mic = liveMic ? "Mic on" : input == .off ? "Mic off" : nil
+        let provider = panel.remote ? "Private voice" : "Realtime"
+        let subtitle = activity.review ? "Open to review" :
+            (mic.map { $0 + " · " + panel.mode } ?? panel.mode)
+        let help = activity.review || (activity.warning && input == .off) ? "Show details" :
+            (input == .off ? "Choose microphone and control mode · " + provider : "Turn off the microphone")
+        hud.update(title, subtitle, symbol: icon, tint: tint, help: help,
+                   enabled: !starting || input != .off)
     }
 
     private func observeWorkspace() {
@@ -536,6 +798,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func workspaceChanged(_ event: SessionLifecycle.Event) {
         guard !exiting else { return }
+        defer { updateHUD() }
         if lifecycle.receive(event) {
             live = false
             helperTrusted = nil
@@ -709,6 +972,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     // foreground work before presenting it. Never resume an old request.
     private func requestSetup(_ action: SetupAction) {
         guard !exiting, !lifecycle.requiresPreview, cancelSettings == nil, pendingSetup == nil else { return }
+        cancelVoiceStart()
         cancelAccessReview()
         guard session != nil else { return presentSetup(action) }
         holdSetup(action)
@@ -737,6 +1001,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                   pendingSetup == nil, shield == nil, stopRequests.isEmpty else { return exitTest(false) }
             return smokeStopped(true)
         }
+        NSApp.activate(ignoringOtherApps: true)
         switch action {
         case .diagnostics:
             holdSetup(action)
@@ -791,6 +1056,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func checkedAccess(_ ticket: ControlReview.Ticket, result: Bool?) {
         guard !exiting, accessReview.finish(ticket, in: lifecycle) else { return }
+        defer { updateHUD() }
         accessProbe = nil
         helperTrusted = result
         if ticket.diagnostics { retryGlobalStop() }
@@ -1134,15 +1400,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         start()
     }
 
-    private func start() {
+    private func start(listen: DesktopMode? = nil) {
         guard !exiting, !lifecycle.requiresPreview else { return }
         shutDown()
         retryGlobalStop()
         let id = generation
+        pendingStart = listen.map { VoiceStart(generation: id, mode: $0) }
         helperTrusted = nil
         state.stringValue = "Starting " + DesktopMode(live: live, launchOnly: launchOnly).title + "…"
         state.toolTip = nil
         lastFailure = nil
+        updateHUD()
         startupIssue = .unknown
         // Never fall back to a remote planner on a partial local configuration.
         if let issue = helperConfig.issue {
@@ -1285,12 +1553,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func present(_ link: Session, id: Int) {
         let config = WKWebViewConfiguration()
+        if #available(macOS 14.0, *) {
+            config.preferences.inactiveSchedulingPolicy = .none
+        }
         if voiceTest {
             trialFailure = "navigation"
             VoicePreview.install(in: config)
+            config.userContentController.add(self, contentWorld: .page, name: "startFixture")
         }
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, contentWorld: .defaultClient, name: "connection")
+        config.userContentController.add(self, contentWorld: .defaultClient, name: "activity")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: area.bounds, configuration: config)
@@ -1301,7 +1574,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = false
         web = view
-        area.addSubview(view)
+        mountController(view)
         guard lifecycle.accepts(id) else { return }
         state.stringValue = "Connecting to the control panel…"
         guard view.load(URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData)) != nil else {
@@ -1328,7 +1601,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             guard let bundle = Bundle.main.bundleIdentifier else { return false }
             let pid = ProcessInfo.processInfo.processIdentifier
             return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).contains {
-                $0.processIdentifier != pid && !$0.isTerminated && $0.activationPolicy == .regular
+                $0.processIdentifier != pid && !$0.isTerminated && $0.activationPolicy != .prohibited
             }
         }) else { return }
         stopButton.title = shortcut.title
@@ -1375,7 +1648,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     private func refreshStatus() {
         guard connection == .ready, let panel = session?.panel else { return }
-        window.title = title + " · " + panel.mode
+        defer { updateHUD() }
+        window.title = "Debug · " + title + " · " + panel.mode
         if !test {
             let access = controls
             updateLaunchHint(access)
@@ -1403,6 +1677,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     @objc private func stop() {
+        cancelVoiceStart()
+        updateHUD()
         sendStop(forSetup: false)
     }
 
@@ -1451,6 +1727,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     }
 
     private func retireController() {
+        cancelVoiceStart()
+        activity = .idle
+        receivedActivity = false
         window?.title = title
         hideLaunchHint()
         cancelAccessReview()
@@ -1468,6 +1747,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         for task in stopRequests.values { task.cancel() }
         stopRequests.removeAll()
         view?.configuration.userContentController.removeScriptMessageHandler(forName: "connection", contentWorld: .defaultClient)
+        view?.configuration.userContentController.removeScriptMessageHandler(forName: "activity", contentWorld: .defaultClient)
+        if voiceTest {
+            view?.configuration.userContentController.removeScriptMessageHandler(forName: "startFixture", contentWorld: .page)
+        }
         // A pending WebKit callback can retain a detached page. Stop its
         // devices even on controller timeout, before replacing the web view.
         view?.setMicrophoneCaptureState(.none, completionHandler: nil)
@@ -1490,6 +1773,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         lastFailure = message
         state.stringValue = message
         state.toolTip = message
+        updateHUD()
     }
 
     private func smokeStopped(_ acknowledged: Bool) {
@@ -1575,7 +1859,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             port: origin.port, mainFrame: frame.isMainFrame, microphoneOnly: type == .microphone
         ) == true else { return decisionHandler(.deny) }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized, .notDetermined: decisionHandler(.prompt)
+        case .authorized:
+            // Only the user's explicit native Start has a ticket. A debug
+            // control or unrelated page request keeps WebKit's prompt.
+            decisionHandler(startID != nil ? .grant : .prompt)
+        case .notDetermined: decisionHandler(.prompt)
         case .denied, .restricted:
             refreshStatus()
             decisionHandler(.deny)
@@ -1620,7 +1908,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                             connection.dataset.remote || '']);
         }
         new MutationObserver(report).observe(connection, { attributes: true, attributeFilter: ['class'] });
+        function activity() {
+          if (location.hash || !connection.classList.contains('online')) return;
+          const raw = connection.dataset.activity;
+          if (!raw || raw.length > 100) return;
+          let fields;
+          try { fields = JSON.parse(raw); } catch { return; }
+          if (Array.isArray(fields) && fields.length === 7 && fields.every(f => typeof f === 'string'))
+            window.webkit.messageHandlers.activity.postMessage(fields);
+        }
+        new MutationObserver(activity).observe(connection, { attributes: true, attributeFilter: ['class', 'data-activity'] });
         report();
+        activity();
         return true;
         """
         webView.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
@@ -1633,7 +1932,28 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let web, message.webView === web, message.frameInfo.isMainFrame,
-              message.name == "connection", let panel = session?.panel else { return }
+              let panel = session?.panel else { return }
+        if voiceTest && message.name == "startFixture" {
+            guard !live, !panel.live, panel.remote, panel.voice, !fixtureStart,
+                  connection == .ready, receivedActivity, activity == .idle,
+                  message.body as? String == "start", !window.isVisible,
+                  web.window === hud, !hud.canBecomeKey, hud.isVisible else { return exitTest(false) }
+            fixtureStart = true
+            requestMic(true)
+            return
+        }
+        if message.name == "activity" {
+            guard connection == .ready, let data = message.body as? [String],
+                  let next = VoiceActivity(data), !exiting else { return }
+            if next.input == .listening || (next.input == .off && activity.input != .off) { startID = nil }
+            receivedActivity = true
+            if next.transcribing { sawSpeech = true }
+            activity = next
+            resumeVoiceStart()
+            updateHUD()
+            return
+        }
+        guard message.name == "connection" else { return }
         let next = panel.connection(after: connection, controls: message.body as? [String])
         guard next != connection else { return }
         connection = next
@@ -1658,6 +1978,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                 VoicePreview.run(in: web, pcm: pcm) { [weak self, weak web] result in
                     guard let self, !self.exiting else { return }
                     guard let web, self.web === web, self.connection == .ready, !self.live,
+                          self.sawSpeech, self.fixtureStart, self.activity.input == .off,
+                          !self.window.isVisible, web.window === self.hud,
                           self.service?.isRunning == true, let result, result["clean"] as? Bool == true,
                           JSONSerialization.isValidJSONObject(result),
                           let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys),
@@ -1680,6 +2002,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             }
         case .disconnected:
             if test { return exitTest(false) }
+            cancelVoiceStart()
+            receivedActivity = false
+            activity = .idle
+            updateHUD()
             hideLaunchHint()
             state.stringValue = "Disconnected. Choose Reconnect or restart preview."
             state.toolTip = state.stringValue
@@ -1767,13 +2093,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         webView.callAsyncJavaScript(exercise, arguments: ["restarted": restarted], in: nil, in: .defaultClient) {
             [weak self, weak webView] result in
             guard let self, let webView, webView === self.web, !self.exiting else { return }
-            guard case .success(let ok) = result, ok as? Bool == true, self.connection == .ready else {
+            guard case .success(let ok) = result, ok as? Bool == true, self.connection == .ready,
+                  self.receivedActivity, !self.debugOpen, !self.window.isVisible,
+                  webView.window === self.hud, self.hud.isVisible, !self.hud.canBecomeKey else {
                 return self.exitTest(false)
             }
             if restarted {
                 self.smokePhase = .stoppingSecond
                 self.stop()
             } else {
+                // Round-trip the same live client through the diagnostic
+                // host without ordering a debug window over the desktop.
+                self.debugOpen = true
+                self.mountController(webView)
+                guard webView.window === self.window else { return self.exitTest(false) }
+                self.hideDebug()
+                guard self.web === webView, webView.window === self.hud else { return self.exitTest(false) }
                 self.checkAudio(webView)
             }
         }
@@ -1852,8 +2187,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
     }
 
-    func windowWillClose(_ notification: Notification) { shutDown() }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window, !exiting else { return true }
+        hideDebug()
+        return false
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        hud?.orderFrontRegardless()
+        return false
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if !exiting {
             exiting = true
@@ -1863,6 +2206,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         return .terminateLater
     }
     func applicationWillTerminate(_ notification: Notification) {
+        hud?.dispose()
         for observer in observers { workspace.removeObserver(observer) }
         observers.removeAll()
         shutDown()
@@ -1931,7 +2275,7 @@ struct DesktopApplication {
             _ = application.setActivationPolicy(.prohibited)
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(5) }
         } else {
-            _ = application.setActivationPolicy(CommandLine.arguments.contains("--voice-preview") ? .accessory : .regular)
+            _ = application.setActivationPolicy(.accessory)
         }
         application.delegate = desktop
         withExtendedLifetime(desktop) { application.run() }

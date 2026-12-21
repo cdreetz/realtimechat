@@ -99,7 +99,7 @@ final class AccessGuide: NSPanel {
         show.isHidden = access.application
         verify.isEnabled = true
         if access.passed {
-            status("Window control passed. In Session settings choose Live control, then Apply and restart.")
+            status("Window control is ready. From the voice bar, choose … → Listen & control windows.")
             verify.title = "Done"
             verify.action = #selector(performClose(_:))
         } else if access.application {

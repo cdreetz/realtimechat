@@ -277,7 +277,8 @@ private final class LaunchBridge {
         config.allowsRunningApplicationSubstitution = false
         config.promptsUserIfNeeded = false
         config.addsToRecentItems = false
-        config.activates = !isolated
+        // The voice indicator is nonactivating. Preserve the user's target.
+        config.activates = false
         var configuration: [String: String]
         var fixture: Data?
         if probe {

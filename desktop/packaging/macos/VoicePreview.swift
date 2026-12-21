@@ -126,6 +126,7 @@ enum VoicePreview {
     #if RT_CALCULATOR_PANEL
     private static let policy = #"""
     const mode = "Live control", completed = "Done", proposal = "Open";
+    const startFixture = () => el("mic").click();
     const receipts = [
       ["Focused Calculator", "Calculator is already in front"],
       ["Placed Calculator on the left without resizing."],
@@ -158,6 +159,10 @@ enum VoicePreview {
     #else
     private static let policy = #"""
     const mode = "Preview only", completed = "Previewed", proposal = "Open Calculator";
+    // Only the isolated --voice-preview launcher installs this handler.
+    // The ordinary compact control's isolated-world click must reach the
+    // same real Web Audio path as the optional debug button.
+    const startFixture = () => window.webkit.messageHandlers.startFixture.postMessage("start");
     const matchesReceipt = (_, detail) => detail === "Preview only. No desktop changes.";
     const matchesReply = text => text.startsWith("Preview only.");
     function checkEarly(inTime) { check(inTime, "final"); }
@@ -428,7 +433,7 @@ enum VoicePreview {
       };
 
       stage = "mic";
-      el("mic").click();
+      startFixture();
       await until("mic", () => micOn && pressed("mic"));
       await until("capture", () => offset != null);
       await until("transcript", () => partials > 0);

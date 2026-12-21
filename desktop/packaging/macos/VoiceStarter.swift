@@ -143,7 +143,7 @@ private func reason(_ code: Int32) -> String {
             detail.stringValue = "Checking the private voice server."
         case "O":
             title.stringValue = "Opening Realtime"
-            detail.stringValue = "Look for the waveform in the menu bar."
+            detail.stringValue = "Choose Start voice in the small bar at the top right."
         case "R":
             connected = true
             spinner.stopAnimation(nil)
@@ -194,7 +194,7 @@ private func reason(_ code: Int32) -> String {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if connected && !stopping && child != nil {
             title.stringValue = "Realtime is running"
-            detail.stringValue = "Use the waveform in the menu bar to listen, stop or quit."
+            detail.stringValue = "Use the voice bar or the microphone in the menu bar to listen, stop or quit."
             button.title = "Dismiss"
         }
         panel.orderFrontRegardless()

@@ -54,7 +54,7 @@ struct AccessGuideTests {
         guide.update(ControlAccess(application: true, helper: true))
         layout()
         precondition(icon.isHidden && button.title == "Done")
-        precondition(instructions.stringValue.contains("Apply and restart"))
+        precondition(instructions.stringValue.contains("Listen & control windows"))
         guide.checking()
         guide.update(ControlAccess(application: false, helper: nil))
         layout()
