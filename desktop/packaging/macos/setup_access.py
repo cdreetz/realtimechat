@@ -21,6 +21,9 @@ SCREEN_PANE = "Screen & System Audio Recording"
 TESTED_BUILD = "43"
 VOICE_MODES = ("Preview works without window access. To open real apps without it, "
                "choose Launch only in Session settings. Neither mode can move windows or type into apps.")
+STALE_WINDOW_GRANT = ("If the switch is already on, it may belong to another build. "
+                      "To replace its access, select Realtime Desktop, click −, then add "
+                      "the selected copy and enable it.")
 
 
 def control_pane(major):
@@ -37,9 +40,10 @@ def next_permission(major, app, helper, screen):
 
 
 def instruction(build, step):
-    _, pane, purpose = step
+    target, pane, purpose = step
     return (f"To {purpose}, open System Settings → Privacy & Security → {pane}.\n"
-            f"Add Realtime Desktop.app from Build {build} and turn on its switch.")
+            f"Add Realtime Desktop.app from Build {build} and turn on its switch."
+            + ("\n" + STALE_WINDOW_GRANT if target == "Accessibility" else ""))
 
 
 def helper_step(build):
@@ -233,7 +237,8 @@ def compare_running():
         lines.append(window_step(build))
     if step:
         if other_grant:
-            lines.append(f"{other_grant} already has access under {step[1]}. Keep its grant.")
+            lines.append(f"{other_grant} already has access under {step[1]}."
+                         + (" Keep its grant." if step[0] == "ScreenCapture" else ""))
         lines.append(instruction(build, step))
         lines.append(SHOW)
         lines.append(f"Drag this exact copy from Finder · {location(bundle, build)}")
@@ -279,7 +284,7 @@ def voice_summary(bundle, build, via_bridge):
         lines.append("Click +, press Shift-Command-G and paste this exact app path.")
         lines.append(str(bundle))
         if installed or numbered:
-            lines.append(f"Keep grants for other copies. {SHOW}")
+            lines.append(SHOW)
     elif app and not helper:
         lines.append(helper_step(build))
     if not via_bridge:
@@ -317,8 +322,8 @@ def recheck_window_access(bundle, identity, pane):
     if identify() != (bundle, identity):
         raise FAIL(CHANGED)
     if not app:
-        print(f"Build {build} still needs access. In {pane}, click +, press Shift-Command-G "
-              "and paste this path. Keep any other copies enabled.")
+        print(f"Build {build} still needs access. {STALE_WINDOW_GRANT}")
+        print(f"In {pane}, click +, press Shift-Command-G and paste this path.")
         print(str(bundle))
         return 1
     if not helper:
@@ -389,8 +394,7 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
         return 1
     if check_only:
         print(instruction(build, step))
-        print("Click +, press Shift-Command-G and paste the full app path above. "
-              "Keep grants for other copies.")
+        print("Click +, press Shift-Command-G and paste the full app path above.")
         if not app:
             print('For guided window access, run ./"Set Up Realtime Desktop.command" --guide')
         else:
@@ -404,8 +408,9 @@ def guide(check_only, *, reveal_only=False, window_build=None, window_only=False
     print(f"\n1. Move System Settings beside Finder so you can see the selected app in {bundle.parent.name}.")
     print(f"2. Drag the highlighted Realtime Desktop.app icon from Finder into the app list in "
           f"System Settings → Privacy & Security → {pane}.")
-    print(f"3. Turn on the switch for that copy (Build {build}). Confirm if macOS asks. "
-          "Leave other copies enabled.")
+    print(f"3. Turn on the switch for that copy (Build {build}). Confirm if macOS asks.")
+    if target == "Accessibility":
+        print(STALE_WINDOW_GRANT)
     print("If you cannot drag, click +, press Shift-Command-G and paste this exact path.")
     print(str(bundle), flush=True)
     if target == "Accessibility":

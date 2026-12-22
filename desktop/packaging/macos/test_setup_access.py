@@ -380,8 +380,9 @@ class SetupTests(TestCase):
                 self.assertEqual(output.count("System Settings → Privacy & Security →"), 1)
                 for text in (f"System Settings → Privacy & Security → {pane}.",
                              "Realtime Desktop.app from Build 28", "Shift-Command-G",
-                             str(self.bundle), "Keep grants for other copies.", "--reveal"):
+                             str(self.bundle), "--reveal"):
                     self.assertIn(text, output)
+                self.assertEqual("select Realtime Desktop, click −" in output, not control)
                 self.assertIn("review screenshots" if control else "move windows", output)
                 setup.voice.local_tool.assert_not_called()
 
@@ -539,12 +540,14 @@ class SetupTests(TestCase):
                      "PID 113 · Build 22 · dist/Mac Build 22/Realtime Desktop.app",
                      "Accessibility allowed · Helper passed · Screen Recording not checked",
                      "same copy already checked", "PID 115 · Build 28 · selected copy",
-                     "too old", "Keep its grant", "--reveal", "Terminal", "unchanged",
+                     "too old", "To replace its access", "--reveal", "Terminal", "unchanged",
                      "Device Control and Data Access"):
             self.assertIn(text, output)
         self.assertNotIn("/private/", output)
         self.assertIn("Build 22 at dist/Realtime Desktop.app already has access under "
-                      "Device Control and Data Access. Keep its grant.", output)
+                      "Device Control and Data Access.", output)
+        self.assertNotIn("Keep its grant", output)
+        self.assertIn("select Realtime Desktop, click −", output)
         self.assertIn("Add Realtime Desktop.app from Build 28", output)
         self.assertIn("Finder · dist/Mac Build 28/Realtime Desktop.app", output)
         self.assertNotIn("To review screenshots", output)

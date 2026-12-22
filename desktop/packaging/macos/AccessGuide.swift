@@ -14,7 +14,7 @@ final class AccessGuide: NSPanel {
     init(build: String, pane: String, app: URL, valid: @escaping () -> Bool,
          check: @escaping () -> Void) {
         self.check = check
-        instructions = "Drag this icon into \(pane) in System Settings. Turn on the switch for this copy, then check access."
+        instructions = "Drag this icon into \(pane) and enable it. If the switch is already on, click Check access first."
         icon = BundleDragIcon(app: app, valid: valid)
         super.init(contentRect: .zero, styleMask: [.titled, .closable, .utilityWindow],
                    backing: .buffered, defer: false)
@@ -105,7 +105,7 @@ final class AccessGuide: NSPanel {
         } else if access.application {
             status("App access is on. The helper hasn’t passed yet. Leave the switch on, reopen this build and check again.")
         } else {
-            status("This copy still needs access. " + instructions)
+            status("macOS denied this build. " + ControlAccess.replaceStaleEntry)
         }
     }
 

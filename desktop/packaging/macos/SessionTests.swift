@@ -222,6 +222,7 @@ import FoundationNetworking
                 precondition(guidance.contains(access.summary))
                 if app {
                     precondition(access.recoveryAction == nil)
+                    precondition(!guidance.contains("click −"))
                     precondition(!guidance.contains("System Settings") && !guidance.contains("remove"))
                     if helper == false {
                         precondition(guidance.contains("helper failed") && guidance.contains("Check setup"))
@@ -238,7 +239,7 @@ import FoundationNetworking
         }
         let denied = ControlAccess(application: false, helper: true)
         let guide = denied.recovery(pane: current)
-        for instruction in [current, "Finder", "another build", "drag the app icon", "Leave other copies enabled",
+        for instruction in [current, "Finder", "another build", "drag the app icon", "select Realtime Desktop and click −",
                             "quit and reopen this copy", "Session settings → Launch only → Apply and restart",
                             "Session settings → Live control → Apply and restart"] {
             precondition(guide.contains(instruction))

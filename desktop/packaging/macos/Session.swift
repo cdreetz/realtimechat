@@ -636,6 +636,12 @@ struct ControlAccess {
 
     var recoveryAction: String? { application ? nil : "Show App in Finder & Open Settings" }
 
+    // Only offer replacement if the controller itself is denied. A helper
+    // error with a trusted app is not evidence of a stale Settings entry.
+    static let replaceStaleEntry = """
+    Switch already on? It may belong to another build. To replace its access, select Realtime Desktop and click −. Drag this app into the list, turn it on, then click Check access.
+    """
+
     func recovery(pane: String) -> String {
         if application {
             let step: String
@@ -648,11 +654,13 @@ struct ControlAccess {
         }
         return """
         \(summary)
-        macOS denied window control for this copy. An enabled entry can belong to another build.
+        macOS denied window control for this copy.
 
         To open apps without this permission, choose Session settings → Launch only → Apply and restart.
 
-        To move windows, drag the app icon from the Window access guide or the Finder selection into System Settings → Privacy & Security → \(pane). Turn on its switch. Leave other copies enabled.
+        To move windows, drag the app icon from the Window access guide or the Finder selection into System Settings → Privacy & Security → \(pane). Turn on its switch.
+
+        \(Self.replaceStaleEntry)
 
         Return here to recheck. If macOS asks, quit and reopen this copy. Once verified, choose Session settings → Live control → Apply and restart.
         """

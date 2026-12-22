@@ -20,6 +20,16 @@ Allow the microphone if prompted. The microphone stays off until you choose to l
 
 **Missing window control?** Choose **Start voice → Set up window control…** or **… → Window access…**. Click **Show App in Finder & Open Settings**. Drag the app icon from the guide into **Device Control and Data Access** (Accessibility on older systems), enable it, then click **Check access**. Grant permission to the exact copy of **Realtime Desktop** shown by the guide. After the check passes, turn off the mic and select **… → Listen & control windows**.
 
+**Switch on but the app still reports denied?** Multiple local builds can have the same display name and bundle ID with different signatures. On this Mac a fresh Finder check passed for Build 22 and failed for Build 53 while Settings showed one enabled row.
+
+1. Use **Check access** first. If the app passes but only its helper fails, keep the grant and check again after reopening the app.
+2. If the app itself fails and you want to replace the old grant, select **Realtime Desktop** in the window-control list and click **−**. This removes the old permission. If **−** is disabled, quit Realtime Voice and reselect the row. [Apple’s reset guide](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos) also describes resetting one service for one app. This project does not change system permissions automatically.
+3. Add the controller shown by the access guide and turn it on. With the app closed, use **+**, press **⇧⌘G** and paste the installed controller path below. For other installations, use the actual path shown by that build.
+
+```text
+~/Library/Application Support/Realtime Voice/Build 53/Mac Build 53/Realtime Desktop.app
+```
+
 **See what happened.** Choose **… → Show debug view** to see microphone, transcription, agent, tool and voice state, the transcript and individual tool receipts. Closing that window returns to the bar without starting a second session. Click a pending review on the bar to inspect it. “What am I looking at?” requires Screen Recording permission and a one-time screenshot review. Use **… → Check setup…** for screen and microphone access. The app does not watch the screen continuously.
 
 ### Rebuild the local Finder launcher
@@ -92,7 +102,7 @@ After wake, choose **Restart preview**. The button becomes available once the sy
 
 For the tested Chrome workflow, double-click **[Use Tested Build.command](../../Use%20Tested%20Build.command)**. It selects Build 43, checks window access and, if needed, reveals that exact app in Finder and opens the window permission pane. Drag the highlighted **Realtime Desktop.app** into **Device Control and Data Access** and switch it on. Earlier macOS versions call the pane **Accessibility**. Moving windows does not require Screen Recording.
 
-After turning on the switch, return to the shortcut’s Terminal window and press **Return**. It checks the same signed app and its helper once. Look for **Window control passed**. If it still says access is needed, click **+** in the permission pane, press **Shift-Command-G** and paste the full path printed in Terminal. Another copy with the same name may already have access. Leave it enabled.
+After turning on the switch, return to the shortcut’s Terminal window and press **Return**. It checks the same signed app and its helper once. Look for **Window control passed**. If it still says access is needed, click **+** in the permission pane, press **Shift-Command-G** and paste the full path printed in Terminal. If an older copy has the grant, see [the steps for replacing an old entry](#start-realtime-voice).
 
 The two shortcuts share a selection. A new ZIP alone does not change it. From the `desktop` folder, use these commands to select the tested Build 43 and see its exact location and permissions.
 
@@ -234,7 +244,7 @@ With **Save and run background tasks on this server** or `RT_REMOTE_TASKS=server
 
 ## Enable live control
 
-1. Choose **Check setup → Window access…** and open Settings. Build 22 calls the button **Accessibility…**. Finder selects the actual app. Drag that app into **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). Enable its switch. Leave grants for other copies alone. Return to the app and reopen if prompted. In **Check setup**, verify the app is allowed and the helper passed. In Build 48, choose **Session settings → Live control → Apply and restart**. Older builds use two checkboxes. Clear **Launch only** and select **Enable live desktop control for this session** before applying.
+1. Choose **Check setup → Window access…** and open Settings. Build 22 calls the button **Accessibility…**. Finder selects the actual app. Drag that app into **System Settings → Privacy & Security → Device Control and Data Access** (called **Accessibility** on older systems). Enable its switch. Return to the app and reopen if prompted. In **Check setup**, verify the app is allowed and the helper passed. In Build 48, choose **Session settings → Live control → Apply and restart**. Older builds use two checkboxes. Clear **Launch only** and select **Enable live desktop control for this session** before applying.
 2. The launcher checks the bundled helper with `--check-host`. If the helper lacks access, the app falls back to preview. Confirm **Live control** in the panel before expecting real actions.
 3. Say “Open Calculator”. In live control, actions can begin while you speak. Review control labels and destinations before approving inspection, activation or dictation.
 4. Choose **Stop** in the toolbar or press Control+Command+period to stop the foreground turn, microphone, voice replies and pending approvals. If the toolbar reports a shortcut conflict, use the button. Close any older copy when safe. Build 23 retries the shortcut when you return or use **Check setup**. Escape works in the panel. Actions already handed to macOS may finish. Cancel independent background work from its own **Tasks** row.
