@@ -1,19 +1,54 @@
 "use strict";
-// The optional display helper is scoped to this launcher process. It receives
-// only a pair of normalized integers, never images, voice or the lab token.
-(() => {
-  const launch = location.hash;
-  if (/^#[a-f0-9]{64}(?:\.\d{1,5}\.[a-f0-9]{64})?$/.test(launch)) {
-    // A deliberate dev refresh reuses the original launch for one navigation.
-    // The opening page immediately removes it again. Keep keys out of storage.
+// A named SharedWorker bridges a normal reload in memory. The history entry
+// has only a random worker name. A new visit to / cannot retrieve a launch.
+if (typeof document === "undefined") {
+  let launch = "";
+  self.onconnect = ({ports: [port]}) => {
+    port.onmessage = ({data}) => {
+      if (!launch && typeof data === "string") launch = data;
+      port.postMessage(launch);
+    };
+  };
+} else {
+  const valid = value => /^#[a-f0-9]{64}(?:\.\d{1,5}\.[a-f0-9]{64})?$/.test(value);
+  const initial = valid(location.hash) ? location.hash : "";
+  const reload = !location.hash && performance.getEntriesByType("navigation")[0]?.type === "reload";
+  const id = initial ? crypto.randomUUID() : reload && history.state?.labWindow;
+  if (location.hash) history.replaceState(initial ? {labWindow:id} : null, "", location.pathname);
+  // Hold the port open for this document's lifetime.
+  let bridge;
+  window.takeVoiceLabLaunch = async () => {
+    delete window.takeVoiceLabLaunch;
+    let launch = initial;
+    if (id && typeof SharedWorker !== "undefined") {
+      try {
+        bridge = new SharedWorker("/pointer.js", {name:id, extendedLifetime:true});
+        launch = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(initial), 1500);
+          bridge.onerror = () => { clearTimeout(timer); resolve(initial); };
+          bridge.port.onmessage = ({data}) => {
+            clearTimeout(timer);
+            resolve(valid(data) ? data : initial);
+          };
+          bridge.port.postMessage(initial);
+        });
+      } catch { /* The full private link also works without worker support. */ }
+    }
+    if (!valid(launch)) return "";
     window.reloadVoiceLab = () => {
       history.replaceState(null, "", location.pathname + launch);
       location.reload();
     };
-  }
-  const match = /^#([a-f0-9]{64})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(location.hash);
+    installHelper(launch);
+    return launch.slice(1,65);
+  };
+}
+
+// The optional display helper is scoped to this launcher process. It receives
+// only a pair of normalized integers, never images, voice or the lab token.
+function installHelper(launch) {
+  const match = /^#([a-f0-9]{64})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(launch);
   if (!match) return;
-  history.replaceState(null, "", location.pathname + "#" + match[1]);
   const base = "http://127.0.0.1:" + match[2];
   let shown = false;
   let sequence = 0;
@@ -70,4 +105,4 @@
       clearTimeout(timer);
     }
   };
-})();
+}

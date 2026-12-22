@@ -1,0 +1,16 @@
+model,setting_ms,trial,pause_ms,final_asr_ms,model_request_at_ms,first_delta_after_request_ms,extra_screenshots,click_attempts,click_ack_at_ms,x_0_to_1000,y_0_to_1000,result
+gpt-5.4-nano,530,1,544,171,715,680,1,1,2067,846,696,pass
+gpt-6.2-sol,530,1,544,168,713,949,0,1,1814,800,750,pass
+gpt-5.4-nano,530,2,544,173,718,603,1,1,1933,806,660,outside test tolerance
+gpt-6.2-sol,530,2,544,134,679,737,0,1,1574,800,750,pass
+gpt-5.4-nano,530,3,544,169,714,828,1,1,3094,790,690,pass
+gpt-6.2-sol,530,3,544,172,716,845,0,1,1753,800,750,pass
+gpt-5.4-nano,530,4,544,171,715,648,2,3,4405,unrecorded,unrecorded,"retries: invalid_arguments, fresh_screenshot_required"
+gpt-6.2-sol,530,4,544,171,715,840,0,1,1709,800,750,pass
+gpt-5.4-nano,530,5,544,170,714,697,1,1,2863,790,575,outside test tolerance
+gpt-6.2-sol,530,5,544,169,713,775,0,1,1663,800,750,pass
+gpt-6.2-sol,350,1,352,130,482,817,0,1,1516,800,750,pass
+gpt-6.2-sol,350,2,352,133,485,788,0,1,1430,800,750,pass
+gpt-6.2-sol,350,3,352,130,482,683,0,1,1381,800,750,pass
+gpt-6.2-sol,350,4,352,132,484,841,0,1,1478,800,750,pass
+gpt-6.2-sol,350,5,352,129,481,725,0,1,1426,800,750,pass

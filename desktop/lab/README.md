@@ -12,7 +12,7 @@ turn reaches the selected model after transcription finishes. Rust queues
 completed phrases for Kokoro while the model continues generating.
 
 **Chat model** starts with Qwen4. With a server-side `OPENAI_API_KEY_RT`,
-you can also select GPT-6.2 Sol or GPT-6.3 Astra. Mute the mic and finish
+you can also select GPT-6.2 Sol, GPT-6.3 Astra or GPT-5.4 Nano. Mute the mic and finish
 the current turn before switching. A switch clears the model conversation
 and ends any screen share. The previous conversation stays visible in the
 tab. OpenAI only receives new text, tool results and images after selection.
@@ -123,9 +123,18 @@ previews without changing the images sent to the model.
 The trace stays in the tab with limits of 64 inline rows, 256 events and
 1 MiB of JSON. **Clear trace** clears that debug view. It leaves the model's
 conversation intact. Stopping sharing clears retained screenshots while
-preserving the text of calls and results. Use
-**Reload lab in this tab** for a fresh conversation with tuning preserved.
-The ordinary browser reload button loses the private launch link.
+preserving the text of calls and results.
+
+Open `~/Applications/Open Voice Lab.app` to launch the browser. Choose
+**Reopen Voice Lab** in the waveform menu for a new authenticated tab.
+**Quit Voice Lab** disconnects the tunnel and local helper.
+Opening a bare localhost URL cannot connect a new tab.
+
+**Reload lab in this tab** and ordinary Chrome reload start a new chat
+with the selected model and tuning preserved. Microphone, sharing and clicks
+start off. Chrome keeps the private link in memory in a tab-specific shared
+worker while the document reloads. If the worker is gone or the browser
+doesn't keep it alive, use **Reopen Voice Lab**.
 
 ## Speech to click timing
 
@@ -148,6 +157,29 @@ timings. The panel starts collapsed on shorter screens.
   **Send → click ack** starts at typed submission. Browser time is already
   included in the server tool round trip. The exact physical end of speech,
   mouse event time and resulting visual change are unknown.
+
+### Speech to click comparison, December 22, 2026
+
+[Trial data](../docs/voice-lab-speech-to-click.csv) from Chromium on Prime
+uses generated speech asking for one click on the blue Save button, a
+1280 × 720 test display, real Whisper and OpenAI requests with low reasoning
+effort, and a simulated mouse. Each trial starts a fresh conversation with
+the screenshot attached. Five alternating Nano and Sol pairs at 530 ms
+preceded five Sol trials at 350 ms.
+
+| Model | End of speech setting | Median server time to click receipt | Clean trials |
+| --- | ---: | ---: | ---: |
+| GPT-6.2 Sol | 530 ms | 1,709 ms | 5/5 |
+| GPT-5.4 Nano | 530 ms | 2,863 ms | 2/5 |
+| GPT-6.2 Sol | 350 ms | 1,430 ms | 5/5 |
+
+Time starts at the estimated last voiced frame and includes unsuccessful
+attempts before the first successful mouse receipt, even for off-target
+coordinates. A clean trial requires one click attempt within the test's
+coordinate tolerance and a successful follow-up. Nano requested another
+screenshot in all five trials. It failed two coordinate checks and retried
+in one trial whose final coordinates were unrecorded. A shorter silence
+threshold can split a real speaker's turn. The lab default remains 530 ms.
 
 ## Running on Prime
 
@@ -187,10 +219,11 @@ from the desktop directory and install the browser shortcut.
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Pointer.swift -o target/voice-pointer
 target/voice-pointer --self-test
 python3 -B lab/install_client.py
-~/Applications/Open\ Voice\ Lab.command
+open "$HOME/Applications/Open Voice Lab.app"
 ```
 
-The installer leaves an identical installed helper untouched. Changing this
+The installer builds the menu launcher and leaves an identical installed
+click helper untouched. Changing the click helper's
 locally signed binary can invalidate the macOS grant. Browser and server
 changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
@@ -218,7 +251,15 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/timing_check.py` sends generated speech through Whisper and Sol, then
   checks the timing log, simulated click receipt and an unrelated typed
   follow-up. It verifies fresh images on both first requests. Set
-  `RT_ON_DEMAND=1` for the on-demand comparison.
+  `RT_ON_DEMAND=1` for the on-demand comparison. Set `RT_BENCH_MODEL` to
+  another offered OpenAI model, or `RT_ENDPOINT_MS=350` to test a shorter
+  pause. A posted click can still miss the target. The test checks the
+  coordinates and rejects extra click attempts.
+- `lab/reload_check.py` tests three Chrome reloads, the lab refresh button,
+  the selected model and end-of-speech setting, and an unauthenticated tab.
+  It requires the API model picker but makes no model requests.
+- `lab/test_launcher.py` checks the menu launcher's reopen and quit commands
+  with a simulated connection.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
   On a Mac with the helper installed it also checks native permission twice
   without showing a dialog or sending any mouse events. Set `RT_TEST_MARKER=1`

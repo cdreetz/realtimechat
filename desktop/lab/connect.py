@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 
 # Share the Mac launcher's SSH lifetime checks and cleanup, not its app launcher.
@@ -214,7 +214,38 @@ def tunnel(sandbox):
     return process, port
 
 
-def open_lab(process, port, cleanup):
+def browser(url):
+    subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", OPEN_URL],
+                   input=url, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=True, timeout=10)
+
+
+def menu_events(control, writer):
+    """Wake the SSH monitor on a reopen request or when the menu app exits."""
+    closed = Event()
+    wakeup = os.dup(writer)
+
+    def read():
+        # The descriptor belongs to this thread. Closing the launcher's pipe
+        # also releases the tunnel if the menu app exits unexpectedly.
+        with os.fdopen(wakeup, "wb", buffering=0) as wake:
+            try:
+                while control.read(1) == b"R":
+                    wake.write(b"R")
+            except OSError:
+                pass
+            finally:
+                closed.set()
+                try:
+                    wake.write(b"Q")
+                except OSError:
+                    pass
+
+    Thread(target=read, daemon=True).start()
+    return closed
+
+
+def open_lab(process, port, cleanup, control=None):
     def expired(*_):
         raise transport.Failure("Prime did not respond. Check the sandbox and SSH access.")
 
@@ -233,6 +264,7 @@ def open_lab(process, port, cleanup):
     cleanup.callback(os.close, reader)
     cleanup.callback(os.close, writer)
     monitor = transport.watch_ssh(process, reader, cleanup)
+    closed = menu_events(control, writer) if control is not None else None
     transport.require_tunnel(process, monitor)
     conn = http.client.HTTPConnection(HOST, port, timeout=6)
     try:
@@ -243,10 +275,16 @@ def open_lab(process, port, cleanup):
         conn.close()
     transport.require_tunnel(process, monitor)
     url = f"http://{HOST}:{port}/#".encode("ascii") + line[:-1] + pointer(cleanup, port)
-    subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", OPEN_URL],
-                   input=url, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   check=True, timeout=10)
-    return monitor
+    while closed is None or not closed.is_set():
+        transport.require_tunnel(process, monitor)
+        browser(url)
+        if closed is None:
+            print(f"Voice Lab opened on 127.0.0.1:{port}. Keep this window open. Press Control+C to disconnect.", flush=True)
+        else:
+            print(f"READY {port}", flush=True)
+        monitor(block=True)
+        if closed is None:
+            break
 
 
 def main(args):
@@ -264,9 +302,9 @@ def main(args):
             print("Connecting to Voice Lab…", flush=True)
             process, port = tunnel(args[0])
             cleanup.callback(transport.close, process)
-            monitor = open_lab(process, port, cleanup)
-            print(f"Voice Lab opened on 127.0.0.1:{port}. Keep this window open. Press Control+C to disconnect.", flush=True)
-            monitor(block=True)
+            control = sys.stdin.buffer.raw if os.getenv("RT_LAB_LAUNCHER") == "menu" else None
+            open_lab(process, port, cleanup, control)
+            return 0
     except KeyboardInterrupt:
         print("\nVoice Lab disconnected.")
         return 0

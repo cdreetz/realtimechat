@@ -1,4 +1,4 @@
-"""Install the foreground terminal shortcut outside macOS Documents."""
+"""Install the Voice Lab menu app and optional shell shortcut outside Documents."""
 from pathlib import Path
 import os
 import plistlib
@@ -11,6 +11,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = Path.home() / "Library/Application Support/Realtime Voice/Lab"
 LINK = Path.home() / "Applications/Open Voice Lab.command"
+LAUNCHER = LINK.with_suffix(".app")
+LAUNCHER_ID = "com.cdreetz.OpenVoiceLab"
 HELPER = LINK.parent / "Voice Lab Clicks.app"
 IDENTIFIER = "com.cdreetz.VoiceLabClicks"
 
@@ -63,6 +65,48 @@ def install_clicks():
     print(HELPER)
 
 
+def install_launcher():
+    binary = ROOT / "target/voice-launcher"
+    source = ROOT / "lab/Launcher.swift"
+    if not binary.is_file() or source.stat().st_mtime_ns > binary.stat().st_mtime_ns:
+        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "swiftc", "-target",
+                        f"{os.uname().machine}-apple-macosx13.0", "-swift-version", "6",
+                        "-O", source, "-o", binary], check=True)
+    with tempfile.TemporaryDirectory(dir=LAUNCHER.parent) as directory:
+        staged = Path(directory) / LAUNCHER.name
+        contents = staged / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        program = contents / "MacOS/OpenVoiceLab"
+        shutil.copyfile(binary, program)
+        program.chmod(0o700)
+        plist = dict(CFBundleName=LAUNCHER.stem, CFBundleDisplayName=LAUNCHER.stem,
+                     CFBundleExecutable=program.name, CFBundleIdentifier=LAUNCHER_ID,
+                     CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
+                     CFBundleShortVersionString="1.0", CFBundleVersion="1", LSUIElement=True,
+                     LSMinimumSystemVersion="13.0")
+        (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                        "--timestamp=none", staged], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
+        if os.path.lexists(LAUNCHER):
+            if LAUNCHER.is_symlink() or LAUNCHER.resolve() != LAUNCHER:
+                raise ValueError("Unexpected Voice Lab launcher location.")
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
+                            '=identifier "' + LAUNCHER_ID + '"', LAUNCHER], check=True)
+            existing = LAUNCHER / "Contents/MacOS/OpenVoiceLab"
+            if (existing.read_bytes() == program.read_bytes()
+                    and (LAUNCHER / "Contents/Info.plist").read_bytes() == (contents / "Info.plist").read_bytes()):
+                return
+            previous = LAUNCHER.rename(Path(directory) / "previous.app")
+            try:
+                staged.rename(LAUNCHER)
+            except OSError:
+                previous.rename(LAUNCHER)
+                raise
+        else:
+            staged.rename(LAUNCHER)
+
+
 def install():
     os.umask(0o077)
     sandbox = (ROOT / "target/voice-lab-id").read_text().strip()
@@ -96,7 +140,8 @@ exec "./Open Voice Lab.command"
         with LINK.open("xb") as handle:
             handle.write(script)
         LINK.chmod(0o700)
-    print(LINK)
+    install_launcher()
+    print(LAUNCHER)
 
 
 if __name__ == "__main__":

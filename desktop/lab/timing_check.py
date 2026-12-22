@@ -11,10 +11,12 @@ from check import sample
 from click_check import FIXTURE
 from points_check import BASE, event
 
+MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
+
 
 def check_first_request(turn, text, request, events, automatic):
     """Check the actual first model payload, not a later tool result or retained image."""
-    assert request["model"] == "gpt-6.2-sol"
+    assert request["model"] == MODEL
     user = request["input"][-1]
     assert user["role"] == "user"
     names = [e["event"] for e in events]
@@ -70,8 +72,13 @@ def run():
         ws = opened.value
         ws.on("framereceived", receive)
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value="gpt-6.2-sol")
-        expect(page.locator("#models")).to_contain_text("gpt-6.2-sol")
+        page.locator("#chatModel").select_option(value=MODEL)
+        expect(page.locator("#models")).to_contain_text(MODEL)
+        if "RT_ENDPOINT_MS" in os.environ:
+            endpoint = os.environ["RT_ENDPOINT_MS"]
+            page.locator("#endpoint").fill(endpoint)
+            expect(page.locator("#sync")).to_have_text("Applied")
+            expect(page.locator("#endpoint")).to_have_value(endpoint)
         expect(page.locator("#eachTurn")).to_be_checked()
         if not automatic:
             page.locator("#eachTurn").uncheck()
@@ -89,6 +96,8 @@ def run():
         names = [e["event"] for e in events]
         assert all(e["source"] == "speech" for e in events)
         assert events[0]["sample_end"] > 0
+        clicks = page.evaluate("syntheticDisplay.clicks")
+        print("Predicted coordinates", clicks, flush=True)
         prefix = ["speech_end", "endpoint", "asr_commit"]
         if automatic:
             prefix.append("screen_request")
@@ -106,7 +115,6 @@ def run():
             assert len({e["call_id"] for e in parts}) == 1
             assert parts[-1]["status"] == "ok"
         assert [e for e in events if e.get("input_posted")] == [parts[-1]]
-        clicks = page.evaluate("syntheticDisplay.clicks")
         assert len(clicks) == 1 and abs(clicks[0][0]-800) < 125 and abs(clicks[0][1]-750) < 90
         rounds = names[:events.index(parts[-1])].count("model_request")
         assert rounds == parts[-1]["round"]

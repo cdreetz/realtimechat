@@ -578,7 +578,7 @@ async fn generate_at(
         }
         let completed = Instant::now();
         let calls = if api {
-            if api_response["model"] != req.model {
+            if !openai::matches_model(req.model, &api_response["model"]) {
                 return Err("Unexpected model returned by OpenAI.".into());
             }
             trace(out, "response", api_response.clone()).await?;

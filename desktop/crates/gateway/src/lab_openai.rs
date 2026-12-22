@@ -3,7 +3,22 @@ use super::{lab_tools, Request, Turn, SYSTEM};
 use serde_json::{json, Value};
 
 pub const ENDPOINT: &str = "https://api.openai.com/v1/responses";
-pub const MODELS: [&str; 2] = ["gpt-6.2-sol", "gpt-6.3-astra"];
+pub const MODELS: [&str; 3] = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.4-nano"];
+
+pub fn matches_model(requested: &str, returned: &Value) -> bool {
+    returned == requested || (requested == "gpt-5.4-nano" && returned == "gpt-5.4-nano-2026-03-17")
+}
+
+#[cfg(test)]
+#[test]
+fn accept_only_the_requested_model_or_its_known_snapshot() {
+    let snapshot = json!("gpt-5.4-nano-2026-03-17");
+    assert!(matches_model(MODELS[2], &snapshot));
+    assert!(matches_model(MODELS[2], &json!(MODELS[2])));
+    assert!(!matches_model(MODELS[0], &snapshot));
+    assert!(!matches_model(MODELS[2], &json!("gpt-5.4-nano-other")));
+    assert!(!matches_model(MODELS[2], &Value::Null));
+}
 
 #[derive(Default)]
 pub struct Rejection {

@@ -1,7 +1,7 @@
 "use strict";
 (() => {
-  const token = location.hash.slice(1);
-  if (location.hash) history.replaceState(null, "", location.pathname);
+  const launch = window.takeVoiceLabLaunch();
+  let token = "";
   const $ = id => document.getElementById(id);
   const defaults = ["af_heart", "af_bella", "af_sarah", "af_sky", "am_michael", "am_adam"];
   let socket, ready = false, state = "", partial, answer, stream, processor, micSource;
@@ -567,6 +567,10 @@
   ];
   let timer, outputGain, slot = "A", initial, saved = {}, drafts = {}, pending = 0;
   const storageKey = id => "realtime.voice.lab.v1." + id;
+  function saveForReload() {
+    drafts[slot] = snapshot();
+    sessionStorage.setItem(storageKey("refresh"), JSON.stringify({slot,drafts,model:chatModel}));
+  }
   function snapshot(local = true) {
     const out = {voice:$("voice").value, barge:$("barge").checked};
     controls.forEach(({input, browser}, key) => {
@@ -703,11 +707,14 @@
       catch { saved[id] = initial; }
       drafts[id] ??= saved[id];
     }
+    let resumeModel = chatModel;
     if (!previous) {
       try {
         const pending = JSON.parse(sessionStorage.getItem(storageKey("refresh")));
         sessionStorage.removeItem(storageKey("refresh"));
-        if (pending && ["A", "B"].includes(pending.slot)) {
+        if (pending && ["A", "B"].includes(pending.slot) &&
+            performance.getEntriesByType("navigation")[0]?.type === "reload") {
+          resumeModel = pending.model;
           slot = pending.slot;
           drafts = pending.drafts;
           for (const name of ["A","B"]) $("slot" + name).setAttribute("aria-pressed", String(slot === name));
@@ -718,6 +725,7 @@
     apply(previous || drafts[slot]);
     $("update").disabled = !window.reloadVoiceLab;
     flush();
+    return resumeModel;
   }
   function choose(id) {
     if (!initial || id === slot) return;
@@ -997,8 +1005,8 @@
     monitor_required:"Share your entire screen instead of a tab or window.",
     multiple_displays:"Clicks require a single display.",
     display_changed:"The display changed. Share your entire screen again.",
-    helper_unavailable:"Open ~/Applications/Open Voice Lab.command to connect Voice Lab Clicks.app.",
-    old_launcher:"This tab uses the old Mac helper. Open ~/Applications/Open Voice Lab.command and use the new tab.",
+    helper_unavailable:"Open ~/Applications/Open Voice Lab.app to connect Voice Lab Clicks.app.",
+    old_launcher:"This tab uses the old Mac helper. Open ~/Applications/Open Voice Lab.app and use the new tab.",
     accessibility_denied:"In Device Control and Data Access, add ~/Applications/Voice Lab Clicks.app with + and turn it on. Then check Allow clicks again.",
     click_expired:"The request expired. Check the screen and try again.",
     click_cancelled:"The click was cancelled.",
@@ -1385,8 +1393,12 @@
         $("chatModel").replaceChildren(...(msg.models || []).map(id =>
           new Option(onPrime(id) ? "Prime GPU · " + id.slice(5) : "OpenAI · " + id, id)));
         voices(msg.voices);
-        tune(msg);
+        const resumeModel = tune(msg);
         displayModel(msg.model || "");
+        if (resumeModel && resumeModel !== chatModel && msg.models?.includes(resumeModel)) {
+          $("chatModel").value = resumeModel;
+          selectModel();
+        }
         break;
       case "model":
         switching = false;
@@ -1511,8 +1523,8 @@
     $("connection").textContent = "Connecting";
     refresh();
     if (!/^[a-f0-9]{64}$/i.test(token)) {
-      $("connection").textContent = "Missing link";
-      notice("Open the full private lab link again. Reloading removes the session key.", true);
+      $("connection").textContent = "Open Voice Lab";
+      notice("Choose Reopen Voice Lab from the waveform menu on your Mac, or open ~/Applications/Open Voice Lab.app. This tab has no private connection.", true);
       refresh();
       return;
     }
@@ -1559,8 +1571,7 @@
     $("reset").onclick = () => { if (initial) { apply(initial); flush(); } };
     $("update").onclick = () => {
       if (!initial || !window.reloadVoiceLab) return;
-      drafts[slot] = snapshot();
-      try { sessionStorage.setItem(storageKey("refresh"), JSON.stringify({slot,drafts})); }
+      try { saveForReload(); }
       catch { notice("Unable to preserve tuning. Reload cancelled.", true); return; }
       stop();
       window.reloadVoiceLab();
@@ -1625,7 +1636,12 @@
       $("surface").classList.remove("drop");
       upload(e.dataTransfer.files[0]);
     };
-    window.addEventListener("pagehide", () => { stop(); socket?.close(); audio?.close(); });
-    connect();
+    window.addEventListener("pagehide", () => {
+      try { if (initial) saveForReload(); } catch { /* Storage disabled. */ }
+      stop();
+      socket?.close();
+      audio?.close();
+    });
+    launch.then(key => { token = key; connect(); });
   });
 })();

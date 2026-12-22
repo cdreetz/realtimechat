@@ -4,7 +4,7 @@ Talk through a request and watch windows move as each instruction becomes clear.
 
 ## Browser Voice Lab
 
-Open `~/Applications/Open Voice Lab.command` on the development Mac while the private Prime lab is running. In the [browser lab](lab/README.md), choose Qwen4 via vLLM or a configured OpenAI model for chat, screenshots and function calls. **Raw trace** shows the requests and results. **Show Click** draws a marker. **Click** can send real mouse input after you share an entire display and enable **Allow clicks**. The native app below has its own server configuration.
+Open `~/Applications/Open Voice Lab.app` on the development Mac while the private Prime lab is running. The waveform menu can reopen the browser on the same connection. In the [browser lab](lab/README.md), choose Qwen4 via vLLM or a configured OpenAI model for chat, screenshots and function calls. **Raw trace** shows the requests and results. **Show Click** draws a marker. **Click** can send real mouse input after you share an entire display and enable **Allow clicks**. The native app below has its own server configuration.
 
 ## Mac client and Linux inference
 
