@@ -94,7 +94,7 @@
   }
   // Keep trace state in the tab only. The original transcript is independent.
   const traces = [];
-  let traceOpen = true, inspectingTrace, traceResponse, traceCalled = false;
+  let inspectingTrace, calledThisTurn = false;
   const historyRows = [];
   let historySize = 0, dropped = 0, latestTurn = null, latestStage = "", tailBracket;
   let effective = {}, activeTurn = null;
@@ -127,7 +127,6 @@
     if (start) area.scrollTop += start.node.getBoundingClientRect().top - area.getBoundingClientRect().top - 12;
   }
   function record(event, item = null) {
-    if (!traceOpen && event.type !== "error" && event.type !== "model") return;
     const area = $("traceJSON");
     if (!historyRows.length) {
       area.textContent = "[";
@@ -140,6 +139,7 @@
     const json = "  " + JSON.stringify(event,null,2).replaceAll("\n","\n  ");
     node.textContent = (historyRows.length ? ",\n" : "\n") + json;
     const size = new TextEncoder().encode(node.textContent).length;
+    if (item?.option) item.option.traceNode = node;
     historyRows.push({node,size,item});
     historySize += size;
     area.append(node,tailBracket);
@@ -161,88 +161,127 @@
     $("clearTrace").hidden = false;
     updateTraceStatus();
   }
+  // Keep a bounded set of unique JPEGs. Multiple requests can reference one
+  // image, but only the original live frame can authorize a click.
+  const debugFrames = new Map();
+  function forgetFrame(frame, reason) {
+    if (inspectingTrace === frame) closeInspect();
+    frame.gallery.remove();
+    for (const button of frame.buttons) {
+      button.replaceWith(missingImage(frame.id,reason));
+    }
+    frame.buttons.clear();
+    debugFrames.delete(frame.id);
+  }
   function removeThumbnail(item) {
-    for (const thumb of item.thumbnails.splice(0)) releaseThumbnail(thumb);
+    for (const {frame,button} of item.thumbnails) {
+      frame.buttons.delete(button);
+      if (!frame.buttons.size && debugFrames.get(frame.id) === frame) forgetFrame(frame,"expired");
+    }
+    item.option?.remove();
+    updateCallMenu();
   }
-  function releaseThumbnail(thumb) {
-    if (inspectingTrace === thumb) closeInspect();
-    thumb.img.removeAttribute("src");
-    thumb.button.onclick = null;
-    thumb.button.remove();
+  function updateCallMenu() {
+    const menu = $("traceCalls");
+    menu.disabled = menu.options.length < 2;
+    menu.options[0].textContent = menu.disabled ? "No tool calls" : "Jump to tool…";
   }
-  function clearTrace(revoke = false) {
-    cancelClick();
-    clearPoint();
-    markerFrames.clear();
+  function clearTrace() {
     if ($("traceDialog").open) $("traceDialog").close();
     $("traceJSON").replaceChildren();
     $("traceStatus").textContent = "";
     historyRows.length = historySize = dropped = 0;
-    tailBracket = activeTurn = latestTurn = null;
+    tailBracket = latestTurn = null;
     latestStage = "";
     for (const item of traces.splice(0)) {
       removeThumbnail(item);
       item.row.remove();
     }
-    traceResponse = null;
-    if (revoke) traceOpen = false;
     $("clearTrace").hidden = true;
   }
+  function purgeScreen() {
+    // Ending capture revokes access to pixels, not the history of tool calls.
+    cancelClick();
+    clearPoint();
+    markerFrames.clear();
+    for (const frame of debugFrames.values()) forgetFrame(frame,"removed when sharing stopped");
+  }
   function trimTraceImages() {
-    let remaining = client.traceImages;
-    for (let i = traces.length - 1; i >= 0; --i) {
-      const item = traces[i];
-      while (item.thumbnails.length > remaining) {
-        const old = item.thumbnails.shift();
-        releaseThumbnail(old);
-        item.info.textContent += " · Frame " + old.id + " expired";
-      }
-      remaining -= item.thumbnails.length;
+    while (debugFrames.size > client.traceImages) {
+      forgetFrame(debugFrames.values().next().value,client.traceImages ? "preview expired" : "previews off");
     }
   }
-  function attachThumbnail(item, {id,jpeg}) {
+  function missingImage(id, reason) {
+    const note = document.createElement("span");
+    note.className = "trace-missing";
+    note.textContent = "[image:" + id + "] · " + reason;
+    return note;
+  }
+  function makeFrameButton(frame, label) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "trace-inspect";
-    button.textContent = "Inspect frame " + id;
     const img = document.createElement("img");
-    img.dataset.frameId = String(id);
+    img.dataset.frameId = String(frame.id);
     img.className = "trace-frame";
-    img.alt = "Frame " + id + " sent to the model";
-    img.src = "data:image/jpeg;base64," + jpeg;
-    const thumb = {id,img,button};
-    item.thumbnails.push(thumb);
-    button.append(img);
+    img.alt = "Inspect image " + frame.id;
+    img.src = frame.src;
+    const caption = document.createElement("span");
+    caption.textContent = label + " · [image:" + frame.id + "]";
+    button.append(img,caption);
     button.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
-      inspectingTrace = thumb;
-      $("inspectLabel").textContent = img.alt;
-      $("inspectPhoto").replaceChildren(img.cloneNode(true));
+      inspectingTrace = frame;
+      const photo = img.cloneNode(true);
+      photo.className = "";
+      photo.onclick = () => photo.classList.toggle("full-size");
+      $("inspectLabel").textContent = "Image " + frame.id + " · " + img.naturalWidth + " × " + img.naturalHeight + " · Click to zoom";
+      $("inspectPhoto").replaceChildren(photo);
       $("inspectView").showModal();
     };
-    item.summary.append(button);
+    return button;
+  }
+  function attachFrame(item, id, source) {
+    let frame = debugFrames.get(id);
+    const still = markerFrames.get(id);
+    const fresh = !frame && still && !still.traced && still.turn === activeTurn;
+    if (fresh) {
+      still.traced = true;
+      if (client.traceImages > 0) {
+        frame = {id,turn:activeTurn,src:"data:image/jpeg;base64," + still.jpeg,buttons:new Set()};
+        frame.gallery = makeFrameButton(frame,"Turn " + activeTurn);
+        debugFrames.set(id,frame);
+        $("traceFrames").prepend(frame.gallery);
+      }
+    }
+    if (!frame) {
+      item.photos.append(missingImage(id,client.traceImages ? "preview unavailable" : "previews off in Screenshots"));
+      return;
+    }
+    const label = fresh ? source : frame.turn === activeTurn ? "This turn" : "From turn " + frame.turn;
+    const button = makeFrameButton(frame,label);
+    if (fresh) button.classList.add("trace-new");
+    frame.buttons.add(button);
+    item.thumbnails.push({frame,button});
+    item.photos.append(button);
   }
   function traceImages(item, messages) {
-    if (!Array.isArray(messages)) return;
-    for (const message of messages) {
+    const ids = new Set();
+    for (const message of messages || []) {
       const parts = message?.type === "function_call_output" ? message.output : message?.content;
       if (!Array.isArray(parts)) continue;
       for (const part of parts) {
         const url = part?.type === "input_image" ? part.image_url : part?.image_url?.url;
         const match = typeof url === "string" && /^\[image:(\d+)\]$/.exec(url);
-        if (!match) continue;
-        const still = markerFrames.get(Number(match[1]));
-        if (!still || still.turn !== activeTurn || still.traced) continue;
-        still.traced = true;
-        if (client.traceImages) attachThumbnail(item,still);
-        else item.info.textContent += " · Frame previews off";
+        if (match) ids.add(Number(match[1]));
       }
     }
+    for (const id of [...ids].reverse()) attachFrame(item,id,"Attached");
+    return ids.size;
   }
   function trace(msg) {
     const {kind,stage,data} = msg;
-    if (!traceOpen) return;
     if (stage !== "chat" || !data || typeof data !== "object" ||
         !["request","response","tool_call","tool_result"].includes(kind)) {
       record(msg);
@@ -257,33 +296,42 @@
     const summary = document.createElement("summary");
     const title = document.createElement("strong");
     const info = document.createElement("span");
-    const item = {row,summary,info,thumbnails:[]};
-    const event = {request:"Model input",response:"Model output",tool_call:"Tool call",tool_result:"Tool result"}[kind];
-    title.textContent = event;
+    const photos = document.createElement("span");
+    photos.className = "trace-photos";
+    const item = {row,photos,thumbnails:[]};
     summary.append(title,info);
-    const count = (list, noun) => list?.length === 1 ? "1 " + noun : (list?.length || 0) + " " + noun + "s";
-    const short = value => String(value ?? "").replace(/\s+/g," ").trim().slice(0,85);
     if (kind === "request") {
       const input = data.messages ?? data.input;
-      info.textContent = " · " + count(input,data.messages ? "message" : "item") + " · " + count(data.tools,"tool") + " offered";
-      traceImages(item,input);
-    } else if (kind === "tool_call") {
-      traceCalled = true;
-      const args = typeof data.arguments === "string" ? data.arguments : JSON.stringify(data.arguments);
-      info.textContent = " · " + short(data.name) + " " + short(args);
-    } else if (kind === "tool_result") {
-      info.textContent = " · " + short(data.tool) + " · " + short(data.status);
-    } else {
-      traceResponse = info;
-      const output = Array.isArray(data.output) ? data.output : [];
-      const content = data.content || output.flatMap(m => m.content || []).map(p => p.text).join("");
-      const calls = data.tool_calls ?? output.filter(m => m.type === "function_call");
-      if (content) info.textContent = " · " + short(content);
-      if (calls.length) {
-        traceCalled = true;
-        info.textContent += " · " + count(calls,"tool call");
+      const n = traceImages(item,input);
+      title.textContent = "Model input";
+      info.textContent = " · " + (n ? n + (n === 1 ? " image" : " images") : "No images") + " · View request JSON";
+    } else if (kind === "tool_call" || kind === "tool_result") {
+      const call = kind === "tool_call";
+      const name = call ? data.name : data.tool;
+      title.textContent = (call ? "Tool call · " : "Tool result · ") + name;
+      if (!call) {
+        info.textContent = " · " + data.status;
+        if (data.status !== "ok") row.dataset.status = "error";
+        const match = /^\[image:(\d+)\]$/.exec(data.image || "");
+        if (match) attachFrame(item,Number(match[1]),"Screenshot");
       }
+      const value = document.createElement("code");
+      const payload = call ? data.arguments : data.result;
+      value.textContent = typeof payload === "string" ? payload : JSON.stringify(payload,null,2);
+      summary.append(value);
+      item.option = new Option("Turn " + activeTurn + " · " + (call ? "Call " : "Result ") + name,kind + "-" + data.id);
+      $("traceCalls").add(item.option);
+      updateCallMenu();
+    } else {
+      const output = Array.isArray(data.output) ? data.output : [];
+      const calls = data.tool_calls ?? output.filter(m => m.type === "function_call");
+      title.textContent = "Model output";
+      info.textContent = calls.length ? " · " + calls.map(c => c.function?.name || c.name).join(", ") :
+        data.status === "incomplete" || data.status === "failed" ? " · " + data.status :
+        (calledThisTurn ? " · No further calls" : " · No tool calls");
+      if (calls.length) calledThisTurn = true;
     }
+    summary.append(photos);
     const raw = document.createElement("pre");
     raw.textContent = JSON.stringify(msg,null,2);
     row.append(summary,raw);
@@ -300,10 +348,6 @@
     }
     activeTurn = null;
     trimMarkerFrames();
-    if (traceResponse && !traceCalled) traceResponse.textContent = " · No tool calls" + traceResponse.textContent;
-    traceResponse = null;
-    traceCalled = false;
-    traceOpen = false;
   }
   function transcript(text, final) {
     if (!text) {
@@ -353,7 +397,7 @@
   }
   const controls = new Map();
   const client = {inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
-    echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:2};
+    echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:8};
   const visualTools = ["view_window","show_click","click"];
   const enabled = tool => visualTools.includes(tool) && controls.get(tool + "_enabled")?.input.checked !== false;
   const historyLimit = () => Number(controls.get("screenshot_history")?.input.value) || 0;
@@ -721,7 +765,7 @@
   function clearPoint() {
     pendingMarker?.(false);
     try { window.voiceLabPointer?.(); } catch {}
-    closeInspect();
+    if (!inspectingTrace) closeInspect();
     point?.remove();
     point = null;
   }
@@ -729,7 +773,7 @@
     const old = sharing;
     disarmClicks();
     sharing = null;
-    if (!keepTrace) clearTrace(true);
+    if (!keepTrace) purgeScreen();
     if (!old) return;
     old.stream?.getTracks().forEach(track => {
       track.onended = track.onmute = track.onunmute = null;
@@ -754,7 +798,7 @@
       const surface = {monitor:"screen",window:"window",browser:"tab"}[track.getSettings?.().displaySurface] || "view";
       const status = () => {
         if (session !== sharing) return;
-        if (track.muted) clearTrace(true);
+        if (track.muted) purgeScreen();
         $("shareStatus").textContent = track.muted ? "Sharing paused" : "Sharing " + surface + " on request";
         refreshClicks();
       };
@@ -1037,8 +1081,8 @@
     refresh();
   }
   async function submit(type, field) {
-    const text = field.value.trim();
-    if (!text || !connected() || switching) return;
+    const text = field.value;
+    if (!text.trim() || !connected() || switching) return;
     const epoch = ++turnEpoch;
     cancelClick();
     clearPoint();
@@ -1116,13 +1160,11 @@
         turnStartedAt = turnEpoch;
         turnBusy = true;
         refresh();
-        traceOpen = true;
         activeTurn = Number.isSafeInteger(msg.turn) ? msg.turn : (latestTurn ?? 0) + 1;
         trimMarkerFrames();
         record({type:"transcript",turn:activeTurn,source:msg.source,text});
         record(traceContext());
-        traceResponse = null;
-        traceCalled = false;
+        calledThisTurn = false;
         answer = null;
         if (!finalWait) resetTimings();
         finalWait = false;
@@ -1262,9 +1304,19 @@
       $("traceDialog").showModal();
       latestTrace();
     };
+    $("traceCalls").onchange = () => {
+      const menu = $("traceCalls");
+      const target = menu.selectedOptions[0]?.traceNode;
+      if (target) {
+        const area = $("traceJSON");
+        area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - 12;
+      }
+      menu.selectedIndex = 0;
+    };
     $("traceLatest").onclick = latestTrace;
     $("closeTrace").onclick = () => $("traceDialog").close();
     $("closePreview").onclick = closeInspect;
+    $("inspectView").oncancel = closeInspect;
     $("upload").onclick = () => $("file").click();
     $("file").onchange = e => { upload(e.target.files[0]); e.target.value = ""; };
     $("use").onclick = () => {
@@ -1275,7 +1327,11 @@
       refresh();
     };
     $("discard").onclick = () => discard();
-    document.addEventListener("keydown", e => { if (e.key === "Escape") stop(); });
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      // Keep the emergency stop available over the inspector during real control.
+      if (sharing?.armed || (!$("inspectView").open && !$("traceDialog").open)) stop();
+    });
     document.ondragover = e => { e.preventDefault(); if (!image && !sharing && !capturing) $("surface").classList.add("drop"); };
     document.ondragleave = () => $("surface").classList.remove("drop");
     document.ondrop = e => {

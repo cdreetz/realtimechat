@@ -57,7 +57,43 @@ def run():
         assert page.evaluate("syntheticDisplay.clicks") == coords
         assert results[-1]["tool"] == "show_click" and results[-1]["status"] == "ok"
         expect(page.locator(".point-ring")).to_be_visible()
+        calls = page.locator("#chat .trace[data-kind=tool_call]")
+        receipts = page.locator("#chat .trace[data-kind=tool_result]")
+        expect(calls).to_have_count(len(results))
+        expect(receipts).to_have_count(len(results))
+        for i, result in enumerate(results):
+            expect(calls.nth(i).locator("summary strong")).to_contain_text(result["tool"])
+            expect(calls.nth(i).locator("summary code")).to_be_visible()
+            expect(receipts.nth(i).locator("summary code")).to_be_visible()
+            assert json.loads(receipts.nth(i).locator("summary code").text_content()) == result["result"]
+        screenshot = receipts.first.locator(".trace-frame")
+        expect(screenshot).to_be_visible()
+        assert screenshot.bounding_box()["width"] >= 260
+        frame_id = screenshot.get_attribute("data-frame-id")
+        retained = page.locator('#chat .trace[data-kind=request] .trace-inspect').filter(has_text="From turn 1")
+        expect(retained.first).to_be_visible()
+        assert retained.first.locator("img").get_attribute("data-frame-id") == frame_id
+        assert retained.first.locator("img").get_attribute("src") == screenshot.get_attribute("src")
+        print("Inline calls, receipts, large screenshot and follow-up JPEG verified.", flush=True)
         page.locator("#rawTrace").click()
+        gallery = page.locator("#traceFrames img[data-frame-id='" + frame_id + "']")
+        expect(gallery).to_be_visible()
+        assert gallery.get_attribute("src") == screenshot.get_attribute("src")
+        gallery.click()
+        photo = page.locator("#inspectPhoto img")
+        expect(photo).to_be_visible()
+        photo.click()
+        expect(photo).to_have_class("full-size")
+        page.locator("#closePreview").click()
+        menu = page.locator("#traceCalls")
+        expect(menu.locator("option")).to_have_count(1 + 2 * len(results))
+        menu.select_option(index=1)
+        page.wait_for_function("""() => {
+          const rect=document.querySelector('#traceJSON').getBoundingClientRect();
+          const top=[...document.querySelectorAll('#traceJSON span')].find(el =>
+            el.textContent.includes('"kind": "tool_call"')).getBoundingClientRect().top;
+          return top >= rect.top && top < rect.bottom;
+        }""", timeout=3000)
         raw = page.locator("#traceJSON").text_content()
         assert token not in raw and "data:image" not in raw
         entries = json.loads(raw)
@@ -68,6 +104,19 @@ def run():
         assert sum(i.get("role") == "user" for i in items) == 2
         assert re.search(r"\[image:\d+\]", raw)
         print("Follow-up show_click drew a marker without a second mouse call. Raw history matched.", flush=True)
+        page.locator("#closeTrace").click()
+        page.locator("#stopShare").click()
+        expect(page.locator("#chat img.trace-frame")).to_have_count(0)
+        expect(page.locator("#traceFrames img")).to_have_count(0)
+        expect(calls).to_have_count(len(results))
+        expect(receipts).to_have_count(len(results))
+        page.locator("#rawTrace").click()
+        assert json.loads(page.locator("#traceJSON").text_content()) == entries
+        page.locator("#closeTrace").click()
+        page.locator("#clearTrace").click()
+        expect(calls).to_have_count(0)
+        expect(page.locator("#traceCalls")).to_be_disabled()
+        print("Gallery, zoom, jump, pixel revocation, trace preservation and manual clear passed.", flush=True)
         browser.close()
 
 

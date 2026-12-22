@@ -65,7 +65,12 @@ h2{font-size:15px;letter-spacing:-.2px}
 #traceDialog::backdrop{background:#041b19ac}
 #traceDialog>.row{flex-wrap:wrap}
 #traceStatus{display:block;margin:5px 0 12px}
-#traceJSON{margin:0;max-height:68vh;overflow:auto;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;user-select:text;font:13px/1.5 ui-monospace,monospace;background:var(--soft);padding:12px}
+#traceDialog[open]{display:flex;flex-direction:column;max-height:94dvh}
+#traceDialog .cluster{flex-wrap:wrap}
+#traceCalls{flex:0 1 auto;font-size:13px;padding:6px 8px;max-width:min(290px,76vw)}
+#traceFrames{display:flex;gap:9px;overflow-x:auto;flex:none;margin:0 0 12px}
+#traceFrames:empty{display:none}
+#traceJSON{margin:0;min-height:90px;max-height:68vh;overflow:auto;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;user-select:text;font:13px/1.5 ui-monospace,monospace;background:var(--soft);padding:12px}
 #traceJSON .transcript{color:var(--green);font-weight:600}
 #playing{font-size:13px;color:var(--green)}
 #chat{flex:1;overflow:auto;padding:20px 22px;display:flex;flex-direction:column;gap:19px;overscroll-behavior:contain}
@@ -84,10 +89,22 @@ h2{font-size:15px;letter-spacing:-.2px}
 .trace>summary{padding:7px 11px;color:var(--dim);font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
 .trace[open]>summary{margin:0;border-bottom:1px solid var(--line)}
 .trace>summary strong{color:var(--text);font-weight:600}
-.trace[data-kind^="tool"]>summary strong{color:var(--green)}
+.trace[data-kind^="tool"]{background:var(--card);border-left:3px solid var(--green)}
+.trace[data-kind^="tool"]>summary strong{color:var(--green);font-size:13px}
+.trace[data-status="error"]{border-left-color:var(--danger)}
+.trace[data-status="error"]>summary strong{color:var(--danger)}
+.trace code{display:block;white-space:pre-wrap;user-select:text;color:var(--text);font:13px/1.55 ui-monospace,monospace;margin:4px 0 2px}
+.trace-photos{display:flex;gap:9px;margin:8px 0 3px;overflow-x:auto;padding-bottom:3px}
+.trace-photos:empty{display:none}
+.trace-missing{padding:4px 0;white-space:normal;font-size:12px}
 .trace pre{margin:0;padding:10px 13px;max-height:340px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
-.trace-inspect{margin-left:10px;padding:3px 7px 3px 3px;vertical-align:middle;font-size:12px;border-radius:7px;color:var(--green)}
-.trace-frame{width:64px;height:38px;object-fit:contain;border-radius:4px;background:var(--soft)}
+.trace-inspect{flex:none;flex-direction:column;align-items:start;gap:4px;padding:5px;max-width:100%;font-size:12px;border-radius:8px;color:var(--green);overflow:hidden}
+.trace-inspect span{white-space:normal;text-align:left}
+.trace-frame{width:158px;max-width:100%;height:96px;object-fit:contain;border-radius:4px;background:var(--soft)}
+.trace[data-kind="tool_result"] .trace-frame,.trace-photos .trace-new .trace-frame{width:350px;height:clamp(120px,22vh,215px)}
+#inspectPhoto{max-height:76vh;overflow:auto}
+#inspectPhoto>img{display:block;cursor:zoom-in;object-fit:contain}
+#inspectPhoto>img.full-size{max-width:none;max-height:none;cursor:zoom-out}
 #notice{font-size:13px;color:var(--dim);padding:8px 20px;background:var(--soft);overflow-wrap:anywhere}
 #composer{padding:12px;border-radius:14px;border:1px solid var(--line);margin:0 14px 14px}
 #composer:focus-within{border-color:var(--green)}
@@ -249,11 +266,12 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
 <dialog id="traceDialog" aria-labelledby="traceHeading">
   <div class="row">
     <h2 id="traceHeading">Raw trace</h2>
-    <div class="cluster"><button id="traceLatest" class="slim">Latest turn</button><button id="closeTrace" class="slim" autofocus>Close</button></div>
+    <div class="cluster"><select id="traceCalls" aria-label="Jump to tool call or result" disabled><option value="">No tool calls</option></select><button id="traceLatest" class="slim">Latest turn</button><button id="closeTrace" class="slim" autofocus>Close</button></div>
   </div>
   <small id="traceStatus"></small>
+  <div id="traceFrames" aria-label="Images referenced in the trace"></div>
   <pre id="traceJSON" tabindex="0" aria-label="Chronological JSON events"></pre>
-  <small class="hint">This tab only. Images appear as placeholders. Select text to copy.</small>
+  <small class="hint">Select an image to inspect it. JSON uses matching image IDs in place of JPEG bytes. Tool definitions are listed separately from messages in each request.</small>
 </dialog>
 <dialog id="inspectView" aria-labelledby="inspectLabel">
   <div class="row"><span id="inspectLabel" class="point-label"></span><button id="closePreview" class="slim">Close</button></div>

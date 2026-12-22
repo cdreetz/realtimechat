@@ -66,21 +66,31 @@ streamed responses, native calls and results, and final displayed text.
 A request shows the system prompt, messages or input items, tool
 definitions and sampling settings sent to the API. Qwen's tokenizer
 renders that request using the model's chat template inside vLLM.
-The trace substitutes `[image:ID]` for JPEG
-bytes and excludes authorization headers and binary audio. Expand an
-inline chat row to inspect its JSON. **Inspect frame** opens the JPEG
-that the browser sent.
+Each request includes a single top-level `tools` array. The definitions
+stay available on follow-ups and after a tool returns. They do not accumulate
+as extra turns. **Model input** shows how many images went with that request.
+**No tool calls** means the model answered without invoking a tool.
+
+Chat displays tool names, arguments, results and returned screenshots inline.
+Images on later requests show which turn supplied them. Select an image to
+inspect the exact JPEG the browser sent and select it again to zoom. Expand
+a row for JSON. **Raw trace** includes a gallery and **Jump to tool…** for
+each call and result. The JSON substitutes matching `[image:ID]` references
+for JPEG bytes and excludes authorization headers and binary audio.
 
 **Conversation** keeps six complete prior turns by default. **Screenshots**
 keeps images from two prior turns by default. Zero expires images after the
 current turn. The text history retains its original user and assistant
 messages and paired tool calls and results. Each screenshot is limited
 to 1536 pixels on its longer side and 360 KiB. Adjust resolution, JPEG quality,
-timeout and the number of visible debug images separately.
+timeout and the number of visible debug images separately. **Keep frames in
+trace** defaults to eight unique images. Reducing this limit expires older
+previews without changing the images sent to the model.
 
 The trace stays in the tab with limits of 64 inline rows, 256 events and
 1 MiB of JSON. **Clear trace** clears that debug view. It leaves the model's
-conversation intact. Stopping sharing clears retained screenshots. Use
+conversation intact. Stopping sharing clears retained screenshots while
+preserving the text of calls and results. Use
 **Reload lab in this tab** for a fresh conversation with tuning preserved.
 The ordinary browser reload button loses the private launch link.
 

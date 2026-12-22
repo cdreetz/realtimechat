@@ -159,17 +159,19 @@ def run():
         page.locator("#closePreview").click()
         expect(page.locator("#inspectPhoto img")).to_have_count(0)
         ask(QUESTIONS[1])
-        expect(cards).to_have_count(1)
+        expect(cards).to_have_count(2)
+        expect(cards.last.locator(".trace-inspect")).to_contain_text("From turn 1")
+        assert cards.last.locator("img.trace-frame").get_attribute("src") == photo.get_attribute("src")
         followup = [event["data"] for event in received_traces if event["kind"] == "request"][-1]
         assert [url for m in followup["messages"] for url in images(m)] == original
         assert not requests and not frames
-        print("Inspected one 1024px upload. Follow-up kept its reference without duplicating previews.", flush=True)
+        print("Inspected one 1024px upload. Follow-up shows the same image from turn 1.", flush=True)
 
         page.locator("#share").click()
         expect(page.locator("#shareStatus")).to_contain_text("Sharing window on request")
         ask(QUESTIONS[2])
         assert requests and frames == [(identifier, None, True) for identifier in requests]
-        expect(cards).to_have_count(2)
+        expect(page.locator("#traceFrames img")).to_have_count(2)
         call = raw_trace(page.locator(CHAT + "[data-kind=tool_call]").last, "tool_call")
         result = raw_trace(page.locator(CHAT + "[data-kind=tool_result]").last, "tool_result")
         assert call["name"] == result["tool"] == "view_window"
@@ -177,10 +179,11 @@ def run():
         current = raw_trace(cards.last, "request")
         fresh = [url for m in current["messages"] if m["role"] == "tool" for url in images(m)]
         assert fresh and not set(fresh).intersection(original)
-        frame_id = cards.last.locator("img.trace-frame").get_attribute("data-frame-id")
+        frame_id = cards.last.locator("img.trace-frame").first.get_attribute("data-frame-id")
         assert f"[image:{frame_id}]" in fresh
         number(page, "traceImages", 1)
-        expect(page.locator("#chat img.trace-frame")).to_have_count(1)
+        expect(page.locator("#traceFrames img")).to_have_count(1)
+        assert set(page.locator("#chat img.trace-frame").evaluate_all("imgs=>imgs.map(i=>i.dataset.frameId)")) == {frame_id}
         number(page, "traceImages", 0)
         expect(page.locator("#chat img.trace-frame")).to_have_count(0)
         ask(QUESTIONS[3])
