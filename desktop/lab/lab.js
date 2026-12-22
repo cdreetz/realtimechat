@@ -138,10 +138,11 @@
     chatModel = id;
     $("chatModel").value = id;
     $("models").textContent = [asr,id,tts].filter(Boolean).join("  ·  ");
-    for (const key of ["temperature","top_p","top_k","repeat_penalty"]) {
+    for (const key of ["temperature","top_p","top_k","repeat_penalty","qwen_low_reasoning"]) {
       const control = controls.get(key);
       if (!control) continue;
-      control.input.disabled = control.number.disabled = !onPrime(id);
+      control.input.disabled = !onPrime(id);
+      if (control.number) control.number.disabled = !onPrime(id);
     }
     refresh();
   }

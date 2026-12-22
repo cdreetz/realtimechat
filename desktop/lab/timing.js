@@ -12,7 +12,7 @@
     asr_final:"Final transcript",
     queued:"Waiting for previous turn", submitted:"Turn submitted", model_request:"Model request",
     screen_request:"Screenshot requested", screen_attached:"Screenshot attached",
-    first_event:"First stream event", first_delta:"First token", tool_ready:"Full call",
+    first_event:"First stream event", first_delta:"First token", first_visible:"First text or tool token", tool_ready:"Full call",
     model_complete:"Model response complete", tool_dispatch:"Tool dispatch", tool_result:"Result",
     sentence_ready:"Sentence ready for speech", voice_interrupted:"Voice reply muted",
     first_audio:"First audio", audio_complete:"Audio complete", interrupted:"Interrupted",
@@ -38,7 +38,7 @@
       name = "Voice chunk " + e.sentence + " ready · " + kind;
     }
     if (e.event === "submitted" && e.queue_ms > 0) name += " · waited " + time(e.queue_ms);
-    if (e.event === "first_delta" && e.kind) name += " · " + e.kind;
+    if (["first_delta","first_visible"].includes(e.event) && e.kind) name += " · " + e.kind;
     if (e.event === "model_complete" && Number.isInteger(e.calls)) name += e.calls === 0 ? (e.round > 1 ? " · No further calls" : " · No tool calls") : " · " + e.calls + (e.calls === 1 ? " call" : " calls");
     if (e.event === "tool_result" && e.input_posted) name = "Click acknowledged";
     else if (e.tool) name += " · " + e.tool;

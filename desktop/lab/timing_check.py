@@ -12,22 +12,30 @@ from click_check import FIXTURE
 from points_check import BASE, event
 
 MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
+QWEN = MODEL == "Qwen/Qwen4-35B-A3B"
+EFFORT = os.environ.get("RT_QWEN_EFFORT", "low")
 
 
 def check_first_request(turn, text, request, events, automatic):
     """Check the actual first model payload, not a later tool result or retained image."""
     assert request["model"] == MODEL
-    user = request["input"][-1]
+    if QWEN:
+        assert request["reasoning_effort"] == EFFORT
+    user = request["messages" if QWEN else "input"][-1]
     assert user["role"] == "user"
     names = [e["event"] for e in events]
     if not automatic:
         assert user["content"] == text
         assert "screen_request" not in names and "screen_attached" not in names
         return
-    assert user["content"] == [
+    expected = [
+        {"type": "text", "text": text},
+        {"type": "image_url", "image_url": {"url": f"[image:{turn}]"}},
+    ] if QWEN else [
         {"type": "input_text", "text": text},
         {"type": "input_image", "image_url": f"[image:{turn}]"},
     ]
+    assert user["content"] == expected
     assert names.count("screen_attached") == 1
     assert names.index("submitted") < names.index("screen_attached") < names.index("model_request")
     attach = events[names.index("screen_attached")]
@@ -74,6 +82,12 @@ def run():
         page.wait_for_selector("#connection.ready", timeout=20000)
         page.locator("#chatModel").select_option(value=MODEL)
         expect(page.locator("#models")).to_contain_text(MODEL)
+        if QWEN:
+            assert EFFORT in ("none", "low")
+            effort = page.locator("#setting-qwen_low_reasoning")
+            if effort.is_checked() != (EFFORT == "low"):
+                effort.evaluate("el => el.click()")
+                expect(page.locator("#sync")).to_have_text("Applied")
         if "RT_ENDPOINT_MS" in os.environ:
             endpoint = os.environ["RT_ENDPOINT_MS"]
             page.locator("#endpoint").fill(endpoint)

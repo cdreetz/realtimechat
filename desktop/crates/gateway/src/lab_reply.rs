@@ -38,11 +38,14 @@ macro_rules! tuning {
     ($($key:ident: $ty:ty = $default:literal, $label:literal, $group:literal, $min:literal, $max:literal, $step:literal;)+) => {
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[serde(default)]
-        pub struct ReplyTuning { $(pub $key: $ty,)+ }
+        pub struct ReplyTuning {
+            pub qwen_low_reasoning: bool,
+            $(pub $key: $ty,)+
+        }
 
         impl Default for ReplyTuning {
             fn default() -> Self {
-                Self { $($key: $default,)+ }
+                Self { qwen_low_reasoning: true, $($key: $default,)+ }
             }
         }
 
@@ -55,14 +58,17 @@ macro_rules! tuning {
                 json!([$({
                     "key": stringify!($key), "label": $label, "group": $group,
                     "min": $min, "max": $max, "step": $step
-                }),+])
+                }),+, {
+                    "key":"qwen_low_reasoning", "label":"Reasoning effort · low when on, none when off",
+                    "group":"Sampling", "type":"boolean"
+                }])
             }
         }
     }
 }
 
 tuning! {
-    max_completion_tokens: u32 = 220, "Maximum reply tokens", "Conversation", 32, 1024, 1;
+    max_completion_tokens: u32 = 512, "Maximum reply tokens", "Conversation", 32, 1024, 1;
     history_turns: u32 = 6, "Previous turns", "Conversation", 0, 12, 1;
     temperature: f32 = 0.7, "Temperature", "Sampling", 0.0, 2.0, 0.05;
     top_p: f32 = 0.9, "Top P", "Sampling", 0.05, 1.0, 0.01;
@@ -275,8 +281,9 @@ fn body(req: &Request, turn: &Turn) -> Value {
         messages.extend_from_slice(&past.messages);
     }
     let t = &req.tuning;
+    let effort = if t.qwen_low_reasoning { "low" } else { "none" };
     json!({"model":MODEL,"messages":messages,"tools":lab_tools::definitions(),"tool_choice":"auto","stream":true,
-       "reasoning_effort":"none","temperature":t.temperature,"top_p":t.top_p,"top_k":t.top_k,
+       "reasoning_effort":effort,"temperature":t.temperature,"top_p":t.top_p,"top_k":t.top_k,
        "repetition_penalty":t.repeat_penalty,"max_completion_tokens":t.max_completion_tokens})
 }
 
@@ -509,6 +516,7 @@ async fn generate_at(
         let mut finish = Value::Null;
         let mut first_event = true;
         let mut first_delta = true;
+        let mut reasoning_first = false;
         let mut announced = std::collections::HashSet::<String>::new();
         let mut pending_calls = std::collections::HashMap::<String, (String, String)>::new();
         'events: while let Some(chunk) =
@@ -535,14 +543,18 @@ async fn generate_at(
                     post(out, timing.now("first_event", json!({"round":n}))).await?;
                     first_event = false;
                 }
-                if first_delta {
+                if first_delta || reasoning_first {
                     if let Some(kind) = delta_kind(&event) {
-                        post(
-                            out,
-                            timing.now("first_delta", json!({"round":n,"kind":kind})),
-                        )
-                        .await?;
-                        first_delta = false;
+                        if first_delta || kind != "reasoning" {
+                            let name = if first_delta {
+                                "first_delta"
+                            } else {
+                                "first_visible"
+                            };
+                            post(out, timing.now(name, json!({"round":n,"kind":kind}))).await?;
+                            first_delta = false;
+                            reasoning_first = kind == "reasoning";
+                        }
                     }
                 }
                 // Responses reports completed function arguments before the
@@ -695,6 +707,14 @@ async fn generate_at(
         .await?;
         voice.flush(&mut speech, true, req, out).await?;
         if calls.is_empty() {
+            if !api && finish == "length" {
+                let note =
+                    "Qwen reached the token limit. Increase Maximum reply tokens in Conversation.";
+                if text.is_empty() {
+                    return Err(note.into());
+                }
+                post(out, json!({"type":"note","text":note})).await?;
+            }
             if text.is_empty() {
                 return Err("The model returned no text or tool calls.".into());
             }
@@ -1165,10 +1185,15 @@ mod tests {
     #[test]
     fn reply_schema_bounds_and_partial_settings() {
         let schema = ReplyTuning::schema();
-        assert_eq!(schema.as_array().unwrap().len(), 9);
+        assert_eq!(schema.as_array().unwrap().len(), 10);
         let defaults = serde_json::to_value(ReplyTuning::default()).unwrap();
         for entry in schema.as_array().unwrap() {
             let key = entry["key"].as_str().unwrap();
+            if entry["type"] == "boolean" {
+                assert!(defaults[key].is_boolean(), "{key}");
+                assert!(serde_json::from_value::<ReplyTuning>(json!({(key):1})).is_err());
+                continue;
+            }
             assert!(defaults[key].is_number(), "{key}");
             for end in ["min", "max"] {
                 let mut value = json!({});
@@ -1179,6 +1204,26 @@ mod tests {
             let invalid: ReplyTuning = serde_json::from_value(json!({(key):3000})).unwrap();
             assert!(!invalid.valid(), "{key}");
         }
+    }
+
+    #[test]
+    fn reasoning_setting_only_changes_the_qwen_effort_field() {
+        let mut req = request();
+        let turn = Turn::default();
+        let defaults = body(&req, &turn);
+        assert_eq!(defaults["reasoning_effort"], "low");
+        assert_eq!(defaults["max_completion_tokens"], 512);
+        req.tuning.qwen_low_reasoning = false;
+        let mut payload = body(&req, &turn);
+        assert_eq!(payload["reasoning_effort"], "none");
+        req.tuning.qwen_low_reasoning = true;
+        payload["reasoning_effort"] = json!("low");
+        assert_eq!(payload, body(&req, &turn));
+        req.model = "gpt-6.2-sol";
+        let api = body(&req, &turn);
+        req.tuning.qwen_low_reasoning = false;
+        assert_eq!(api, body(&req, &turn));
+        assert!(api.get("reasoning_effort").is_none());
     }
 
     #[test]

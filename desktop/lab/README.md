@@ -62,6 +62,12 @@ The token limit includes reasoning tokens on OpenAI. Both providers choose
 their own calls. An answer without a screenshot may be mistaken. Check
 **Raw trace** for the image reference before relying on a visual claim.
 
+**Sampling · Qwen only → Reasoning effort** toggles the Qwen request field
+`reasoning_effort` between `low` (default) and `none`. It applies on the next
+turn and leaves the tools, messages and OpenAI settings alone. Check **Timing**
+for the first token and, if reasoning came first, the first text or tool token.
+**Conversation → Maximum reply tokens** defaults to 512 for both providers.
+
 - **Share view** selects an entire display, window or browser tab. With
   **Attach every turn** checked (the default), the browser sends a screenshot
   to Prime with each spoken or typed turn, including unrelated questions.
@@ -249,6 +255,58 @@ one observation in a remote browser, excluding laptop transport and speaker
 latency. A separate generated question spoken during a voice sample stopped
 playback and got a new spoken response without restarting the mic.
 
+### Qwen4 serving and tool accuracy on the H200
+
+[Direct vLLM trials](../docs/voice-lab-qwen4.csv) on December 22 used a
+single H200 alongside the speech service. The benchmark sent the lab's
+three tools and synthetic inputs over loopback. The CSV excludes warm-ups
+and includes failed trials. Blank fields indicate unavailable measurements.
+
+With reasoning off, the original eager server produced one valid 128-token
+text completion at 9.3 tokens/s. The other two tried to click during a
+story prompt. The first three 128-token text runs with decode CUDA graphs
+all passed at a median 204.2 tokens/s after the first token, or 169.4
+tokens/s including prompt processing. Median time to a complete image-based
+click call fell from 8,719 to 598 ms across three trials each. These are
+model timings. The benchmark never posts mouse events.
+
+In the larger comparison, each row used 10 screenshot requests and 10
+click requests with temperature 0.7 and top P 0.9. Click success requires
+one complete tool call with coordinates inside the synthetic target.
+The last column is the median response time for valid click calls.
+
+| Reasoning | Token limit | Screenshot calls | Clicks on target | Click call |
+| --- | ---: | ---: | ---: | ---: |
+| None | 220 | 2/10 | 9/10 | 455 ms |
+| Low | 220 | 10/10 | 5/10 | 468 ms |
+| Low | 512 | 10/10 | 9/10 | 553 ms |
+
+The default uses low reasoning with a 512-token cap. Lowering temperature
+to 0.1 gave 6/10 correct clicks with that cap. At 1.0 and top P 0.95 the
+result was 8/10. With reasoning off, a separate set of 10 story prompts
+produced one unrelated click and one screenshot request. Low reasoning
+produced no calls on the 10 story prompts. These are small synthetic tests.
+Leave **Allow clicks** off for inspection and pointing.
+
+Five fresh Chromium sessions on Prime then replayed the same spoken request
+to click the blue Save button with Qwen set to low and 512 tokens. All five
+posted one simulated click on target. The browser measured 1,876.5, 1,469,
+1,187.5, 1,010.7 and 1,324.5 ms from the last voiced sample to acknowledgement.
+The median trial broke down as follows.
+
+| Stage | Duration |
+| --- | ---: |
+| Detect the pause | 352 ms |
+| Finalize Whisper, capturing the screen in parallel | 129 ms |
+| Model request to first reasoning token | 149 ms |
+| First reasoning token to first tool fragment | 408 ms |
+| Finish the click call | 220 ms |
+| Dispatch and receive simulated receipt | 24 ms |
+
+The server clock measured 1,282 ms total. The browser estimate includes
+capture callback and transport timing. These sessions did not measure
+network latency to the Mac or time to a visible desktop change.
+
 ## Running on Prime
 
 Use a private GPU sandbox. The tested server configuration uses an H200,
@@ -260,16 +318,10 @@ For OpenAI, supply `OPENAI_API_KEY_RT` to the Rust lab process only, through
 the server environment. Keep it out of the browser, URLs and logs.
 
 ```sh
-# In the server environment with Qwen4 downloaded to /root/qwen4
-export VLLM_API_KEY="$(cat ~/.rt-qwen-key)"
-nohup /root/llm/bin/vllm serve /root/qwen4 --served-model-name Qwen/Qwen4-35B-A3B \
-  --host 127.0.0.1 --port 8001 --trust-remote-code --enable-auto-tool-choice \
-  --tool-call-parser qwen4 --reasoning-parser qwen4 --engram-config '{"cpu_offload":false}' \
-  --max-model-len 32768 --max-num-seqs 2 --max-num-batched-tokens 8192 \
-  --limit-mm-per-prompt '{"image":12,"video":0}' --enable-prefix-caching \
-  --gpu-memory-utilization 0.89 --disable-flashinfer-autotune --no-enable-log-requests \
-  --enforce-eager </dev/null >/tmp/rt-vllm.log 2>&1 &
-unset VLLM_API_KEY
+# From desktop/ in the sandbox with Qwen4 downloaded to /root/qwen4
+umask 077
+RT_QWEN_PROFILE=graphs nohup bash lab/serve_qwen4.sh </dev/null >/tmp/rt-vllm.log 2>&1 &
+echo $! >/tmp/rt-vllm.pid
 
 # From desktop/ with the speech service already running on port 9041
 cargo build --locked --release -p rt-gateway --features voice-lab --bin rt-lab
@@ -278,6 +330,9 @@ export RT_LAB_TOKEN="$(cat ~/.rt-lab-token)" RT_GATEWAY_TOKEN="$(cat ~/.rt-lab-g
 export RT_QWEN_KEY="$(cat ~/.rt-qwen-key)"
 nohup target/release/rt-lab </dev/null >/tmp/rt-lab.log 2>&1 &
 ```
+
+See [Qwen serving and benchmarks](QWEN.md) for prerequisites and direct
+vLLM measurements using generated images.
 
 On the Mac, store the sandbox ID in `target/voice-lab-id` and port in
 `target/voice-lab-port`. Build the local display and click helper once
@@ -308,6 +363,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   model check also fails if Qwen answers the fresh screenshot question
   without calling `view_window`.
 - `lab/model_check.py` switches Qwen → Sol → Astra → Qwen and checks isolation.
+- `lab/qwen_effort_check.py` switches Qwen between low and no reasoning in
+  one browser conversation. It checks the actual model requests and requires
+  a native screenshot call to return `sharing_not_enabled`.
 - `lab/click_check.py` tests consent, stale frames, revocation and point-only
   behavior with a simulated display and mouse.
 - `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
@@ -320,8 +378,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   checks the timing log, simulated click receipt and an unrelated typed
   follow-up. It verifies fresh images on both first requests. Set
   `RT_ON_DEMAND=1` for the on-demand comparison. Set `RT_BENCH_MODEL` to
-  another offered OpenAI model, or `RT_ENDPOINT_MS=300` to test a shorter
-  pause. A posted click can still miss the target. The test checks the
+  another offered model, or `RT_ENDPOINT_MS=300` to test a shorter pause.
+  For Qwen set `RT_BENCH_MODEL=Qwen/Qwen4-35B-A3B` and
+  `RT_QWEN_EFFORT=none` or `low`. A posted click can still miss the target. The test checks the
   coordinates and rejects extra click attempts.
 - `lab/sentence_check.py` checks that Web Audio starts during a long model
   stream and before the final text delta.
