@@ -18,6 +18,7 @@ use lab_reply::{ReplyTuning, Request, TurnCapture};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     env, fs,
     process::Stdio,
     time::{Duration, Instant},
@@ -26,7 +27,7 @@ use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::JoinHandle,
     time::timeout,
 };
@@ -62,6 +63,8 @@ impl Default for Tuning {
         Self {
             tools: lab_tools::ToolSettings::default(),
             gate: Settings {
+                endpoint_ms: 350,
+                barge: true,
                 threshold: 0.45,
                 onset_ms: 160,
                 min_rms: 0.001,
@@ -219,6 +222,7 @@ async fn asr(key: &str) -> Result<Asr> {
 #[derive(Default)]
 struct Output {
     timing: Option<Timing>,
+    mute: Option<watch::Sender<bool>>,
     shared: bool,
     replies: Option<mpsc::Sender<Value>>,
     handle: Option<JoinHandle<()>>,
@@ -233,10 +237,84 @@ impl Drop for Output {
         }
     }
 }
+// Each confirmed pause owns its ASR socket until its final arrives. The
+// next utterance gets a different socket immediately, even during a tool.
+const MAX_WAITING: usize = 6;
+struct Finalizing {
+    input: Input,
+    committed: Instant,
+    socket: Asr,
+}
+
+struct Input {
+    timing: Timing,
+    text: String,
+    image: Option<String>,
+    shared: bool,
+    attach: bool,
+    capture: Option<TurnCapture>,
+    queued: Option<Instant>,
+    muted: bool,
+}
+impl Input {
+    fn frame(&mut self, frame: Value) {
+        if let Some(capture) = &mut self.capture {
+            if capture.frame.is_none() {
+                capture.frame = Some(frame);
+            }
+        }
+    }
+}
+
+async fn final_transcript(pending: &mut Finalizing) -> Option<String> {
+    let deadline = tokio::time::Instant::from_std(pending.committed + Duration::from_secs(8));
+    loop {
+        match tokio::time::timeout_at(deadline, pending.socket.next()).await {
+            Ok(Some(Ok(Frame::Text(raw)))) => {
+                let msg = serde_json::from_str::<Value>(&raw).ok()?;
+                if msg["type"] != "transcript" {
+                    return None;
+                }
+                if msg["final"] == true {
+                    return Some(msg["text"].as_str()?.trim().to_owned());
+                }
+            }
+            Ok(Some(Ok(Frame::Ping(_) | Frame::Pong(_)))) => (),
+            _ => return None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inbox {
+    finalizing: VecDeque<Finalizing>,
+    waiting: VecDeque<Input>,
+}
+impl Inbox {
+    fn len(&self) -> usize {
+        self.waiting.len() + self.finalizing.len()
+    }
+    fn inputs(&mut self) -> impl Iterator<Item = &mut Input> {
+        self.waiting
+            .iter_mut()
+            .chain(self.finalizing.iter_mut().map(|p| &mut p.input))
+    }
+}
+
+async fn request_capture(ws: &mut WebSocket, timing: Timing) -> Result<TurnCapture> {
+    let started = Instant::now();
+    post(ws, timing.at(started, "screen_request", json!({}))).await?;
+    post(ws, json!({"type":"turn_capture","turn":timing.turn})).await?;
+    Ok(TurnCapture {
+        started,
+        frame: None,
+    })
+}
+
 struct Session {
     sharing: bool,
     each_turn: bool,
-    capture: Option<TurnCapture>,
+    inbox: Inbox,
     turn: u64,
     cfg: Tuning,
     history: Vec<lab_reply::Turn>,
@@ -254,7 +332,6 @@ struct Session {
     samples_received: u64,
     vad: Vad,
     asr: Option<Asr>,
-    end: Option<(Instant, Timing)>,
     last: Instant,
     key: String,
 }
@@ -263,15 +340,42 @@ impl Session {
         self.sharing && self.each_turn && self.cfg.tools.view_window_enabled && self.image.is_none()
     }
 
-    async fn reset(&mut self, ws: &mut WebSocket) -> Result<()> {
-        self.capture = None;
+    async fn reset_mic(&mut self) -> Result<()> {
         self.raw.clear();
         self.asr = None;
-        if let Some((_, timing)) = self.end.take() {
-            post(ws, timing.now("interrupted", json!({"stage":"asr"}))).await?;
-        }
         self.gate.reset();
         self.vad.reset().await
+    }
+    async fn reset(&mut self, ws: &mut WebSocket) -> Result<()> {
+        let mut inbox = std::mem::take(&mut self.inbox);
+        for input in inbox.inputs() {
+            post(
+                ws,
+                input.timing.now(
+                    "interrupted",
+                    json!({"stage": if input.queued.is_some() {"queue"} else {"asr"}}),
+                ),
+            )
+            .await?;
+        }
+        self.reset_mic().await
+    }
+    async fn interrupt_voice(&mut self, ws: &mut WebSocket) -> Result<()> {
+        for prior in self.inbox.inputs() {
+            prior.muted = true;
+        }
+        if let Some(mute) = &self.output.mute {
+            if !mute.send_replace(true) {
+                if let Some(timing) = self.output.timing {
+                    post(ws, timing.now("voice_interrupted", json!({}))).await?;
+                }
+            }
+        }
+        if self.playing || self.output.handle.is_some() {
+            post(ws, json!({"type":"silence"})).await?;
+            self.playing = false;
+        }
+        Ok(())
     }
     async fn clear(&mut self, ws: &mut WebSocket) -> Result<()> {
         let prior = self.output.timing;
@@ -282,59 +386,81 @@ impl Session {
         }
         post(ws, json!({"type":"clear"})).await
     }
-    async fn begin(
+    async fn typed(
         &mut self,
         ws: &mut WebSocket,
         text: String,
         sample: bool,
-        from_mic: bool,
-        typed_capture: Option<Value>,
+        frame: Option<Value>,
     ) -> Result<()> {
-        let received = Instant::now();
         if text.trim().is_empty()
             || text.chars().count() > 2000
             || (self.image.is_some() && !sample && text.len() > 1024)
         {
-            if from_mic {
-                self.reset(ws).await?;
-            }
             return post(ws, json!({"type":"error","text":"Use a shorter question."})).await;
         }
-        let timing = if from_mic {
-            self.end.take().ok_or("No pending ASR turn")?.1
-        } else {
-            self.turn += 1;
-            Timing {
-                turn: self.turn,
-                source: if sample { "sample" } else { "typed" },
-                origin: received,
-            }
+        let received = Instant::now();
+        self.turn += 1;
+        let timing = Timing {
+            turn: self.turn,
+            source: if sample { "sample" } else { "typed" },
+            origin: received,
         };
-        // Speech capture began at the endpoint, while the recognizer was
-        // finalizing. Typed turns carry their capture in the same message.
-        let capture = if !sample && self.auto_capture() {
-            if from_mic {
-                self.capture.take()
-            } else {
-                Some(TurnCapture {
-                    started: received,
-                    frame: Some(typed_capture.unwrap_or(Value::Null)),
-                })
-            }
-        } else {
-            None
+        let shared = self.sharing && !sample;
+        let attach = !sample && self.auto_capture();
+        let input = Input {
+            timing,
+            text,
+            shared,
+            attach,
+            image: if sample { None } else { self.image.take() },
+            capture: attach.then(|| TurnCapture {
+                started: received,
+                frame: Some(frame.unwrap_or(Value::Null)),
+            }),
+            queued: None,
+            muted: false,
         };
         self.clear(ws).await?;
         self.reset(ws).await?;
-        post(ws, timing.at(received, "submitted", json!({}))).await?;
+        self.dispatch(ws, input).await
+    }
+
+    // Exactly one turn owns the tool channel and history. A later voice
+    // command waits only for that turn, never for playback on the laptop.
+    async fn dispatch(&mut self, ws: &mut WebSocket, input: Input) -> Result<()> {
+        let Input {
+            timing,
+            text,
+            image,
+            shared,
+            attach,
+            mut capture,
+            queued,
+            muted,
+        } = input;
+        let sample = timing.source == "sample";
+        let shared = self.sharing && shared;
+        let submitted = Instant::now();
+        let delay = queued.map_or(0, |t| submitted.duration_since(t).as_millis());
+        post(
+            ws,
+            timing.at(submitted, "submitted", json!({"queue_ms":delay})),
+        )
+        .await?;
         post(
             ws,
             json!({"type":"transcript","text":text,"turn":timing.turn,"source":timing.source}),
         )
         .await?;
-        let image = if sample { None } else { self.image.take() };
+        if !shared || !self.each_turn || !self.cfg.tools.view_window_enabled {
+            capture = None;
+        } else if attach && capture.is_none() {
+            // The previous action may have changed the desktop while waiting.
+            // Request a new image after the previous tool receipt.
+            capture = Some(request_capture(ws, timing).await?);
+        }
         let (send_reply, replies) = mpsc::channel(4);
-        let shared = self.sharing && !sample;
         let browser = lab_tools::Browser {
             sharing: shared,
             replies,
@@ -368,11 +494,13 @@ impl Session {
         };
         let (tx, rx) = mpsc::channel(24);
         let (done, result) = tokio::sync::oneshot::channel();
+        let (mute, voice) = watch::channel(muted);
         let handle = tokio::spawn(async move {
-            let _ = done.send(lab_reply::answer(req, browser, tx).await);
+            let _ = done.send(lab_reply::answer_with_voice(req, browser, tx, voice).await);
         });
         self.output = Output {
             timing: Some(timing),
+            mute: Some(mute),
             shared,
             replies: Some(send_reply),
             handle: Some(handle),
@@ -392,6 +520,7 @@ impl Session {
                 if selected.is_none()
                     || self.mic
                     || self.output.handle.is_some()
+                    || self.inbox.len() != 0
                     || self.image.is_some()
                 {
                     return post(ws, json!({"type":"model","model":self.model,"error":
@@ -415,12 +544,12 @@ impl Session {
                     )
                     .await;
                 }
-                if self.cfg.gate.barge && !cfg.gate.barge && self.playing {
-                    self.reset(ws).await?;
-                }
                 self.cfg = cfg;
                 if !self.auto_capture() {
-                    self.capture = None;
+                    for input in self.inbox.inputs() {
+                        input.attach = false;
+                        input.capture = None;
+                    }
                 }
                 self.trim_history();
                 post(ws, json!({"type":"settings","tuning":self.cfg})).await?;
@@ -438,25 +567,31 @@ impl Session {
             }
             "mic" => {
                 self.mic = active;
-                self.reset(ws).await?;
+                self.reset_mic().await?;
                 self.state(ws).await?
             }
             "playback" => {
                 self.playing = active;
-                if !self.cfg.gate.barge {
-                    self.reset(ws).await?
+                if !self.cfg.gate.barge && self.asr.is_none() {
+                    self.reset_mic().await?
                 }
             }
             "share" => {
                 let starting = active && !self.sharing;
                 if !active {
                     self.forget_view();
+                    if self.sharing {
+                        self.reset(ws).await?;
+                    }
                 }
                 self.sharing = active;
                 // Old tabs and clients without an explicit opt-in stay on demand.
                 self.each_turn = active && msg["each_turn"] == true;
                 if !self.each_turn {
-                    self.capture = None;
+                    for input in self.inbox.inputs() {
+                        input.attach = false;
+                        input.capture = None;
+                    }
                 }
                 if starting {
                     let mode = if self.each_turn {
@@ -475,12 +610,8 @@ impl Session {
                 // A frame can beat the ASR result or arrive while the model
                 // task is awaiting it. Never let a late frame supply a new turn.
                 let id = msg["turn"].as_u64();
-                if self.end.is_some_and(|(_, t)| Some(t.turn) == id) {
-                    if let Some(capture) = self.capture.as_mut() {
-                        if capture.frame.is_none() {
-                            capture.frame = Some(msg["capture"].take());
-                        }
-                    }
+                if let Some(input) = self.inbox.inputs().find(|i| Some(i.timing.turn) == id) {
+                    input.frame(msg["capture"].take());
                 } else if self
                     .output
                     .timing
@@ -507,11 +638,10 @@ impl Session {
                 post(ws, json!({"type":"image","active":self.image.is_some()})).await?
             }
             "text" | "sample" => {
-                self.begin(
+                self.typed(
                     ws,
                     msg["text"].as_str().unwrap_or_default().to_owned(),
                     msg["type"] == "sample",
-                    false,
                     msg.get_mut("capture").map(Value::take),
                 )
                 .await?
@@ -531,11 +661,12 @@ impl Session {
         self.samples_received = self
             .samples_received
             .saturating_add((bytes.len() / 4) as u64);
-        if !self.mic || self.end.is_some() || bytes.len() > 32768 || bytes.len() % 4 != 0 {
+        if !self.mic || bytes.len() > 32768 || bytes.len() % 4 != 0 {
             return Ok(());
         }
-        let busy = self.playing || self.output.handle.is_some();
-        if busy && !self.cfg.gate.barge {
+        // Playback is the only echo source. Thinking, tools and ASR finals
+        // must never suspend the mic or force a higher onset threshold.
+        if self.playing && !self.cfg.gate.barge && self.asr.is_none() {
             return Ok(());
         }
         self.raw.extend(bytes);
@@ -544,7 +675,7 @@ impl Session {
             let p = self.vad.predict(&chunk).await?;
             post(ws, json!({"type":"level","prob":p})).await?;
             let mut s = self.cfg.gate.clone();
-            if busy {
+            if self.playing && self.asr.is_none() {
                 s.onset_ms = self.cfg.extra.barge_ms;
                 s.threshold = self.cfg.extra.barge_threshold
             }
@@ -553,8 +684,8 @@ impl Session {
             for ev in events {
                 match ev {
                     Event::Start => {
-                        if busy {
-                            self.clear(ws).await?
+                        if self.cfg.gate.barge {
+                            self.interrupt_voice(ws).await?
                         }
                         self.asr = Some(asr(&self.key).await?);
                         post(ws, json!({"type":"state","state":"Transcribing"})).await?;
@@ -569,7 +700,7 @@ impl Session {
                         }
                     }
                     Event::Commit { quiet_ms } => {
-                        if let Some(a) = &mut self.asr {
+                        if let Some(mut a) = self.asr.take() {
                             a.send(Frame::Text(
                                 r#"{"type":"input_audio_buffer.commit","segment":1}"#.into(),
                             ))
@@ -581,7 +712,6 @@ impl Session {
                                 source: "speech",
                                 origin: detected - Duration::from_millis(quiet_ms.into()),
                             };
-                            self.end = Some((committed, timing));
                             let sample_end = self.samples_received.saturating_sub(
                                 (self.raw.len() / 4) as u64 + u64::from(quiet_ms) * 16,
                             );
@@ -598,17 +728,37 @@ impl Session {
                                 "quiet_ms": quiet_ms, "reason": if quiet_ms >= s.endpoint_ms {"silence"} else {"limit"}
                             }))).await?;
                             post(ws, timing.at(committed, "asr_commit", json!({}))).await?;
-                            if self.auto_capture() {
-                                let started = Instant::now();
-                                self.capture = Some(TurnCapture {
-                                    started,
-                                    frame: None,
-                                });
-                                post(ws, timing.at(started, "screen_request", json!({}))).await?;
-                                post(ws, json!({"type":"turn_capture","turn":timing.turn})).await?;
+                            self.vad.reset().await?;
+                            if self.inbox.len() >= MAX_WAITING {
+                                post(ws, timing.now("error", json!({"stage":"queue"}))).await?;
+                                post(ws, json!({"type":"error","turn":timing.turn,"text":"Six voice requests are waiting. This one was not submitted."})).await?;
+                                continue;
                             }
-                            self.raw.clear();
-                            return Ok(());
+                            let attach = self.auto_capture();
+                            let capture = if attach
+                                && self.output.handle.is_none()
+                                && self.inbox.len() == 0
+                            {
+                                Some(request_capture(ws, timing).await?)
+                            } else {
+                                None
+                            };
+                            self.inbox.finalizing.push_back(Finalizing {
+                                committed,
+                                socket: a,
+                                input: Input {
+                                    timing,
+                                    text: String::new(),
+                                    image: self.image.take(),
+                                    shared: self.sharing,
+                                    attach,
+                                    capture,
+                                    muted: false,
+                                    queued: None,
+                                },
+                            });
+                            // Keep the unprocessed tail of this mic callback.
+                            // Gate::feed has reset and can detect the next onset.
                         }
                     }
                 }
@@ -616,60 +766,101 @@ impl Session {
         }
         Ok(())
     }
-    async fn recognition(&mut self, ws: &mut WebSocket, m: Value) -> Result<()> {
-        if m["type"] != "transcript" {
-            if let Some((_, timing)) = self.end.take() {
-                post(ws, timing.now("error", json!({"stage":"asr"}))).await?;
+
+    async fn partial(
+        &mut self,
+        ws: &mut WebSocket,
+        frame: Option<std::result::Result<Frame, tokio_tungstenite::tungstenite::Error>>,
+    ) -> Result<()> {
+        let msg = match frame {
+            Some(Ok(Frame::Text(raw))) => serde_json::from_str::<Value>(&raw).ok(),
+            Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => return Ok(()),
+            _ => None,
+        };
+        if let Some(m) = msg.filter(|m| m["type"] == "transcript" && m["final"] == false) {
+            if self.last.elapsed().as_millis() >= self.cfg.extra.partial_interval_ms as u128 {
+                self.last = Instant::now();
+                post(ws, json!({"type":"partial","text":m["text"]})).await?;
             }
-            self.reset(ws).await?;
+        } else {
+            self.reset_mic().await?;
+            post(ws,json!({"type":"error","text":"Speech recognition stopped. Please repeat that request."})).await?;
+            self.state(ws).await?;
+        }
+        Ok(())
+    }
+
+    async fn recognition(&mut self, ws: &mut WebSocket, text: Option<String>) -> Result<()> {
+        let Finalizing {
+            mut input,
+            committed,
+            ..
+        } = self.inbox.finalizing.pop_front().unwrap();
+        let timing = input.timing;
+        let Some(text) = text else {
+            post(ws, timing.now("error", json!({"stage":"asr"}))).await?;
             post(
                 ws,
-                json!({"type":"error","text":"Recognition failed. Try again."}),
+                json!({"type":"error","turn":timing.turn,"text":"Recognition failed. Try again."}),
+            )
+            .await?;
+            return self.state(ws).await;
+        };
+        let now = Instant::now();
+        let delay = now.duration_since(committed).as_millis();
+        post(
+            ws,
+            timing.at(now, "asr_final", json!({"duration_ms":delay})),
+        )
+        .await?;
+        post(
+            ws,
+            json!({"type":"metrics","turn":timing.turn,"values":{"Final wait (ms)":delay}}),
+        )
+        .await?;
+        if text.chars().filter(|c| c.is_alphanumeric()).count() < self.cfg.extra.min_chars
+            || matches!(
+                text.to_ascii_lowercase().as_str(),
+                "[blank_audio]" | "[silence]" | "(silence)" | "[music]"
+            )
+        {
+            post(
+                ws,
+                timing.now("done", json!({"status":"ignored_transcript"})),
             )
             .await?;
             return self.state(ws).await;
         }
-        let text = m["text"].as_str().unwrap_or("").trim();
-        if m["final"] == true {
-            let Some((commit, timing)) = self.end else {
-                return Ok(());
-            };
-            let now = Instant::now();
-            let delay = now.duration_since(commit).as_millis();
+        if text.chars().count() > 2000 || (input.image.is_some() && text.len() > 1024) {
+            post(ws, timing.now("error", json!({"stage":"asr"}))).await?;
             post(
                 ws,
-                timing.at(now, "asr_final", json!({"duration_ms":delay})),
+                json!({"type":"error","turn":timing.turn,"text":"Use a shorter question."}),
             )
             .await?;
-            post(
-                ws,
-                json!({"type":"metrics","values":{"Final wait (ms)":delay}}),
-            )
-            .await?;
-            if text.chars().filter(|c| c.is_alphanumeric()).count() >= self.cfg.extra.min_chars
-                && !matches!(
-                    text.to_ascii_lowercase().as_str(),
-                    "[blank_audio]" | "[silence]" | "(silence)" | "[music]"
-                )
-            {
-                self.begin(ws, text.to_owned(), false, true, None).await?;
-            } else {
-                self.end = None;
-                post(
-                    ws,
-                    timing.now("done", json!({"status":"ignored_transcript"})),
-                )
-                .await?;
-                self.reset(ws).await?;
-                post(ws, json!({"type":"partial","text":""})).await?;
-                self.state(ws).await?;
-            }
-        } else if self.last.elapsed().as_millis() >= self.cfg.extra.partial_interval_ms as u128 {
-            self.last = Instant::now();
-            post(ws, json!({"type":"partial","text":text})).await?;
+            return self.state(ws).await;
         }
-        Ok(())
+        input.text = text;
+        if self.output.handle.is_some() {
+            input.queued = Some(now);
+            input.capture = None;
+            post(
+                ws,
+                timing.now("queued", json!({"position":self.inbox.waiting.len()+1})),
+            )
+            .await?;
+            post(
+                ws,
+                json!({"type":"queued","turn":timing.turn,"text":input.text}),
+            )
+            .await?;
+            self.inbox.waiting.push_back(input);
+            Ok(())
+        } else {
+            self.dispatch(ws, input).await
+        }
     }
+
     fn trim_history(&mut self) {
         lab_reply::trim_history(
             &mut self.history,
@@ -708,8 +899,12 @@ impl Session {
                 .await?
             }
         }
+        let turn = self.output.timing.map(|t| t.turn);
         self.output = Output::default();
-        post(ws, json!({"type":"answer_done"})).await?;
+        post(ws, json!({"type":"answer_done","turn":turn})).await?;
+        if let Some(input) = self.inbox.waiting.pop_front() {
+            return self.dispatch(ws, input).await;
+        }
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
@@ -724,15 +919,14 @@ impl Session {
                     _ => break,
                 },
                 frame = async { self.asr.as_mut().unwrap().next().await }, if self.asr.is_some() => {
-                    let m = match frame {
-                        Some(Ok(Frame::Text(raw))) => serde_json::from_str(&raw)?,
-                        Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => continue,
-                        _ => Value::Null,
-                    };
-                    self.recognition(ws, m).await?;
+                    self.partial(ws, frame).await?;
+                },
+                text = async { final_transcript(self.inbox.finalizing.front_mut().unwrap()).await }, if !self.inbox.finalizing.is_empty() => {
+                    self.recognition(ws, text).await?;
                 },
                 item = async { self.output.receiver.as_mut().unwrap().recv().await }, if self.output.receiver.is_some() => {
                     match item {
+                        Some(Message::Binary(_)) if self.output.mute.as_ref().is_some_and(|m| *m.borrow()) => (),
                         Some(message) => timeout(Duration::from_secs(4), ws.send(message)).await??,
                         None => self.finish(ws).await?,
                     }
@@ -777,7 +971,7 @@ async fn upgrade(
                 let mut s = Session {
                     sharing: false,
                     each_turn: false,
-                    capture: None,
+                    inbox: Inbox::default(),
                     turn: 0,
                     cfg: Tuning::default(),
                     history: vec![],
@@ -790,7 +984,6 @@ async fn upgrade(
                     samples_received: 0,
                     vad,
                     asr: None,
-                    end: None,
                     last: Instant::now(),
                     key: app.gateway,
                     chat_key: app.chat_key,

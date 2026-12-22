@@ -9,10 +9,12 @@
   const sources = {speech:"Speech", typed:"Typed", sample:"Sample"};
   const labels = {
     speech_end:"Last voiced frame (est.)", endpoint:"End detected", asr_commit:"Audio committed",
-    asr_final:"Final transcript", submitted:"Turn submitted", model_request:"Model request",
+    asr_final:"Final transcript",
+    queued:"Waiting for previous turn", submitted:"Turn submitted", model_request:"Model request",
     screen_request:"Screenshot requested", screen_attached:"Screenshot attached",
     first_event:"First stream event", first_delta:"First token", tool_ready:"Full call",
     model_complete:"Model response complete", tool_dispatch:"Tool dispatch", tool_result:"Result",
+    sentence_ready:"Sentence ready for speech", voice_interrupted:"Voice reply muted",
     first_audio:"First audio", audio_complete:"Audio complete", interrupted:"Interrupted",
     done:"Turn complete", error:"Error"
   };
@@ -31,6 +33,11 @@
     }
     if (e.event === "endpoint") name += e.reason === "limit" ? " · duration limit" :
       Number.isFinite(e.quiet_ms) ? " · " + time(e.quiet_ms) + " quiet" : "";
+    if (e.event === "sentence_ready" && Number.isSafeInteger(e.sentence)) {
+      const kind = e.reason === "length" ? "Length limit" : e.reason === "tail" ? "End of reply" : "Sentence end";
+      name = "Voice chunk " + e.sentence + " ready · " + kind;
+    }
+    if (e.event === "submitted" && e.queue_ms > 0) name += " · waited " + time(e.queue_ms);
     if (e.event === "first_delta" && e.kind) name += " · " + e.kind;
     if (e.event === "model_complete" && Number.isInteger(e.calls)) name += e.calls === 0 ? (e.round > 1 ? " · No further calls" : " · No tool calls") : " · " + e.calls + (e.calls === 1 ? " call" : " calls");
     if (e.event === "tool_result" && e.input_posted) name = "Click acknowledged";
@@ -65,6 +72,7 @@
       if (event === "endpoint") stages["End detection"] = ms;
       if (event === "asr_commit") submitted = ms;
       if (event === "asr_final" && submitted != null) stages["Final ASR"] = ms - submitted;
+      if (event === "submitted" && row.event.queue_ms > 0) stages["Queue"] = row.event.queue_ms;
       if (event === "screen_attached" && row.event.wait_ms > 0) stages["Screen wait"] = row.event.wait_ms;
       if (event === "model_request") model = ms;
       if (event === "model_complete" && model != null) {
@@ -100,7 +108,8 @@
       }
     } else {
       if (turn.rows.length >= 256) return;
-      const parallel = e.event === "first_audio" || e.event === "audio_complete" || e.event === "screen_request";
+      const parallel = ["screen_request","sentence_ready","voice_interrupted",
+        "first_audio","audio_complete"].includes(e.event);
       // A final "done" may be waiting on the voice queue after all tools
       // have completed. Don't blame that wait on the last model response.
       const terminal = ["done","interrupted","error"].includes(e.event);

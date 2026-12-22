@@ -7,9 +7,32 @@ Kokoro-82M runs in a Python PyTorch worker on CUDA. The Rust audio
 gateway on port 9041 serves both. A separate Python Silero worker estimates
 speech activity on CPU. Rust manages the streaming audio, turn boundaries,
 interruptions, conversation history, tool calls and speech playback queue.
-The browser sends final typed text or microphone audio to the lab. A voice
-turn reaches the selected model after transcription finishes. Rust queues
-completed phrases for Kokoro while the model continues generating.
+The browser sends typed text or microphone audio to the lab. Whisper can
+show partial transcripts during speech. Only the final transcript goes to
+the selected chat model. Each completed sentence goes straight to Kokoro
+while generation continues. The **First phrase** and **Later phrases**
+limits also break up long stretches without punctuation. The browser starts
+Web Audio on the first buffer and schedules later buffers in order.
+
+## Speaking while the agent works
+
+- **Speech detection → End of speech** defaults to 350 ms. Silero checks
+  32 ms frames, so 352 ms of detected silence normally ends a request.
+  Increase it if pauses inside a sentence split your request. A pause is
+  an acoustic boundary, with no second model judging whether you are done.
+- You can start the next instruction while Whisper finalizes the previous
+  one, the model streams or a tool runs. The lab handles model and tool
+  turns in order. If one is busy, the next transcript appears as **Queued**.
+  Up to six spoken requests can be finalizing or waiting. Further requests
+  show an error. **Timing** shows how long a turn spent waiting.
+- **Interrupt voice replies** is on by default. Speaking over a reply silences
+  the older voice. Its tool calls continue and their results enter history.
+  With interruption off, new speech detection pauses during audio playback
+  and the configured echo tail. An utterance already underway keeps recording.
+  Saved settings and restored tab drafts override these defaults.
+- **Stop** or **Esc** cancels active and queued work, mutes the mic and ends
+  sharing. It cannot undo a click already sent. Sending typed text or playing
+  a voice sample also replaces pending work.
 
 **Chat model** starts with Qwen4. With a server-side `OPENAI_API_KEY_RT`,
 you can also select GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol, GPT-6.3 Astra
@@ -45,7 +68,9 @@ their own calls. An answer without a screenshot may be mistaken. Check
   If you choose an OpenAI model, it receives the image with your words in the
   first request. See the thumbnail in chat or the attachment in **Raw trace**.
   The browser captures typed turns on Send. For speech, capture begins at
-  end detection and overlaps final transcription. A rejected transcript
+  end detection and overlaps final transcription when the agent is free.
+  A waiting turn takes its screenshot after the previous turn finishes so
+  it can see changes made by the first action. A rejected transcript
   discards the pending image on Prime without sending it to the chat model.
   Voice samples skip capture.
 - Uncheck **Attach every turn** to return to on-demand capture. The
@@ -180,7 +205,8 @@ coordinates. A clean trial requires one click attempt within the test's
 coordinate tolerance and a successful follow-up. Nano requested another
 screenshot in all five trials. It failed two coordinate checks and retried
 in one trial whose final coordinates were unrecorded. A shorter silence
-threshold can split a real speaker's turn. The lab default remains 530 ms.
+threshold can split a real speaker's turn. These trials predate the change
+of the lab default from 530 to 350 ms.
 
 ### GPT-6 comparison and back-to-back commands
 
@@ -197,14 +223,31 @@ extra model requests. All 15 simulated clicks passed.
 | GPT-6.2 Sol | 788 ms | 0/5 | 1,427 ms |
 
 Single-command latency does not measure whether a second instruction
-survives. In one Luna replay per condition, the lab heard “Click the blue
+survives. Before queueing, in one Luna replay per condition the lab heard “Click the blue
 Save button once” followed by “Now click the red Cancel button once.”
 With a 600 ms gap and interruptions enabled, both were transcribed but
 the second canceled the first before its click. With interruptions disabled
 only Save was transcribed and clicked. At 1,800 ms with interruptions on,
 the fake mouse recorded both clicks, although the first turn was interrupted
-before a click receipt appeared in the server log. These are individual
-observations. The lab has no queue for independent spoken requests.
+before a click receipt appeared in the server log.
+
+### Continuous listening and sentence playback, December 22, 2026
+
+In Chromium on Prime, the same generated commands 600 ms apart produced
+one Save and one Cancel receipt in order with both Sol and Luna, once with
+interruptions on and once with them off. All eight simulated clicks hit
+the expected buttons. Holding the first simulated click open until the
+second transcript arrived also passed with Sol. Turn two requested a fresh
+screen after turn one finished. A separate Stop test canceled the held
+click and the queued command. These tests used synthetic audio and pixels.
+
+In a ten-sentence Sol replay on the deployed lab, the first sentence reached
+the voice queue 632 ms after typed submission. The first audio reached the
+server at 749 ms and the model finished at 2,029 ms. Chromium's Web Audio
+clock showed playback underway 1,060 ms before model completion. This is
+one observation in a remote browser, excluding laptop transport and speaker
+latency. A separate generated question spoken during a voice sample stopped
+playback and got a new spoken response without restarting the mic.
 
 ## Running on Prime
 
@@ -277,12 +320,16 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   checks the timing log, simulated click receipt and an unrelated typed
   follow-up. It verifies fresh images on both first requests. Set
   `RT_ON_DEMAND=1` for the on-demand comparison. Set `RT_BENCH_MODEL` to
-  another offered OpenAI model, or `RT_ENDPOINT_MS=350` to test a shorter
+  another offered OpenAI model, or `RT_ENDPOINT_MS=300` to test a shorter
   pause. A posted click can still miss the target. The test checks the
   coordinates and rejects extra click attempts.
-- `lab/sequence_probe.py` replays two generated commands on a fake display
-  and prints transcripts, interruptions, tool results and simulated clicks.
-  Set `RT_BENCH_MODEL` to change the default of GPT-6 Luna.
+- `lab/sentence_check.py` checks that Web Audio starts during a long model
+  stream and before the final text delta.
+- `lab/barge_check.py` speaks through a fake microphone during playback and
+  verifies the sample stops and a spoken response follows.
+- `lab/sequence_probe.py` replays two generated commands on a fake display,
+  verifies both click receipts in order, forces a queued turn, and checks
+  Stop clears the queue. Set `RT_BENCH_MODEL` to change the default of Sol.
 - `lab/reload_check.py` tests reconnect, three Chrome reloads, the lab refresh button,
   the selected model and end-of-speech setting, and an unauthenticated tab.
   It requires the API model picker but makes no model requests.

@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Frame};
 
 pub struct TurnCapture {
@@ -89,43 +89,113 @@ async fn metric(out: &Output, start: Instant, name: &str) -> Result<(), String> 
     .await
 }
 
-// Flush a complete sentence while the text model continues decoding.
-async fn flush(
-    buf: &mut String,
-    tx: &mpsc::Sender<String>,
-    end: bool,
-    first: &mut bool,
-    tuning: &ReplyTuning,
-) -> Result<(), String> {
-    loop {
-        let limit = if *first {
-            tuning.first_phrase_chars
-        } else {
-            tuning.phrase_chars
-        } as usize;
-        let next = buf.char_indices().enumerate().find_map(|(index, (at, c))| {
-            let after = at + c.len_utf8();
-            let stop = match c {
-                '.' => buf[after..].starts_with(char::is_whitespace) || (end && after == buf.len()),
-                '!' | '?' | '\n' | '。' | '！' | '？' => true,
-                _ => false,
-            };
-            if stop || (index >= limit && c.is_whitespace()) || index >= 2 * limit {
-                Some(after)
-            } else {
-                None
-            }
-        });
-        let Some(n) = next.or_else(|| (end && !buf.is_empty()).then_some(buf.len())) else {
-            return Ok(());
+// The model often emits a final period in its own delta. Start voice on
+// that delta, retaining ambiguous decimals, initials and abbreviations.
+fn period_ends_sentence(before: &str, after: &str, end: bool) -> bool {
+    let after = after.trim_start_matches(['"', '”', '’', '\'', ')', ']', '*']);
+    if after.is_empty() && end {
+        return true;
+    }
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+        return false;
+    }
+    if after.is_empty() && before.ends_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let word = before
+        .split_whitespace()
+        .next_back()
+        .unwrap_or("")
+        .trim_start_matches(['"', '“', '‘', '\'', '(', '[', '*']);
+    let initial = |part: &str| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic();
+    if word.split('.').all(initial) {
+        return false;
+    }
+    !matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "prof" | "jr" | "sr" | "st" | "vs" | "fig"
+    )
+}
+
+fn next_phrase(buf: &str, limit: usize, end: bool) -> Option<(usize, &'static str)> {
+    for (index, (at, c)) in buf.char_indices().enumerate() {
+        let after = at + c.len_utf8();
+        let stop = match c {
+            '.' => period_ends_sentence(&buf[..at], &buf[after..], end),
+            '!' | '?' | '\n' | '。' | '！' | '？' | '…' => true,
+            _ => false,
         };
-        let text = buf.drain(..n).collect::<String>();
-        if !text.trim().is_empty() {
-            *first = false;
-            tx.send(text.trim().to_owned())
-                .await
-                .map_err(|_| "Voice stopped")?;
+        if stop {
+            let rest = buf[after..].trim_start_matches([
+                '?', '!', '.', '…', '！', '？', '"', '”', '’', '\'', ')', ']', '*',
+            ]);
+            return Some((buf.len() - rest.len(), "punctuation"));
         }
+        if (index >= limit && c.is_whitespace()) || index >= 2 * limit {
+            return Some((after, "length"));
+        }
+    }
+    (end && !buf.is_empty()).then_some((buf.len(), "tail"))
+}
+
+struct SpeechQueue {
+    tx: Option<mpsc::Sender<String>>,
+    sent: usize,
+}
+
+impl SpeechQueue {
+    fn new(tx: mpsc::Sender<String>) -> Self {
+        Self {
+            tx: Some(tx),
+            sent: 0,
+        }
+    }
+
+    async fn flush(
+        &mut self,
+        buf: &mut String,
+        end: bool,
+        req: &Request,
+        out: &Output,
+    ) -> Result<(), String> {
+        while let Some(tx) = &self.tx {
+            let limit = if self.sent == 0 {
+                req.tuning.first_phrase_chars
+            } else {
+                req.tuning.phrase_chars
+            } as usize;
+            let Some((n, reason)) = next_phrase(buf, limit, end) else {
+                break;
+            };
+            let phrase = buf.drain(..n).collect::<String>();
+            let text = phrase.trim();
+            if !text.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            // Voice is optional for a conversation. A muted or overloaded
+            // synthesizer must never block tool dispatch or discard history.
+            match tx.try_send(text.to_owned()) {
+                Ok(()) => {
+                    self.sent += 1;
+                    post(
+                        out,
+                        req.timing.now(
+                            "sentence_ready",
+                            json!({
+                                "sentence":self.sent, "chars":text.chars().count(), "reason":reason
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => self.tx = None,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.tx = None;
+                    post(out, json!({"type":"note","text":"Voice queue full. The rest of this reply will appear in chat."})).await?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -363,11 +433,11 @@ async fn generate_at(
     tx: mpsc::Sender<String>,
     start: Instant,
 ) -> Result<Turn, String> {
-    let mut first = true;
+    let mut voice = SpeechQueue::new(tx);
     let mut turn = Turn::default();
     if req.sample {
         let mut sample = req.text.clone();
-        flush(&mut sample, &tx, true, &mut first, &req.tuning).await?;
+        voice.flush(&mut sample, true, req, out).await?;
         return Ok(turn);
     }
     let live_frame = automatic_frame(req, browser, out).await?;
@@ -569,7 +639,7 @@ async fn generate_at(
                     text.push_str(content);
                     post(out, json!({"type":"delta","text":content})).await?;
                     speech.push_str(content);
-                    flush(&mut speech, &tx, false, &mut first, &req.tuning).await?;
+                    voice.flush(&mut speech, false, req, out).await?;
                 }
             }
         }
@@ -623,7 +693,7 @@ async fn generate_at(
             ),
         )
         .await?;
-        flush(&mut speech, &tx, true, &mut first, &req.tuning).await?;
+        voice.flush(&mut speech, true, req, out).await?;
         if calls.is_empty() {
             if text.is_empty() {
                 return Err("The model returned no text or tool calls.".into());
@@ -775,7 +845,25 @@ async fn speak(
     metric(out, start, "Audio complete (ms)").await
 }
 
-pub async fn answer(request: Request, browser: Browser, emit: Output) -> Result<Turn, String> {
+// Dropping speak closes only this turn's voice socket and pending phrases.
+// The model stream and the browser tool channel continue independently.
+async fn voice_until_muted(
+    muted: &mut watch::Receiver<bool>,
+    voice: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    tokio::select! {
+        biased;
+        _ = muted.wait_for(|m| *m) => Ok(()),
+        result = voice => result,
+    }
+}
+
+pub async fn answer_with_voice(
+    request: Request,
+    browser: Browser,
+    emit: Output,
+    mut muted: watch::Receiver<bool>,
+) -> Result<Turn, String> {
     if !request.tuning.valid() || !request.tools.valid() {
         return Err("Invalid reply settings".into());
     }
@@ -783,13 +871,22 @@ pub async fn answer(request: Request, browser: Browser, emit: Output) -> Result<
         return Err("Invalid text length".into());
     }
     let start = Instant::now();
-    let (tx, rx) = mpsc::channel(16);
-
+    let (tx, rx) = mpsc::channel(128);
+    let voice = async {
+        let result = voice_until_muted(&mut muted, speak(&request, &emit, rx, start)).await;
+        match result {
+            Err(reason) if !request.sample => {
+                post(
+                    &emit,
+                    json!({"type":"note","text":format!("{reason}. Continuing in chat.")}),
+                )
+                .await
+            }
+            other => other,
+        }
+    };
     let turn = async {
-        let (answer, ()) = tokio::try_join!(
-            generate(browser, &request, &emit, tx, start),
-            speak(&request, &emit, rx, start)
-        )?;
+        let (answer, ()) = tokio::try_join!(generate(browser, &request, &emit, tx, start), voice)?;
         Ok(answer)
     };
     tokio::select! {
@@ -1048,6 +1145,7 @@ mod tests {
                 "model_request",
                 "first_event",
                 "first_delta",
+                "sentence_ready",
                 "model_complete"
             ]
         );
@@ -1098,23 +1196,168 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sentence_enters_voice_before_the_next_model_token() {
+        use axum::{body::Body, routing::post, Router};
+        use futures_util::stream;
+        use std::{convert::Infallible, sync::Arc};
+        use tokio::sync::Notify;
+
+        // The model cannot finish until the test receives the first sentence.
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let gate = gate.clone();
+                async move {
+                    let delta = |text: &str| {
+                        format!(
+                            "data: {}\n\n",
+                            json!({"choices":[{"delta":{"content":text}}]})
+                        )
+                    };
+                    let head = delta("Already listening") + &delta(".");
+                    let tail = delta(" Still listening! Last fragment") + "data: [DONE]\n\n";
+                    Body::from_stream(
+                        stream::once(async move { Ok::<_, Infallible>(head) }).chain(stream::once(
+                            async move {
+                                gate.notified().await;
+                                Ok::<_, Infallible>(tail)
+                            },
+                        )),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (out, mut wire) = mpsc::channel(64);
+        let (_, replies) = mpsc::channel(2);
+        let mut browser = Browser {
+            sharing: false,
+            replies,
+        };
+        let req = request();
+        let (tx, mut rx) = mpsc::channel(4);
+        let generation = generate_at(&endpoint, &mut browser, &req, &out, tx, Instant::now());
+        let voice = async {
+            assert_eq!(rx.recv().await.unwrap(), "Already listening.");
+            let mut seen = false;
+            while let Ok(Message::Text(raw)) = wire.try_recv() {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                assert_ne!(event["event"], "model_complete");
+                if event["event"] == "sentence_ready" {
+                    assert_eq!(event["sentence"], 1);
+                    assert!(!raw.contains("listening"));
+                    seen = true;
+                }
+            }
+            assert!(seen);
+            release.notify_one();
+            assert_eq!(rx.recv().await.unwrap(), "Still listening!");
+            assert_eq!(rx.recv().await.unwrap(), "Last fragment");
+            assert!(rx.recv().await.is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (result, ()) = tokio::join!(generation, voice);
+            let turn = result.unwrap();
+            assert_eq!(
+                turn.messages[1]["content"],
+                "Already listening. Still listening! Last fragment"
+            );
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn voice_mute_discards_current_audio_and_leaves_generation_usable() {
+        let (tx, mut rx) = mpsc::channel(3);
+        let (out, _wire) = mpsc::channel(8);
+        let (mute, mut muted) = watch::channel(false);
+        let mut voice = SpeechQueue::new(tx);
+        let req = request();
+        let mut text = String::from("First sentence. Second sentence.");
+        voice.flush(&mut text, false, &req, &out).await.unwrap();
+        voice_until_muted(&mut muted, async move {
+            assert_eq!(rx.recv().await.unwrap(), "First sentence.");
+            mute.send(true).unwrap();
+            std::future::pending().await
+        })
+        .await
+        .unwrap();
+        text.push_str("The model is still generating.");
+        voice.flush(&mut text, true, &req, &out).await.unwrap();
+        assert!(voice.tx.is_none());
+        assert_eq!(voice.sent, 2);
+    }
+
+    #[tokio::test]
+    async fn stalled_voice_does_not_hold_the_model_stream() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (out, mut wire) = mpsc::channel(4);
+        let mut queue = SpeechQueue::new(tx);
+        let req = request();
+        let mut text = String::from("First. Second. Third.");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            queue.flush(&mut text, false, &req, &out),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "First.");
+        assert!(queue.tx.is_none());
+        assert_eq!(queue.sent, 1);
+        let _ = wire.try_recv().unwrap();
+        let Message::Text(note) = wire.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(note.contains("Voice queue full"));
+    }
+
+    #[tokio::test]
+    async fn split_titles_decimals_and_acronyms_survive_delta_boundaries() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let (out, _wire) = mpsc::channel(4);
+        let mut voice = SpeechQueue::new(tx);
+        let req = request();
+        let mut buf = String::new();
+        for delta in ["Dr.", " Hill spent 3.", "14 U.", "S.", " dollars"] {
+            buf.push_str(delta);
+            voice.flush(&mut buf, false, &req, &out).await.unwrap();
+            assert!(rx.try_recv().is_err());
+        }
+        buf.push_str(". “Ready?” Yes!");
+        voice.flush(&mut buf, false, &req, &out).await.unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "Dr. Hill spent 3.14 U.S. dollars.");
+        assert_eq!(rx.try_recv().unwrap(), "“Ready?”");
+        assert_eq!(rx.try_recv().unwrap(), "Yes!");
+        assert!(buf.is_empty());
+    }
+
+    #[tokio::test]
     async fn phrase_cutoffs_are_distinct_and_keep_decimals_intact() {
         let (tx, mut rx) = mpsc::channel(8);
-        let t = ReplyTuning {
+        let mut req = request();
+        req.tuning = ReplyTuning {
             first_phrase_chars: 12,
             phrase_chars: 24,
             ..Default::default()
         };
         let mut buf = "One two three four five six ".to_owned();
-        let mut first = true;
-        flush(&mut buf, &tx, false, &mut first, &t).await.unwrap();
+        let (out, _wire) = mpsc::channel(8);
+        let mut voice = SpeechQueue::new(tx);
+        voice.flush(&mut buf, false, &req, &out).await.unwrap();
         assert_eq!(rx.try_recv().unwrap(), "One two three");
         assert!(rx.try_recv().is_err());
         buf.push_str("3.");
-        flush(&mut buf, &tx, false, &mut first, &t).await.unwrap();
+        voice.flush(&mut buf, false, &req, &out).await.unwrap();
         assert!(rx.try_recv().is_err());
         buf.push_str("14. Done!");
-        flush(&mut buf, &tx, false, &mut first, &t).await.unwrap();
+        voice.flush(&mut buf, false, &req, &out).await.unwrap();
         assert_eq!(rx.try_recv().unwrap(), "four five six 3.14.");
         assert_eq!(rx.try_recv().unwrap(), "Done!");
     }

@@ -4,8 +4,11 @@
   let token = "";
   const $ = id => document.getElementById(id);
   const defaults = ["af_heart", "af_bella", "af_sarah", "af_sky", "am_michael", "am_adam"];
-  let socket, ready = false, state = "", partial, answer, stream, processor, micSource;
-  let pendingSample, sampleEcho, finalWait = false;
+  let socket, ready = false, state = "", partial = "", answer, stream, processor, micSource;
+  let pendingSample, sampleEcho, hearing = false, voiceMuted = false;
+  // A turn can be transcribing while the preceding one is still using tools.
+  // Only an actually dispatched transcript owns chat, clicks and speech output.
+  const waiting = new Map();
   let starting = false, micEpoch = 0, turnEpoch = 0, audio, allowAudio = true, playback = false, until = 0, tail;
   let image = "", queued = false, captureStream, imageEpoch = 0, capturing = false;
   let tools = false, sharing, point, pendingMarker;
@@ -17,14 +20,26 @@
   let captureSupported = false, captureTag = 0, turnPhotoHost;
   const sources = new Set();
   const connected = () => ready && socket?.readyState === WebSocket.OPEN;
+  const pauseMic = () => playback && !$("barge").checked && !hearing;
 
   // Match the last voiced sample on Prime to the mic callback on this Mac.
   // Only sample counts and local monotonic times are retained, never PCM.
   let micSamples = 0, typedAt;
   const micTimes = [], localStart = new Map(), operations = new Map();
   function timing(msg) {
-    if (sharing?.pending && ["done","error","interrupted"].includes(msg.event)) {
-      for (const [tag,still] of sharing.pending) {
+    if (msg.event === "endpoint" && msg.source === "speech") {
+      hearing = false;
+      waiting.set(msg.turn,{text:partial});
+      partial = "";
+      renderInbox();
+      refresh();
+    }
+    if (["done","error","interrupted"].includes(msg.event)) {
+      if (waiting.delete(msg.turn)) {
+        renderInbox();
+        refresh();
+      }
+      for (const [tag,still] of sharing?.pending || []) {
         if (still.turn === msg.turn) sharing.pending.delete(tag);
       }
     }
@@ -76,7 +91,7 @@
   function refresh() {
     const online = connected() && !switching;
     const locked = starting || stream ? "Mute the mic to switch." :
-      turnBusy ? "Wait for this turn or press Stop to switch." :
+      turnBusy || waiting.size ? "Wait for this turn or press Stop to switch." :
       image || capturing ? "Send or discard the image to switch." :
       sharing && !sharing.active ? "Finish choosing a view to switch." : "";
     const picker = $("chatModel");
@@ -113,9 +128,10 @@
     $("capture").disabled = !online || !!image || !display || !!sharing || capturing;
     $("upload").disabled = !online || !!image || !!sharing || capturing;
     $("send").disabled = !online || !$("question").value.trim() || (!!image && queued !== true);
-    $("playing").hidden = !playback;
+    $("playing").hidden = !sources.size;
     $("status").textContent = !connected() ? $("connection").textContent :
-      starting ? "Waiting for microphone" : playback && stream && !$("barge").checked ? "Mic paused" :
+      starting ? "Waiting for microphone" : stream && pauseMic() ? "Mic paused" :
+      hearing && stream ? "Transcribing" :
       state || (stream ? "Listening" : "Ready · Mic off");
   }
   function displayModel(id) {
@@ -506,31 +522,42 @@
     activeTurn = null;
     trimMarkerFrames();
   }
-  function transcript(text, final) {
-    if (!text) {
-      if (partial) partial.parentElement.remove();
-      partial = null;
-      return;
+  function renderInbox() {
+    const inbox = $("voiceInbox");
+    const rows = [];
+    function line(label, text, id) {
+      const row = document.createElement("div");
+      const tag = document.createElement("b");
+      const body = document.createElement("span");
+      if (id != null) row.dataset.turn = id;
+      tag.textContent = label;
+      body.textContent = body.title = text;
+      row.append(tag,body);
+      rows.push(row);
     }
-    if (!partial) partial = entry("partial", "Hearing", "");
-    partial.textContent = text;
-    if (final) {
-      partial.previousElementSibling.textContent = "You";
-      partial.parentElement.className = "entry user";
-      partial = null;
+    for (const [turn,item] of waiting) {
+      if (item.text) line(item.queued ? "Queued" : "Transcribing",item.text,turn);
     }
+    if (partial) line("Hearing",partial);
+    inbox.replaceChildren(...rows);
+    inbox.scrollTop = inbox.scrollHeight;
+  }
+  function resetInbox() {
+    hearing = false;
+    partial = "";
+    waiting.clear();
+    renderInbox();
   }
   function resetTimings() {
     $("metrics").replaceChildren();
     $("waiting").textContent = "Measuring…";
     $("waiting").hidden = false;
-    finalWait = false;
   }
-  function metrics(values) {
+  function metrics(values, turn) {
     if (!values || typeof values !== "object") return;
-    if ("Final wait (ms)" in values) {
-      resetTimings();
-      finalWait = true;
+    if (waiting.has(turn)) {
+      waiting.get(turn).metrics = {...waiting.get(turn).metrics,...values};
+      return;
     }
     for (const [key, value] of Object.entries(values)) {
       let cell = Array.from($("metrics").children).find(item => item.dataset.metric === key);
@@ -602,8 +629,8 @@
     trimMarkerFrames();
     trimTraceImages();
     $("echo").textContent = $("barge").checked ?
-      "Mic stays on while speaking. Use headphones to prevent feedback." :
-      "Mic pauses during playback and for " + client.echoTail + " ms after.";
+      "Speak over a reply to mute the voice. Actions continue. Press Stop to cancel." :
+      "An ongoing request keeps recording. New speech pauses during playback and for " + client.echoTail + " ms after.";
     refresh();
   }
   function flush() {
@@ -747,11 +774,18 @@
     return audio;
   }
   function setPlayback(active) {
-    if (playback === active) return;
-    playback = active;
-    send({type:"playback", active});
-    if (active && !$("barge").checked) level(0);
+    if (playback !== active) {
+      playback = active;
+      send({type:"playback", active});
+      if (pauseMic()) level(0);
+    }
     refresh();
+  }
+  function endPlayback() {
+    if (!$("barge").checked && client.echoTail > 0) {
+      tail = setTimeout(() => setPlayback(false), client.echoTail);
+      refresh();
+    } else setPlayback(false);
   }
   function silence(tailGuard = false) {
     clearTimeout(tail);
@@ -762,11 +796,11 @@
     }
     sources.clear();
     until = 0;
-    if (tailGuard && playback) tail = setTimeout(() => setPlayback(false), client.echoTail);
+    if (tailGuard && playback) endPlayback();
     else setPlayback(false);
   }
   function play(data) {
-    if (!allowAudio || !audio || !data.byteLength || data.byteLength % 4) return;
+    if (!allowAudio || voiceMuted || !audio || !data.byteLength || data.byteLength % 4) return;
     const view = new DataView(data);
     const buffer = audio.createBuffer(1, data.byteLength / 4, 24000);
     const pcm = buffer.getChannelData(0);
@@ -775,16 +809,19 @@
     src.buffer = buffer;
     src.connect(outputGain);
     clearTimeout(tail);
-    setPlayback(true);
+    const first = !sources.size;
     sources.add(src);
     src.onended = () => {
       sources.delete(src);
       src.disconnect();
-      if (!sources.size) tail = setTimeout(() => setPlayback(false), client.echoTail);
+      if (!sources.size) endPlayback();
     };
-    const start = until > audio.currentTime ? until : audio.currentTime + .025;
+    // Schedule the first chunk immediately, then join later chunks at the
+    // previous buffer's exact end without waiting for the rest of the reply.
+    const start = Math.max(until,audio.currentTime);
     src.start(start);
     until = start + buffer.duration;
+    if (first) setPlayback(true);
   }
   function level(prob) {
     const p = Math.min(1, Math.max(0, +prob || 0));
@@ -794,6 +831,9 @@
   function mute() {
     micEpoch++;
     starting = false;
+    hearing = false;
+    partial = "";
+    renderInbox();
     if (processor) {
       processor.onaudioprocess = null;
       processor.disconnect();
@@ -833,7 +873,7 @@
       const ratio = ctx.sampleRate / 16000;
       let used = 0, sum = 0;
       processor.onaudioprocess = event => {
-        if (epoch !== micEpoch || !connected() || !stream || (playback && !$("barge").checked)) {
+        if (epoch !== micEpoch || !connected() || !stream || pauseMic()) {
           used = sum = 0;
           return;
         }
@@ -952,7 +992,10 @@
       track.stop();
     });
     if (old.video) old.video.srcObject = null;
-    if (old.active) send({type:"share",active:false});
+    if (old.active) {
+      resetInbox();
+      send({type:"share",active:false});
+    }
     refresh();
   }
   async function startShare() {
@@ -1146,10 +1189,9 @@
     const still = captureShared(session);
     if (!still) return;
     const tag = ++captureTag;
-    // Only the current typed and speech submissions can be in flight. The
-    // gateway echoes the tag before its first request so late replies cannot
-    // attach the wrong image to the transcript or authorize a later click.
-    if (session.pending.size >= 2) session.pending.delete(session.pending.keys().next().value);
+    // Keep an active capture and up to six queued turns plus one typed frame.
+    // The echoed tag and turn must both match before a frame can authorize input.
+    if (session.pending.size >= 8) session.pending.delete(session.pending.keys().next().value);
     session.pending.set(tag,{...still,turn,epoch:turnEpoch,automatic:true});
     return {tag,image:still.jpeg,capture_ms:still.capture_ms};
   }
@@ -1346,8 +1388,7 @@
     discard(false);
     pendingSample = sampleEcho = null;
     answer = null;
-    if (partial) partial.parentElement.remove();
-    partial = null;
+    resetInbox();
     state = "";
     refresh();
   }
@@ -1375,6 +1416,7 @@
     const text = typeof msg.text === "string" ? msg.text : "";
     switch (msg.type) {
       case "ready":
+        resetInbox();
         micTimes.length = micSamples = 0;
         typedAt = null;
         localStart.clear();
@@ -1413,7 +1455,7 @@
         markerFrames.clear();
         stopShare(true);
         discard(false);
-        transcript("",false);
+        resetInbox();
         resetTimings();
         $("waiting").textContent = "Waiting for a turn";
         notice();
@@ -1434,36 +1476,58 @@
       case "state":
         state = String(msg.state || "").replaceAll("_", " ");
         state = state.replace(/^./, c => c.toUpperCase());
+        if (state === "Transcribing") hearing = true;
         refresh();
         break;
-      case "partial": transcript(text, false); break;
+      case "partial":
+        if (waiting.has(msg.turn)) waiting.get(msg.turn).text = text;
+        else partial = text;
+        renderInbox();
+        break;
+      case "queued":
+        if (Number.isSafeInteger(msg.turn) && msg.turn !== activeTurn) {
+          waiting.set(msg.turn,{...waiting.get(msg.turn),text,queued:true});
+          renderInbox();
+          refresh();
+        }
+        break;
+      case "silence":
+        // Barge-in revokes only this reply's speech. Keep its stream, tool
+        // receipts, pending captures and in-flight mouse operation intact.
+        voiceMuted = true;
+        silence();
+        break;
       case "turn_capture":
         if (Number.isSafeInteger(msg.turn)) {
           send({type:"turn_frame",turn:msg.turn,capture:turnCapture(msg.turn)});
         }
         break;
       case "trace": trace(msg); break;
-      case "transcript":
+      case "transcript": {
         cancelClick();
+        voiceMuted = false;
         turnStartedAt = turnEpoch;
         turnBusy = true;
-        refresh();
         activeTurn = Number.isSafeInteger(msg.turn) ? msg.turn : (latestTurn ?? 0) + 1;
+        const incoming = waiting.get(activeTurn);
+        waiting.delete(activeTurn);
+        renderInbox();
+        refresh();
         trimMarkerFrames();
         record({type:"transcript",turn:activeTurn,source:msg.source,text});
         record(traceContext());
         calledThisTurn = false;
         answer = null;
-        if (!finalWait) resetTimings();
-        finalWait = false;
+        resetTimings();
+        metrics(incoming?.metrics);
         sampleEcho = pendingSample?.text === text ? text : null;
         if (sampleEcho) {
-          transcript("", false);
           entry("sample", "Voice sample · " + pendingSample.voice, text);
-        } else transcript(text, true);
-        turnPhotoHost = sampleEcho ? null : $("chat").lastElementChild;
+          turnPhotoHost = null;
+        } else turnPhotoHost = entry("user","You",text).parentElement;
         pendingSample = null;
         break;
+      }
       case "delta": {
         if (sampleEcho === text) { sampleEcho = null; break; }
         if (!answer) answer = entry("assistant", "Realtime", "");
@@ -1474,20 +1538,21 @@
         break;
       }
       case "answer_done":
+        if (msg.turn != null && msg.turn !== activeTurn) break;
         cancelClick();
         turnBusy = false;
         finishTrace();
         answer = sampleEcho = null;
         refresh();
         break;
-      case "metrics": metrics(msg.values); break;
+      case "metrics": metrics(msg.values,msg.turn); break;
       case "timing": timing(msg); break;
       case "error": case "note":
         if (msg.type === "error") {
           if (activeTurn == null) turnBusy = false;
           refresh();
           const safe = text.replace(/(?:Bearer\s+|sk-)[^\s"']+|[a-f0-9]{64}/gi,"[redacted]");
-          record({type:"error",turn:activeTurn,text:safe});
+          record({type:"error",turn:msg.turn ?? activeTurn,text:safe});
           if (queued === "sending") discard();
         }
         entry(msg.type, msg.type === "error" ? "Error" : "Session", text);
@@ -1495,6 +1560,7 @@
       case "clear":
         finishActions();
         cancelClick();
+        resetInbox();
         turnBusy = false;
         if (activeTurn != null) {
           record({type:"interrupted",turn:activeTurn,text:answer?.textContent ?? ""});

@@ -75,6 +75,11 @@ h2{font-size:15px;letter-spacing:-.2px}
 #traceJSON{margin:0;min-height:90px;max-height:68vh;overflow:auto;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;user-select:text;font:13px/1.5 ui-monospace,monospace;background:var(--soft);padding:12px}
 #traceJSON .transcript{color:var(--green);font-weight:600}
 #playing{font-size:13px;color:var(--green)}
+#voiceInbox{flex:none;max-height:78px;overflow:auto;margin:0 12px 9px;padding:6px 10px;background:var(--soft);border-radius:10px;font-size:13px;color:var(--dim)}
+#voiceInbox:empty{display:none}
+#voiceInbox>div{display:flex;align-items:baseline;gap:8px}
+#voiceInbox b{font-size:12px;flex:none;color:var(--green)}
+#voiceInbox span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #chat{flex:1;min-height:0;min-width:0;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:16px;overscroll-behavior:contain;scrollbar-gutter:stable}
 #chat>*{flex-shrink:0}
 #chat:not(.expanded) .trace,#chat.expanded .receipt{display:none}
@@ -128,8 +133,7 @@ h2{font-size:15px;letter-spacing:-.2px}
 .entry b{display:block;font:600 11px/1.6 ui-monospace,monospace;letter-spacing:1px;text-transform:uppercase;color:var(--green);margin-bottom:4px}
 .entry.user b{color:var(--dim)}
 .entry.error,.entry.error b,#notice[data-kind=error]{color:var(--danger)}
-.entry.note,.entry.sample,.entry.partial{color:var(--dim);font-size:14px}
-.entry.partial{font-style:italic}
+.entry.note,.entry.sample{color:var(--dim);font-size:14px}
 .trace{border:1px solid var(--line);background:var(--soft);border-radius:9px;flex:none;min-width:0}
 .trace+.trace{margin-top:-14px}
 .trace>summary{padding:7px 11px;color:var(--dim);font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
@@ -266,6 +270,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
         <h2>Talk or type a question</h2><p>Start the mic when you’re ready. You can also try a voice sample without using the mic.</p>
       </div>
     </div>
+    <div id="voiceInbox" role="status" aria-label="Speech awaiting a response"></div>
     <section id="timingPanel" aria-label="Turn timing"></section>
     <div id="notice" role="status" hidden></div>
     <form id="composer">
@@ -314,9 +319,9 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
       <label class="row" for="onset">Speech onset (ms) <input type="number" aria-label="Speech onset in milliseconds" id="onsetVal"></label>
       <input type="range" id="onset" min="100" max="750" step="10" value="160">
       <label class="row" for="endpoint">End of speech (ms) <input type="number" aria-label="End of speech in milliseconds" id="endpointVal"></label>
-      <input type="range" id="endpoint" min="250" max="1600" step="10" value="530">
-      <label class="row">Allow interruptions <input type="checkbox" id="barge"></label>
-      <small class="hint" id="echo">Mic pauses during playback and for 400 ms after.</small>
+      <input type="range" id="endpoint" min="250" max="1600" step="10" value="350">
+      <label class="row">Interrupt voice replies <input type="checkbox" id="barge" checked></label>
+      <small class="hint" id="echo">Speak over a reply to mute the voice. Actions continue. Press Stop to cancel.</small>
     </details></section>
     <div id="tune"></div>
     <section><h2>Latest timings</h2><small id="waiting">Waiting for a turn</small><dl id="metrics"></dl></section>
