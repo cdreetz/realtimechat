@@ -106,11 +106,16 @@ for the first token and, if reasoning came first, the first text or tool token.
 - Input requires a fresh full-display frame from the current turn captured
   with the corresponding permission. An upload, tab or window cannot authorize
   input. A targeted click or drag compares the target area against current
-  screen pixels before dispatch. A click consumes the frame. A native receipt
-  confirms event posting only. Request a fresh view to verify the effect.
+  screen pixels before dispatch. A click consumes the pointer target. After a
+  successful click, keyboard calls can continue on that same frame for the
+  rest of the turn, within the original 12-second lifetime and the same
+  **Allow mouse & keyboard** grant. A second standalone click needs a fresh
+  capture. A native receipt confirms event posting only. Request a fresh view
+  to verify the effect or check focus before entering sensitive text.
 - **Tools** switches control execution. The model sees disabled tools and
   receives an error such as `tool_disabled` or `sharing_not_enabled` when
-  it calls one. The tool-round limit stops runaway calls with a visible error.
+  it calls one. **Tools → Tool rounds per turn** limits how many consecutive
+  model responses can request tools. A single response can contain several calls.
 
 ### Extended tools
 
@@ -150,8 +155,10 @@ click-only helper accepts one explicit left click per frame.
 
 The individual functions are also available. When the model returns several
 calls together, a failure skips the remaining calls with `prior_call_failed`,
-except for `release`. The default limit is five model rounds and the hard
-limit is 16 function calls per turn.
+except for `release`. The default limit is five tool rounds and the hard
+limit is 16 function calls per turn. Once the budget is used, the lab shows a
+notice and sends the results for a final text-only reply. The raw request
+includes the same tool definitions with `tool_choice: "none"`.
 
 | Function | Arguments and behavior |
 | --- | --- |

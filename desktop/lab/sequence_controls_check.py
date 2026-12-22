@@ -152,8 +152,17 @@ def run():
                     for c in commands if c["op"] not in ("sleep", "wait")]
         assert posted() == expected, posted()
         assert page.evaluate("syntheticDisplay.clicks") == []
+        start([text, hold, press, release])
+        finish()
+        assert posted() == [text, hold, press, release]
+        blocked([text, dict(op="move", x=100, y=200)], "fresh_screenshot_required", 2)
         blocked([click], "fresh_screenshot_required")
         print("16 ordered steps returned one receipt with timings. UTF-8, drag, chords, waits, drawing and clicks passed.")
+
+        frame()
+        start([click, text], fail_at=2)
+        finish("input_busy", 2)
+        blocked([text], "fresh_screenshot_required")
 
         frame()
         start([hold, press, text, click], fail_at=2)

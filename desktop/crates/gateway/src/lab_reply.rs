@@ -432,6 +432,59 @@ async fn automatic_frame(
     Ok(jpeg.map(|data| (turn, data.to_owned())))
 }
 
+// A posted click spends the pointer target, but the same live frame can
+// still identify the share for a keyboard continuation in this turn.
+// Historical frames and uploads are never input grants.
+#[derive(Default)]
+struct InputFrames {
+    fresh: Option<u64>,
+    keyboard: Option<u64>,
+}
+
+impl InputFrames {
+    fn target(&mut self, name: &str, args: &Value, latest: Option<u64>) -> (Option<u64>, bool) {
+        if name == "view_window" {
+            *self = Self::default();
+            return (None, false);
+        }
+        if name == "show_click" {
+            return (latest, false);
+        }
+        let commands = (name == "action")
+            .then(|| args["commands"].as_array())
+            .flatten();
+        if name == "click" || commands.is_some_and(|list| list.iter().any(|c| c["op"] == "click")) {
+            self.keyboard = None;
+            return (self.fresh.take(), true);
+        }
+        let keyboard_only = matches!(name, "text" | "press" | "hold")
+            || commands.is_some_and(|list| {
+                list.iter().all(|c| {
+                    matches!(
+                        c["op"].as_str(),
+                        Some("text" | "press" | "hold" | "release" | "sleep" | "wait")
+                    )
+                })
+            });
+        (
+            if keyboard_only {
+                self.fresh.or(self.keyboard)
+            } else {
+                self.fresh
+            },
+            false,
+        )
+    }
+
+    fn receipt(&mut self, target: Option<u64>, clicked: bool, data: &Value) {
+        if data["ok"] != true {
+            self.keyboard = None;
+        } else if clicked && data["input_posted"] == true {
+            self.keyboard = target;
+        }
+    }
+}
+
 async fn generate_at(
     endpoint: &str,
     browser: &mut Browser,
@@ -448,7 +501,10 @@ async fn generate_at(
         return Ok(turn);
     }
     let live_frame = automatic_frame(req, browser, out).await?;
-    let mut clickable = live_frame.as_ref().map(|f| f.0);
+    let mut input = InputFrames {
+        fresh: live_frame.as_ref().map(|f| f.0),
+        keyboard: None,
+    };
     turn.push(
         json!({"role":"user","content":req.text}),
         live_frame.or_else(|| req.image.clone().map(|img| (req.timing.turn, img))),
@@ -472,7 +528,22 @@ async fn generate_at(
     for round in 0..=req.tools.max_tool_rounds {
         let n = round + 1;
         let timing = req.timing;
-        let payload = body(req, &turn);
+        let mut payload = body(req, &turn);
+        let summary_only = round == req.tools.max_tool_rounds || call_no == 16;
+        if summary_only {
+            // Keep all tool schemas visible, but don't invite calls we can't run.
+            payload["tool_choice"] = json!("none");
+            let reason = if call_no == 16 {
+                "Used all 16 tool calls for this turn.".to_string()
+            } else {
+                format!("Used {round} of {round} tool rounds. Adjust this in Tools → Tool rounds per turn.")
+            };
+            post(
+                out,
+                json!({"type":"note","text":format!("{reason} The final reply is text only.")}),
+            )
+            .await?;
+        }
         trace(out, "request", trace_request(&payload, &req.history, &turn)).await?;
         let request = client
             .post(endpoint)
@@ -724,8 +795,8 @@ async fn generate_at(
         if finish == "length" {
             return Err("Tool call truncated by the reply token limit.".into());
         }
-        if round == req.tools.max_tool_rounds {
-            return Err("Tool round limit reached.".into());
+        if summary_only {
+            return Err(format!("{provider} requested another tool during a text-only reply. No additional action was sent."));
         }
         let mut batch_failed = false;
         for call in calls {
@@ -743,23 +814,7 @@ async fn generate_at(
                 json!({"id":call["id"],"name":name,"arguments":args}),
             )
             .await?;
-            // A real click consumes a fresh capture. Never retry an uncertain native event.
-            let target = match name {
-                "click" => clickable.take(),
-                "action"
-                    if args["commands"]
-                        .as_array()
-                        .is_some_and(|cmds| cmds.iter().any(|c| c["op"] == "click")) =>
-                {
-                    clickable.take()
-                }
-                "view_window" => {
-                    clickable = None;
-                    None
-                }
-                "show_click" => latest,
-                _ => clickable,
-            };
+            let (target, clicked) = input.target(name, &args, latest);
             let mut fields = json!({"round":n,"call_id":call["id"],"tool":name,"id":id});
             post(out, timing.now("tool_dispatch", fields.clone())).await?;
             // Never continue a failed chord/drag with unrelated foreground input.
@@ -769,6 +824,7 @@ async fn generate_at(
             } else {
                 lab_tools::execute(browser, out, &req.tools, name, &args, id, target).await
             };
+            input.receipt(target, clicked, &result.data);
             batch_failed |= result.data["ok"] != true;
             let status = result.data["error"].as_str().unwrap_or("ok");
             fields["status"] = json!(status);
@@ -794,7 +850,7 @@ async fn generate_at(
                 json!({"tool":name,"id":call["id"],"status":status,"result":result.data});
             if let Some((frame, _)) = &result.frame {
                 latest = Some(*frame);
-                clickable = Some(*frame);
+                input.fresh = Some(*frame);
                 event["image"] = json!(format!("[image:{frame}]"));
                 metric(out, start, "Frame received (ms)").await?;
             }
@@ -1484,6 +1540,113 @@ mod tests {
             body(&req, &current)["messages"].as_array().unwrap().len(),
             2
         );
+    }
+
+    #[test]
+    fn only_posted_clicks_allow_a_keyboard_continuation() {
+        let mut frames = InputFrames::default();
+        let args = json!({});
+        let keys =
+            json!({"commands":[{"op":"hold"},{"op":"press"},{"op":"release"},{"op":"text"}]});
+        let pointer = json!({"commands":[{"op":"text"},{"op":"move"}]});
+        // A historical or uploaded frame can be marked but never grants input.
+        assert_eq!(frames.target("show_click", &args, Some(9)).0, Some(9));
+        assert_eq!(frames.target("text", &args, Some(9)).0, None);
+        for posted in [false, true] {
+            frames.fresh = Some(1);
+            let (target, clicked) =
+                frames.target("action", &json!({"commands":[{"op":"click"}]}), None);
+            assert_eq!(target, Some(1));
+            frames.receipt(target, clicked, &json!({"ok":posted, "input_posted":true}));
+            assert_eq!(frames.target("action", &keys, None).0, posted.then_some(1));
+            assert_eq!(frames.target("action", &pointer, None).0, None);
+            assert_eq!(frames.target("drag", &args, None).0, None);
+            assert_eq!(frames.target("click", &args, None).0, None);
+            assert_eq!(frames.target("text", &args, None).0, None);
+        }
+        frames.keyboard = Some(1);
+        frames.target("view_window", &args, None);
+        assert_eq!(frames.target("press", &args, Some(9)).0, None);
+    }
+
+    #[tokio::test]
+    async fn click_then_type_across_rounds_uses_one_capture_and_finishes_with_history() {
+        use axum::{Json, Router};
+        let (log, mut requests) = mpsc::channel(4);
+        let app = Router::new().route("/", axum::routing::post(move |Json(body):Json<Value>| {
+            let log = log.clone();
+            async move {
+                let last = body["messages"].as_array().unwrap().last().unwrap();
+                let delta = match last["tool_call_id"].as_str() {
+                    None => json!({"tool_calls":[
+                        {"id":"a","index":0,"type":"function","function":{"name":"click","arguments":r#"{"x":273,"y":690}"#}}
+                    ]}),
+                    Some("a") => json!({"tool_calls":[
+                        {"id":"b","index":0,"type":"function","function":{"name":"text","arguments":r#"{"text":"hello"}"#}},
+                        {"id":"c","index":1,"type":"function","function":{"name":"press","arguments":r#"{"key":"tab"}"#}}
+                    ]}),
+                    _ => json!({"content":"Input posted."}),
+                };
+                log.send(body).await.unwrap();
+                format!("data: {}\n\ndata: [DONE]\n\n",json!({"model":MODEL,"choices":[{"delta":delta}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut req = request();
+        req.tools.max_tool_rounds = 2;
+        req.capture = Some(TurnCapture {
+            started: Instant::now(),
+            frame: None,
+        });
+        let (send, replies) = mpsc::channel(4);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let (out, mut events) = mpsc::channel(128);
+        let (tx, _speech) = mpsc::channel(4);
+        send.send(json!({"type":"turn_frame","turn":1,"capture":{"image":"/9j/demo","tag":1,"capture_ms":1}})).await.unwrap();
+        send.send(json!({"type":"click_result","id":1000101,"ok":true}))
+            .await
+            .unwrap();
+        for id in [1000102, 1000103] {
+            send.send(json!({"type":"action_result","id":id,"ok":true,"status":"posted"}))
+                .await
+                .unwrap();
+        }
+        let turn = generate_at(&endpoint, &mut browser, &req, &out, tx, Instant::now())
+            .await
+            .unwrap();
+        assert_eq!(turn.frames, vec![1]);
+        assert_eq!(turn.messages.last().unwrap()["content"], "Input posted.");
+        let mut dispatched = vec![];
+        while let Ok(Message::Text(raw)) = events.try_recv() {
+            let msg: Value = serde_json::from_str(&raw).unwrap();
+            if msg["type"] == "action" || msg["type"] == "click" {
+                assert_eq!(msg["frame_id"], 1);
+                dispatched.push(msg["tool"].clone());
+            }
+        }
+        assert_eq!(dispatched, vec!["click", "text", "press"]);
+        let first = requests.try_recv().unwrap();
+        let second = requests.try_recv().unwrap();
+        let last = requests.try_recv().unwrap();
+        assert_eq!(first["tool_choice"], "auto");
+        assert_eq!(second["tool_choice"], "auto");
+        assert_eq!(last["tool_choice"], "none");
+        assert_eq!(first["tools"], last["tools"]);
+        assert_eq!(
+            last["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count(),
+            3
+        );
+        server.abort();
     }
 
     #[tokio::test]

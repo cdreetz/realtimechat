@@ -409,7 +409,9 @@
       const result = data.result || {};
       r.complete = true;
       r.row.dataset.state = data.status === "ok" ? "ok" : "failed";
-      r.outcome.textContent = data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
+      r.outcome.textContent = data.status === "controls_not_enabled" ? "Turn on Allow mouse & keyboard for this share" :
+        data.status === "fresh_screenshot_required" ? "Needs a new shared-screen capture" :
+        data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
         data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
         data.tool === "show_click" ? (result.surface === "desktop" ? "Sent to desktop" : "Chat preview only") :
         data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
@@ -469,6 +471,7 @@
       if (data.status === "ok" && data.frame_id === activeTurn && still && live(session) &&
           still.epoch === turnEpoch && session.eachTurn && (!still.turn || still.turn === activeTurn)) {
         session.latest = data.frame_id;
+        session.keyboardFrame = null;
         rememberFrame({...still,id:data.frame_id});
       }
     }
@@ -493,7 +496,7 @@
     if (kind === "request") {
       const input = data.messages ?? data.input;
       const n = traceImages(item,input);
-      title.textContent = "Model input";
+      title.textContent = data.tool_choice === "none" ? "Model input · Text-only reply" : "Model input";
       info.textContent = " · " + (n ? n + (n === 1 ? " image" : " images") : "No images") + " · View request JSON";
     } else if (kind === "tool_call" || kind === "tool_result") {
       const call = kind === "tool_call";
@@ -503,6 +506,7 @@
         info.textContent = " · " + data.status;
         if (data.status !== "ok") {
           row.dataset.status = "error";
+          if (sharing) sharing.keyboardFrame = null;
           // A malformed tool call can fail on the server without ever
           // reaching the browser. Never carry a modifier past that failure.
           if (sharing?.held.size) cancelAction();
@@ -1172,6 +1176,7 @@
       return reply("display_changed");
     }
     session.latest = null; // An attempted click consumes this frame.
+    session.keyboardFrame = null;
     if (batch) batch.consumed = still;
     const request = postingClick = new AbortController();
     if (still.automatic || batch) {
@@ -1231,6 +1236,7 @@
     postingAction = null;
     pending?.abort();
     if (!session) return;
+    session.keyboardFrame = null;
     const held = session.held.size || pending?.mayHold;
     session.held.clear();
     if (!held && !(reset && (session.controls || session.drawing || pending || checkingControls))) return;
@@ -1355,11 +1361,13 @@
     // released a chord/drag. Leave a margin for delivery to the helper.
     if (!drawing && session.held.size && performance.now() >= session.holdUntil) return "hold_expired";
     if (activeTurn == null || turnStartedAt !== turnEpoch) return "click_cancelled";
-    // A click reserves the frame for the remainder of this sequence only.
-    // A newly captured frame, another turn, or a new grant invalidates it.
+    // A click spends this pointer target outside its original sequence.
+    // Only a posted click allows follow-up keys, with all share checks intact.
     const reserved = batch && session.latest === null && batch.consumed === still;
+    const keyboard = session.latest === null && session.keyboardFrame === frame_id &&
+      ["text","hold","press"].includes(tool);
     if (!still || (batch && batch.frame !== still) || still.session !== session || still.turn !== activeTurn ||
-        (!reserved && session.latest !== frame_id) || performance.now() - still.at > 12000 ||
+        (!reserved && !keyboard && session.latest !== frame_id) || performance.now() - still.at > 12000 ||
         (legacy ? still.armed !== session.armed : !drawing && still.controls !== session.controls)) {
       return "fresh_screenshot_required";
     }
@@ -1411,9 +1419,10 @@
       // The tool name is authoritative. Arguments must never change the op
       // (in particular, drawing does not require an input grant).
       const payload = {...args,op:tool};
-      if (batch && tool === "click") {
-        batch.consumed = still;
+      if (tool === "click") {
+        if (batch) batch.consumed = still;
         session.latest = null;
+        session.keyboardFrame = null;
       }
       if (drawing) {
         Object.assign(payload,still.picture);
@@ -1432,6 +1441,7 @@
       refreshClicks();
       return reply(error);
     }
+    if (tool === "click" && session.latest === null) session.keyboardFrame = frame_id;
     if (drawing) {
       session.drawing = args.commands.trim() === "clear" ? null : still.picture;
       refreshControls();
@@ -1530,6 +1540,7 @@
     } finally {
       activeBatch = null;
     }
+    if (error && session) session.keyboardFrame = null;
     reply(error,error ? steps.length : undefined);
   }
   function trimMarkerFrames() {
@@ -1573,6 +1584,7 @@
     clearPoint();
     markerFrames.delete(id);
     const session = sharing;
+    if (session) session.keyboardFrame = null;
     const captured = activeTurn != null && enabled(tool) && captureShared(session);
     if (captured) {
       captured.id = session.latest = id;

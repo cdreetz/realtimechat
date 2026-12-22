@@ -22,6 +22,7 @@ def run():
                                 screen={"width": 1280, "height": 720})
         page.add_init_script(CONTROLS)
         seen, errors, batches, dispatches = [], [], [], []
+        choices = []
         page.on("pageerror", lambda _: errors.append("browser error"))
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token + ".49991." + "b" * 64)
@@ -32,6 +33,8 @@ def run():
             kind = data.get("type")
             if kind == "error":
                 errors.append("server error")
+            if kind == "trace" and data.get("kind") == "request" and data.get("stage") == "chat":
+                choices.append(data["data"].get("tool_choice"))
             if kind == "action" and data.get("tool") == "action":
                 dispatches.append(data)
             if kind == "timing" and data.get("tool") == "action" and data["event"] == "tool_result":
@@ -52,6 +55,7 @@ def run():
         expect(page.locator("#allowControls")).to_be_checked()
 
         def ask(prompt, expected, single=False):
+            choices.clear()
             seen.clear()
             batches.clear()
             dispatches.clear()
@@ -81,6 +85,30 @@ def run():
             assert [a["op"] for a in actions] == [n for n in expected if n not in ("sleep", "wait")]
             print(MODEL, *expected, "turn_ms", round((monotonic()-start)*1000), flush=True)
             return actions
+
+        if os.getenv("RT_CLICK_TYPE") == "1":
+            def rounds(n):
+                page.locator("#setting-max_tool_rounds").evaluate(
+                    "(el,n) => { el.value = n; el.dispatchEvent(new Event('input')); }", n)
+                expect(page.locator("#sync")).to_have_text("Applied")
+
+            rounds(2)
+            actions = ask("Call click at x=273 y=690. Wait for the tool result. If posted, "
+                          "then call text with exactly HELLO. Use the two individual tools, "
+                          "no action batch, no other tools or screenshots.", ["click", "text"])
+            assert actions[1]["text"] == "HELLO"
+            assert seen == [("click", "ok"), ("text", "ok")], seen
+            print("Click then type choices", choices)
+            assert choices in (["auto", "auto", "none"], ["auto", "auto"]), choices
+            rounds(1)
+            actions = ask("Use one action tool call to click x=273 y=690 then type exactly WORLD.",
+                          ["click", "text"], single=True)
+            assert actions[1]["text"] == "WORLD"
+            assert choices == ["auto", "none"], choices
+            expect(page.locator("#chat")).to_contain_text("The final reply is text only.")
+            print("Verified click and type at both round limits", MODEL, flush=True)
+            browser.close()
+            return
 
         actions = ask("Use one action tool call to hold Shift, press Tab and release, in that order.",
                       ["hold", "press", "release"], single=True)
