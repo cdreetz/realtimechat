@@ -32,7 +32,7 @@ CALENDAR = """
 
 def run():
     token = (Path.home() / ".rt-lab-token").read_text().strip()
-    results, errors = [], []
+    results, errors, requests = [], [], []
 
     def receive(raw):
         msg = event(raw)
@@ -40,6 +40,9 @@ def run():
             results.append(msg)
         elif msg.get("type") == "error":
             errors.append("gateway")
+            print("Gateway error", msg.get("text", "")[:180], flush=True)
+        elif msg.get("type") == "trace" and msg.get("kind") == "request":
+            requests.append(msg["data"]["input"])
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -60,12 +63,24 @@ def run():
             "What date is circled in the calendar on the top left of my screen?",
             "Point to it without clicking.",
             "Can you point at it again?",
+            "What is two plus five? Answer with the number only.",
         )):
             start = len(results)
+            first = len(requests)
             page.locator("#question").fill(text)
             with ws.expect_event("framereceived", predicate=lambda raw:
                                  event(raw).get("type") in ("answer_done", "error"), timeout=45000):
                 page.locator("#send").click()
+            assert len(requests) > first
+            if index == 3:
+                # The first screenshot just expired at the default two-turn limit.
+                items = requests[first]
+                call = next(i for i in items if i.get("type") == "function_call")
+                output = next(i for i in items if i.get("call_id") == call["call_id"]
+                              and i.get("type") == "function_call_output")
+                print("After screenshot eviction, retained call keys", sorted(call),
+                      "result type", type(output["output"]).__name__, flush=True)
+                assert "content" not in call and isinstance(output["output"], str)
             assert not errors
             expect(page.locator("#allowClicks")).not_to_be_checked()
             assert not page.evaluate("syntheticDisplay.clicks")
@@ -76,6 +91,11 @@ def run():
             if index == 0:
                 assert "view_window" in calls and not marks
                 expect(page.locator("#chat .assistant").last).to_contain_text("21")
+                continue
+            if index == 3:
+                assert not calls and len(marks) == 2
+                expect(page.locator("#chat .assistant").last).to_contain_text("7")
+                print("Sol answered a fourth turn after screenshot expiry.")
                 continue
             assert calls.count("show_click") == 1 and len(marks) == index
             marker = next(r for r in results[start:] if r["tool"] == "show_click")

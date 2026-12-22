@@ -93,6 +93,10 @@ inspect the exact JPEG the browser sent and select it again to zoom. Expand
 a row for JSON. **Raw trace** includes a gallery and **Jump to tool…** for
 each call and result. The JSON substitutes matching `[image:ID]` references
 for JPEG bytes and excludes authorization headers and binary audio.
+For rejected OpenAI requests, the error in chat includes the provider code
+and parameter path when available. The `provider_error` event in Raw trace
+also identifies the request ID, model and round. The provider's free-form
+error text is excluded because it can repeat sensitive request data.
 
 **Conversation** keeps six complete prior turns by default. **Screenshots**
 keeps images from two prior turns by default. Zero expires images after the
@@ -190,9 +194,11 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/click_check.py` tests consent, stale frames, revocation and point-only
   behavior with a simulated display and mouse.
 - `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
-  display in Chromium. No real mouse events are sent by these checks.
+  display in Chromium. It checks that Sol can still answer after sharing
+  ends and the images are removed. No real mouse events are sent.
 - `lab/calendar_check.py` asks Sol to read a circled date, point to it and
-  point again. It checks both markers with mouse control off.
+  point again. It checks both markers with mouse control off and submits
+  a fourth turn after the first screenshot expires.
 - `lab/timing_check.py` sends generated speech through Whisper and Sol, then
   checks the timing log, simulated click receipt and a text-only follow-up.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.

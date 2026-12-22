@@ -128,6 +128,19 @@ def run():
         expect(calls).to_have_count(0)
         expect(page.locator("#traceCalls")).to_be_disabled()
         print("Gallery, zoom, jump, pixel revocation, trace preservation and manual clear passed.", flush=True)
+        # Stop sharing expires all pixels immediately, including recent tool
+        # images. Clear trace leaves the model's conversation in place.
+        ask("What is six plus three? Reply with just the number.")
+        expect(page.locator("#chat .assistant").last).to_contain_text("9")
+        page.locator("#rawTrace").click()
+        after = json.loads(page.locator("#traceJSON").text_content())
+        replay = next(e["data"]["input"] for e in after if e.get("kind") == "request")
+        saved_calls = [i for i in replay if i.get("type") == "function_call"]
+        assert any(i["call_id"] == click["id"] for i in saved_calls)
+        assert all("content" not in i for i in saved_calls)
+        assert "[image:" not in json.dumps(replay)
+        assert page.evaluate("syntheticDisplay.clicks") == coords
+        print("Sol continued after sharing stopped with the tool history intact and no images.")
         browser.close()
 
 

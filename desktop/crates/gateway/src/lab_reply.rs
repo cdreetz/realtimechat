@@ -153,8 +153,14 @@ impl Turn {
             return;
         }
         for msg in &mut self.messages {
-            if let Some(parts) = msg["content"].as_array_mut() {
+            // Mutable JSON indexing inserts null when a key is absent. Responses
+            // function_call items must remain untouched when their image expires.
+            if let Some(parts) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                let original_len = parts.len();
                 parts.retain(|p| p["type"] != "image_url");
+                if parts.len() == original_len {
+                    continue;
+                }
                 if let [text] = parts.as_slice() {
                     if text["type"] == "text" {
                         msg["content"] = text["text"].clone();
@@ -344,6 +350,20 @@ async fn generate_at(
             .await
             .map_err(|_| format!("{provider} did not respond."))?;
         if !res.status().is_success() {
+            if api {
+                let status = res.status();
+                let detail = openai::rejection(&mut res).await;
+                trace(
+                    out,
+                    "provider_error",
+                    json!({
+                        "round":n, "model":req.model, "status":status.as_u16(),
+                        "code":detail.code, "param":detail.param, "request_id":detail.request_id
+                    }),
+                )
+                .await?;
+                return Err(detail.display(status));
+            }
             return Err(format!(
                 "{provider} rejected the chat request ({}).",
                 res.status()
@@ -771,9 +791,47 @@ mod tests {
         assert!(!trace.to_string().contains("base64"));
         turn.expire_images();
         let expired = body(&req, &turn);
+        assert_eq!(expired["input"][2], payload["input"][2]);
+        assert!(expired["input"][2].get("content").is_none());
         assert_eq!(expired["input"][3]["output"], "ok");
         assert_eq!(expired["tools"], payload["tools"]);
         assert!(!expired.to_string().contains("base64"));
+    }
+
+    #[test]
+    fn fourth_turn_replays_expired_screenshot_without_changing_calls() {
+        let mut req = request();
+        req.model = "gpt-6.2-sol";
+        let mut first = Turn::default();
+        first.push(json!({"role":"user","content":"See this?"}), None);
+        let call =
+            json!({"type":"function_call","call_id":"c1","name":"view_window","arguments":"{}"});
+        let assistant = json!({"role":"assistant","type":"message","content":[{"type":"output_text","text":"Yes."}]});
+        openai::append(&json!({"output":[call]}), &mut first).unwrap();
+        first.push(
+            json!({"role":"tool","tool_call_id":"c1","content":"ok"}),
+            Some((1, "img".into())),
+        );
+        openai::append(&json!({"output":[assistant]}), &mut first).unwrap();
+        req.history.push(first);
+        for _ in 0..2 {
+            let mut next = Turn::default();
+            next.push(json!({"role":"user","content":"Again?"}), None);
+            next.push(assistant.clone(), None);
+            req.history.push(next);
+        }
+        trim_history(&mut req.history, 6, 2);
+        let mut current = Turn::default();
+        current.push(json!({"role":"user","content":"Next."}), None);
+        let input = &body(&req, &current)["input"];
+        assert_eq!(input[2], call);
+        assert_eq!(
+            input[3],
+            json!({"type":"function_call_output","call_id":"c1","output":"ok"})
+        );
+        assert_eq!(input[4], assistant);
+        assert_eq!(input[9]["content"], "Next.");
+        assert!(!input.to_string().contains("base64"));
     }
 
     #[tokio::test]
