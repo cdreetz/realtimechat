@@ -1,6 +1,8 @@
 """Connect the default Mac browser to a running private Prime Voice Lab."""
 from contextlib import ExitStack
+import base64
 import http.client
+import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
+from types import SimpleNamespace
 import time
 
 # Share the Mac launcher's SSH lifetime checks and cleanup, not its app launcher.
@@ -24,6 +27,32 @@ HOST = "127.0.0.1"
 PRIME = Path.home() / ".local" / "bin" / "prime"
 TARGET = Path(__file__).resolve().parents[1] / "target"
 CLICK_APP = Path.home() / "Applications/Voice Lab Clicks.app"
+
+
+CONTROLS_APP = CLICK_APP.with_name("Voice Lab Controls.app")
+INPUT_OPS = {"move", "click", "drag", "scroll", "press", "hold", "text", "release", "draw", "reset"}
+
+
+def payload_op(payload):
+    try:
+        raw = base64.b64decode(payload, validate=True)
+        if len(raw) <= 65536:
+            data = json.loads(raw.decode("utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("op"), str) and data["op"] in INPUT_OPS:
+                return data["op"]
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
+def write_line(sink, data):
+    # Raw FIFO writes may complete only part of a long Unicode/drawing request.
+    while data:
+        n = sink.write(data)
+        if not n or n < 0:
+            raise OSError("Voice Lab helper pipe closed")
+        data = data[n:]
+    sink.flush()
 
 
 class MarkerHandler(BaseHTTPRequestHandler):
@@ -40,7 +69,7 @@ class MarkerHandler(BaseHTTPRequestHandler):
         self.send_response(200 if status else 204)
         self.send_header("Access-Control-Allow-Origin", self.server.origin)
         self.send_header("Access-Control-Expose-Headers", "X-Voice-Lab-Helper")
-        self.send_header("X-Voice-Lab-Helper", "VoiceLabClicks")
+        self.send_header("X-Voice-Lab-Helper", "VoiceLabControls" if self.path == "/action" else "VoiceLabClicks")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(status)))
@@ -51,82 +80,101 @@ class MarkerHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         server = self.server
         length = self.headers.get("Content-Length", "")
-        if (self.path not in ("/mark", "/click") or self.headers.get("Origin") != server.origin
+        controls = self.path == "/action"
+        if (self.path not in ("/mark", "/click", "/action") or self.headers.get("Origin") != server.origin
                 or self.headers.get("Host") != f"{HOST}:{server.server_port}"
                 or self.headers.get_content_type() != "text/plain"
-                or "Transfer-Encoding" in self.headers or not re.fullmatch("[0-9]{1,2}", length)):
+                or "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1
+                or not re.fullmatch("[0-9]{1,5}", length) or int(length) > (87500 if controls else 99)):
             return self.send_error(403)
         body = self.rfile.read(int(length))
-        match = re.fullmatch(rb"([a-f0-9]{64}) ([0-9]{16}) (hide|status|authorize|(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000))", body)
-        if (not match or not secrets.compare_digest(match[1], server.key)
-                or (self.path == "/mark" and match[3] in (b"status", b"authorize"))
-                or (self.path == "/click" and match[3] == b"hide")):
+        match = re.fullmatch(rb"([a-f0-9]{64}) ([0-9]{16}) ([^\r\n]+)", body)
+        if len(body) != int(length) or not match or not secrets.compare_digest(match[1], server.key):
+            return self.send_error(403)
+        command = match[3]
+        cleanup = False
+        if controls:
+            if command not in (b"authorize", b"status"):
+                op = payload_op(command)
+                if op is None:
+                    return self.send_error(403)
+                cleanup = op in ("release", "reset")
+        elif not ((self.path == "/mark" and command == b"hide") or
+                  (self.path == "/click" and command in (b"status", b"authorize")) or
+                  re.fullmatch(rb"(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000)", command)):
             return self.send_error(403)
         # Wall-clock sequence numbers survive lab reloads. Never resend clicks,
         # even if the helper's acknowledgement didn't reach the browser.
         stamp = int(match[2])
         age = time.time_ns() // 1000 - stamp
-        if stamp <= server.last or age < -1000 or age > 300_000:
+        native = self.path != "/mark"
+        helper = server.controls if controls else server.clicks
+        if helper is None:
+            return self.reply(b"helper_unavailable")
+        # Stop can queue behind an input whose receipt timed out. Still release
+        # held input, without treating a stale action as new or replaying it.
+        if stamp <= helper.last or age < -1000 or (age > 300_000 and not cleanup):
             return self.reply(b"click_expired")
-        server.last = stamp
-        native = self.path == "/click"
-        command = match[3]
+        helper.last = stamp
         stamp_out = match[2]
-        if native:
+        if native and not cleanup:
             if select.select([self.connection], [], [], 0)[0]:
                 return self.reply(b"click_cancelled")
         try:
             # macOS can invalidate an existing process when the user changes
             # a grant. Only a new, deliberate opt-in may reopen it. Never
             # retry a mouse event or refresh its timestamp.
-            if command == b"authorize" and server.restart is not None and (
-                    server.denied or select.select([server.acks], [], [], 0)[0]):
-                server.sink, server.acks = server.restart()
+            if command == b"authorize" and helper.restart is not None and (
+                    helper.denied or select.select([helper.acks], [], [], 0)[0]):
+                helper.sink, helper.acks = helper.restart()
                 if select.select([self.connection], [], [], 0)[0]:
                     return self.reply(b"click_cancelled")
                 stamp_out = str(time.time_ns() // 1000).encode()
             if native:
                 command = (command + b" " + stamp_out if command in (b"status", b"authorize")
-                           else b"click " + stamp_out + b" " + command)
-            server.sink.write(command + b"\n")
-            server.sink.flush()
+                           else (b"action " if controls else b"click ") + stamp_out + b" " + command)
+            write_line(helper.sink, command + b"\n")
             if not native:
                 return self.reply(b"")
             # A stale reply after a timeout must never confirm a later click.
-            if select.select([server.acks], [], [], 0.6)[0]:
-                stamp_back, _, code = os.read(server.acks.fileno(), 96).strip().partition(b" ")
+            if select.select([helper.acks], [], [], 0.6)[0]:
+                stamp_back, _, code = os.read(helper.acks.fileno(), 96).strip().partition(b" ")
                 if stamp_back == stamp_out and code in (
                         b"posted", b"ready", b"accessibility_denied", b"multiple_displays",
-                        b"click_expired", b"click_failed"):
-                    server.denied = code == b"accessibility_denied"
+                        b"click_expired", b"click_failed", b"released", b"drawn", b"invalid_arguments",
+                        b"input_busy", b"input_failed", b"draw_failed"):
+                    helper.denied = code == b"accessibility_denied"
                     return self.reply(code)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-        server.denied = True
+        helper.denied = True
         self.reply(b"helper_unavailable")
 
 
-def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False):
+def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False,
+                    controls=None, restart_controls=None):
     server = cleanup.enter_context(HTTPServer((HOST, 0), MarkerHandler))
     server.origin = f"http://{HOST}:{port}"
     server.key = secrets.token_hex(32).encode()
-    server.last = 0
-    server.sink = sink
-    server.acks = acks
-    server.restart = restart
-    server.denied = denied
+    server.clicks = SimpleNamespace(last=0, sink=sink, acks=acks, restart=restart, denied=denied) if sink else None
+    server.controls = None
+    if controls:
+        output, receipts, state = controls
+        server.controls = SimpleNamespace(last=0, sink=output, acks=receipts, restart=restart_controls,
+                                          denied=state == b"accessibility_denied")
     Thread(target=server.serve_forever, daemon=True).start()
     cleanup.callback(server.shutdown)
     return b"." + str(server.server_port).encode() + b"." + server.key
 
 
-def click_bridge(cleanup):
+def click_bridge(cleanup, app=CLICK_APP):
+    identifier = "com.cdreetz.VoiceLabControls" if app == CONTROLS_APP else "com.cdreetz.VoiceLabClicks"
     # Launch Services gives the signed helper its own macOS privacy record.
     # Keep only anonymous pipe ends after the handshake. No extra listening port.
-    if CLICK_APP.resolve() != CLICK_APP or not CLICK_APP.is_dir():
-        raise OSError("Install Voice Lab Clicks first.")
+    if app.resolve() != app or not app.is_dir():
+        raise OSError(f"Install {app.name} first.")
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
-                    '=identifier "com.cdreetz.VoiceLabClicks"', CLICK_APP],
+                    f'=identifier "{identifier}"', app],
                    check=True, timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(prefix="voice-lab-") as folder, ExitStack() as bootstrap:
         commands, replies = (Path(folder) / name for name in ("commands", "replies"))
@@ -136,34 +184,43 @@ def click_bridge(cleanup):
         sink = cleanup.enter_context(open(commands, "wb", buffering=0))
         acks = cleanup.enter_context(open(replies, "rb", buffering=0))
         subprocess.run(["/usr/bin/open", "-n", "-g", "--stdin", commands, "--stdout", replies,
-                        "--stderr", "/dev/null", CLICK_APP, "--args", "--bridge"],
+                        "--stderr", "/dev/null", app, "--args", "--bridge"],
                        check=True, timeout=4, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stamp = str(time.time_ns() // 1000).encode()
         sink.write(b"status " + stamp + b"\n")
         if not select.select([acks], [], [], 3)[0]:
-            raise OSError("Voice Lab Clicks did not start.")
+            raise OSError(f"{app.name} did not start.")
         echoed, _, state = acks.readline(96).strip().partition(b" ")
         if echoed != stamp or state not in (b"ready", b"accessibility_denied", b"multiple_displays"):
-            raise OSError("Unexpected click permission response.")
-        print("Voice Lab Clicks.app permission check", state.decode(), flush=True)
+            raise OSError("Unexpected helper permission response.")
+        print(app.name, "permission check", state.decode(), flush=True)
     return sink, acks, state
 
 
 def pointer(cleanup, port):
-    lifetime = cleanup.enter_context(ExitStack())
+    def attach(app):
+        lifetime = cleanup.enter_context(ExitStack())
 
-    def restart():
-        lifetime.close()
-        return click_bridge(lifetime)[:2]
+        def restart():
+            lifetime.close()
+            return click_bridge(lifetime, app)[:2]
 
-    try:
-        sink, acks, state = click_bridge(lifetime)
-        return marker_endpoint(cleanup, port, sink, acks, restart=restart,
-                               denied=state == b"accessibility_denied")
-    except (OSError, subprocess.SubprocessError):
-        lifetime.close()
-        print("Voice Lab Clicks.app unavailable. Using in-page markers only.", flush=True)
+        try:
+            return click_bridge(lifetime, app), restart
+        except (OSError, subprocess.SubprocessError):
+            lifetime.close()
+            print(app.name, "unavailable.", flush=True)
+            return None, None
+
+    clicks, restart = attach(CLICK_APP)
+    controls, restart_controls = attach(CONTROLS_APP)
+    if not clicks and not controls:
         return b""
+    sink, acks, state = clicks or (None, None, None)
+    return marker_endpoint(cleanup, port, sink, acks, restart=restart,
+                           denied=state == b"accessibility_denied", controls=controls,
+                           restart_controls=restart_controls)
+
 
 # Run inside the sandbox. Emit one bounded line, never the contents of any
 # unexpected file. The remote cat then holds the channel until stdin closes.
@@ -191,19 +248,25 @@ if (!$.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(text))) {
 """
 
 
+def local_port(preferred=48123):
+    # A just-closed SSH connection can leave sockets in TIME_WAIT. Match
+    # OpenSSH's bind flags so saved A/B settings survive an immediate restart.
+    # A different live listener still forces a distinct origin.
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((HOST, preferred))
+        except OSError:
+            sock.bind((HOST, 0))
+        return sock.getsockname()[1]
+
+
 def tunnel(sandbox):
     config = TARGET / "voice-lab-port"
     remote_port = int(config.read_text()) if config.is_file() else 8123
     if remote_port not in (8123, 8124):
         raise transport.Failure("Invalid Voice Lab port.")
-    with socket.socket() as sock:
-        # Keep the browser origin stable for locally saved A/B settings.
-        # A second session must not attach to an existing listener.
-        try:
-            sock.bind((HOST, 48123))
-        except OSError:
-            sock.bind((HOST, 0))
-        port = sock.getsockname()[1]
+    port = local_port()
     remote = "python3 -I -c " + shlex.quote(READ_TOKEN) + " && cat >/dev/null"
     args = [str(PRIME), "--plain", "sandbox", "ssh", sandbox, "--", "-T",
             "-F", "none", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",

@@ -40,7 +40,7 @@
     if (e.event === "submitted" && e.queue_ms > 0) name += " · waited " + time(e.queue_ms);
     if (["first_delta","first_visible"].includes(e.event) && e.kind) name += " · " + e.kind;
     if (e.event === "model_complete" && Number.isInteger(e.calls)) name += e.calls === 0 ? (e.round > 1 ? " · No further calls" : " · No tool calls") : " · " + e.calls + (e.calls === 1 ? " call" : " calls");
-    if (e.event === "tool_result" && e.input_posted) name = "Click acknowledged";
+    if (e.event === "tool_result" && e.input_posted) name = e.tool === "click" ? "Click acknowledged" : e.tool + " acknowledged";
     else if (e.tool) name += " · " + e.tool;
     if (e.surface) name += " · " + e.surface;
     if (e.event === "tool_result" && e.reason) name += " · " + e.reason.replaceAll("_"," ");
@@ -53,7 +53,7 @@
     if (e.event !== "tool_result") return "";
     const local = turn.local.get(e.id) || (Number.isFinite(e.local_ms) ? e : null);
     if (!local || !Number.isFinite(row.trip)) return "";
-    const name = e.tool === "click" ? "Mac round trip" : "Browser";
+    const name = (e.input_posted || ["click","move","drag","scroll","press","hold","text","release","draw"].includes(e.tool)) ? "Mac round trip" : "Browser";
     const parts = [name + " " + time(local.local_ms)];
     if (Number.isFinite(local.capture_ms)) parts.push("capture within it " + time(local.capture_ms));
     if (row.trip >= local.local_ms) parts.push("transport + queue ≈ " + time(row.trip - local.local_ms));

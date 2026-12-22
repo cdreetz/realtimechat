@@ -25,44 +25,54 @@ def ensure(folder):
         raise ValueError("Expected a private installation location")
 
 
-def install_clicks():
+def install_helper(helper, identifier, binary, usage):
     """Give the click receiver a separate Launch Services identity.
 
     Never re-sign a working installation when updating the browser client.
     A rebuilt ad-hoc development app can require a new macOS grant.
     """
-    binary = ROOT / "target/voice-pointer"
     if not binary.is_file():
-        raise ValueError("Build target/voice-pointer first.")
+        raise ValueError(f"Build {binary} first.")
     with tempfile.TemporaryDirectory(dir=LINK.parent) as directory:
-        staged = Path(directory) / HELPER.name
+        staged = Path(directory) / helper.name
         contents = staged / "Contents"
         (contents / "MacOS").mkdir(parents=True)
-        program = contents / "MacOS/VoiceLabClicks"
+        program = contents / "MacOS" / identifier.split(".")[-1]
         shutil.copyfile(binary, program)
         program.chmod(0o700)
-        plist = dict(CFBundleName=HELPER.stem, CFBundleDisplayName=HELPER.stem,
-                     CFBundleExecutable=program.name, CFBundleIdentifier=IDENTIFIER,
+        plist = dict(CFBundleName=helper.stem, CFBundleDisplayName=helper.stem,
+                     CFBundleExecutable=program.name, CFBundleIdentifier=identifier,
                      CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
                      CFBundleShortVersionString="1.0", CFBundleVersion="1", LSUIElement=True,
                      LSMinimumSystemVersion="13.0",
-                     NSAccessibilityUsageDescription="Post mouse clicks you allow during a Voice Lab screen share.")
+                     NSAccessibilityUsageDescription=usage)
         (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
                         "--timestamp=none", staged], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
-        if os.path.lexists(HELPER):
-            if HELPER.is_symlink() or HELPER.resolve() != HELPER:
-                raise ValueError("Unexpected Voice Lab Clicks installation location.")
+        if os.path.lexists(helper):
+            if helper.is_symlink() or helper.resolve() != helper:
+                raise ValueError(f"Unexpected {helper.name} installation location.")
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
-                            '=identifier "' + IDENTIFIER + '"', HELPER], check=True)
-            installed = HELPER / "Contents/MacOS/VoiceLabClicks"
+                            '=identifier "' + identifier + '"', helper], check=True)
+            installed = helper / "Contents/MacOS" / program.name
             if (installed.read_bytes() != program.read_bytes()
-                    or (HELPER / "Contents/Info.plist").read_bytes() != (contents / "Info.plist").read_bytes()):
-                raise ValueError("A different Voice Lab Clicks build is installed. Keep the existing grant or move the old app before replacing it.")
+                    or (helper / "Contents/Info.plist").read_bytes() != (contents / "Info.plist").read_bytes()):
+                raise ValueError(f"A different {helper.stem} build is installed. Keep the existing grant or move the old app before replacing it.")
         else:
-            staged.rename(HELPER)
-    print(HELPER)
+            staged.rename(helper)
+    print(helper)
+
+
+def install_clicks():
+    install_helper(HELPER, IDENTIFIER, ROOT / "target/voice-pointer",
+                   "Post mouse clicks you allow during a Voice Lab screen share.")
+
+
+def install_controls():
+    install_helper(LINK.parent / "Voice Lab Controls.app", "com.cdreetz.VoiceLabControls",
+                   ROOT / "target/voice-controls",
+                   "Post mouse and keyboard input you allow during a Voice Lab screen share.")
 
 
 def install_launcher():
@@ -121,6 +131,7 @@ exec "./Open Voice Lab.command"
     if os.path.lexists(LINK) and (LINK.is_symlink() or LINK.read_bytes() != script):
         raise ValueError("Refusing to overwrite a different shortcut")
     install_clicks()
+    install_controls()
     ensure(SUPPORT.parent)
     ensure(SUPPORT)
     for folder in ["target", "lab", "packaging", "packaging/macos"]:

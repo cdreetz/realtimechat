@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import select
+import socket
 import unittest
 from unittest.mock import Mock, patch
 
@@ -38,6 +39,20 @@ class LauncherTests(unittest.TestCase):
             self.assertTrue(select.select([reader], [], [], 1)[0], "Menu command didn't wake monitor")
             os.read(reader, 4096)
         return monitor
+
+    def test_tunnel_reuses_closed_origin_but_avoids_live_listener(self):
+        local_port = open_lab.__globals__["local_port"]
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            self.assertNotEqual(local_port(port), port)
+            with socket.create_connection(listener.getsockname(), timeout=1) as client:
+                conn, _ = listener.accept()
+                conn.close()
+                self.assertEqual(client.recv(1), b"")
+        self.assertEqual(local_port(port), port)
 
     def test_reopen_then_quit(self):
         def browser(url):

@@ -24,10 +24,10 @@ def ask(ws, question, expected=None):
         msg = json.loads(raw)
         kind = msg["type"]
         # The test has no browser surface. Never send frames in response.
-        if kind in ("view_window", "show_click", "error"):
+        if kind in ("view_window", "show_click", "action", "click", "error"):
             raise AssertionError(kind)
         if kind == "trace" and msg["kind"]=="request":
-            assert {f["function"]["name"] for f in msg["data"]["tools"]} == {"view_window","show_click","click"}
+            assert {f["function"]["name"] for f in msg["data"]["tools"]} == {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hold", "release", "text", "sleep", "wait", "draw"}
             assert msg["data"]["model"] == "Qwen/Qwen4-35B-A3B"
         if kind == "tool_result":
             results.append((msg.get("tool"), msg.get("status")))
@@ -45,7 +45,7 @@ def ask(ws, question, expected=None):
         assert not results
         assert "view window" in reply and "show click" in reply
         assert re.search(r"\bclick\b", reply.replace("show click", "")), reply
-    print(f"Passed {question} [{expected or 'all three names'}, {samples} audio samples]", flush=True)
+    print(f"Passed {question} [{expected or 'tool discovery'}, {samples} audio samples]", flush=True)
 
 
 def run():

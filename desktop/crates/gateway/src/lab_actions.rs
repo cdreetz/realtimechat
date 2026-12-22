@@ -1,0 +1,382 @@
+//! Function schemas and receipts for extended Voice Lab controls.
+//! There is no command interpreter for model prose. Only named calls reach the bridge.
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn tool(name: &str, description: &str, fields: Value, required: &[&str]) -> Value {
+    json!({"type":"function","function":{"name":name,"description":description,
+        "parameters":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}})
+}
+
+pub(super) fn definitions(point: &Value) -> Vec<Value> {
+    let button = json!({"type":"string","enum":["left","right","middle"]});
+    let key = json!({"type":"string","maxLength":64,"description":"One character or backspace, cmd, ctrl, delete, down, up, end, enter, escape, fn, home, left, right, option, page down, pageup, shift, space, tab."});
+    let xy = json!({"x":point["properties"]["x"], "y":point["properties"]["y"]});
+    let mut mouse = xy.clone();
+    mouse["button"] = button.clone();
+    let mut click = mouse.clone();
+    click["label"] = point["properties"]["label"].clone();
+    let delta = json!({"type":"integer","minimum":-10000,"maximum":10000});
+    vec![
+        tool("click", "Send a real mouse click at x,y (both or neither; omit for current cursor). Default left. Requires current full screen share and input permission. Only for requested clicks.", click, &[]),
+        tool("move", "Move the real pointer to x,y. Continues a held drag.", xy, &["x","y"]),
+        tool("drag", "Press and hold a mouse button (default left) at optional x,y or the cursor. Follow with move and release in order. Holds expire after 5 seconds.", mouse, &[]),
+        tool("scroll", "Scroll at the current cursor in signed pixels. Positive dy scrolls up. dx optional.", json!({"dy":delta,"dx":delta}), &["dy"]),
+        tool("press", "Press and release one named key or character on the Mac.", json!({"key":key}), &["key"]),
+        tool("hold", "Hold a key or character for a shortcut. Follow with press and release in order. Holds expire after 5 seconds.", json!({"key":key}), &["key"]),
+        tool("release", "Release a held key or mouse button. Omit both to release all.", json!({"key":key,"button":button}), &[]),
+        tool("text", "Type Unicode text into the focused app. Maximum 2048 UTF-8 bytes.", json!({"text":{"type":"string","minLength":1,"maxLength":2048}}), &["text"]),
+        tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
+        tool("wait", "Wait until timestamp (Unix milliseconds, up to 10 seconds ahead).", json!({"timestamp":{"type":"integer","minimum":0}}), &["timestamp"]),
+        tool("draw", "Annotate the shared full display on a transparent overlay. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
+    ]
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+async fn delay(name: &str, args: &Value) -> ResultData {
+    let duration = match name {
+        "sleep" if args == &json!({}) => Some(250),
+        "sleep" => args["ms"].as_u64(),
+        _ => args["timestamp"]
+            .as_u64()
+            .map(|t| t.saturating_sub(unix_ms())),
+    };
+    let Some(ms) =
+        duration.filter(|&n| n <= 10_000 && args.as_object().is_some_and(|o| o.len() <= 1))
+    else {
+        return failure("invalid_arguments");
+    };
+    // The reply task owns this future. Stop cancels it without blocking capture.
+    if ms > 0 {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    ResultData {
+        data: json!({"ok":true,"delay_ms":ms,"now_ms":unix_ms()}),
+        frame: None,
+        local_ms: None,
+    }
+}
+
+fn valid(name: &str, args: &Value) -> bool {
+    let Some(obj) = args.as_object() else {
+        return false;
+    };
+    let only = |keys: &[&str]| obj.keys().all(|k| keys.contains(&k.as_str()));
+    let xy = || {
+        ["x", "y"]
+            .iter()
+            .all(|&k| args[k].as_u64().is_some_and(|v| v <= 1000))
+    };
+    let button = || matches!(args["button"].as_str(), Some("left" | "right" | "middle"));
+    let key = || {
+        args["key"].as_str().is_some_and(|k| {
+            k.len() <= 64
+                && !k.chars().any(char::is_control)
+                && (k.chars().count() == 1
+                    || matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "backspace"
+                            | "cmd"
+                            | "ctrl"
+                            | "delete"
+                            | "down"
+                            | "up"
+                            | "end"
+                            | "enter"
+                            | "escape"
+                            | "fn"
+                            | "home"
+                            | "left"
+                            | "right"
+                            | "option"
+                            | "page down"
+                            | "pagedown"
+                            | "page up"
+                            | "pageup"
+                            | "shift"
+                            | "space"
+                            | "tab"
+                    ))
+        })
+    };
+    let delta = |k: &str| {
+        args[k]
+            .as_i64()
+            .is_some_and(|v| (-10000..=10000).contains(&v))
+    };
+    match name {
+        "move" => only(&["x", "y"]) && xy(),
+        "drag" | "click" => {
+            only(&["x", "y", "button", "label"])
+                && (!obj.contains_key("label")
+                    || (name == "click"
+                        && args["label"]
+                            .as_str()
+                            .is_some_and(|s| s.len() <= 160 && !s.chars().any(char::is_control))))
+                && (!obj.contains_key("button") || button())
+                && ((!obj.contains_key("x") && !obj.contains_key("y")) || xy())
+        }
+        "scroll" => {
+            only(&["dy", "dx"])
+                && delta("dy")
+                && (!obj.contains_key("dx") || delta("dx"))
+                && (args["dy"] != 0 || args["dx"].as_i64().unwrap_or_default() != 0)
+        }
+        "press" | "hold" => only(&["key"]) && key(),
+        "release" => obj.is_empty() || (only(&["key"]) && key()) || (only(&["button"]) && button()),
+        "text" => {
+            only(&["text"])
+                && args["text"].as_str().is_some_and(|s| {
+                    (1..=2048).contains(&s.len())
+                        && s.chars()
+                            .all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                })
+        }
+        "draw" => {
+            only(&["commands"])
+                && args["commands"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
+        }
+        _ => false,
+    }
+}
+
+pub(super) async fn execute(
+    browser: &mut Browser,
+    out: &mpsc::Sender<Message>,
+    name: &str,
+    args: &Value,
+    id: u64,
+    frame: Option<u64>,
+    timeout: u64,
+) -> ResultData {
+    if matches!(name, "sleep" | "wait") {
+        return delay(name, args).await;
+    }
+    if !valid(name, args) {
+        return failure("invalid_arguments");
+    }
+    if name != "release" {
+        if !browser.sharing {
+            return failure("sharing_not_enabled");
+        }
+        if frame.is_none() {
+            return failure("fresh_screenshot_required");
+        }
+    }
+    let mut args = args.clone();
+    args.as_object_mut().unwrap().remove("label");
+    let data = json!({"type":"action","tool":name,"id":id,"args":args,"frame_id":frame});
+    let uncertain = "action_unconfirmed_do_not_retry";
+    let Some(msg) = browser
+        .request(out, data, "action_result", timeout.max(2500))
+        .await
+    else {
+        return failure(uncertain);
+    };
+    let expected = match name {
+        "draw" => "drawn",
+        "release" => "released",
+        _ => "posted",
+    };
+    let mut result = if msg["ok"] == true && msg["status"] == expected {
+        let data = match name {
+            "draw" => json!({"ok":true,"drawn":true,"frame_id":frame}),
+            "release" => json!({"ok":true,"released":true}),
+            _ => json!({"ok":true,"input_posted":true,"verified":false,"frame_id":frame}),
+        };
+        ResultData {
+            data,
+            frame: None,
+            local_ms: None,
+        }
+    } else {
+        failure(match msg["error"].as_str() {
+            Some(
+                e @ ("controls_not_enabled"
+                | "tool_disabled"
+                | "invalid_arguments"
+                | "sharing_not_enabled"
+                | "monitor_required"
+                | "multiple_displays"
+                | "display_changed"
+                | "fresh_screenshot_required"
+                | "click_cancelled"
+                | "hold_expired"
+                | "click_expired"
+                | "accessibility_denied"
+                | "old_launcher"
+                | "helper_unavailable"
+                | "input_busy"
+                | "input_failed"
+                | "draw_failed"),
+            ) => e,
+            _ => uncertain,
+        })
+    };
+    result.local_ms = local_ms(&msg);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_input_before_dispatch() {
+        for (name, args) in [
+            ("move", json!({"x":1001,"y":0})),
+            ("drag", json!({"button":"fourth"})),
+            ("click", json!({"x":1})),
+            ("scroll", json!({"dy":0})),
+            ("scroll", json!({"dy":10001})),
+            ("press", json!({"key":"cmd+w"})),
+            ("hold", json!({"key":"abc"})),
+            ("release", json!({"button":"left","key":"cmd"})),
+            ("text", json!({"text":"x".repeat(2049)})),
+            ("draw", json!({"commands":"clear","op":"click"})),
+            ("draw", json!({"commands":"clear","width":123})),
+            ("reset", json!({})),
+        ] {
+            assert!(!valid(name, &args), "{name}");
+        }
+        for key in [
+            "backspace",
+            "cmd",
+            "ctrl",
+            "delete",
+            "down",
+            "up",
+            "end",
+            "enter",
+            "escape",
+            "fn",
+            "home",
+            "left",
+            "right",
+            "option",
+            "page down",
+            "pageup",
+            "shift",
+            "space",
+            "tab",
+            "a",
+            "Z",
+        ] {
+            assert!(valid("hold", &json!({"key":key})), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn receipts_are_tied_to_the_command_and_id() {
+        let (out, mut wire) = mpsc::channel(2);
+        let (ack, replies) = mpsc::channel(4);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let settings = ToolSettings::default();
+        for (i, (tool, args, status)) in [
+            ("drag", json!({"button":"middle"}), "posted"),
+            ("move", json!({"x":500,"y":501}), "posted"),
+            ("release", json!({}), "released"),
+            ("click", json!({"button":"right","x":4,"y":3}), "posted"),
+            ("scroll", json!({"dy":0,"dx":-500}), "posted"),
+            ("press", json!({"key":"enter"}), "posted"),
+            ("hold", json!({"key":"cmd"}), "posted"),
+            ("text", json!({"text":"Olá 👋"}), "posted"),
+            ("draw", json!({"commands":"pen 1,2 3,4"}), "drawn"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = i as u64 + 1;
+            ack.send(json!({"type":"action_result","id":0,"ok":false}))
+                .await
+                .unwrap();
+            ack.send(json!({"type":"click_result","id":id,"ok":false}))
+                .await
+                .unwrap();
+            ack.send(
+                json!({"type":"action_result","id":id,"ok":true,"status":status,"local_ms":4}),
+            )
+            .await
+            .unwrap();
+            let r = super::super::execute(&mut browser, &out, &settings, tool, &args, id, Some(99))
+                .await;
+            assert_eq!(r.data["ok"], true, "{tool}");
+            assert_eq!(r.local_ms, Some(4.));
+            let Message::Text(raw) = wire.try_recv().unwrap() else {
+                panic!()
+            };
+            let action: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(
+                action,
+                json!({"type":"action","tool":tool,"args":args,"id":id,"frame_id":99})
+            );
+        }
+        ack.send(json!({"type":"action_result","id":22,"ok":true,"status":"drawn"}))
+            .await
+            .unwrap();
+        let r = execute(
+            &mut browser,
+            &out,
+            "hold",
+            &json!({"key":"cmd"}),
+            22,
+            Some(1),
+            500,
+        )
+        .await;
+        assert_eq!(r.data["error"], "action_unconfirmed_do_not_retry");
+    }
+
+    #[tokio::test]
+    async fn timers_cancel_and_actions_require_live_frames() {
+        assert_eq!(delay("sleep", &json!({"ms":10001})).await.data["ok"], false);
+        assert_eq!(
+            delay("wait", &json!({"timestamp":0})).await.data["delay_ms"],
+            0
+        );
+        assert_eq!(
+            delay("wait", &json!({"timestamp":unix_ms()+20000}))
+                .await
+                .data["ok"],
+            false
+        );
+        assert!(tokio::time::timeout(
+            Duration::from_millis(10),
+            delay("sleep", &json!({"ms":5000}))
+        )
+        .await
+        .is_err());
+        let (out, mut wire) = mpsc::channel(2);
+        let (_tx, replies) = mpsc::channel(2);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let args = json!({"text":"Hello"});
+        assert_eq!(
+            execute(&mut browser, &out, "text", &args, 1, None, 500)
+                .await
+                .data["error"],
+            "fresh_screenshot_required"
+        );
+        browser.sharing = false;
+        assert_eq!(
+            execute(&mut browser, &out, "text", &args, 1, Some(1), 500)
+                .await
+                .data["error"],
+            "sharing_not_enabled"
+        );
+        assert!(wire.try_recv().is_err());
+    }
+}

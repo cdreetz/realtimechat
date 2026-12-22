@@ -599,7 +599,7 @@ impl Session {
                     } else {
                         "Sharing on request."
                     };
-                    post(ws, json!({"type":"note","text":format!("{mode} Show Click points. Click sends real mouse input only with Allow clicks on for this screen.")})).await?;
+                    post(ws, json!({"type":"note","text":format!("{mode} Show Click points. Draw annotates a full display. Real input requires a separate opt-in for this share.")})).await?;
                 }
                 if !active && self.output.shared {
                     self.clear(ws).await?;
@@ -622,7 +622,7 @@ impl Session {
                     }
                 }
             }
-            "frame" | "marker_result" | "click_result" => {
+            "frame" | "marker_result" | "click_result" | "action_result" => {
                 if let Some(channel) = self.output.replies.as_ref() {
                     if msg["type"] == "marker_result" || self.sharing {
                         let _ = channel.try_send(msg);
@@ -909,7 +909,7 @@ impl Session {
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
         post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
-        post(ws, json!({"type":"note","text":"View Window takes a screenshot. Show Click points. Click sends a real left click. Sharing and mouse control are off."})).await?;
+        post(ws, json!({"type":"note","text":"View Window captures a shared view. Show Click points. Draw annotates. Sharing, mouse and keyboard control are off."})).await?;
         loop {
             tokio::select! {
                 msg = ws.recv() => match msg {

@@ -10,7 +10,7 @@ from websockets.sync.client import connect
 from desktop_fixture import BASE, desktop
 
 MODEL = "Qwen/Qwen4-35B-A3B"
-TOOLS = {"view_window", "show_click", "click"}
+TOOLS = {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hold", "release", "text", "sleep", "wait", "draw"}
 QUESTIONS = [
     "Read the filename at the bottom right of the attached screenshot.",
     "What’s the date on it?",

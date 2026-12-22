@@ -45,7 +45,7 @@ Audio processing stays on Prime. There is no automatic provider fallback.
 ## Chat and tools
 
 Each Qwen request to `/v1/chat/completions` has one system message, the retained
-conversation and the latest user message. The same three functions are
+conversation and the latest user message. The same 13 functions are
 listed in the top-level `tools` array every time. Tool choice is `auto`.
 Rust passes through the entered text or final transcript. An attached JPEG
 is an image part of the same user message.
@@ -84,34 +84,89 @@ for the first token and, if reasoning came first, the first text or tool token.
   Disabling View Window in **Tools** also disables automatic capture.
   **Stop sharing** ends capture and clears retained screen images.
 - **Show Click** marks the most recent retained screenshot without moving the
-  mouse. Leave **Allow clicks** off for pointing. A single-display, entire
+  mouse. Leave both input switches off for pointing. A single-display, entire
   screen share can also show a three-second ring on the Mac. Even on a
   follow-up, the browser checks that the share, dimensions and pixels around
   the target still match. This comparison stays local.
   **Sent to desktop** means the bridge accepted the marker for delivery to
   the Mac helper. Rendering on the display is unverified. **Chat preview only**
   gives the reason, such as a tab share, upload, changed target or timeout.
-- **Click** sends one real left mouse click. Both coordinate tools take
-  integers from 0 to 1000 starting at the upper left. Select **Share view**
-  and share your entire screen, then enable **Allow clicks** for that share.
-  Chrome supplies the shared screen. The local **Voice Lab Clicks.app**
-  helper sends mouse events. If access is denied, the helper reveals its
-  location in Finder and opens System Settings. Under **Device Control and
-  Data Access**, use **+** to add `~/Applications/Voice Lab Clicks.app`,
-  enable it, then check **Allow clicks** again in that tab. The next attempt
-  rechecks access in a fresh helper process. No lab restart is required.
-  While enabled, the model can click without additional prompts.
-  Use **Stop sharing** to revoke control.
-- Real input requires a single display and a fresh screenshot from the current
-  turn captured while clicks were enabled. An automatic frame can support
-  a first-response click. The browser compares the target area against the
-  current screen and blocks that click if the area has changed appreciably.
-  A click consumes the frame. An upload, tab, window or expired frame
-  cannot be used. The native receipt reports that mouse events were posted.
-  It does not verify the resulting application state.
+- To let the agent interact with the Mac, choose **Share view → Entire Screen**
+  on a Mac with one active display. Turn on one of the following switches.
+  - **Allow clicks** uses `~/Applications/Voice Lab Clicks.app` for a left
+    click at explicit coordinates. Existing grants still work.
+  - **Allow mouse & keyboard** uses `~/Applications/Voice Lab Controls.app`
+    for all pointer and keyboard input, including left clicks. This switch
+    alone is enough. It lets the model send real input to the focused app
+    without further prompts during the share. Both switches start off.
+  - If macOS denies access, the helper reveals itself in Finder and opens
+    Settings. Add the matching helper under **Device Control and Data Access**
+    or **Accessibility**, enable it, then check the switch again. No rebuild
+    or browser restart is needed. **Stop sharing** revokes both switches.
+- Input requires a fresh full-display frame from the current turn captured
+  with the corresponding permission. An upload, tab or window cannot authorize
+  input. A targeted click or drag compares the target area against current
+  screen pixels before dispatch. A click consumes the frame. A native receipt
+  confirms event posting only. Request a fresh view to verify the effect.
 - **Tools** switches control execution. The model sees disabled tools and
   receives an error such as `tool_disabled` or `sharing_not_enabled` when
   it calls one. The tool-round limit stops runaway calls with a visible error.
+
+### Extended tools
+
+The model can return several calls together. The server runs them in order
+and returns one result per call. If a step fails, the rest of that batch
+receives `prior_call_failed`, except for `release`. A failed modifier
+therefore cannot turn a shortcut into an ordinary keypress. The default
+limit is five model rounds and the hard limit is 16 calls per turn.
+
+| Function | Arguments and behavior |
+| --- | --- |
+| `move` | `x,y` on the same 0–1000 scale as `show_click`, from top left. Continues a drag. |
+| `click`, `drag` | Optional `button` is left (default), right or middle. Include both `x,y` or omit both for the cursor. Drag holds the button until release. |
+| `scroll` | Signed pixel `dy` (positive up), optional `dx` (positive right). Maximum 10,000 per axis. |
+| `press`, `hold` | `key` is a named key or character. Physical character positions follow US ANSI. Use `text` for literal Unicode. |
+| `text` | `text` is up to 2048 UTF-8 bytes. Release held keys first. |
+| `release` | Optional `key` or `button`. Empty arguments release everything held by the helper. |
+| `sleep` | `ms` defaults to 250. Affects only the active sequence. |
+| `wait` | `timestamp` is an absolute Unix time in milliseconds. A past time returns immediately. Both timers accept delays up to 10 seconds and return `now_ms`. |
+| `draw` | `commands` draws on a click-through layer over the shared display. Drawing requires a full screen share and the installed helper. Leave input off for drawing only. |
+
+Keys include `backspace`, `cmd`, `ctrl`, `delete`, `down`, `up`, `end`,
+`enter`, `escape`, `fn`, `home`, `left`, `right`, `option`, `page down`,
+`pageup`, `shift`, `space` and `tab`. Use hold → press → release within a
+single turn. The browser releases holds at turn end, cancellation or
+disconnect. The Mac helper also releases after five seconds of input inactivity.
+
+Drawing coordinates use **screenshot pixels**. A signed component is relative
+to the previous position of that tool. Separate commands with semicolons or
+newlines. One call accepts up to 4096 UTF-8 bytes, 64 commands and 256 points.
+
+```text
+text1 [color] [size] X,Y: TEXT
+bg on [color]
+bg off
+bg move [@speed] X,Y ...
+bg down [color] [width] [@speed]
+bg up
+pen [color] [width] [@speed] X,Y ...
+selection X,Y ...
+selection copy
+selection cut
+selection paste [X,Y]
+eraser [width] [@speed] X,Y ...
+angle DEG
+clear
+```
+
+Colors accept common names or hex. Speed is picture pixels per second.
+Animation is capped at eight seconds per batch and a new call finishes
+the previous animation. `bg move` moves a virtual pen, leaving a stroke
+while down. Selection uses a rectangle or polygon on the overlay. Cut,
+copy and paste share a private drawing clipboard. They leave the Mac
+clipboard and the app underneath untouched. Angle rotates text and pasted
+selections. **Clear drawing** erases the overlay. Stopping the share
+also clears it.
 
 ## Debugging
 
@@ -335,18 +390,20 @@ See [Qwen serving and benchmarks](QWEN.md) for prerequisites and direct
 vLLM measurements using generated images.
 
 On the Mac, store the sandbox ID in `target/voice-lab-id` and port in
-`target/voice-lab-port`. Build the local display and click helper once
+`target/voice-lab-port`. Build the two local helpers once
 from the desktop directory and install the browser shortcut.
 
 ```sh
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Pointer.swift -o target/voice-pointer
 target/voice-pointer --self-test
+xcrun --sdk macosx swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Controls.swift lab/Drawing.swift -o target/voice-controls
+target/voice-controls --self-test
 python3 -B lab/install_client.py
 open "$HOME/Applications/Open Voice Lab.app"
 ```
 
-The installer builds the menu launcher and leaves an identical installed
-click helper untouched. Changing the click helper's
+The installer builds the menu launcher and leaves identical installed
+helpers untouched. Changing a helper's
 locally signed binary can invalidate the macOS grant. Browser and server
 changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
@@ -366,6 +423,11 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/qwen_effort_check.py` switches Qwen between low and no reasoning in
   one browser conversation. It checks the actual model requests and requires
   a native screenshot call to return `sharing_not_enabled`.
+- `lab/controls_check.py` uses a synthetic display, scripted calls and a
+  fake local input endpoint with real browser encoding. It checks permissions,
+  chords, drag release, drawing dimensions, disabled tools, Stop and stale frames.
+- `lab/live_controls_check.py` uses real inference against that synthetic
+  display and input endpoint. Set `RT_BENCH_MODEL` for model selection.
 - `lab/click_check.py` tests consent, stale frames, revocation and point-only
   behavior with a simulated display and mouse.
 - `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
@@ -396,7 +458,8 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   with a simulated connection.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
   On a Mac with the helper installed it also checks native permission twice
-  without showing a dialog or sending any mouse events. Set `RT_TEST_MARKER=1`
+  without showing a dialog or sending any mouse events. Set `RT_TEST_OVERLAY=1`
+  to check transparent panel geometry and dismissal. Set `RT_TEST_MARKER=1`
   to briefly show a passive marker on a single display and verify its window
   position and dismissal through WindowServer. The probe checks geometry
   without reading screen pixels.

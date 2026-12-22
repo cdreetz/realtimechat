@@ -1,7 +1,8 @@
 # Voice Lab on one H200
 
-This configuration keeps the same Qwen4 model, chat endpoint, image inputs
-and three tools as the browser. It changes how vLLM executes the model.
+This configuration uses the browser lab's Qwen4 model, chat endpoint and
+image inputs. The original benchmark fixture retains its three functions
+for comparable measurements. The current browser lab offers 13 functions.
 The speech service stays separate. Never run a second model on a GPU that
 already has a copy loaded.
 

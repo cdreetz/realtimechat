@@ -1,6 +1,8 @@
 """Exercise the Voice Lab bridge. Optional passive overlay test. No mouse events."""
 from contextlib import ExitStack
 from http.client import HTTPConnection
+import base64
+import json
 import os
 from pathlib import Path
 import runpy
@@ -30,7 +32,21 @@ class PointerBridge(unittest.TestCase):
             self.restarts += 1
             return self, acks
 
-        endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart)
+        test = self
+
+        class ControlsSink:
+            def write(self, command):
+                test.controls.append(command)
+                stamp = command.split()[1]
+                test.ack.write(stamp + b" " + test.status + b"\n")
+                return len(command)
+
+            def flush(self):
+                pass
+
+        self.controls = []
+        endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart,
+                                             controls=(ControlsSink(), acks, b"ready"))
         _, port, self.key = endpoint.split(b".")
         self.port = int(port)
 
@@ -40,6 +56,7 @@ class PointerBridge(unittest.TestCase):
         if fields[0] in (b"click", b"status", b"authorize"):
             stamp = b"0" if self.stale else fields[1]
             self.ack.write(stamp + b" " + self.status + b"\n")
+        return len(command)
 
     def flush(self):
         pass
@@ -52,10 +69,45 @@ class PointerBridge(unittest.TestCase):
             conn.request("POST", path, body=data, headers={"Content-Type": "text/plain", "Origin": origin})
             reply = conn.getresponse()
             if reply.status in (200, 204):
-                self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), "VoiceLabClicks")
+                self.assertEqual(reply.getheader("X-Voice-Lab-Helper"),
+                                 "VoiceLabControls" if path == "/action" else "VoiceLabClicks")
             return reply.status, reply.read()
         finally:
             conn.close()
+
+    def test_controls_do_not_reach_legacy_click_helper(self):
+        for payload, status in [
+            ({"op": "text", "text": "👋" * 500}, b"posted"),
+            ({"op": "draw", "commands": "text1 2,3: hello"}, b"drawn"),
+            ({"op": "release"}, b"released"),
+        ]:
+            data = base64.b64encode(json.dumps(payload).encode())
+            stamp = time.time_ns() // 1000
+            self.status = status
+            self.assertEqual(self.send(data, "/action", stamp), (200, status))
+            self.assertEqual(self.controls[-1], f"action {stamp} ".encode() + data + b"\n")
+            self.assertEqual(self.send(data, "/action", stamp), (200, b"click_expired"))
+        self.assertEqual(len(self.controls), 3)
+        self.assertFalse(self.commands)
+
+    def test_delayed_stop_survives_a_later_marker(self):
+        then = time.time_ns() // 1000 - 700_000
+        self.assertEqual(self.send(b"hide", "/mark"), (204, b""))
+        payload = base64.b64encode(b'{"op":"hold","key":"shift"}')
+        self.assertEqual(self.send(payload, "/action", then), (200, b"click_expired"))
+        self.status = b"released"
+        payload = base64.b64encode(b'{"op":"reset"}')
+        self.assertEqual(self.send(payload, "/action", then+1), (200, b"released"))
+        self.assertEqual(self.send(payload, "/action", then+1), (200, b"click_expired"))
+        self.assertEqual(len(self.controls), 1)
+
+    def test_controls_reject_unknown_ops_and_cross_origin(self):
+        for body in (b"1 2", b"authorize\n", b"bad==", base64.b64encode(b"{}"),
+                     base64.b64encode(b'{"op":"authorize"}'), base64.b64encode(b'{"op":[]}')):
+            self.assertEqual(self.send(body, "/action")[0], 403)
+        self.assertEqual(self.send(b"authorize", "/action", origin="null")[0], 403)
+        self.assertFalse(self.controls)
+        self.assertFalse(self.commands)
 
     def test_marker_and_click_are_distinct(self):
         self.assertEqual(self.send(b"1000 0", path="/mark"), (204, b""))
@@ -136,6 +188,43 @@ class InstalledHelper(unittest.TestCase):
             time.sleep(.08)
             self.assertFalse(visible(), "Marker still present after dismissal")
 
+    @unittest.skipUnless(os.environ.get("RT_TEST_OVERLAY") == "1" and bridge["CONTROLS_APP"].is_dir(),
+                         "Opt in to transparent overlay geometry check")
+    def test_transparent_drawing_window(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+            probe = str(Path(tmp) / "overlay-probe")
+            subprocess.run(["xcrun", "swiftc", str(Path(__file__).with_name("marker_probe.swift")),
+                            "-o", probe], check=True, timeout=15)
+            endpoint = bridge["pointer"](cleanup, 48123)
+            _, port, key = endpoint.split(b".")
+
+            def visible():
+                result = subprocess.run([probe, "--controls"], capture_output=True, check=True, timeout=3)
+                return result.stdout.strip() == b"visible"
+
+            def action(payload):
+                conn = HTTPConnection("127.0.0.1", int(port), timeout=2)
+                try:
+                    body = key + f" {time.time_ns() // 1000} ".encode() + base64.b64encode(json.dumps(payload).encode())
+                    conn.request("POST", "/action", body=body, headers={
+                        "Content-Type": "text/plain", "Origin": "http://127.0.0.1:48123"})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    return reply.read()
+                finally:
+                    conn.close()
+
+            self.assertFalse(visible(), "An overlay is already present")
+            try:
+                # Fully transparent stroke. No device access, pixels, or keyboard events.
+                self.assertEqual(action(dict(op="draw", width=1280, height=720,
+                                             commands="pen #ff000000 6 1,1 150,150")), b"drawn")
+                time.sleep(.14)  # The wire receipt precedes the AppKit display cycle.
+                self.assertTrue(visible(), "Drawing panel did not cover the display")
+            finally:
+                self.assertEqual(action(dict(op="reset")), b"released")
+            self.assertFalse(visible(), "Drawing panel did not close")
+
     def test_non_interactive_permission_check(self):
         # Exercise Launch Services, the real pipes and the browser HTTP path.
         # Never ask for authorization, open Settings or post a mouse event.
@@ -143,14 +232,17 @@ class InstalledHelper(unittest.TestCase):
             endpoint = bridge["pointer"](cleanup, 48123)
             self.assertTrue(endpoint)
             _, port, key = endpoint.split(b".")
-            for _ in range(2):
+            helpers = [("/click", "VoiceLabClicks")]
+            if bridge["CONTROLS_APP"].is_dir():
+                helpers.append(("/action", "VoiceLabControls"))
+            for path, name in helpers * 2:
                 conn = HTTPConnection("127.0.0.1", int(port), timeout=2)
                 try:
                     body = key + f" {time.time_ns() // 1000} status".encode()
-                    conn.request("POST", "/click", body=body, headers={
+                    conn.request("POST", path, body=body, headers={
                         "Content-Type": "text/plain", "Origin": "http://127.0.0.1:48123"})
                     reply = conn.getresponse()
-                    self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), "VoiceLabClicks")
+                    self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), name)
                     self.assertEqual(reply.status, 200)
                     self.assertIn(reply.read(), (b"ready", b"accessibility_denied", b"multiple_displays"))
                 finally:

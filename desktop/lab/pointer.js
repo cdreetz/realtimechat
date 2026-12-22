@@ -45,7 +45,7 @@ if (typeof document === "undefined") {
 }
 
 // The optional display helper is scoped to this launcher process. It receives
-// only a pair of normalized integers, never images, voice or the lab token.
+// commands and drawing dimensions, never images, voice or the lab token.
 function installHelper(launch) {
   const match = /^#([a-f0-9]{64})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(launch);
   if (!match) return;
@@ -53,15 +53,15 @@ function installHelper(launch) {
   let shown = false;
   let sequence = 0;
   const validPoint = (x, y) => [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
-  function post(path, line, signal) {
+  function post(path, line, signal, keepalive = false) {
     // Also checked by the native helper at dispatch. Expire delayed requests,
     // never retry a click, and keep ordering monotonic across a lab reload.
     sequence = Math.max(Date.now() * 1000, sequence + 1);
     return fetch(base + path, {method:"POST", body:match[3] + " " + sequence + " " + line,
       credentials:"omit", cache:"no-store", redirect:"error", referrerPolicy:"no-referrer",
-      keepalive:path === "/mark", signal});
+      keepalive:keepalive || path === "/mark", signal});
   }
-  async function clickRequest(line, signal) {
+  async function inputRequest(path, line, signal, keepalive = false) {
     if (signal?.aborted) return "click_cancelled";
     const cancel = new AbortController();
     const abort = () => cancel.abort();
@@ -70,10 +70,14 @@ function installHelper(launch) {
     // change. Real clicks always retain the original short timeout.
     const timer = setTimeout(abort, line === "authorize" ? 3500 : 900);
     try {
-      const response = await post("/click", line, cancel.signal);
+      const response = await post(path, line, cancel.signal, keepalive);
       const status = response.ok && await response.text();
-      if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== "VoiceLabClicks") return "old_launcher";
-      if (status === (line === "authorize" ? "ready" : "posted")) return status;
+      const helper = path === "/action" ? "VoiceLabControls" : "VoiceLabClicks";
+      if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== helper) return "old_launcher";
+      if (line === "authorize" && status === "ready") return status;
+      if (line !== "authorize" && status === "posted") return status;
+      if (path === "/action" && ["invalid_arguments","input_failed","input_busy",
+           "draw_failed","drawn","released"].includes(status)) return status;
       if (["accessibility_denied","multiple_displays","click_expired","click_cancelled",
            "click_failed"].includes(status)) return status;
       return "helper_unavailable";
@@ -84,9 +88,22 @@ function installHelper(launch) {
       signal?.removeEventListener("abort",abort);
     }
   }
-  window.voiceLabClickStatus = signal => clickRequest("authorize", signal);
+  window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
   window.voiceLabClick = async (x,y,signal) =>
-    validPoint(x,y) ? clickRequest(x + " " + y, signal) : "click_failed";
+    validPoint(x,y) ? inputRequest("/click", x + " " + y, signal) : "click_failed";
+  window.voiceLabControlsStatus = signal => inputRequest("/action", "authorize", signal);
+  window.voiceLabAction = async (payload,signal) => {
+    // UTF-8 preserves non-ASCII typing and labels. Keep the local wire format
+    // one whitespace-free field even for literal newlines or multiple strokes.
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    if (bytes.length > 65536) return "invalid_arguments";
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    const line = btoa(binary);
+    return inputRequest("/action", line, signal, payload.op === "reset" || payload.op === "release");
+  };
   window.voiceLabPointer = async (x, y) => {
     const valid = validPoint(x, y);
     if (!valid && !shown) return;

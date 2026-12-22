@@ -13,6 +13,7 @@
   let image = "", queued = false, captureStream, imageEpoch = 0, capturing = false;
   let tools = false, sharing, point, pendingMarker;
   let checkingClicks, postingClick, turnStartedAt;
+  let checkingControls, postingAction;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
   const onPrime = model => model.startsWith("Qwen/");
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
@@ -69,11 +70,11 @@
   function send(message) {
     if (!connected()) return false;
     const op = operations.get(message.id);
-    if (op && ["click_result","marker_result","frame"].includes(message.type)) {
+    if (op && ["click_result","action_result","marker_result","frame"].includes(message.type)) {
       const now = performance.now(), origin = localStart.get(op.turn);
-      const posted = message.type === "click_result" && message.ok;
+      const posted = op.tool === "click" && message.ok;
       const local = {type:"timing",event:"browser",id:message.id,turn:op.turn,tool:op.tool,
-        local_ms:now-op.at,status:posted ? "posted" : message.error || (message.ok || message.image ? "ok" : "failed")};
+        local_ms:now-op.at,status:posted ? "posted" : message.error || message.status || (message.ok || message.image ? "ok" : "failed")};
       if (posted && origin != null) local.end_to_ack_ms = now - origin;
       if (op.capture != null) local.capture_ms = op.capture;
       operations.delete(message.id);
@@ -122,6 +123,7 @@
       sharing.pending.clear();
       sharing.latest = null;
       cancelClick();
+      cancelAction();
       send({type:"share",active:true,each_turn:auto});
       sharing.status();
     }
@@ -186,7 +188,9 @@
     for (const key of ["noiseSuppression","echoCancellation","autoGainControl"]) {
       if (typeof track?.[key] === "boolean") settings[key] = track[key];
     }
-    return {type:"context",turn:activeTurn,model:chatModel,sharing:!!sharing?.active,each_turn:!!sharing?.eachTurn,clicksAllowed:!!sharing?.armed,settings};
+    return {type:"context",turn:activeTurn,model:chatModel,sharing:!!sharing?.active,each_turn:!!sharing?.eachTurn,
+      clicksAllowed:enabled("click") && !!(sharing?.armed || sharing?.controls),
+      controlsAllowed:!!sharing?.controls,settings};
   }
   function updateTraceStatus() {
     $("traceLatest").disabled = !historyRows.length;
@@ -285,6 +289,7 @@
   function purgeScreen() {
     // Ending capture revokes access to pixels, not the history of tool calls.
     cancelClick();
+    disarmControls();
     clearPoint();
     sharing?.pending?.clear();
     markerFrames.clear();
@@ -381,8 +386,11 @@
       const outcome = document.createElement("span"), time = document.createElement("time");
       const pre = document.createElement("pre");
       outcome.className = "outcome";
-      title.textContent = ({view_window:"Screenshot",show_click:"Point",click:"Click"})[data.name] || data.name;
+      title.textContent = ({view_window:"Screenshot",show_click:"Point",click:"Click",move:"Move",drag:"Drag",
+        scroll:"Scroll",press:"Press",hold:"Hold",release:"Release",text:"Type",draw:"Draw",sleep:"Sleep",wait:"Wait"})[data.name] || data.name;
       const a = data.arguments;
+      if (a?.button) title.textContent += " · " + a.button;
+      if (a?.key) title.textContent += " · " + a.key;
       if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
       outcome.textContent = "Running…";
       pre.textContent = JSON.stringify({call:data},null,2);
@@ -400,7 +408,8 @@
       r.outcome.textContent = data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
         data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
         data.tool === "show_click" ? (result.surface === "desktop" ? "Sent to desktop" : "Chat preview only") :
-        data.tool === "view_window" ? "Captured" : "Done";
+        data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
+        data.tool === "release" ? "Released" : result.input_posted ? "Input posted" : "Done";
       r.pre.textContent = JSON.stringify({call:r.call,result:data},null,2);
       const frame = item.thumbnails[0]?.frame;
       if (frame) {
@@ -483,7 +492,12 @@
       title.textContent = (call ? "Tool call · " : "Tool result · ") + name;
       if (!call) {
         info.textContent = " · " + data.status;
-        if (data.status !== "ok") row.dataset.status = "error";
+        if (data.status !== "ok") {
+          row.dataset.status = "error";
+          // A malformed tool call can fail on the server without ever
+          // reaching the browser. Never carry a modifier past that failure.
+          if (sharing?.held.size) cancelAction();
+        }
         const match = /^\[image:(\d+)\]$/.exec(data.image || "");
         if (match) attachFrame(item,Number(match[1]),"Screenshot");
       }
@@ -583,7 +597,8 @@
   const controls = new Map();
   const client = {eachTurn:true, inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
     echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:8};
-  const visualTools = ["view_window","show_click","click"];
+  const inputTools = ["move","click","drag","scroll","press","hold","text"];
+  const visualTools = ["view_window","show_click","draw",...inputTools];
   const enabled = tool => visualTools.includes(tool) && controls.get(tool + "_enabled")?.input.checked !== false;
   const historyLimit = () => Number(controls.get("screenshot_history")?.input.value) || 0;
   const localFields = [
@@ -936,7 +951,7 @@
     $("imageReview").hidden = true;
     refresh();
   }
-  function encode(source, width, height) {
+  function encode(source, width, height, picture) {
     if (!(width > 0 && height > 0)) throw Error();
     const canvas = document.createElement("canvas");
     let scale = Math.min(1, client.maxImageEdge / Math.max(width, height));
@@ -952,6 +967,10 @@
       else scale *= .77;
     }
     if (!jpeg || jpeg.length > 360 * 1024 * 4 / 3) throw Error();
+    if (picture) {
+      picture.width = canvas.width;
+      picture.height = canvas.height;
+    }
     return jpeg;
   }
   function preview(source, width, height) {
@@ -984,6 +1003,7 @@
   }
   function stopShare(keepTrace = false) {
     const old = sharing;
+    disarmControls();
     disarmClicks();
     sharing = null;
     if (!keepTrace) purgeScreen();
@@ -1001,7 +1021,7 @@
   }
   async function startShare() {
     if (!connected() || !tools || sharing || image || capturing) return;
-    const session = sharing = {pending:new Map()};
+    const session = sharing = {pending:new Map(),held:new Set()};
     $("shareStatus").textContent = "Choose a tab, window or screen…";
     notice();
     refresh();
@@ -1056,16 +1076,19 @@
     click_cancelled:"The click was cancelled.",
     click_failed:"The Mac helper could not confirm the click. Check the screen before retrying."
   };
-  function clickBlock(session) {
-    if (!enabled("click")) return "tool_disabled";
+  function displayBlock(session) {
     if (!connected() || !live(session)) return "sharing_not_enabled";
     if (session.track.getSettings?.().displaySurface !== "monitor") return "monitor_required";
     const screen = window.screen;
     if (screen?.isExtended !== false) return "multiple_displays";
     const {videoWidth:w,videoHeight:h} = session.video;
     if (!(Math.abs((w/h) / (screen.width/screen.height) - 1) < .01)) return "display_changed";
-    if (typeof window.voiceLabClick !== "function" || typeof window.voiceLabClickStatus !== "function") return "helper_unavailable";
     return "";
+  }
+  function clickBlock(session) {
+    if (!enabled("click")) return "tool_disabled";
+    return displayBlock(session) || (typeof window.voiceLabClick !== "function" ||
+      typeof window.voiceLabClickStatus !== "function" ? "helper_unavailable" : "");
   }
   function cancelClick() {
     postingClick?.abort();
@@ -1088,15 +1111,18 @@
     const armed = !!sharing?.armed;
     $("allowClicks").disabled = !!block || !!checkingClicks || switching;
     $("allowClicks").checked = armed;
-    $("sharing").dataset.armed = String(armed);
     const reason = clickHints[block || sharing?.clickError] || "Allow Voice Lab Clicks.app to click your Mac during this share.";
     const status = checkingClicks ? "Checking Mac access…" : armed ?
       "Clicks on · The agent can click your Mac without further prompts." : "Clicks off · " + reason;
+    refreshControls();
+    $("clickStatus").hidden = !armed && !!sharing?.controls && !sharing.clickError && !checkingClicks;
     if ($("clickStatus").textContent !== status) $("clickStatus").textContent = status;
+    $("sharing").dataset.armed = String(armed || !!sharing?.controls);
   }
   async function toggleClicks(event) {
     const session = sharing;
     const allow = event.isTrusted && event.target.checked && !event.target.disabled;
+    if (!allow) cancelAction();
     disarmClicks();
     if (!allow || clickBlock(session)) return refreshClicks();
     const check = checkingClicks = new AbortController();
@@ -1114,14 +1140,16 @@
     if (!Number.isSafeInteger(id)) return;
     const ws = socket;
     const reply = error => {
+      if (error && sharing?.held.size) cancelAction();
       if (socket === ws) send({type:"click_result",id,ok:!error,error});
     };
     if (tool !== "click" || ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return reply("invalid_arguments");
+    if (sharing?.controls) return action({id,tool,frame_id,args:{x,y,button:"left"}}, "click_result");
     const session = sharing;
     const block = clickBlock(session);
     if (block) { refreshClicks(); return reply(block); }
     if (!session.armed) return reply(session.clickError || "clicks_not_enabled");
-    if (switching || postingClick || activeTurn == null || turnStartedAt !== turnEpoch) return reply("click_cancelled");
+    if (switching || postingClick || postingAction || activeTurn == null || turnStartedAt !== turnEpoch) return reply("click_cancelled");
     const still = markerFrames.get(frame_id);
     if (!still || still.turn !== activeTurn || still.session !== session || still.armed !== session.armed ||
         session.latest !== frame_id || performance.now() - still.at > 12000) return reply("fresh_screenshot_required");
@@ -1161,6 +1189,220 @@
     refreshClicks();
     reply(error);
   }
+  // Mouse and keyboard grants are scoped to a single live share. A new
+  // grant gets a new identity so that earlier captures cannot authorize input.
+  const controlHints = {
+    ...clickHints,
+    multiple_displays:"Mouse and keyboard control require a single display.",
+    tool_disabled:"Enable an input tool and View Window in Tools first.",
+    helper_unavailable:"Open ~/Applications/Open Voice Lab.app to connect Voice Lab Controls.app.",
+    accessibility_denied:"In Device Control and Data Access, add ~/Applications/Voice Lab Controls.app and turn it on. Then check Allow mouse & keyboard again.",
+    click_cancelled:"Input cancelled.",
+    hold_expired:"The held key or button expired. Start the shortcut or drag again.",
+    input_busy:"The Mac is busy. Check the screen before trying again.",
+    input_failed:"The Mac couldn’t confirm input. Check the screen before trying again.",
+    draw_failed:"The Mac couldn’t confirm the drawing."
+  };
+  function controlsBlock(session) {
+    if (!enabled("view_window") || !inputTools.some(enabled)) return "tool_disabled";
+    return displayBlock(session) || (typeof window.voiceLabControlsStatus !== "function" ||
+      typeof window.voiceLabAction !== "function" ? "helper_unavailable" : "");
+  }
+  function cancelAction(reset = false) {
+    const session = sharing;
+    const pending = postingAction;
+    postingAction = null;
+    pending?.abort();
+    if (!session) return;
+    const held = session.held.size || pending?.mayHold;
+    session.held.clear();
+    if (!held && !(reset && (session.controls || session.drawing || pending || checkingControls))) return;
+    // A cancelled down event may already have been posted on the Mac. Send
+    // an independent release even if the original request was aborted.
+    const op = reset ? "reset" : "release";
+    const cleanup = session.cleanup = window.voiceLabAction({op}).catch(() => "input_failed");
+    cleanup.then(status => {
+      if (session.cleanup !== cleanup) return;
+      session.cleanup = null;
+      if (status !== "released" && sharing === session) {
+        if (!reset && session.controls) disarmControls("input_failed");
+        refreshClicks();
+        notice("The Mac didn’t confirm cleanup. Check held keys, mouse buttons and drawings.", true);
+      }
+    });
+  }
+  function disarmControls(error = "") {
+    cancelAction(true);
+    checkingControls?.abort();
+    checkingControls = null;
+    if (sharing) {
+      sharing.controls = sharing.drawing = null;
+      sharing.controlsError = error;
+    }
+    $("allowControls").checked = false;
+    $("clearDrawing").hidden = true;
+  }
+  function refreshControls() {
+    const session = sharing, block = controlsBlock(session);
+    if ((block && (session?.controls || checkingControls)) ||
+        (session?.drawing && (!enabled("draw") || displayBlock(session)))) disarmControls();
+    else if ((postingAction && postingAction.tool !== "release" && !enabled(postingAction.tool)) ||
+             (session && [...session.held].some(name => !enabled(name.startsWith("key:") ? "hold" : "drag")))) cancelAction();
+    const armed = !!session?.controls;
+    $("allowControls").disabled = !!block || !!checkingControls || switching;
+    $("allowControls").checked = armed;
+    $("clearDrawing").hidden = !session?.drawing;
+    const hint = controlHints[block || session?.controlsError];
+    const status = checkingControls ? "Checking Mac access…" : armed ?
+      "Mouse & keyboard on · The agent can type, use shortcuts, click and drag." :
+      (block && block === clickBlock(session) ? "" : hint || "");
+    $("controlsStatus").hidden = !status;
+    if ($("controlsStatus").textContent !== status) $("controlsStatus").textContent = status;
+  }
+  async function toggleControls(event) {
+    const session = sharing;
+    const allow = event.isTrusted && event.target.checked && !event.target.disabled;
+    if (!allow || controlsBlock(session)) {
+      disarmControls();
+      refreshClicks();
+      return;
+    }
+    const check = checkingControls = new AbortController();
+    refreshClicks();
+    let status;
+    try {
+      if (session.cleanup) await session.cleanup;
+      if (check !== checkingControls) return;
+      status = await window.voiceLabControlsStatus(check.signal);
+    } catch { status = "helper_unavailable"; }
+    if (check !== checkingControls) return;
+    checkingControls = null;
+    if (status === "ready" && !controlsBlock(session)) {
+      session.controls = {};
+      session.controlsError = "";
+    } else session.controlsError = Object.hasOwn(controlHints,status) ? status : "helper_unavailable";
+    refreshClicks();
+  }
+  async function clearDrawing() {
+    const session = sharing;
+    if (!session?.drawing || postingAction) return;
+    const request = postingAction = new AbortController();
+    request.tool = "draw";
+    try {
+      const status = await window.voiceLabAction({op:"draw",commands:"clear",...session.drawing},request.signal);
+      if (request !== postingAction) return;
+      if (status !== "drawn") throw Error();
+      session.drawing = null;
+    } catch {
+      if (request !== postingAction) return;
+      notice(controlHints.draw_failed,true);
+    } finally {
+      if (request === postingAction) postingAction = null;
+      refreshControls();
+    }
+  }
+  function validAction(tool, args) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+    const {x,y,button,key,dx,dy,text,commands} = args;
+    const point = [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
+    const mouse = button === undefined || ["left","right","middle"].includes(button);
+    const named = typeof key === "string" && key.length > 0 && key.length <= 64;
+    const delta = n => Number.isInteger(n) && Math.abs(n) <= 10000;
+    switch (tool) {
+      case "move": return point;
+      case "drag": case "click": return mouse && (point || (x === undefined && y === undefined));
+      case "scroll": return delta(dy) && (dx === undefined || delta(dx)) && !!(dy || dx);
+      case "press": case "hold": return named;
+      case "release": return mouse && (key === undefined || (named && button === undefined));
+      case "text": return typeof text === "string" && text.length > 0;
+      case "draw": return typeof commands === "string" && commands.trim().length > 0;
+      default: return false;
+    }
+  }
+  async function action({id,tool,frame_id,args}, resultType = "action_result") {
+    if (!Number.isSafeInteger(id)) return;
+    const ws = socket, session = sharing, turn = activeTurn;
+    const reply = (error,status) => {
+      if (error && session === sharing && turn === activeTurn && session?.held.size) cancelAction();
+      if (socket === ws) send({type:resultType,id,ok:!error,error,status});
+    };
+    if (!validAction(tool,args)) return reply("invalid_arguments");
+    if (postingClick || postingAction || switching) return reply("input_busy");
+    const drawing = tool === "draw", releasing = tool === "release";
+    const still = markerFrames.get(frame_id);
+    function blocked() {
+      if (!releasing && !enabled(tool)) return "tool_disabled";
+      const reason = displayBlock(session);
+      if (reason) return reason;
+      if (!drawing && !session.controls) return session.controlsError || "controls_not_enabled";
+      if (typeof window.voiceLabAction !== "function") return "helper_unavailable";
+      // Releasing a held key must still work after the frame expires.
+      if (releasing) return "";
+      // Do not send an unmodified key or pointer move after the Mac watchdog
+      // released a chord/drag. Leave a margin for delivery to the helper.
+      if (!drawing && session.held.size && performance.now() >= session.holdUntil) return "hold_expired";
+      if (activeTurn == null || turnStartedAt !== turnEpoch) return "click_cancelled";
+      if (!still || still.session !== session || still.turn !== activeTurn || session.latest !== frame_id ||
+          performance.now() - still.at > 12000 || (!drawing && still.controls !== session.controls)) {
+        return "fresh_screenshot_required";
+      }
+      if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
+          still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) return "display_changed";
+      return "";
+    }
+    let reason = blocked();
+    if (reason) { refreshClicks(); return reply(reason); }
+    const request = postingAction = new AbortController();
+    request.tool = tool;
+    request.mayHold = tool === "hold" || tool === "drag";
+    let status;
+    try {
+      if (session.cleanup) await session.cleanup;
+      if (request !== postingAction) return reply("click_cancelled");
+      if ((tool === "click" || tool === "drag") && args.x !== undefined) {
+        const img = new Image();
+        img.src = "data:image/jpeg;base64," + still.jpeg;
+        await img.decode();
+        if (targetBlock(still,img,args.x,args.y)) reason = "fresh_screenshot_required";
+      }
+      if (request !== postingAction) return reply("click_cancelled");
+      reason ||= blocked();
+      if (reason) {
+        postingAction = null;
+        return reply(reason);
+      }
+      // The tool name is authoritative. Arguments must never change the op
+      // (in particular, drawing does not require an input grant).
+      const payload = {...args,op:tool};
+      if (drawing) {
+        Object.assign(payload,still.picture);
+        // Preserve Clear even if a helper posts a drawing but its reply is lost.
+        session.drawing = still.picture;
+      }
+      if (!drawing && !releasing) session.holdUntil = performance.now() + 4500;
+      status = await window.voiceLabAction(payload,request.signal);
+    } catch { status = drawing ? "draw_failed" : "input_failed"; }
+    if (request !== postingAction) return reply("click_cancelled");
+    postingAction = null;
+    if (status !== (drawing ? "drawn" : releasing ? "released" : "posted")) {
+      const error = Object.hasOwn(controlHints,status) || status === "invalid_arguments" ?
+        status : drawing ? "draw_failed" : "input_failed";
+      if (!drawing && !["invalid_arguments","input_busy"].includes(error)) disarmControls(error);
+      refreshClicks();
+      return reply(error);
+    }
+    if (drawing) {
+      session.drawing = args.commands.trim() === "clear" ? null : still.picture;
+      refreshControls();
+    } else if (tool === "hold") session.held.add("key:" + args.key);
+    else if (tool === "drag") session.held.add("button:" + (args.button || "left"));
+    else if (releasing) {
+      if (args.key) session.held.delete("key:" + args.key);
+      else if (args.button) session.held.delete("button:" + args.button);
+      else session.held.clear();
+    }
+    reply(undefined,status);
+  }
   function trimMarkerFrames() {
     const current = activeTurn ?? ((latestTurn ?? 0) + 1);
     const oldest = current - historyLimit();
@@ -1179,8 +1421,9 @@
     const width = video.videoWidth, height = video.videoHeight;
     try {
       const at = performance.now();
-      const jpeg = encode(video,width,height);
-      if (live(session)) return {jpeg,session,width,height,at,armed:session.armed,
+      const picture = {};
+      const jpeg = encode(video,width,height,picture);
+      if (live(session)) return {jpeg,picture,session,width,height,at,armed:session.armed,controls:session.controls,
         capture_ms:performance.now()-at,screenWidth:window.screen.width,screenHeight:window.screen.height};
     } catch { notice("Couldn’t read the shared view. Try sharing it again.", true); }
   }
@@ -1398,6 +1641,7 @@
     if (!text.trim() || !connected() || switching) return;
     const epoch = ++turnEpoch;
     cancelClick();
+    cancelAction();
     clearPoint();
     try { await unlockAudio(); } catch { notice("Playback unavailable. Check your browser’s audio settings.", true); }
     if (epoch !== turnEpoch || !connected() || switching || (type === "text" && image && queued !== true)) return;
@@ -1506,6 +1750,7 @@
       case "trace": trace(msg); break;
       case "transcript": {
         cancelClick();
+        cancelAction();
         voiceMuted = false;
         turnStartedAt = turnEpoch;
         turnBusy = true;
@@ -1541,6 +1786,7 @@
       case "answer_done":
         if (msg.turn != null && msg.turn !== activeTurn) break;
         cancelClick();
+        cancelAction();
         turnBusy = false;
         finishTrace();
         answer = sampleEcho = null;
@@ -1550,6 +1796,7 @@
       case "timing": timing(msg); break;
       case "error": case "note":
         if (msg.type === "error") {
+          if (msg.turn == null || msg.turn === activeTurn) cancelAction();
           if (activeTurn == null) turnBusy = false;
           refresh();
           const safe = text.replace(/(?:Bearer\s+|sk-)[^\s"']+|[a-f0-9]{64}/gi,"[redacted]");
@@ -1561,6 +1808,7 @@
       case "clear":
         finishActions();
         cancelClick();
+        cancelAction();
         resetInbox();
         turnBusy = false;
         if (activeTurn != null) {
@@ -1572,6 +1820,7 @@
       case "view_window": browserStart(msg); requestedFrame(msg.id,msg.tool); break;
       case "show_click": browserStart(msg); showClick(msg); break;
       case "click": browserStart(msg); click(msg); break;
+      case "action": browserStart(msg); action(msg); break;
       case "image":
         if (msg.active === false && queued === true) {
           clearPoint();
@@ -1652,6 +1901,8 @@
     $("capture").onclick = capture;
     $("share").onclick = startShare;
     $("allowClicks").onchange = toggleClicks;
+    $("allowControls").onchange = toggleControls;
+    $("clearDrawing").onclick = clearDrawing;
     window.screen?.addEventListener?.("change",refreshClicks);
     $("stopShare").onclick = () => stopShare();
     $("clearTrace").onclick = () => clearTrace();
@@ -1694,7 +1945,7 @@
     document.addEventListener("keydown", e => {
       if (e.key !== "Escape") return;
       // Keep the emergency stop available over the inspector during real control.
-      if (sharing?.armed || (!$("inspectView").open && !$("traceDialog").open)) stop();
+      if (sharing?.armed || sharing?.controls || (!$("inspectView").open && !$("traceDialog").open)) stop();
     });
     document.ondragover = e => { e.preventDefault(); if (!image && !sharing && !capturing) $("surface").classList.add("drop"); };
     document.ondragleave = () => $("surface").classList.remove("drop");

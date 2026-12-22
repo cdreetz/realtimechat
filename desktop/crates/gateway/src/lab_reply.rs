@@ -727,6 +727,7 @@ async fn generate_at(
         if round == req.tools.max_tool_rounds {
             return Err("Tool round limit reached.".into());
         }
+        let mut batch_failed = false;
         for call in calls {
             call_no += 1;
             if call_no > 16 {
@@ -749,12 +750,19 @@ async fn generate_at(
                     clickable = None;
                     None
                 }
-                _ => latest,
+                "show_click" => latest,
+                _ => clickable,
             };
             let mut fields = json!({"round":n,"call_id":call["id"],"tool":name,"id":id});
             post(out, timing.now("tool_dispatch", fields.clone())).await?;
-            let result =
-                lab_tools::execute(browser, out, &req.tools, name, &args, id, target).await;
+            // Never continue a failed chord/drag with unrelated foreground input.
+            // Preserve a result for every call and always allow cleanup.
+            let result = if batch_failed && name != "release" {
+                lab_tools::failure("prior_call_failed")
+            } else {
+                lab_tools::execute(browser, out, &req.tools, name, &args, id, target).await
+            };
+            batch_failed |= result.data["ok"] != true;
             let status = result.data["error"].as_str().unwrap_or("ok");
             fields["status"] = json!(status);
             for key in ["surface", "input_posted", "reason"] {
@@ -780,6 +788,11 @@ async fn generate_at(
             event["type"] = json!("tool_result");
             post(out, event).await?;
             turn.push(msg, result.frame);
+            if status == "action_unconfirmed_do_not_retry" {
+                return Err(
+                    "Input delivery is uncertain. Check your screen before retrying.".into(),
+                );
+            }
             if status == "click_unconfirmed_do_not_retry" {
                 return Err(
                     "Click delivery is uncertain. Check your screen before retrying.".into(),
@@ -1457,6 +1470,81 @@ mod tests {
             body(&req, &current)["messages"].as_array().unwrap().len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn failed_modifier_blocks_the_key_but_preserves_release_and_history() {
+        use axum::{Json, Router};
+        let (log, mut requests) = mpsc::channel(4);
+        let app = Router::new().route("/", axum::routing::post(move |Json(body):Json<Value>| {
+            let log=log.clone();
+            async move {
+                let last=body["messages"].as_array().unwrap().last().unwrap();
+                let delta=if last["role"]=="tool" {
+                    json!({"content":"Shift was unavailable."})
+                } else {
+                    json!({"tool_calls":[
+                        {"id":"a","index":0,"type":"function","function":{"name":"hold","arguments":r#"{"key":"shift"}"#}},
+                        {"id":"b","index":1,"type":"function","function":{"name":"press","arguments":r#"{"key":"tab"}"#}},
+                        {"id":"c","index":2,"type":"function","function":{"name":"release","arguments":"{}"}}
+                    ]})
+                };
+                log.send(body).await.unwrap();
+                format!("data: {}\n\ndata: [DONE]\n\n",json!({"model":MODEL,"choices":[{"delta":delta}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut req = request();
+        req.capture = Some(TurnCapture {
+            started: Instant::now(),
+            frame: None,
+        });
+        let (send, replies) = mpsc::channel(4);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let (out, mut events) = mpsc::channel(128);
+        let (tx, _speech) = mpsc::channel(4);
+        send.send(json!({"type":"turn_frame","turn":1,"capture":{"image":"/9j/demo","tag":1,"capture_ms":1}})).await.unwrap();
+        send.send(json!({"type":"action_result","id":1000101,"ok":false,"error":"input_busy"}))
+            .await
+            .unwrap();
+        send.send(json!({"type":"action_result","id":1000103,"ok":true,"status":"released"}))
+            .await
+            .unwrap();
+        generate_at(&endpoint, &mut browser, &req, &out, tx, Instant::now())
+            .await
+            .unwrap();
+        let mut dispatched = vec![];
+        while let Ok(Message::Text(raw)) = events.try_recv() {
+            let msg: Value = serde_json::from_str(&raw).unwrap();
+            if msg["type"] == "action" {
+                dispatched.push(msg["tool"].clone());
+            }
+        }
+        assert_eq!(dispatched, vec!["hold", "release"]);
+        let original = requests.try_recv().unwrap();
+        let after = requests.try_recv().unwrap();
+        assert_eq!(original["tools"], after["tools"]);
+        let results: Vec<_> = after["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .collect();
+        assert_eq!(results.len(), 3);
+        for (message, (id, status)) in results.iter().zip([
+            ("a", "input_busy"),
+            ("b", "prior_call_failed"),
+            ("c", "released"),
+        ]) {
+            assert_eq!(message["tool_call_id"], id);
+            assert!(message["content"].as_str().unwrap().contains(status));
+        }
+        server.abort();
     }
 
     #[tokio::test]

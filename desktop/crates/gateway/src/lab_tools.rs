@@ -1,4 +1,6 @@
 //! Native Chat Completions tools. Only a function call can reach the browser.
+#[path = "lab_actions.rs"]
+mod actions;
 use axum::extract::ws::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,6 +13,15 @@ pub struct ToolSettings {
     pub view_window_enabled: bool,
     show_click_enabled: bool,
     click_enabled: bool,
+    move_enabled: bool,
+    drag_enabled: bool,
+    scroll_enabled: bool,
+    press_enabled: bool,
+    hold_enabled: bool,
+    text_enabled: bool,
+    draw_enabled: bool,
+    sleep_enabled: bool,
+    wait_enabled: bool,
     pub screenshot_history: usize,
     pub frame_timeout_ms: u64,
     pub max_tool_rounds: usize,
@@ -21,6 +32,15 @@ impl Default for ToolSettings {
             view_window_enabled: true,
             show_click_enabled: true,
             click_enabled: true,
+            move_enabled: true,
+            drag_enabled: true,
+            scroll_enabled: true,
+            press_enabled: true,
+            hold_enabled: true,
+            text_enabled: true,
+            draw_enabled: true,
+            sleep_enabled: true,
+            wait_enabled: true,
             screenshot_history: 2,
             frame_timeout_ms: 5000,
             max_tool_rounds: 5,
@@ -38,6 +58,15 @@ impl ToolSettings {
             {"key":"view_window_enabled","label":"View Window","group":"Tools","type":"boolean"},
             {"key":"show_click_enabled","label":"Show Click","group":"Tools","type":"boolean"},
             {"key":"click_enabled","label":"Click (real mouse input)","group":"Tools","type":"boolean"},
+            {"key":"move_enabled","label":"Move pointer","group":"Tools","type":"boolean"},
+            {"key":"drag_enabled","label":"Drag","group":"Tools","type":"boolean"},
+            {"key":"scroll_enabled","label":"Scroll","group":"Tools","type":"boolean"},
+            {"key":"press_enabled","label":"Press key","group":"Tools","type":"boolean"},
+            {"key":"hold_enabled","label":"Hold key","group":"Tools","type":"boolean"},
+            {"key":"text_enabled","label":"Type text","group":"Tools","type":"boolean"},
+            {"key":"draw_enabled","label":"Draw on screen","group":"Tools","type":"boolean"},
+            {"key":"sleep_enabled","label":"Sleep","group":"Tools","type":"boolean"},
+            {"key":"wait_enabled","label":"Wait until","group":"Tools","type":"boolean"},
             {"key":"max_tool_rounds","label":"Tool rounds per turn","group":"Tools","min":1,"max":8,"step":1},
             {"key":"screenshot_history","label":"Previous turns with images","group":"Screenshots","min":0,"max":5,"step":1},
             {"key":"frame_timeout_ms","label":"Capture timeout (ms)","group":"Screenshots","min":250,"max":10000,"step":250}
@@ -51,11 +80,12 @@ pub fn definitions() -> Value {
         "y":{"type":"integer","minimum":0,"maximum":1000,"description":"Vertical position, 0 top to 1000 bottom."},
         "label":{"type":"string","description":"Name of the target.","maxLength":160}},
         "required":["x","y"],"additionalProperties":false});
-    json!([
-        {"type":"function","function":{"name":"view_window","description":"Take a fresh screenshot of the screen, window or tab the user is sharing. Returns an image or a sharing error.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
-        {"type":"function","function":{"name":"show_click","description":"Point at a position on the most recent screenshot without clicking. Each call requests a new marker. The result identifies whether it was sent to the desktop or shown only in the chat preview.","parameters":point}},
-        {"type":"function","function":{"name":"click","description":"Send one real left mouse click on the user's Mac at the given coordinates. Requires a fresh full-display screenshot this turn (automatically attached from the live share or captured with view_window) and Allow clicks. Only for an explicitly requested click.","parameters":point}}
-    ])
+    let mut tools = vec![
+        json!({"type":"function","function":{"name":"view_window","description":"Take a fresh screenshot of the screen, window or tab the user is sharing. Returns an image or a sharing error.","parameters":{"type":"object","properties":{},"additionalProperties":false}}}),
+        json!({"type":"function","function":{"name":"show_click","description":"Point at a position on the most recent screenshot without clicking. Each call requests a new marker. The result identifies whether it was sent to the desktop or shown only in the chat preview.","parameters":point}}),
+    ];
+    tools.extend(actions::definitions(&point));
+    Value::Array(tools)
 }
 
 #[derive(Default)]
@@ -162,7 +192,7 @@ fn local_ms(msg: &Value) -> Option<f64> {
         .as_f64()
         .filter(|v| (0.0..=60_000.0).contains(v))
 }
-fn failure(status: &str) -> ResultData {
+pub(super) fn failure(status: &str) -> ResultData {
     ResultData {
         data: json!({"ok":false,"error":status}),
         frame: None,
@@ -183,6 +213,16 @@ pub async fn execute(
         "view_window" => settings.view_window_enabled,
         "show_click" => settings.show_click_enabled,
         "click" => settings.click_enabled,
+        "move" => settings.move_enabled,
+        "drag" => settings.drag_enabled,
+        "scroll" => settings.scroll_enabled,
+        "press" => settings.press_enabled,
+        "hold" => settings.hold_enabled,
+        "text" => settings.text_enabled,
+        "draw" => settings.draw_enabled,
+        "sleep" => settings.sleep_enabled,
+        "wait" => settings.wait_enabled,
+        "release" => true,
         _ => return failure("unknown_tool"),
     };
     if !enabled {
@@ -218,7 +258,26 @@ pub async fn execute(
             local_ms: local_ms(&msg),
         };
     }
-    let Ok(p) = serde_json::from_value::<Point>(args.clone()) else {
+    // Keep the original signed left-click helper and its existing permission.
+    let mut point_args = args.clone();
+    if name == "click"
+        && (args.get("x").is_some() || args.get("y").is_some())
+        && (args.get("button").is_none() || args["button"] == "left")
+    {
+        point_args.as_object_mut().unwrap().remove("button");
+    } else if name != "show_click" {
+        return actions::execute(
+            browser,
+            out,
+            name,
+            args,
+            id,
+            latest,
+            settings.frame_timeout_ms,
+        )
+        .await;
+    }
+    let Ok(p) = serde_json::from_value::<Point>(point_args) else {
         return failure("invalid_arguments");
     };
     if p.x > 1000 || p.y > 1000 || p.label.len() > 160 || p.label.chars().any(char::is_control) {
@@ -248,6 +307,9 @@ pub async fn execute(
             let mut result = failure(match reply["error"].as_str() {
                 Some(
                     e @ ("clicks_not_enabled"
+                    | "controls_not_enabled"
+                    | "input_busy"
+                    | "input_failed"
                     | "sharing_not_enabled"
                     | "monitor_required"
                     | "multiple_displays"
@@ -258,6 +320,7 @@ pub async fn execute(
                     | "accessibility_denied"
                     | "old_launcher"
                     | "helper_unavailable"
+                    | "hold_expired"
                     | "click_expired"
                     | "click_failed"
                     | "tool_disabled"),
@@ -459,6 +522,6 @@ mod tests {
             "tool_disabled"
         );
         assert!(responses.try_recv().is_err());
-        assert_eq!(definitions().as_array().unwrap().len(), 3);
+        assert_eq!(definitions().as_array().unwrap().len(), 13);
     }
 }
