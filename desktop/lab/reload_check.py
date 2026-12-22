@@ -14,6 +14,11 @@ def run():
         print("Chromium", browser.version)
         context = browser.new_context()
         page = context.new_page()
+        page.add_init_script("""
+            window.WebSocket = class extends WebSocket {
+              constructor(...args) { super(...args); window.disconnectLab = () => this.close(); }
+            };
+        """)
         page.on("pageerror", lambda _: errors.append("browser"))
         page.goto(BASE + "/#" + token + ".49991." + helper)
 
@@ -30,20 +35,30 @@ def run():
         check()
         print("Private link connected with clean URL")
         picker = page.locator("#chatModel")
-        picker.select_option(value="gpt-5.4-nano")
-        expect(picker).to_have_value("gpt-5.4-nano")
+        for model in ["gpt-5.4-nano", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna"]:
+            picker.select_option(value=model, timeout=4000)
+            expect(picker).to_have_value(model)
+            expect(page.locator("#models")).to_contain_text(model)
+        print("Selected Nano, Terra, Sol and Luna in one tab")
         page.locator("#endpoint").fill("350")
         expect(page.locator("#sync")).to_have_text("Applied")
+        page.evaluate("disconnectLab()")
+        expect(page.locator("#connection")).to_have_text("Disconnected")
+        page.locator("#reconnect").click()
+        check()
+        expect(picker).to_have_value("gpt-6-luna")
+        expect(page.locator("#endpoint")).to_have_value("350")
+        print("Same tab reconnected with Luna and settings intact")
         for _ in range(3):
             page.reload()
             check()
-            expect(picker).to_have_value("gpt-5.4-nano")
+            expect(picker).to_have_value("gpt-6-luna")
             expect(page.locator("#endpoint")).to_have_value("350")
         print("Three ordinary reloads reconnected, mic, sharing and clicks off")
         with page.expect_navigation():
             page.locator("#update").click()
         check()
-        expect(picker).to_have_value("gpt-5.4-nano")
+        expect(picker).to_have_value("gpt-6-luna")
         expect(page.locator("#endpoint")).to_have_value("350")
         print("Lab button reconnected")
         other = context.new_page()

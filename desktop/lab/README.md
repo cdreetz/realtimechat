@@ -12,8 +12,9 @@ turn reaches the selected model after transcription finishes. Rust queues
 completed phrases for Kokoro while the model continues generating.
 
 **Chat model** starts with Qwen4. With a server-side `OPENAI_API_KEY_RT`,
-you can also select GPT-6.2 Sol, GPT-6.3 Astra or GPT-5.4 Nano. Mute the mic and finish
-the current turn before switching. A switch clears the model conversation
+you can also select GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol, GPT-6.3 Astra
+or GPT-5.4 Nano. Mute the mic and finish the current turn before switching.
+A switch clears the model conversation
 and ends any screen share. The previous conversation stays visible in the
 tab. OpenAI only receives new text, tool results and images after selection.
 Audio processing stays on Prime. There is no automatic provider fallback.
@@ -181,6 +182,30 @@ screenshot in all five trials. It failed two coordinate checks and retried
 in one trial whose final coordinates were unrecorded. A shorter silence
 threshold can split a real speaker's turn. The lab default remains 530 ms.
 
+### GPT-6 comparison and back-to-back commands
+
+In a [second series of 15 trials](../docs/voice-lab-gpt6-clicks.csv), all
+three models used the same 350 ms setting and low reasoning effort. Model
+order rotated between runs. The first delta measures time from the first
+model request. Click time starts at the last voiced frame and includes any
+extra model requests. All 15 simulated clicks passed.
+
+| Model | Median first delta | Trials requesting another screenshot | Median click receipt |
+| --- | ---: | ---: | ---: |
+| GPT-6 Luna | 577 ms | 4/5 | 2,212 ms |
+| GPT-6.1 Terra | 1,585 ms | 3/5 | 3,259 ms |
+| GPT-6.2 Sol | 788 ms | 0/5 | 1,427 ms |
+
+Single-command latency does not measure whether a second instruction
+survives. In one Luna replay per condition, the lab heard “Click the blue
+Save button once” followed by “Now click the red Cancel button once.”
+With a 600 ms gap and interruptions enabled, both were transcribed but
+the second canceled the first before its click. With interruptions disabled
+only Save was transcribed and clicked. At 1,800 ms with interruptions on,
+the fake mouse recorded both clicks, although the first turn was interrupted
+before a click receipt appeared in the server log. These are individual
+observations. The lab has no queue for independent spoken requests.
+
 ## Running on Prime
 
 Use a private GPU sandbox. The tested server configuration uses an H200,
@@ -255,7 +280,10 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   another offered OpenAI model, or `RT_ENDPOINT_MS=350` to test a shorter
   pause. A posted click can still miss the target. The test checks the
   coordinates and rejects extra click attempts.
-- `lab/reload_check.py` tests three Chrome reloads, the lab refresh button,
+- `lab/sequence_probe.py` replays two generated commands on a fake display
+  and prints transcripts, interruptions, tool results and simulated clicks.
+  Set `RT_BENCH_MODEL` to change the default of GPT-6 Luna.
+- `lab/reload_check.py` tests reconnect, three Chrome reloads, the lab refresh button,
   the selected model and end-of-speech setting, and an unauthenticated tab.
   It requires the API model picker but makes no model requests.
 - `lab/test_launcher.py` checks the menu launcher's reopen and quit commands
