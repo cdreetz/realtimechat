@@ -335,6 +335,26 @@ enum Route {
     Vision,
 }
 
+fn lab_sampling(key: &str, body: &Value, planner: &Provider) -> bool {
+    if !cfg!(feature = "voice-lab")
+        || planner.base != "http://127.0.0.1:8001/v1"
+        || planner.model != "Qwen3.5-35B-A3B"
+        || body["stream"] != true
+    {
+        return false;
+    }
+    let Some(value) = body[key].as_f64() else {
+        return false;
+    };
+    match key {
+        "temperature" => (0.0..=2.0).contains(&value),
+        "top_p" => (0.05..=1.0).contains(&value),
+        "top_k" => matches!(body[key].as_u64(), Some(0..=100)),
+        "repeat_penalty" => (0.5..=2.0).contains(&value),
+        _ => false,
+    }
+}
+
 fn validate(body: &Value, planner: &Provider, private_vision: bool) -> Option<Route> {
     let stream = body["stream"].as_bool()?;
     let messages = body["messages"].as_array()?;
@@ -353,6 +373,7 @@ fn validate(body: &Value, planner: &Provider, private_vision: bool) -> Option<Ro
                 k.as_str(),
                 "model" | "messages" | "stream" | "max_completion_tokens" | "rt_private_vision"
             ) && !(stream && k == "tools" && body[k].is_array())
+                && !lab_sampling(k, body, planner)
         })
     {
         return None;

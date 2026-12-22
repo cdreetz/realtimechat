@@ -1,11 +1,14 @@
 [package]
 name = "rt-gateway"
+default-run = "rt-gateway"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [features]
 default = []
+# Explicit opt-in for the voice bench's separate loopback vision process.
+voice-lab = ["dep:tokio-tungstenite"]
 asr = ["dep:rt-local-asr"]
 # Synthetic latency probes only. Emits numeric per-decode JSON on stderr.
 asr-timing = ["asr"]
@@ -16,7 +19,13 @@ name = "rt-gateway"
 path = "src/main.rs"
 required-features = ["asr"]
 
+[[bin]]
+name = "rt-lab"
+path = "src/lab.rs"
+required-features = ["voice-lab"]
+
 [dependencies]
+tokio-tungstenite = { version = "0.29", optional = true }
 rt-tasks = { path = "../tasks" }
 rt-local-asr = { path = "../local-asr", optional = true, features = ["whisper"] }
 rt-speech = { path = "../speech" }

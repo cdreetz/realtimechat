@@ -1,4 +1,4 @@
-//! One bounded queue and one isolated Piper process. Only the supervisor
+//! One bounded queue and one isolated speech process. Only the supervisor
 //! touches the pipes. Barge-in drops the turn's private PCM receiver, so
 //! draining a partially read response never delivers it to the next turn.
 use std::{
@@ -19,6 +19,42 @@ const FAILURE: &str =
     "Local speech worker failed. Check the Piper model, Python and installed packages.";
 const DEADLINE: Duration = Duration::from_secs(20);
 pub const MAX_PHRASE: usize = 16_384;
+pub const KOKORO_VOICES: [&str; 6] = [
+    "af_heart",
+    "af_bella",
+    "af_sarah",
+    "af_sky",
+    "am_michael",
+    "am_adam",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Provider {
+    Piper,
+    Kokoro,
+}
+
+impl Provider {
+    fn frame(self, text: String, voice: Option<&str>, speed: f64) -> Result<String, String> {
+        if text.is_empty() || text.len() > MAX_PHRASE {
+            return Err("Invalid local speech phrase length.".into());
+        }
+        match self {
+            Self::Piper if voice.is_none() && speed == 1.0 => Ok(text),
+            Self::Piper => Err("Piper does not accept voice or speed selection.".into()),
+            Self::Kokoro => {
+                let name = voice.unwrap_or(KOKORO_VOICES[0]);
+                if !(0.65..=1.5).contains(&speed)
+                    || !KOKORO_VOICES.contains(&name)
+                    || text.contains('\0')
+                {
+                    return Err("Invalid Kokoro voice request.".into());
+                }
+                Ok(format!("{name}\0{speed}\0{text}"))
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Device {
@@ -27,6 +63,7 @@ pub enum Device {
 }
 
 pub struct Piper {
+    provider: Provider,
     requests: mpsc::Sender<Request>,
     supervisor: JoinHandle<()>,
 }
@@ -61,6 +98,14 @@ impl Piper {
 
     /// A gateway must not advertise a voice until its worker is ready.
     pub async fn load(device: Device) -> Result<Self, String> {
+        if let Some(python) = env::var_os("RT_KOKORO_PYTHON") {
+            let command = kokoro_command(device, python.into())?;
+            let (tx, rx) = oneshot::channel();
+            let worker = Self::launch_provider(command, false, device, Some(tx), Provider::Kokoro)?;
+            let error = "Kokoro CUDA startup failed. Check the offline model, voice, English language data and PyTorch CUDA installation.";
+            rx.await.map_err(|_| error)?.map_err(|_| error)?;
+            return Ok(worker);
+        }
         let (command, timings) = Self::command(device)?
             .ok_or("Set RT_PIPER_PYTHON and RT_PIPER_MODEL for gateway speech.")?;
         let (tx, rx) = oneshot::channel();
@@ -77,6 +122,9 @@ impl Piper {
     }
 
     fn command(device: Device) -> Result<Option<(Command, bool)>, String> {
+        if env::var_os("RT_KOKORO_PYTHON").is_some() {
+            return Err("RT_KOKORO_PYTHON is only supported by the CUDA gateway.".into());
+        }
         let Some(model) = env::var_os("RT_PIPER_MODEL").map(PathBuf::from) else {
             return Ok(None);
         };
@@ -122,10 +170,20 @@ impl Piper {
     }
 
     fn launch(
+        command: Command,
+        timings: bool,
+        device: Device,
+        startup: Option<oneshot::Sender<Result<(), String>>>,
+    ) -> Result<Self, String> {
+        Self::launch_provider(command, timings, device, startup, Provider::Piper)
+    }
+
+    fn launch_provider(
         mut command: Command,
         timings: bool,
         device: Device,
         startup: Option<oneshot::Sender<Result<(), String>>>,
+        provider: Provider,
     ) -> Result<Self, String> {
         let child = command
             .stdin(Stdio::piped())
@@ -133,19 +191,29 @@ impl Piper {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| "Cannot launch local Piper voice.")?;
+            .map_err(|_| "Cannot launch local speech worker.")?;
         let (requests, jobs) = mpsc::channel(1);
-        let supervisor = tokio::spawn(serve(command, child, jobs, timings, device, startup));
+        let supervisor = tokio::spawn(serve(
+            command, child, jobs, timings, device, startup, provider,
+        ));
         Ok(Self {
+            provider,
             requests,
             supervisor,
         })
     }
 
     pub async fn request(&self, text: String) -> Result<mpsc::Receiver<Response>, String> {
-        if text.is_empty() || text.len() > MAX_PHRASE {
-            return Err("Invalid local speech phrase length.".into());
-        }
+        self.request_voice(text, None, 1.0).await
+    }
+
+    pub async fn request_voice(
+        &self,
+        text: String,
+        voice: Option<&str>,
+        speed: f64,
+    ) -> Result<mpsc::Receiver<Response>, String> {
+        let text = self.provider.frame(text, voice, speed)?;
         let (output, rx) = mpsc::channel(4);
         self.requests
             .send(Request {
@@ -159,11 +227,53 @@ impl Piper {
     }
 }
 
-async fn ready(mut child: Child, timings: bool, device: Device) -> Result<Child, String> {
+fn kokoro_command(device: Device, python: PathBuf) -> Result<Command, String> {
+    if device != Device::Cuda {
+        return Err("Kokoro requires a CUDA gateway build.".into());
+    }
+    if ["RT_PIPER_PYTHON", "RT_PIPER_MODEL", "RT_PIPER_TIMINGS"]
+        .iter()
+        .any(|key| env::var_os(key).is_some())
+    {
+        return Err("Unset Piper settings before using RT_KOKORO_PYTHON.".into());
+    }
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/root"));
+    if !python.is_absolute() || !python.is_file() || !home.is_absolute() || !home.is_dir() {
+        return Err("Expected absolute Kokoro Python and home paths.".into());
+    }
+    let mut command = Command::new(python);
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HF_HUB_OFFLINE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
+        .env("OMP_NUM_THREADS", "1")
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .args(["-I", "-u", "-c", include_str!("kokoro.py")]);
+    for key in ["CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH"] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    Ok(command)
+}
+
+async fn ready(
+    mut child: Child,
+    timings: bool,
+    device: Device,
+    provider: Provider,
+) -> Result<Child, String> {
     let start = Instant::now();
-    let expected: &[u8] = match device {
-        Device::Cpu => b"RTPIPER1",
-        Device::Cuda => b"RTPIPER1RTCUDAV1",
+    let expected: &[u8] = match (device, provider) {
+        (Device::Cpu, Provider::Piper) => b"RTPIPER1",
+        (Device::Cuda, Provider::Piper) => b"RTPIPER1RTCUDAV1",
+        (Device::Cuda, Provider::Kokoro) => b"RTKOKOV1RTCUDAV1",
+        _ => return Err(FAILURE.into()),
     };
     let mut marker = [0; 16];
     let marker = &mut marker[..expected.len()];
@@ -188,10 +298,11 @@ async fn serve(
     timings: bool,
     device: Device,
     startup: Option<oneshot::Sender<Result<(), String>>>,
+    provider: Provider,
 ) {
     // Start loading before any request. A missing dependency cannot spin in
     // a restart loop. A failed launch consumes at most one retry per request.
-    let mut worker = ready(child, timings, device).await;
+    let mut worker = ready(child, timings, device, provider).await;
     if let Some(tx) = startup {
         let _ = tx.send(worker.as_ref().map(|_| ()).map_err(Clone::clone));
     }
@@ -199,6 +310,7 @@ async fn serve(
     // reloading the model takes over two seconds. Delivery stops immediately.
     let drain = match device {
         Device::Cpu => Duration::from_millis(120),
+        Device::Cuda if provider == Provider::Kokoro => Duration::from_secs(2),
         Device::Cuda => Duration::from_millis(400),
     };
     while let Some(job) = jobs.recv().await {
@@ -218,7 +330,7 @@ async fn serve(
             // a phrase that might already have produced audible output.
             drop(worker);
             worker = match command.spawn() {
-                Ok(child) => ready(child, timings, device).await,
+                Ok(child) => ready(child, timings, device, provider).await,
                 Err(_) => Err(FAILURE.into()),
             };
         }
@@ -317,6 +429,116 @@ async fn send_phrase(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kokoro_accepts_only_known_voices_and_piper_keeps_plain_framing() {
+        assert_eq!(Provider::Piper.frame("hi".into(), None, 1.0).unwrap(), "hi");
+        assert_eq!(
+            Provider::Kokoro.frame("hi".into(), None, 1.0).unwrap(),
+            "af_heart\x001\0hi"
+        );
+        for name in KOKORO_VOICES {
+            assert!(Provider::Piper.frame("hi".into(), Some(name), 1.0).is_err());
+            let text = "a".repeat(MAX_PHRASE);
+            assert_eq!(
+                Provider::Kokoro
+                    .frame(text.clone(), Some(name), 1.25)
+                    .unwrap(),
+                format!("{name}\x001.25\0{text}")
+            );
+        }
+        for name in [
+            "",
+            "../voice",
+            "af_heart ",
+            "af_sky\0hi",
+            "af_bella,am_adam",
+        ] {
+            assert!(Provider::Kokoro
+                .frame("hi".into(), Some(name), 1.0)
+                .is_err());
+        }
+        assert!(Provider::Kokoro.frame("x\0z".into(), None, 1.0).is_err());
+        for speed in [0.64, 1.51, f64::NAN, f64::INFINITY] {
+            assert!(Provider::Kokoro.frame("hi".into(), None, speed).is_err());
+        }
+        for speed in [0.65, 1.5] {
+            assert!(Provider::Kokoro.frame("hi".into(), None, speed).is_ok());
+            assert!(Provider::Piper.frame("hi".into(), None, speed).is_err());
+        }
+        assert!(kokoro_command(Device::Cpu, PathBuf::from("/unused")).is_err());
+    }
+
+    #[tokio::test]
+    async fn kokoro_cuda_handshake_per_phrase_selection_and_stop() {
+        // Exercise the actual worker with fake modules. No CUDA, model weights,
+        // downloads or Python dependencies are needed for the regression.
+        const MODEL: &str = r#"
+import sys
+from types import SimpleNamespace as S
+case = sys.argv[1]
+cuda = S(is_available=lambda: True, synchronize=lambda: None,
+         memory_allocated=lambda: 20, reset_peak_memory_stats=lambda: None,
+         max_memory_allocated=lambda: 20 if case == "idle" else 22)
+sys.modules["torch"] = S(cuda=cuda, inference_mode=lambda: lambda f: f,
+                         is_tensor=lambda x: False)
+class Samples:
+    def __init__(self, pcm):
+        self.pcm, self.size = pcm, len(pcm)//2
+    def reshape(self, n): return self
+    def __mul__(self, n): return self
+    def astype(self, dtype):
+        assert dtype == "<i2"
+        return self
+    def tobytes(self): return self.pcm
+sys.modules["numpy"] = S(asarray=lambda audio, dtype: audio, float32=object(),
+    isfinite=lambda x: S(all=lambda: True), clip=lambda x, a, b: x, rint=lambda x:x,
+    frombuffer=lambda buf,dtype: buf, any=any)
+class Pipeline:
+    def __init__(self, lang_code, repo_id, device):
+        assert (lang_code,repo_id,device)==("a","hexgrad/Kokoro-82M","cuda")
+        self.model = S(parameters=lambda: iter([S(is_cuda=case != "cpu")]))
+        self.i = 0
+    def __call__(self, text, voice, speed):
+        assert speed == (1.35 if text == "cancel" else 1.0)
+        print("third-party output must not reach the wire")
+        self.i += 1
+        if text == "Ready.":
+            assert voice == "af_heart"
+            yield None,None,Samples(bytes([0 if case == "silent" else 1, 0]))
+        elif text == "cancel":
+            assert voice == "af_bella"
+            yield None,None,Samples(bytes([self.i,0])*60000)
+            raise RuntimeError("cancelled second sentence")
+        else:
+            assert voice == "af_heart"
+            yield None,None,Samples(bytes([self.i,0]))
+sys.modules["kokoro"] = S(KPipeline=Pipeline)
+"#;
+        let script = format!("{MODEL}\n{}", include_str!("kokoro.py"));
+        for case in ["cpu", "silent", "idle", "ok"] {
+            let mut command = Command::new("python3");
+            command.args(["-I", "-u", "-c", &script, case]);
+            let (tx, rx) = oneshot::channel();
+            let worker =
+                Piper::launch_provider(command, false, Device::Cuda, Some(tx), Provider::Kokoro)
+                    .unwrap();
+            let result = rx.await.unwrap();
+            if case != "ok" {
+                assert!(result.is_err());
+                continue;
+            }
+            result.unwrap();
+            let mut old = worker
+                .request_voice("cancel".into(), Some("af_bella"), 1.35)
+                .await
+                .unwrap();
+            assert!(matches!(next(&mut old).await, Response::Pcm(_)));
+            drop(old);
+            let mut fresh = counter(&worker, "fresh", 3).await;
+            assert!(matches!(next(&mut fresh).await, Response::End(Ok(()))));
+        }
+    }
 
     // No model, audio device or network. The counter makes a restart visible
     // even when the abandoned PCM happens to equal the next phrase.

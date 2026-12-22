@@ -7,7 +7,7 @@ use serde_json::Value;
 const MAX_JPEG: usize = 360 * 1024;
 const DATA: &str = "data:image/jpeg;base64,";
 
-/// Only the pinned private stack has a local image server. A model alias
+/// Only explicitly configured private stacks have a local image server. A model alias
 /// or an ambient API key alone cannot enable it, even on loopback.
 pub(super) fn configured(
     profile: Option<ManagedProfile>,
@@ -17,6 +17,16 @@ pub(super) fn configured(
 ) -> Result<Option<Provider>, String> {
     let names = ["RT_VISION_BASE_URL", "RT_VISION_MODEL", "RT_VISION_API_KEY"];
     let settings = names.map(std::env::var_os);
+    #[cfg(feature = "voice-lab")]
+    if let Some(flag) = std::env::var_os("RT_LAB_VISION") {
+        let settings = settings
+            .each_ref()
+            .map(|v| v.as_ref().and_then(|v| v.to_str()));
+        if flag != "1" || profile.is_some() || worker.is_some() {
+            return Err("Unexpected voice lab configuration.".into());
+        }
+        return lab_provider(settings, planner, token).map(Some);
+    }
     let required = matches!(
         profile,
         Some(ManagedProfile::VisionSmall | ManagedProfile::VisionBase)
@@ -32,6 +42,32 @@ pub(super) fn configured(
         return Err(invalid.into());
     }
     private_provider(settings, planner, worker.ok_or(invalid)?, token).map(Some)
+}
+
+// The bench can only use the local test models. In particular it must not
+// treat a custom chat upstream as a destination for a reviewed screenshot.
+#[cfg(feature = "voice-lab")]
+fn lab_provider(
+    settings: [Option<&str>; 3],
+    planner: &Provider,
+    token: &str,
+) -> Result<Provider, String> {
+    const INVALID: &str = "Invalid lab vision configuration.";
+    let [Some(base @ "http://127.0.0.1:8089/v1"), Some(model @ "qwen-vision"), Some(key)] =
+        settings
+    else {
+        return Err(INVALID.into());
+    };
+    if planner.base != "http://127.0.0.1:8001/v1"
+        || planner.model != "Qwen3.5-35B-A3B"
+        || planner.key.is_some()
+        || key == token
+        || key.len() != 64
+        || !key.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(INVALID.into());
+    }
+    Provider::new(base, Some(key.into()), model.into(), None)
 }
 
 fn private_provider(

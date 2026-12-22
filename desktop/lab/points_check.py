@@ -1,0 +1,230 @@
+"""Prime-only browser check. Real lab and models, synthetic pixels and no devices."""
+import base64
+import io
+import json
+import os
+import re
+import tempfile
+import wave
+from pathlib import Path
+
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+from check import sample
+
+BASE = "http://127.0.0.1:" + str(int(os.getenv("RT_LAB_PORT", "8123")))
+# The two controls change rows in the uploaded fixture, so reusing an old
+# display frame or interpreting display pixels as normalized points fails.
+DISPLAY = """
+const fixture = window.syntheticDisplay = {calls: 0};
+function draw(scale) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280 * scale;
+  canvas.height = 720 * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#f5f6fa';
+  ctx.fillRect(0, 0, 1280, 720);
+  ctx.fillStyle = '#169e35';
+  ctx.beginPath();
+  ctx.arc(640, 360, 110, 0, 2*Math.PI);
+  ctx.fill();
+  ctx.font = 'bold 48px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  function button(x, y, name, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x-160, y-65, 320, 130);
+    ctx.fillStyle = 'white';
+    ctx.fillText(name, x, y);
+  }
+  button(1024, scale === 1 ? 540 : 180, 'Save', '#1550c4');
+  button(256, scale === 1 ? 180 : 540, 'Cancel', '#bd253b');
+  return canvas;
+}
+fixture.wide = () => draw(2).toDataURL('image/png').split(',')[1];
+navigator.mediaDevices.getDisplayMedia = async options => {
+  fixture.calls++;
+  fixture.withAudio = !!options?.audio;
+  const canvas = draw(1);
+  const stream = canvas.captureStream(10);
+  fixture.track = stream.getVideoTracks()[0];
+  const settings = fixture.track.getSettings.bind(fixture.track);
+  fixture.track.getSettings = () => ({...settings(), displaySurface: 'window'});
+  // A static canvas can otherwise stop presenting before video.play().
+  const timer = setInterval(() => {
+    if (fixture.track.readyState === 'ended') { clearInterval(timer); return; }
+    canvas.getContext('2d').fillRect(0, 0, 1, 1);
+  }, 110);
+  return stream;
+};
+"""
+
+
+def event(raw):
+    return json.loads(raw) if isinstance(raw, str) else {}
+
+
+def run():
+    monitor = os.getenv("RT_TEST_MONITOR") == "1"
+    token = (Path.home() / ".rt-lab-token").read_text().strip()
+    assert re.fullmatch("[0-9a-fA-F]{64}", token)
+    frames, requests, points, shares, errors = [], [], [], [], []
+
+    def sent(raw):
+        message = event(raw)
+        if message.get("type") == "share":
+            shares.append(message["active"])
+        data = message.get("image")
+        if data:
+            with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as img:
+                frames.append((message["type"], message.get("id"), img.size, img.format, len(data)))
+
+    def received(raw):
+        message = event(raw)
+        kind = message.get("type")
+        if kind == "view_window":
+            requests.append(message["id"])
+        elif kind == "show_click":
+            points.append((message.get("x"), message.get("y"), message.get("label")))
+        elif kind == "error":
+            errors.append("server")
+
+    def observe(ws):
+        ws.on("framesent", sent)
+        ws.on("framereceived", received)
+
+    with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
+        args = []
+        if monitor:
+            # Run through the complete mic path with synthetic speech and a synthetic screen.
+            import numpy as np
+            spoken = sample("Point to the Save button on my screen.")
+            fixture = Path(temp) / "question.wav"
+            with wave.open(str(fixture), "wb") as wav:
+                wav.setparams((1, 2, 24000, 0, "NONE", ""))
+                sound = np.concatenate([np.zeros(12000), spoken, np.zeros(24000 * 20)])
+                wav.writeframes((np.clip(sound, -1, 1) * 32767).astype("<i2").tobytes())
+            args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                    "--use-file-for-fake-audio-capture=" + str(fixture)]
+        browser = pw.chromium.launch(args=args)
+        page = browser.new_page(viewport={"width": 1280, "height": 900},
+                                screen={"width":1280,"height":720})
+        marks = []
+        def marker(route):
+            line = route.request.post_data.split()
+            assert line[0] == "a"*64
+            marks.append(" ".join(line[2:]))
+            route.fulfill(status=204,headers={"Access-Control-Allow-Origin": BASE})
+        page.route("http://127.0.0.1:49991/mark", marker)
+        page.add_init_script(DISPLAY.replace("'window'", "'monitor'") if monitor else DISPLAY)
+        page.on("pageerror", lambda _: errors.append("browser"))
+        page.on("websocket", observe)
+        with page.expect_websocket() as opened:
+            page.goto(BASE + "/#" + token + ".49991." + "a"*64)
+        ws = opened.value
+        page.wait_for_selector("#connection.ready", timeout=20000)
+        assert page.url == BASE + "/"
+        def calls():
+            return page.evaluate("syntheticDisplay.calls")
+
+        assert calls() == 0 and not frames and not shares
+        page.locator("#share").click()
+        surface = "screen" if monitor else "window"
+        expect(page.locator("#shareStatus")).to_contain_text(f"Sharing {surface} on request")
+        assert shares == [True] and calls() == 1 and not frames
+        assert not page.evaluate("syntheticDisplay.withAudio")
+
+        def ask(text):
+            page.locator("#question").fill(text)
+            with ws.expect_event("framereceived", predicate=lambda raw: event(raw).get("type")
+                                 in ("answer_done", "error"), timeout=45000):
+                page.locator("#send").click()
+            assert not errors
+
+        def check_point(name, center_x):
+            x, y, label = points[-1]
+            assert 0 <= x <= 1000 and 0 <= y <= 1000 and name.lower() in label.lower()
+            assert abs(x - center_x) <= 125 and abs(y - 750) <= 91
+            preview = page.locator(".point-preview").last
+            expect(preview).to_be_visible()
+            expect(preview.locator(".point-label")).to_contain_text(re.compile(name, re.I))
+            ring = preview.locator(".point-ring")
+            expect(ring).to_be_visible()
+            # Verify rendered coordinates against the actual scaled photo.
+            photo = preview.locator(".point-photo img")
+            expect(photo).to_be_visible()
+            box = photo.bounding_box()
+            dot = ring.bounding_box()
+            for axis, dimension, value in (("x", "width", x), ("y", "height", y)):
+                rendered = dot[axis] + dot[dimension] / 2 - box[axis]
+                assert abs(rendered - value * box[dimension] / 1000) < 3
+            preview.locator(".inspect").click()
+            expect(page.locator("#inspectView .point-ring")).to_be_visible()
+            page.locator("#closePreview").click()
+            print(f"{name} marker verified at ({x}, {y})", flush=True)
+
+        ask("What is two plus two? Give just the number.")
+        assert not frames and not requests and not points
+        print("Sharing starts on request. Ordinary question sent no frame.", flush=True)
+        if monitor:
+            page.wait_for_selector("#playing", state="hidden")
+            with ws.expect_event("framereceived", predicate=lambda raw: event(raw).get("type")
+                                 in ("answer_done", "error"), timeout=20000):
+                page.locator("#mic").click()
+            assert not errors
+            expect(page.locator(".user span").last).to_contain_text(re.compile(r"save", re.I))
+            page.locator("#mic").click()
+            print("Simulated spoken question transcribed and answered.", flush=True)
+        else:
+            ask("Point to the Save button on my screen.")
+        assert len(frames) == len(requests) == len(points) == 1
+        assert frames[0][:3] == ("frame", requests[0], (1280, 720))
+        check_point("Save", 800)
+        if monitor:
+            assert marks == [f"{points[0][0]} {points[0][1]}"]
+            page.screenshot(path="/tmp/lab-synthetic-monitor.png")
+            print("Full-screen fixture triggered one normalized overlay request.",flush=True)
+        else:
+            assert not marks
+        ask("What color is the circle on my screen? Say just the color.")
+        assert len(frames) == len(requests) == 2 and len(points) == 1
+        assert requests[0] != requests[1] and frames[1][:2] == ("frame", requests[1])
+        expect(page.locator("#chat .assistant span").last).to_contain_text(re.compile(r"\bgreen\b", re.I))
+        page.locator("#stopShare").click()
+        page.wait_for_function("syntheticDisplay.track.readyState === 'ended'")
+        ask("Point to the Save button on my screen.")
+        assert calls() == 1 and len(frames) == len(requests) == 2 and len(points) == 1
+        assert shares == [True, False]
+        print("View-only answer verified. Revocation stopped capture and stale pointing.", flush=True)
+
+        wide = base64.b64decode(page.evaluate("syntheticDisplay.wide()"))
+        assert Image.open(io.BytesIO(wide)).width == 2560
+        page.locator("#file").set_input_files({"name": "wide.png", "mimeType": "image/png", "buffer": wide})
+        expect(page.locator("#use")).to_be_visible()
+        assert len(frames) == 2
+        page.locator("#use").click()
+        expect(page.locator("#imageLabel")).to_contain_text("next question")
+        assert len(frames) == 3 and frames[2][0] == "image" and frames[2][2] == (1536, 864)
+        assert all(fmt == "JPEG" and size <= 491520 for _, _, _, fmt, size in frames)
+        ask("Point to the Cancel button in the image.")
+        expect(page.locator("#imageReview")).to_be_hidden()
+        assert len(points) == 2 and len(frames) == 3 and calls() == 1
+        check_point("Cancel", 200)
+        ask("Point to the Save button on my screen.")
+        assert len(points) == len(requests) == 2 and len(frames) == 3 and calls() == 1
+        expect(page.locator(".point-preview")).to_have_count(0)
+        assert (len(marks) == 2 and marks[-1] == "hide") if monitor else not marks
+        print("Reviewed 2560px upload sent once at 1536px. No JS or server errors.")
+        browser.close()
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except Exception as error:
+        # Playwright exception strings can include private links or payloads.
+        import traceback
+        line = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename.endswith("points_check.py")]
+        print("Point check failed", type(error).__name__, "at", line)
+        raise SystemExit(1)

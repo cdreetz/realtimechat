@@ -1,0 +1,609 @@
+//! Development-only authenticated browser controller for the real Rust gateway.
+mod lab_gate;
+mod lab_reply;
+mod lab_tools;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use lab_gate::{Event, Gate, Settings};
+use lab_reply::{ReplyTuning, Request};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message as Frame},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[derive(Clone)]
+struct App {
+    browser: String,
+    gateway: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Tuning {
+    #[serde(flatten)]
+    gate: Settings,
+    #[serde(flatten)]
+    reply: ReplyTuning,
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+// Match the laptop profile that recovered quiet speech. Saved A/B settings
+// still take precedence when a browser reconnects.
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            gate: Settings {
+                threshold: 0.45,
+                onset_ms: 160,
+                min_rms: 0.001,
+                onset_gap_ms: 32,
+                ..Settings::default()
+            },
+            reply: ReplyTuning::default(),
+            extra: Extra::default(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Extra {
+    barge_ms: u32,
+    barge_threshold: f32,
+    min_chars: usize,
+    partial_interval_ms: u32,
+}
+impl Default for Extra {
+    fn default() -> Self {
+        Self {
+            barge_ms: 390,
+            barge_threshold: 0.86,
+            min_chars: 2,
+            partial_interval_ms: 80,
+        }
+    }
+}
+impl Tuning {
+    fn valid(&self) -> bool {
+        let e = &self.extra;
+        self.gate.valid()
+            && self.reply.valid()
+            && (100..=750).contains(&e.barge_ms)
+            && (0.45..=0.98).contains(&e.barge_threshold)
+            && (1..=20).contains(&e.min_chars)
+            && e.partial_interval_ms <= 1000
+    }
+    fn schema() -> Vec<Value> {
+        let mut v = vec![
+            json!({"key":"barge_ms","label":"Speech to interrupt (ms)","group":"Interruption","min":100,"max":750,"step":10}),
+            json!({"key":"barge_threshold","label":"Interruption confidence","group":"Interruption","min":0.45,"max":0.98,"step":0.01}),
+            json!({"key":"min_chars","label":"Minimum recognized letters","group":"Transcript","min":1,"max":20,"step":1}),
+            json!({"key":"partial_interval_ms","label":"Partial update interval (ms)","group":"Transcript","min":0,"max":1000,"step":20}),
+        ];
+        for s in [Settings::schema(), ReplyTuning::schema()] {
+            v.extend(s.as_array().unwrap().iter().cloned())
+        }
+        v
+    }
+}
+fn event(value: Value) -> Message {
+    Message::Text(value.to_string().into())
+}
+async fn post(ws: &mut WebSocket, msg: Value) -> Result<()> {
+    timeout(Duration::from_secs(4), ws.send(event(msg))).await??;
+    Ok(())
+}
+struct Vad(Child);
+impl Vad {
+    async fn new() -> Result<Self> {
+        let mut child = Command::new(env::var("RT_LAB_PYTHON")?)
+            .env_clear()
+            .env("OMP_NUM_THREADS", "1")
+            .args(["-I", "lab/silero.py"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        if timeout(
+            Duration::from_secs(18),
+            child.stdout.as_mut().unwrap().read_u32_le(),
+        )
+        .await??
+            != u32::from_le_bytes(*b"VAD1")
+        {
+            return Err("VAD startup".into());
+        }
+        Ok(Self(child))
+    }
+    async fn reset(&mut self) -> Result<()> {
+        let mut frame = [0; 2048];
+        frame[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        self.0.stdin.as_mut().unwrap().write_all(&frame).await?;
+        Ok(())
+    }
+    async fn predict(&mut self, data: &[u8]) -> Result<f32> {
+        self.0.stdin.as_mut().unwrap().write_all(data).await?;
+        Ok(timeout(
+            Duration::from_secs(2),
+            self.0.stdout.as_mut().unwrap().read_f32_le(),
+        )
+        .await??)
+    }
+}
+fn upsample(raw: &[u8]) -> Vec<i16> {
+    let pcm = raw
+        .chunks_exact(4)
+        .map(|x| f32::from_le_bytes(x.try_into().unwrap()).clamp(-1., 1.) * 32767.)
+        .collect::<Vec<_>>();
+    (0..768)
+        .map(|i| {
+            let n = i * 2 / 3;
+            let r = (i * 2 % 3) as f32 / 3.;
+            (pcm[n] * (1. - r) + pcm[(n + 1).min(511)] * r) as i16
+        })
+        .collect()
+}
+
+type Asr =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+async fn asr(key: &str) -> Result<Asr> {
+    let mut request =
+        "ws://127.0.0.1:9041/v1/realtime?intent=transcription".into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {key}").parse()?);
+    let (mut ws, _) = connect_async(request).await?;
+    ws.send(Frame::Text(json!({"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":null}}}}).to_string().into())).await?;
+    Ok(ws)
+}
+#[derive(Default)]
+struct Output {
+    shared: bool,
+    view: Option<(u64, tokio::sync::oneshot::Sender<String>)>,
+    handle: Option<JoinHandle<()>>,
+    receiver: Option<mpsc::Receiver<Message>>,
+    completed: Option<tokio::sync::oneshot::Receiver<std::result::Result<String, String>>>,
+    text: Option<String>,
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.abort()
+        }
+    }
+}
+struct Session {
+    sharing: bool,
+    turn: u64,
+    cfg: Tuning,
+    history: Vec<Value>,
+    image: Option<String>,
+    output: Output,
+    playing: bool,
+    mic: bool,
+    gate: Gate,
+    raw: Vec<u8>,
+    vad: Vad,
+    asr: Option<Asr>,
+    end: Option<Instant>,
+    last: Instant,
+    key: String,
+}
+impl Session {
+    async fn reset(&mut self) -> Result<()> {
+        self.raw.clear();
+        self.asr = None;
+        self.end = None;
+        self.gate.reset();
+        self.vad.reset().await
+    }
+    async fn clear(&mut self, ws: &mut WebSocket) -> Result<()> {
+        self.output = Output::default();
+        self.playing = false;
+        post(ws, json!({"type":"clear"})).await
+    }
+    async fn begin(&mut self, ws: &mut WebSocket, text: String, sample: bool) -> Result<()> {
+        if text.trim().is_empty()
+            || text.chars().count() > 2000
+            || (self.image.is_some() && !sample && text.len() > 1024)
+        {
+            return post(ws, json!({"type":"error","text":"Use a shorter question."})).await;
+        }
+        self.clear(ws).await?;
+        self.reset().await?;
+        post(ws, json!({"type":"transcript","text":text})).await?;
+        let image = if sample { None } else { self.image.take() };
+        self.turn += 1;
+        let (send_frame, frame) = tokio::sync::oneshot::channel();
+        let shared = self.sharing && !sample && image.is_none() && text.len() <= 1024;
+        if image.is_some() {
+            post(ws, json!({"type":"image","active":false})).await?
+        }
+        post(
+            ws,
+            json!({"type":"state","state":if sample{"Synthesizing"}else{"Thinking"}}),
+        )
+        .await?;
+        let req = Request {
+            view: shared.then_some(lab_tools::View {
+                id: self.turn,
+                frame,
+            }),
+            text: text.clone(),
+            image,
+            voice: self.cfg.gate.voice.clone(),
+            sample,
+            history: self.history.clone(),
+            token: self.key.clone(),
+            tuning: self.cfg.reply.clone(),
+        };
+        let (tx, rx) = mpsc::channel(24);
+        let (done, result) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = done.send(lab_reply::answer(req, tx).await);
+        });
+        self.output = Output {
+            shared,
+            view: shared.then_some((self.turn, send_frame)),
+            handle: Some(handle),
+            receiver: Some(rx),
+            completed: Some(result),
+            text: (!sample).then_some(text),
+        };
+        Ok(())
+    }
+    async fn control(&mut self, ws: &mut WebSocket, msg: Value) -> Result<()> {
+        let active = msg["active"].as_bool() == Some(true);
+        match msg["type"].as_str().unwrap_or_default() {
+            "settings" => {
+                let Ok(cfg) = serde_json::from_value::<Tuning>(msg) else {
+                    return post(ws, json!({"type":"error","text":"Invalid control value."})).await;
+                };
+                if !cfg.valid() {
+                    return post(
+                        ws,
+                        json!({"type":"error","text":"Settings outside the allowed range."}),
+                    )
+                    .await;
+                }
+                if self.cfg.gate.barge && !cfg.gate.barge && self.playing {
+                    self.reset().await?;
+                }
+                self.cfg = cfg;
+                post(ws, json!({"type":"settings","tuning":self.cfg})).await?;
+            }
+            "stop" => {
+                self.mic = false;
+                self.sharing = false;
+                self.image = None;
+                self.clear(ws).await?;
+                self.reset().await?;
+                post(ws, json!({"type":"image","active":false})).await?;
+                self.state(ws).await?
+            }
+            "mic" => {
+                self.mic = active;
+                self.reset().await?;
+                self.state(ws).await?
+            }
+            "playback" => {
+                self.playing = active;
+                if !self.cfg.gate.barge {
+                    self.reset().await?
+                }
+            }
+            "share" => {
+                self.sharing = active;
+                if !active && self.output.shared {
+                    self.clear(ws).await?;
+                    self.state(ws).await?;
+                }
+            }
+            "frame" => {
+                // Only the current turn can consume one frame. Old responses
+                // cannot be queued as screenshots after Stop or interruption.
+                if self.sharing
+                    && self
+                        .output
+                        .view
+                        .as_ref()
+                        .is_some_and(|(id, _)| msg["id"].as_u64() == Some(*id))
+                {
+                    let data = msg["image"].as_str().unwrap_or_default();
+                    let data = if data.starts_with("/9j/") && data.len() <= 491520 {
+                        data
+                    } else {
+                        ""
+                    };
+                    if let Some((_, send)) = self.output.view.take() {
+                        let _ = send.send(data.to_owned());
+                    }
+                }
+            }
+            "image" => {
+                let data = msg["image"].as_str().unwrap_or_default();
+                if !data.is_empty() && (!data.starts_with("/9j/") || data.len() > 491520) {
+                    return post(ws, json!({"type":"error","text":"Choose a smaller JPEG."})).await;
+                }
+                self.image = (!data.is_empty()).then(|| data.to_owned());
+                post(ws, json!({"type":"image","active":self.image.is_some()})).await?
+            }
+            "text" | "sample" => {
+                self.begin(
+                    ws,
+                    msg["text"].as_str().unwrap_or_default().to_owned(),
+                    msg["type"] == "sample",
+                )
+                .await?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    async fn state(&self, ws: &mut WebSocket) -> Result<()> {
+        post(
+            ws,
+            json!({"type":"state","state":if self.mic{"Listening"}else{"Ready"}}),
+        )
+        .await
+    }
+    async fn audio(&mut self, ws: &mut WebSocket, bytes: &[u8]) -> Result<()> {
+        if !self.mic || self.end.is_some() || bytes.len() > 32768 || bytes.len() % 4 != 0 {
+            return Ok(());
+        }
+        let busy = self.playing || self.output.handle.is_some();
+        if busy && !self.cfg.gate.barge {
+            return Ok(());
+        }
+        self.raw.extend(bytes);
+        while self.raw.len() >= 2048 {
+            let chunk = self.raw.drain(..2048).collect::<Vec<_>>();
+            let p = self.vad.predict(&chunk).await?;
+            post(ws, json!({"type":"level","prob":p})).await?;
+            let mut s = self.cfg.gate.clone();
+            if busy {
+                s.onset_ms = self.cfg.extra.barge_ms;
+                s.threshold = self.cfg.extra.barge_threshold
+            }
+            for ev in self.gate.feed(&upsample(&chunk), p, &s) {
+                match ev {
+                    Event::Start => {
+                        if busy {
+                            self.clear(ws).await?
+                        }
+                        self.asr = Some(asr(&self.key).await?);
+                        post(ws, json!({"type":"state","state":"Transcribing"})).await?;
+                    }
+                    Event::Audio(samples) => {
+                        if let Some(a) = &mut self.asr {
+                            let data: Vec<u8> =
+                                samples.into_iter().flat_map(i16::to_le_bytes).collect();
+                            for part in data.chunks(24000) {
+                                a.send(Frame::Binary(part.to_vec().into())).await?
+                            }
+                        }
+                    }
+                    Event::Commit => {
+                        if let Some(a) = &mut self.asr {
+                            self.end = Some(Instant::now());
+                            a.send(Frame::Text(
+                                r#"{"type":"input_audio_buffer.commit","segment":1}"#.into(),
+                            ))
+                            .await?;
+                            self.raw.clear();
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn recognition(&mut self, ws: &mut WebSocket, m: Value) -> Result<()> {
+        if m["type"] != "transcript" {
+            self.reset().await?;
+            post(
+                ws,
+                json!({"type":"error","text":"Recognition failed. Try again."}),
+            )
+            .await?;
+            return self.state(ws).await;
+        }
+        let text = m["text"].as_str().unwrap_or("").trim();
+        if m["final"] == true {
+            let delay = self.end.map(|t| t.elapsed().as_millis()).unwrap_or(0);
+            post(
+                ws,
+                json!({"type":"metrics","values":{"Final wait (ms)":delay}}),
+            )
+            .await?;
+            if text.chars().filter(|c| c.is_alphanumeric()).count() >= self.cfg.extra.min_chars
+                && !matches!(
+                    text.to_ascii_lowercase().as_str(),
+                    "[blank_audio]" | "[silence]" | "(silence)" | "[music]"
+                )
+            {
+                self.begin(ws, text.to_owned(), false).await?;
+            } else {
+                self.reset().await?;
+                post(ws, json!({"type":"partial","text":""})).await?;
+                self.state(ws).await?;
+            }
+        } else if self.last.elapsed().as_millis() >= self.cfg.extra.partial_interval_ms as u128 {
+            self.last = Instant::now();
+            post(ws, json!({"type":"partial","text":text})).await?;
+        }
+        Ok(())
+    }
+    async fn finish(&mut self, ws: &mut WebSocket) -> Result<()> {
+        match self.output.completed.take().unwrap().await {
+            Ok(Ok(result)) => {
+                if let Some(text) = self.output.text.take() {
+                    self.history.extend([
+                        json!({"role":"user","content":text}),
+                        json!({"role":"assistant","content":result}),
+                    ]);
+                    let old = self.history.len().saturating_sub(24);
+                    self.history.drain(..old);
+                }
+            }
+            Ok(Err(reason)) => post(ws, json!({"type":"error","text":reason})).await?,
+            Err(_) => {
+                post(
+                    ws,
+                    json!({"type":"error","text":"Gateway could not complete the turn."}),
+                )
+                .await?
+            }
+        }
+        self.output = Output::default();
+        post(ws, json!({"type":"answer_done"})).await?;
+        self.state(ws).await
+    }
+    async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
+        post(ws,json!({"type":"ready","tools":true,"model":"Qwen3.5-35B-A3B · Q4_K_M","tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        loop {
+            tokio::select! {
+                msg = ws.recv() => match msg {
+                    Some(Ok(Message::Text(msg))) => self.control(ws, serde_json::from_str(&msg)?).await?,
+                    Some(Ok(Message::Binary(data))) => self.audio(ws, &data).await?,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                    _ => break,
+                },
+                frame = async { self.asr.as_mut().unwrap().next().await }, if self.asr.is_some() => {
+                    let m = match frame {
+                        Some(Ok(Frame::Text(raw))) => serde_json::from_str(&raw)?,
+                        Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => continue,
+                        _ => Value::Null,
+                    };
+                    self.recognition(ws, m).await?;
+                },
+                item = async { self.output.receiver.as_mut().unwrap().recv().await }, if self.output.receiver.is_some() => {
+                    match item {
+                        Some(message) => timeout(Duration::from_secs(4), ws.send(message)).await??,
+                        None => self.finish(ws).await?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+async fn upgrade(
+    State(app): State<App>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or("")
+    };
+    let host = header("host");
+    let origin = header("origin");
+    let protocols = header("sec-websocket-protocol")
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if !host
+        .strip_prefix("127.0.0.1:")
+        .is_some_and(|s| s.parse::<u16>().is_ok())
+        || origin != format!("http://{host}")
+        || protocols.len() != 2
+        || protocols[0] != "lab"
+        || !bool::from(protocols[1].as_bytes().ct_eq(app.browser.as_bytes()))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    upgrade
+        .protocols(["lab"])
+        .max_message_size(540000)
+        .on_upgrade(move |mut ws| async move {
+            if let Ok(vad) = Vad::new().await {
+                let mut s = Session {
+                    sharing: false,
+                    turn: 0,
+                    cfg: Tuning::default(),
+                    history: vec![],
+                    image: None,
+                    output: Output::default(),
+                    playing: false,
+                    mic: false,
+                    gate: Gate::default(),
+                    raw: vec![],
+                    vad,
+                    asr: None,
+                    end: None,
+                    last: Instant::now(),
+                    key: app.gateway,
+                };
+                let _ = s.run(&mut ws).await;
+            }
+        })
+}
+fn file(path: &str, content: &str) -> Response {
+    let Ok(data) = fs::read(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    ([("content-type",content.to_owned()),("cache-control","no-store".into()),("referrer-policy","no-referrer".into()),("content-security-policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*; frame-ancestors 'none'; object-src 'none'".into())],data).into_response()
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let browser = env::var("RT_LAB_TOKEN")?;
+    let gateway = env::var("RT_GATEWAY_TOKEN")?;
+    if browser.len() != 64 || gateway.len() != 64 || browser == gateway {
+        return Err("Invalid credentials".into());
+    }
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { file("lab/index.html", "text/html; charset=utf-8") }),
+        )
+        .route(
+            "/lab.js",
+            get(|| async { file("lab/lab.js", "text/javascript") }),
+        )
+        .route(
+            "/pointer.js",
+            get(|| async { file("lab/pointer.js", "text/javascript") }),
+        )
+        .route("/ws", get(upgrade))
+        .with_state(App { browser, gateway });
+    axum::serve(
+        tokio::net::TcpListener::bind((
+            "127.0.0.1",
+            env::var("RT_LAB_PORT")
+                .unwrap_or_else(|_| "8123".into())
+                .parse::<u16>()?,
+        ))
+        .await?,
+        app,
+    )
+    .await?;
+    Ok(())
+}

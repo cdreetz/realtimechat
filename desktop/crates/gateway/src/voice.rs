@@ -5,7 +5,7 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
 };
-use rt_speech::{Device, Piper, Response, MAX_PHRASE};
+use rt_speech::{Device, Piper, Response, KOKORO_VOICES, MAX_PHRASE};
 use serde::Deserialize;
 use std::{future::Future, sync::Arc};
 use tokio::{
@@ -22,25 +22,49 @@ const ERROR: &str = r#"{"type":"error"}"#;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Client {
-    Speak { text: String },
+    Speak {
+        text: String,
+        #[serde(default, deserialize_with = "voice_name")]
+        voice: Option<String>,
+        #[serde(default = "normal_speed")]
+        speed: f64,
+    },
 }
 
-fn decode(raw: &str) -> Result<String, ()> {
+fn voice_name<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let name = String::deserialize(input)?;
+    if !KOKORO_VOICES.contains(&name.as_str()) {
+        return Err(serde::de::Error::custom("Unsupported voice"));
+    }
+    Ok(Some(name))
+}
+
+fn normal_speed() -> f64 {
+    1.0
+}
+
+type Phrase = (String, Option<String>, f64);
+
+fn decode(raw: &str) -> Result<Phrase, ()> {
     // Escaped JSON can take six bytes per decoded byte.
     if raw.len() > 6 * MAX_PHRASE + 64 {
         return Err(());
     }
-    let Client::Speak { text } = serde_json::from_str(raw).map_err(|_| ())?;
-    if text.len() > MAX_PHRASE || text.trim().is_empty() || text.contains('\0') {
+    let Client::Speak { text, voice, speed } = serde_json::from_str(raw).map_err(|_| ())?;
+    if !(0.65..=1.5).contains(&speed)
+        || text.len() > MAX_PHRASE
+        || text.trim().is_empty()
+        || text.contains('\0')
+    {
         return Err(());
     }
-    Ok(text)
+    Ok((text, voice, speed))
 }
 
 type Sender = SplitSink<WebSocket, Message>;
 type Audio = Result<mpsc::Receiver<Response>, String>;
 
-async fn receive(input: &mut SplitStream<WebSocket>) -> Option<Result<String, ()>> {
+async fn receive(input: &mut SplitStream<WebSocket>) -> Option<Result<Phrase, ()>> {
     loop {
         match input.next().await?.ok()? {
             Message::Close(_) => return None,
@@ -83,13 +107,18 @@ impl Voice {
             let _ = send(&mut output, Message::Text(ERROR.into())).await;
             return;
         };
-        Self::exchange(output, input, |text| self.worker.request(text)).await;
+        Self::exchange(output, input, |(text, voice, speed)| async move {
+            self.worker
+                .request_voice(text, voice.as_deref(), speed)
+                .await
+        })
+        .await;
     }
 
     async fn exchange<F: Future<Output = Audio>>(
         mut output: Sender,
         mut input: SplitStream<WebSocket>,
-        synthesize: impl Fn(String) -> F,
+        synthesize: impl Fn(Phrase) -> F,
     ) {
         loop {
             let Some(request) = receive(&mut input).await else {
@@ -150,7 +179,7 @@ mod tests {
             get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
                     let (output, input) = socket.split();
-                    Voice::exchange(output, input, move |text| {
+                    Voice::exchange(output, input, move |(text, _, _)| {
                         let tx = tx.clone();
                         async move {
                             let (pcm, audio) = mpsc::channel(2);
@@ -209,7 +238,24 @@ mod tests {
     fn accepts_one_nonempty_phrase_with_a_utf8_byte_limit() {
         let phrase = "🙂".repeat(MAX_PHRASE / 4);
         let request = |text: &str| serde_json::json!({"type":"speak", "text":text}).to_string();
-        assert_eq!(decode(&request(&phrase)).unwrap(), phrase);
+        assert_eq!(
+            decode(&request(&phrase)).unwrap(),
+            (phrase.clone(), None, 1.0)
+        );
+        for name in KOKORO_VOICES {
+            let json = serde_json::json!({"type":"speak","text":"hi","voice":name});
+            assert_eq!(
+                decode(&json.to_string()).unwrap(),
+                ("hi".to_owned(), Some(name.to_owned()), 1.0)
+            );
+        }
+        for speed in [0.6, 0.65, 1.2, 1.5, 1.6] {
+            let json = serde_json::json!({"type":"speak","text":"hi","speed":speed});
+            assert_eq!(
+                decode(&json.to_string()).is_ok(),
+                (0.65..=1.5).contains(&speed)
+            );
+        }
         for invalid in [" ", "\0", &format!("{phrase}!")] {
             assert!(decode(&request(invalid)).is_err());
         }
@@ -217,6 +263,9 @@ mod tests {
             r#"{"type":"speak","text":"first","text":"next"}"#,
             r#"{"type":"speak","text":"ok","model":"another"}"#,
             r#"{"type":"speak","text":12}"#,
+            r#"{"type":"speak","text":"hi","voice":null}"#,
+            r#"{"type":"speak","text":"hi","voice":"unknown"}"#,
+            r#"{"type":"speak","text":"hi","voice":"af_heart","voice":"af_sky"}"#,
             r#"{"type":"done"}"#,
         ] {
             assert!(decode(invalid).is_err());

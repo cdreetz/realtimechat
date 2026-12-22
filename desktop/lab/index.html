@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Realtime · Voice lab</title>
+<script src="/pointer.js"></script>
+<script src="/lab.js"></script>
+<style>
+:root{
+  --bg:#f3f4f1;--card:#fff;--text:#172623;--dim:#586b65;--line:#dde4df;--soft:#f4f7f5;
+  --green:#006a53;--wash:#e1f5eb;--strong:#095744;--danger:#a93829;--danger-bg:#fff1ef;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--text);background:var(--bg)
+}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#121615;--card:#1c2220;--text:#eaf3ee;--dim:#a1b4ac;--line:#34403b;--soft:#252e2a;
+  --green:#86dfbc;--wash:#1b4034;--strong:#16745b;--danger:#ffa69d;--danger-bg:#452823}
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;padding:0 26px 20px;max-width:1230px;display:flex;flex-direction:column;height:100vh;height:100dvh}
+header,.row,.cluster,.title{display:flex;align-items:center;gap:10px}
+header,.row{justify-content:space-between}
+header{padding:19px 0 16px;flex-wrap:wrap}
+.title{font-size:18px;font-weight:680;letter-spacing:-.5px}
+.title small{font-size:inherit;font-weight:400;letter-spacing:-.5px}
+svg{flex:none;vertical-align:middle}
+.mark{color:var(--green)}
+button,input,textarea,select{font:inherit;color:inherit}
+button,select,textarea,input[type=text]{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:9px 12px;font-size:14px;min-width:0}
+button{font-weight:580;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:7px;justify-content:center}
+button:disabled,select:disabled{opacity:.45;cursor:default}
+button:enabled:hover{filter:brightness(.94);border-color:var(--dim)}
+button.primary{background:var(--strong);color:white;border-color:transparent}
+button.negative{color:var(--danger);background:var(--danger-bg);border-color:transparent}
+button.slim{padding:6px 10px;font-size:13px}
+button.link{background:none;color:var(--green);border:0;padding:4px}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+#mic{min-width:114px}
+#mic[aria-pressed=true]{background:var(--wash);color:var(--green)}
+#mic[aria-pressed=true] svg{fill:currentColor}
+#connection{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:7px;margin-right:5px}
+#connection:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--dim)}
+#connection.ready:before{background:var(--green)}
+small,.hint,#models,dt{color:var(--dim);font-size:13px}
+.privacy{font-size:13px;color:var(--dim);margin:12px 0 0;text-align:center}
+main{display:grid;grid-template-columns:minmax(0,1fr) 323px;gap:16px;min-height:0;flex:1}
+article,aside{background:var(--card);border:1px solid var(--line);border-radius:18px;min-width:0}
+article{display:flex;flex-direction:column;overflow:hidden}
+article>section{padding:18px 22px;border-bottom:1px solid var(--line)}
+h1,h2,p{margin:0}
+h1{font-size:22px;letter-spacing:-.6px;line-height:1.2}
+h2{font-size:15px;letter-spacing:-.2px}
+#models{margin-top:6px;overflow-wrap:anywhere}
+#playing{font-size:13px;color:var(--green)}
+#chat{flex:1;overflow:auto;padding:20px 22px;display:flex;flex-direction:column;gap:19px;overscroll-behavior:contain}
+#blank{margin:auto;max-width:360px;text-align:center;padding:20px 0}
+#blank h2{font-size:20px;letter-spacing:-.5px;margin-bottom:5px}
+#blank p{font-size:14px;color:var(--dim)}
+#blank .mark{margin-bottom:13px}
+.entry{max-width:92%;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.entry b{display:block;font:600 11px/1.6 ui-monospace,monospace;letter-spacing:1px;text-transform:uppercase;color:var(--green);margin-bottom:4px}
+.entry.user b{color:var(--dim)}
+.entry.error,.entry.error b,#notice[data-kind=error]{color:var(--danger)}
+.entry.note,.entry.sample,.entry.partial{color:var(--dim);font-size:14px}
+.entry.partial{font-style:italic}
+#notice{font-size:13px;color:var(--dim);padding:8px 20px;background:var(--soft);overflow-wrap:anywhere}
+#composer{padding:12px;border-radius:14px;border:1px solid var(--line);margin:0 14px 14px}
+#composer:focus-within{border-color:var(--green)}
+textarea{width:100%;border:none;padding:4px 5px;resize:vertical;min-height:42px;max-height:120px;outline:none!important;background:transparent;font-size:15px}
+#composer .cluster{gap:5px;flex-wrap:wrap}
+#composer .row{flex-wrap:wrap}
+#imageReview{border-bottom:1px solid var(--line);margin-bottom:7px;padding-bottom:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#thumb{width:96px;height:60px;object-fit:contain;background:var(--soft);border-radius:7px}
+#imageReview small{flex:1;min-width:105px}
+#share{background:var(--wash);color:var(--green);border-color:transparent}
+#sharing{padding:7px 10px;margin:0 0 8px;background:var(--wash);border-radius:9px;color:var(--green);font-size:13px}
+#shareStatus{flex:1;min-width:145px}
+#shareInfo{margin:8px 2px 0;font-size:12px}
+.point-preview{margin:0;width:min(100%,475px);padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.point-preview .row{margin-top:10px;flex-wrap:wrap}
+.point-label{font-size:14px;overflow-wrap:anywhere;flex:1;min-width:100px}
+.point-photo{position:relative;border-radius:6px;overflow:hidden}
+.point-photo img{width:100%;display:block}
+.point-ring{position:absolute;transform:translate(-50%,-50%);width:28px;height:28px;border-radius:50%;border:3px solid #ed3d25;box-shadow:0 0 0 2px white,0 0 7px #0008,inset 0 0 0 2px white;pointer-events:none}
+#inspectView{padding:14px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:15px;max-width:97vw;max-height:97vh}
+#inspectView::backdrop{background:#041b19ac}
+#inspectView .row{margin-bottom:10px}
+#inspectView .point-photo{width:fit-content;margin:auto}
+#inspectView img{width:auto;max-width:91vw;max-height:79vh}
+article.drop{outline:3px dashed var(--green);outline-offset:-5px}
+aside{overflow:auto;overscroll-behavior:contain}
+aside section{padding:18px 19px;border-bottom:1px solid var(--line)}
+aside section:last-child{border:0}
+aside h2{margin-bottom:11px}
+aside .row{font-size:14px}
+aside .cluster{gap:7px}
+details>summary{cursor:pointer;font-size:15px;font-weight:600}
+details[open]>summary{margin-bottom:13px}
+details .row{margin-top:9px}
+aside input[type=number]{width:80px;color:var(--text);font:13px ui-monospace,monospace;background:var(--soft);border:1px solid var(--line);border-radius:7px;text-align:right;padding:5px}
+#presets .cluster{gap:5px;flex-wrap:wrap}
+#presets button[aria-pressed=true]{background:var(--wash);color:var(--green);border-color:var(--green)}
+#presets button{flex:auto;padding:6px 8px}
+#presets .row{margin-bottom:10px}
+#presets small{font-size:12px}
+#presets h2{margin:0}
+#tune section:first-child{border-top:1px solid var(--line)}
+#tune section:last-child{border-bottom:1px solid var(--line)}
+select{flex:1;max-width:100%}
+#sampleText{margin-top:9px;width:100%}
+input{accent-color:var(--green)}
+input[type=range]{display:block;width:100%;height:15px;margin:5px 0 12px}
+input[type=checkbox]{width:16px;height:16px;margin:0}
+output,dd{font:13px ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.meter{height:5px;border-radius:3px;background:var(--line);margin:7px 0 15px;overflow:hidden}
+#level{height:100%;width:100%;background:var(--green);transform-origin:left;transform:scaleX(0)}
+.hint{display:block;font-size:12px;margin-top:5px}
+dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:7px 8px}
+dt,dd{overflow-wrap:anywhere;align-self:center}
+dd{margin:0;text-align:right;max-width:130px}
+kbd{font:11px ui-monospace,monospace;opacity:.8}
+@media(max-width:850px){body{padding:0 12px 14px}main{grid-template-columns:minmax(0,1fr) 280px;gap:10px}aside section{padding:15px}#chat,article>section{padding:16px}}
+@media(max-width:710px){
+  body{height:auto}header{position:sticky;top:0;z-index:1;background:var(--bg);padding:12px 0;gap:7px}
+  .title{font-size:16px}.title small,kbd{display:none}header .cluster{gap:5px;flex-wrap:wrap}
+  #connection{margin:0 auto 0 0}#actions{width:100%}
+  button{font-size:13px;padding:8px 10px}#mic{min-width:100px}
+  main{display:flex;flex-direction:column}article{height:calc(100dvh - 112px);min-height:450px}
+  aside{overflow:visible}#blank h2{font-size:18px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><svg class="mark" width="26" height="28" viewBox="0 0 26 28" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M3 11v6M8 6v16M13 3v22M18 8v12M23 11v6"/></svg>Realtime <small>Voice lab</small></div>
+  <div class="cluster" id="actions">
+    <span id="connection" role="status">Connecting</span>
+    <button id="reconnect" class="slim" hidden>Reconnect</button>
+    <button id="mic" class="primary" aria-pressed="false" disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v4M8 22h8"/></svg><span id="micLabel">Start mic</span></button>
+    <button id="stop" class="negative" disabled><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="2" fill="currentColor"/></svg>Stop <kbd>Esc</kbd></button>
+  </div>
+</header>
+<main>
+  <article id="surface">
+    <section><div class="row"><h1 id="status" aria-live="polite">Connecting</h1><span id="playing" hidden>Playing audio</span></div><p id="models"></p></section>
+    <div id="chat" role="log" aria-label="Conversation">
+      <div id="blank">
+        <svg width="62" height="36" class="mark" viewBox="0 0 62 36" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M4 16v4M11 11v14M18 4v28M25 13v10M32 8v20M39 3v30M46 10v16M53 15v6M60 17v2"/></svg>
+        <h2>Talk or type a question</h2><p>Start the mic when you’re ready. You can also try a voice sample without using the mic.</p>
+      </div>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <form id="composer">
+      <div id="sharing" class="row" hidden>
+        <span id="shareStatus" role="status"></span>
+        <button type="button" id="stopShare" class="slim negative">Stop sharing</button>
+      </div>
+      <div id="imageReview" hidden>
+        <img id="thumb" alt="Image for review"><small id="imageLabel">Review before sharing.</small>
+        <button type="button" id="use" class="slim primary">Use once</button>
+        <button type="button" id="discard" class="slim">Discard</button>
+      </div>
+      <textarea id="question" rows="2" maxlength="2000" aria-label="Your question" placeholder="Ask anything…" disabled></textarea>
+      <div class="row">
+        <div class="cluster">
+          <button type="button" id="share" class="slim" aria-describedby="shareInfo" hidden>Share view</button>
+          <button type="button" id="capture" class="slim" disabled>Screenshot</button>
+          <button type="button" id="upload" class="slim" disabled>Upload image</button>
+          <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        </div>
+        <button type="submit" id="send" class="primary" disabled>Send</button>
+      </div>
+      <small id="shareInfo" class="hint" hidden>Share a tab, window or screen. Video stays local. Only frames the agent requests go to your private sandbox.</small>
+    </form>
+  </article>
+  <aside aria-label="Voice settings and timing">
+    <section>
+      <h2>Voice</h2>
+      <div class="cluster"><select id="voice" aria-label="Voice" disabled></select><button id="sample" disabled>Play sample</button></div>
+      <input id="sampleText" type="text" aria-label="Sample text" maxlength="400" value="Hey, I’m ready. What should we do first?">
+    </section>
+    <section id="presets">
+      <div class="row"><h2>Compare</h2><small id="sync" role="status">Waiting</small></div>
+      <div class="cluster"><button id="slotA" aria-pressed="true">A</button><button id="slotB" aria-pressed="false">B</button><button class="slim" id="save">Save A</button><button class="slim" id="revert">Revert</button><button class="slim" id="reset">Reset</button></div>
+      <small class="hint">Save keeps only settings in this browser. Reset restores defaults.</small>
+    </section>
+    <section><details open>
+      <summary>Speech detection</summary>
+      <div class="row"><small>Speech probability</small><output id="prob">0%</output></div>
+      <div class="meter"><div id="level"></div></div>
+      <label class="row" for="threshold">Threshold <input type="number" aria-label="Threshold value" id="thresholdVal"></label>
+      <input type="range" id="threshold" min=".45" max=".98" step=".01" value=".45">
+      <label class="row" for="onset">Speech onset (ms) <input type="number" aria-label="Speech onset in milliseconds" id="onsetVal"></label>
+      <input type="range" id="onset" min="100" max="750" step="10" value="160">
+      <label class="row" for="endpoint">End of speech (ms) <input type="number" aria-label="End of speech in milliseconds" id="endpointVal"></label>
+      <input type="range" id="endpoint" min="250" max="1600" step="10" value="530">
+      <label class="row">Allow interruptions <input type="checkbox" id="barge"></label>
+      <small class="hint" id="echo">Mic pauses during playback and for 400 ms after.</small>
+    </details></section>
+    <div id="tune"></div>
+    <section><h2>Latest timings</h2><small id="waiting">Waiting for a turn</small><dl id="metrics"></dl></section>
+    <section><button class="slim" id="update" disabled>Reload lab in this tab</button>
+      <small class="hint">Loads the latest build and keeps tuning. Starts a new conversation with the mic and sharing off.</small>
+    </section>
+  </aside>
+</main>
+<p class="privacy">Audio, messages and shared images go to your private Prime sandbox. The agent can point things out. It can’t click or move your pointer.</p>
+<dialog id="inspectView" aria-labelledby="inspectLabel">
+  <div class="row"><span id="inspectLabel" class="point-label"></span><button id="closePreview" class="slim">Close</button></div>
+  <div id="inspectPhoto"></div>
+</dialog>
+</body>
+</html>
