@@ -58,6 +58,7 @@ def run():
         page.wait_for_selector("#connection.ready", timeout=20000)
         page.locator("#chatModel").select_option(value="gpt-6.2-sol")
         expect(page.locator("#models")).to_contain_text("gpt-6.2-sol")
+        page.locator("#eachTurn").uncheck()
         page.locator("#share").click()
         for index, text in enumerate((
             "What date is circled in the calendar on the top left of my screen?",

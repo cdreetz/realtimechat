@@ -38,9 +38,19 @@ The token limit includes reasoning tokens on OpenAI. Both providers choose
 their own calls. An answer without a screenshot may be mistaken. Check
 **Raw trace** for the image reference before relying on a visual claim.
 
-- **View Window** returns a fresh screenshot from the chosen live share.
-  Choose **Share view** to share an entire display, a window or a browser tab.
-  The browser keeps the stream local and sends individual frames on request.
+- **Share view** selects an entire display, window or browser tab. With
+  **Attach every turn** checked (the default), the browser sends a screenshot
+  to Prime with each spoken or typed turn, including unrelated questions.
+  If you choose an OpenAI model, it receives the image with your words in the
+  first request. See the thumbnail in chat or the attachment in **Raw trace**.
+  The browser captures typed turns on Send. For speech, capture begins at
+  end detection and overlaps final transcription. A rejected transcript
+  discards the pending image on Prime without sending it to the chat model.
+  Voice samples skip capture.
+- Uncheck **Attach every turn** to return to on-demand capture. The
+  **View Window** tool can request another screenshot in either mode.
+  Disabling View Window in **Tools** also disables automatic capture.
+  **Stop sharing** ends capture and clears retained screen images.
 - **Show Click** marks the most recent retained screenshot without moving the
   mouse. Leave **Allow clicks** off for pointing. A single-display, entire
   screen share can also show a three-second ring on the Mac. Even on a
@@ -61,7 +71,10 @@ their own calls. An answer without a screenshot may be mistaken. Check
   While enabled, the model can click without additional prompts.
   Use **Stop sharing** to revoke control.
 - Real input requires a single display and a fresh screenshot from the current
-  turn. A click consumes that frame. An upload, tab, window or expired frame
+  turn captured while clicks were enabled. An automatic frame can support
+  a first-response click. The browser compares the target area against the
+  current screen and blocks that click if the area has changed appreciably.
+  A click consumes the frame. An upload, tab, window or expired frame
   cannot be used. The native receipt reports that mouse events were posted.
   It does not verify the resulting application state.
 - **Tools** switches control execution. The model sees disabled tools and
@@ -127,6 +140,9 @@ timings. The panel starts collapsed on shorter screens.
   stream event, the first text or argument delta, the complete call, dispatch
   and result. Each round is numbered. The summary totals end detection,
   final ASR, model time and tool round trips through the first posted click.
+- **Screenshot attached** shows browser capture time. For speech, **wait**
+  measures any additional server delay after transcription for that screenshot.
+  A zero wait means the screenshot was ready when the model needed it.
 - The browser separately estimates **Speech → click ack** from the mic
   callback covering the last voiced sample to the Mac helper's reply.
   **Send → click ack** starts at typed submission. Browser time is already
@@ -200,7 +216,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   point again. It checks both markers with mouse control off and submits
   a fourth turn after the first screenshot expires.
 - `lab/timing_check.py` sends generated speech through Whisper and Sol, then
-  checks the timing log, simulated click receipt and a text-only follow-up.
+  checks the timing log, simulated click receipt and an unrelated typed
+  follow-up. It verifies fresh images on both first requests. Set
+  `RT_ON_DEMAND=1` for the on-demand comparison.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
   On a Mac with the helper installed it also checks native permission twice
   without showing a dialog or sending any mouse events. Set `RT_TEST_MARKER=1`

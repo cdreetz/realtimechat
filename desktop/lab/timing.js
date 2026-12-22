@@ -10,6 +10,7 @@
   const labels = {
     speech_end:"Last voiced frame (est.)", endpoint:"End detected", asr_commit:"Audio committed",
     asr_final:"Final transcript", submitted:"Turn submitted", model_request:"Model request",
+    screen_request:"Screenshot requested", screen_attached:"Screenshot attached",
     first_event:"First stream event", first_delta:"First token", tool_ready:"Full call",
     model_complete:"Model response complete", tool_dispatch:"Tool dispatch", tool_result:"Result",
     first_audio:"First audio", audio_complete:"Audio complete", interrupted:"Interrupted",
@@ -23,6 +24,11 @@
 
   function label(e) {
     let name = labels[e.event] || e.event.replaceAll("_"," ");
+    if (e.event === "screen_attached") {
+      if (e.status !== "ok") return "Screenshot unavailable";
+      if (Number.isFinite(e.capture_ms)) name += " · capture " + time(e.capture_ms);
+      if (e.source === "speech") name += " · wait " + time(e.wait_ms);
+    }
     if (e.event === "endpoint") name += e.reason === "limit" ? " · duration limit" :
       Number.isFinite(e.quiet_ms) ? " · " + time(e.quiet_ms) + " quiet" : "";
     if (e.event === "first_delta" && e.kind) name += " · " + e.kind;
@@ -59,6 +65,7 @@
       if (event === "endpoint") stages["End detection"] = ms;
       if (event === "asr_commit") submitted = ms;
       if (event === "asr_final" && submitted != null) stages["Final ASR"] = ms - submitted;
+      if (event === "screen_attached" && row.event.wait_ms > 0) stages["Screen wait"] = row.event.wait_ms;
       if (event === "model_request") model = ms;
       if (event === "model_complete" && model != null) {
         stages.Model = (stages.Model || 0) + ms - model;
@@ -93,7 +100,7 @@
       }
     } else {
       if (turn.rows.length >= 256) return;
-      const parallel = e.event === "first_audio" || e.event === "audio_complete";
+      const parallel = e.event === "first_audio" || e.event === "audio_complete" || e.event === "screen_request";
       // A final "done" may be waiting on the voice queue after all tools
       // have completed. Don't blame that wait on the last model response.
       const terminal = ["done","interrupted","error"].includes(e.event);

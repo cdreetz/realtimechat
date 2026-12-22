@@ -14,6 +14,7 @@
   const onPrime = model => model.startsWith("Qwen/");
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
   const markerFrames = new Map();
+  let captureSupported = false, captureTag = 0, turnPhotoHost;
   const sources = new Set();
   const connected = () => ready && socket?.readyState === WebSocket.OPEN;
 
@@ -22,6 +23,11 @@
   let micSamples = 0, typedAt;
   const micTimes = [], localStart = new Map(), operations = new Map();
   function timing(msg) {
+    if (sharing?.pending && ["done","error","interrupted"].includes(msg.event)) {
+      for (const [tag,still] of sharing.pending) {
+        if (still.turn === msg.turn) sharing.pending.delete(tag);
+      }
+    }
     if (msg.event === "speech_end" && Number.isSafeInteger(msg.sample_end)) {
       const block = micTimes.find(b => b.start < msg.sample_end && msg.sample_end <= b.end);
       if (block) localStart.set(msg.turn, block.at - (block.end - msg.sample_end) / 16);
@@ -59,7 +65,6 @@
       message.local_ms = local.local_ms;
       window.labTiming?.receive(local);
     }
-    if (message.type === "text") typedAt = performance.now();
     socket.send(JSON.stringify(message));
     return true;
   }
@@ -91,6 +96,20 @@
     $("share").hidden = !tools || !!sharing || !display;
     $("share").disabled = !online || !!image || capturing;
     $("shareInfo").hidden = !tools || !display || !!sharing;
+    $("eachTurnLabel").hidden = !captureSupported || !display || !!image || capturing;
+    $("eachTurn").disabled = !online || !enabled("view_window");
+    const auto = captureSupported && client.eachTurn && enabled("view_window");
+    $("shareInfo").textContent = !enabled("view_window") ? "View Window is disabled in Tools." :
+      auto ? "While sharing, a screenshot goes to the selected model with each spoken or typed message." :
+        "While sharing, the model can request a screenshot with View Window.";
+    if (sharing?.active && auto !== sharing.eachTurn) {
+      sharing.eachTurn = auto;
+      sharing.pending.clear();
+      sharing.latest = null;
+      cancelClick();
+      send({type:"share",active:true,each_turn:auto});
+      sharing.status();
+    }
     $("capture").disabled = !online || !!image || !display || !!sharing || capturing;
     $("upload").disabled = !online || !!image || !!sharing || capturing;
     $("send").disabled = !online || !$("question").value.trim() || (!!image && queued !== true);
@@ -150,7 +169,7 @@
     for (const key of ["noiseSuppression","echoCancellation","autoGainControl"]) {
       if (typeof track?.[key] === "boolean") settings[key] = track[key];
     }
-    return {type:"context",turn:activeTurn,model:chatModel,sharing:!!sharing?.active,clicksAllowed:!!sharing?.armed,settings};
+    return {type:"context",turn:activeTurn,model:chatModel,sharing:!!sharing?.active,each_turn:!!sharing?.eachTurn,clicksAllowed:!!sharing?.armed,settings};
   }
   function updateTraceStatus() {
     $("traceLatest").disabled = !historyRows.length;
@@ -221,6 +240,7 @@
     }
     for (const {frame,button} of item.thumbnails) {
       frame.buttons.delete(button);
+      button.remove();
       if (!frame.buttons.size && debugFrames.get(frame.id) === frame) forgetFrame(frame,"expired");
     }
     item.option?.remove();
@@ -249,6 +269,7 @@
     // Ending capture revokes access to pixels, not the history of tool calls.
     cancelClick();
     clearPoint();
+    sharing?.pending?.clear();
     markerFrames.clear();
     for (const frame of debugFrames.values()) forgetFrame(frame,"removed when sharing stopped");
   }
@@ -299,6 +320,14 @@
         frame.gallery = makeFrameButton(frame,"Turn " + activeTurn);
         debugFrames.set(id,frame);
         $("traceFrames").prepend(frame.gallery);
+        if (still.automatic && turnPhotoHost) {
+          const thumb = makeFrameButton(frame,"Shared view");
+          thumb.classList.add("turn-photo");
+          thumb.lastChild.textContent = "Shared view";
+          frame.buttons.add(thumb);
+          item.thumbnails.push({frame,button:thumb});
+          turnPhotoHost.append(thumb);
+        }
       }
     }
     if (!frame) {
@@ -398,6 +427,16 @@
   }
   function trace(msg) {
     const {kind,stage,data} = msg;
+    if (stage === "chat" && kind === "attachment" && data) {
+      const session = sharing;
+      const still = session?.pending.get(data.tag);
+      session?.pending.delete(data.tag);
+      if (data.status === "ok" && data.frame_id === activeTurn && still && live(session) &&
+          still.epoch === turnEpoch && session.eachTurn && (!still.turn || still.turn === activeTurn)) {
+        session.latest = data.frame_id;
+        rememberFrame({...still,id:data.frame_id});
+      }
+    }
     if (stage !== "chat" || !data || typeof data !== "object" ||
         !["request","response","tool_call","tool_result"].includes(kind)) {
       record(msg);
@@ -514,7 +553,7 @@
     if (names.includes(current)) $("voice").value = current;
   }
   const controls = new Map();
-  const client = {inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
+  const client = {eachTurn:true, inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
     echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:8};
   const visualTools = ["view_window","show_click","click"];
   const enabled = tool => visualTools.includes(tool) && controls.get(tool + "_enabled")?.input.checked !== false;
@@ -595,6 +634,7 @@
   function tune(msg) {
     const previous = initial && snapshot();
     controls.clear();
+    bind("eachTurn",$("eachTurn"),null,true);
     pending = 0;
     $("tune").replaceChildren();
     for (const id of ["threshold","onset","endpoint"]) {
@@ -909,7 +949,7 @@
   }
   async function startShare() {
     if (!connected() || !tools || sharing || image || capturing) return;
-    const session = sharing = {};
+    const session = sharing = {pending:new Map()};
     $("shareStatus").textContent = "Choose a tab, window or screen…";
     notice();
     refresh();
@@ -920,10 +960,11 @@
       const track = session.track = display.getVideoTracks()[0];
       track.onended = () => { if (session === sharing) stopShare(); };
       const surface = {monitor:"screen",window:"window",browser:"tab"}[track.getSettings?.().displaySurface] || "view";
-      const status = () => {
+      const status = session.status = () => {
         if (session !== sharing) return;
         if (track.muted) purgeScreen();
-        $("shareStatus").textContent = track.muted ? "Sharing paused" : "Sharing " + surface + " on request";
+        $("shareStatus").textContent = track.muted ? "Sharing paused" :
+          "Sharing " + surface + (session.eachTurn ? " · every turn" : " on request");
         refreshClicks();
       };
       track.onmute = track.onunmute = status;
@@ -935,7 +976,8 @@
         await Promise.race([video.play(), new Promise((_, reject) => {timeout = setTimeout(reject, 3500);})]);
       } finally { clearTimeout(timeout); }
       if (sharing !== session) return;
-      if (track.readyState !== "live" || !send({type:"share",active:true})) throw Error();
+      session.eachTurn = captureSupported && client.eachTurn && enabled("view_window");
+      if (track.readyState !== "live" || !send({type:"share",active:true,each_turn:session.eachTurn})) throw Error();
       session.active = true;
       status();
       refresh();
@@ -1039,6 +1081,23 @@
     }
     session.latest = null; // An attempted click consumes this frame.
     const request = postingClick = new AbortController();
+    if (still.automatic) {
+      // An automatic capture can predate the end of transcription. Recheck
+      // this target locally before allowing a click on possibly changed UI.
+      let changed = true;
+      try {
+        const img = new Image();
+        img.src = "data:image/jpeg;base64," + still.jpeg;
+        await img.decode();
+        changed = !!targetBlock(still,img,x,y);
+      } catch {}
+      if (request !== postingClick) return reply("click_cancelled");
+      if (changed || clickBlock(session) || still.armed !== session.armed || activeTurn !== still.turn ||
+          session.latest != null || performance.now() - still.at > 12000) {
+        postingClick = null;
+        return reply("fresh_screenshot_required");
+      }
+    }
     let status;
     try { status = await window.voiceLabClick(x,y,request.signal); }
     catch { status = "click_failed"; }
@@ -1062,33 +1121,46 @@
     markerFrames.set(still.id,{...still,turn:activeTurn,traced:false});
     trimMarkerFrames();
   }
+  function captureShared(session) {
+    if (!live(session) || !enabled("view_window")) return;
+    const {video} = session;
+    const width = video.videoWidth, height = video.videoHeight;
+    try {
+      const at = performance.now();
+      const jpeg = encode(video,width,height);
+      if (live(session)) return {jpeg,session,width,height,at,armed:session.armed,
+        capture_ms:performance.now()-at,screenWidth:window.screen.width,screenHeight:window.screen.height};
+    } catch { notice("Couldn’t read the shared view. Try sharing it again.", true); }
+  }
+  function turnCapture(turn) {
+    const session = sharing;
+    if (!session?.eachTurn || !session.active || image) return;
+    const still = captureShared(session);
+    if (!still) return;
+    const tag = ++captureTag;
+    // Only the current typed and speech submissions can be in flight. The
+    // gateway echoes the tag before its first request so late replies cannot
+    // attach the wrong image to the transcript or authorize a later click.
+    if (session.pending.size >= 2) session.pending.delete(session.pending.keys().next().value);
+    session.pending.set(tag,{...still,turn,epoch:turnEpoch,automatic:true});
+    return {tag,image:still.jpeg,capture_ms:still.capture_ms};
+  }
   function requestedFrame(id, tool = "view_window") {
     if (!Number.isSafeInteger(id)) return;
     clearPoint();
     markerFrames.delete(id);
     const session = sharing;
-    let captured;
-    if (activeTurn != null && enabled(tool) && live(session)) {
-      const {video} = session;
-      const width = video.videoWidth, height = video.videoHeight;
-      try {
-        const began = performance.now();
-        const jpeg = encode(video,width,height);
-        const op = operations.get(id);
-        if (op) op.capture = performance.now() - began;
-        if (live(session)) {
-          session.latest = id;
-          captured = {jpeg,session,width,height,id,at:performance.now(),armed:session.armed,
-            screenWidth:window.screen.width,screenHeight:window.screen.height};
-        }
-      } catch { notice("Couldn’t read the shared view. Try sharing it again.", true); }
+    const captured = activeTurn != null && enabled(tool) && captureShared(session);
+    if (captured) {
+      captured.id = session.latest = id;
+      const op = operations.get(id);
+      if (op) op.capture = captured.capture_ms;
     }
     if (send({type:"frame",id,image:captured?.jpeg || ""}) && captured) rememberFrame(captured);
   }
-  // A retained image can support a passive marker on a later turn. Compare
-  // only the target patch locally. No second screenshot goes to the model,
-  // and this check never authorizes mouse input.
-  function markerBlock(still, img, x, y) {
+  // Compare the target patch locally, without sending another screenshot.
+  // A mismatch can veto input. A match never authorizes it.
+  function targetBlock(still, img, x, y) {
     if (!still.session) return "image_only";
     if (!live(still.session)) return "share_ended";
     const {track,video} = still.session;
@@ -1099,7 +1171,6 @@
         !(Math.abs((still.width / still.height) / (still.screenWidth / still.screenHeight) - 1) < .01)) {
       return "display_changed";
     }
-    if (typeof window.voiceLabPointer !== "function") return "helper_unavailable";
     const w = img.naturalWidth, h = img.naturalHeight;
     const cx = Math.min(w-1,Math.floor(w*x/1000)), cy = Math.min(h-1,Math.floor(h*y/1000));
     const radius = Math.max(8, Math.min(48, Math.round(22*w/still.screenWidth)));
@@ -1190,7 +1261,8 @@
       if (point !== card) return;
       if (!enabled(tool) || markerFrames.get(frame_id) !== still) return clearPoint();
       let reason;
-      try { reason = markerBlock(still,img,x,y); }
+      try { reason = targetBlock(still,img,x,y) ||
+        (typeof window.voiceLabPointer === "function" ? "" : "helper_unavailable"); }
       catch { reason = "comparison_failed"; }
       $("blank").hidden = true;
       $("chat").append(card);
@@ -1283,7 +1355,9 @@
     answer = null;
     notice();
     if (timer) flush();
-    if (!send({type, text})) return;
+    if (type === "text") typedAt = performance.now();
+    const capture = type === "text" ? turnCapture() : undefined;
+    if (!send({type, text, capture})) return;
     turnBusy = true;
     pendingSample = type === "sample" ? {text, voice: $("voice").value} : null;
     if (type === "text") field.value = "";
@@ -1301,6 +1375,7 @@
         ready = true;
         effective = msg.tuning || {};
         tools = msg.tools === true;
+        captureSupported = msg.each_turn === true;
         $("connection").textContent = "Connected";
         $("connection").classList.add("ready");
         asr = msg.asr;
@@ -1350,6 +1425,11 @@
         refresh();
         break;
       case "partial": transcript(text, false); break;
+      case "turn_capture":
+        if (Number.isSafeInteger(msg.turn)) {
+          send({type:"turn_frame",turn:msg.turn,capture:turnCapture(msg.turn)});
+        }
+        break;
       case "trace": trace(msg); break;
       case "transcript":
         cancelClick();
@@ -1369,6 +1449,7 @@
           transcript("", false);
           entry("sample", "Voice sample · " + pendingSample.voice, text);
         } else transcript(text, true);
+        turnPhotoHost = sampleEcho ? null : $("chat").lastElementChild;
         pendingSample = null;
         break;
       case "delta": {

@@ -14,7 +14,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use lab_gate::{Event, Gate, Settings};
-use lab_reply::{ReplyTuning, Request};
+use lab_reply::{ReplyTuning, Request, TurnCapture};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -235,6 +235,8 @@ impl Drop for Output {
 }
 struct Session {
     sharing: bool,
+    each_turn: bool,
+    capture: Option<TurnCapture>,
     turn: u64,
     cfg: Tuning,
     history: Vec<lab_reply::Turn>,
@@ -257,7 +259,12 @@ struct Session {
     key: String,
 }
 impl Session {
+    fn auto_capture(&self) -> bool {
+        self.sharing && self.each_turn && self.cfg.tools.view_window_enabled && self.image.is_none()
+    }
+
     async fn reset(&mut self, ws: &mut WebSocket) -> Result<()> {
+        self.capture = None;
         self.raw.clear();
         self.asr = None;
         if let Some((_, timing)) = self.end.take() {
@@ -281,6 +288,7 @@ impl Session {
         text: String,
         sample: bool,
         from_mic: bool,
+        typed_capture: Option<Value>,
     ) -> Result<()> {
         let received = Instant::now();
         if text.trim().is_empty()
@@ -301,6 +309,20 @@ impl Session {
                 source: if sample { "sample" } else { "typed" },
                 origin: received,
             }
+        };
+        // Speech capture began at the endpoint, while the recognizer was
+        // finalizing. Typed turns carry their capture in the same message.
+        let capture = if !sample && self.auto_capture() {
+            if from_mic {
+                self.capture.take()
+            } else {
+                Some(TurnCapture {
+                    started: received,
+                    frame: Some(typed_capture.unwrap_or(Value::Null)),
+                })
+            }
+        } else {
+            None
         };
         self.clear(ws).await?;
         self.reset(ws).await?;
@@ -337,6 +359,7 @@ impl Session {
             timing,
             text,
             image,
+            capture,
             voice: self.cfg.gate.voice.clone(),
             sample,
             history: self.history.clone(),
@@ -359,7 +382,7 @@ impl Session {
         };
         Ok(())
     }
-    async fn control(&mut self, ws: &mut WebSocket, msg: Value) -> Result<()> {
+    async fn control(&mut self, ws: &mut WebSocket, mut msg: Value) -> Result<()> {
         let active = msg["active"].as_bool() == Some(true);
         match msg["type"].as_str().unwrap_or_default() {
             "model" => {
@@ -376,6 +399,7 @@ impl Session {
                 }
                 self.model = selected.unwrap();
                 self.sharing = false;
+                self.each_turn = false;
                 self.history.clear();
                 self.reset(ws).await?;
                 post(ws, json!({"type":"model","model":self.model})).await?;
@@ -395,6 +419,9 @@ impl Session {
                     self.reset(ws).await?;
                 }
                 self.cfg = cfg;
+                if !self.auto_capture() {
+                    self.capture = None;
+                }
                 self.trim_history();
                 post(ws, json!({"type":"settings","tuning":self.cfg})).await?;
             }
@@ -402,6 +429,7 @@ impl Session {
                 self.forget_view();
                 self.mic = false;
                 self.sharing = false;
+                self.each_turn = false;
                 self.image = None;
                 self.clear(ws).await?;
                 self.reset(ws).await?;
@@ -420,16 +448,47 @@ impl Session {
                 }
             }
             "share" => {
+                let starting = active && !self.sharing;
                 if !active {
                     self.forget_view();
                 }
                 self.sharing = active;
-                if active {
-                    post(ws, json!({"type":"note","text":"Sharing on request. Show Click points. Click sends real mouse input only with Allow clicks on for this screen."})).await?;
+                // Old tabs and clients without an explicit opt-in stay on demand.
+                self.each_turn = active && msg["each_turn"] == true;
+                if !self.each_turn {
+                    self.capture = None;
+                }
+                if starting {
+                    let mode = if self.each_turn {
+                        "Attaching the shared view to each turn."
+                    } else {
+                        "Sharing on request."
+                    };
+                    post(ws, json!({"type":"note","text":format!("{mode} Show Click points. Click sends real mouse input only with Allow clicks on for this screen.")})).await?;
                 }
                 if !active && self.output.shared {
                     self.clear(ws).await?;
                     self.state(ws).await?;
+                }
+            }
+            "turn_frame" if self.auto_capture() => {
+                // A frame can beat the ASR result or arrive while the model
+                // task is awaiting it. Never let a late frame supply a new turn.
+                let id = msg["turn"].as_u64();
+                if self.end.is_some_and(|(_, t)| Some(t.turn) == id) {
+                    if let Some(capture) = self.capture.as_mut() {
+                        if capture.frame.is_none() {
+                            capture.frame = Some(msg["capture"].take());
+                        }
+                    }
+                } else if self
+                    .output
+                    .timing
+                    .is_some_and(|t| t.source == "speech" && Some(t.turn) == id)
+                {
+                    if let Some(channel) = &self.output.replies {
+                        let _ = channel.try_send(msg);
+                    }
                 }
             }
             "frame" | "marker_result" | "click_result" => {
@@ -453,6 +512,7 @@ impl Session {
                     msg["text"].as_str().unwrap_or_default().to_owned(),
                     msg["type"] == "sample",
                     false,
+                    msg.get_mut("capture").map(Value::take),
                 )
                 .await?
             }
@@ -538,6 +598,15 @@ impl Session {
                                 "quiet_ms": quiet_ms, "reason": if quiet_ms >= s.endpoint_ms {"silence"} else {"limit"}
                             }))).await?;
                             post(ws, timing.at(committed, "asr_commit", json!({}))).await?;
+                            if self.auto_capture() {
+                                let started = Instant::now();
+                                self.capture = Some(TurnCapture {
+                                    started,
+                                    frame: None,
+                                });
+                                post(ws, timing.at(started, "screen_request", json!({}))).await?;
+                                post(ws, json!({"type":"turn_capture","turn":timing.turn})).await?;
+                            }
                             self.raw.clear();
                             return Ok(());
                         }
@@ -583,7 +652,7 @@ impl Session {
                     "[blank_audio]" | "[silence]" | "(silence)" | "[music]"
                 )
             {
-                self.begin(ws, text.to_owned(), false, true).await?;
+                self.begin(ws, text.to_owned(), false, true, None).await?;
             } else {
                 self.end = None;
                 post(
@@ -644,7 +713,7 @@ impl Session {
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
-        post(ws,json!({"type":"ready","tools":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
         post(ws, json!({"type":"note","text":"View Window takes a screenshot. Show Click points. Click sends a real left click. Sharing and mouse control are off."})).await?;
         loop {
             tokio::select! {
@@ -707,6 +776,8 @@ async fn upgrade(
             if let Ok(vad) = Vad::new().await {
                 let mut s = Session {
                     sharing: false,
+                    each_turn: false,
+                    capture: None,
                     turn: 0,
                     cfg: Tuning::default(),
                     history: vec![],

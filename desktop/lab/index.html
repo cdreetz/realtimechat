@@ -167,6 +167,13 @@ textarea{width:100%;border:none;padding:4px 5px;resize:vertical;min-height:42px;
 #sharing[data-armed=true]{background:var(--danger-bg);color:var(--danger)}
 #clickStatus{width:100%;font-size:12px;line-height:1.3}
 #shareInfo{margin:8px 2px 0;font-size:12px}
+#eachTurnLabel{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--dim);cursor:pointer;padding:4px}
+#eachTurnLabel:has(:checked){color:var(--green)}
+#eachTurnLabel:has(:disabled){cursor:default;color:var(--dim)}
+.entry.user .turn-photo{display:flex;flex-direction:row;align-items:center;gap:8px;padding:3px 8px 3px 3px;margin:6px 0 0 auto;font-size:12px;color:var(--dim)}
+.turn-photo .trace-frame{width:58px;height:34px;object-fit:cover;border-radius:5px}
+.turn-photo span{font-size:12px;white-space:normal}
+#chat.expanded .turn-photo{display:none}
 .point-preview{margin:0;width:min(100%,475px);padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
 .point-preview .row{margin-top:10px;flex-wrap:wrap}
 .point-label{font-size:14px;overflow-wrap:anywhere;flex:1;min-width:100px}
@@ -277,13 +284,14 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
       <div class="row">
         <div class="cluster">
           <button type="button" id="share" class="slim" aria-describedby="shareInfo" hidden>Share view</button>
+          <label id="eachTurnLabel" hidden><input id="eachTurn" type="checkbox" autocomplete="off" checked>Attach every turn</label>
           <button type="button" id="capture" class="slim" disabled>Screenshot</button>
           <button type="button" id="upload" class="slim" disabled>Upload image</button>
           <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
         </div>
         <button type="submit" id="send" class="primary" disabled>Send</button>
       </div>
-      <small id="shareInfo" class="hint" hidden>Only requested frames go to the model. Share your entire screen to allow real clicks. Show Click only points.</small>
+      <small id="shareInfo" class="hint" hidden>While sharing, a screenshot goes to the selected model with each spoken or typed message.</small>
     </form>
   </article>
   <aside aria-label="Voice settings and timing">

@@ -74,7 +74,7 @@ def run():
     def sent(raw):
         message = event(raw)
         if message.get("type") == "share":
-            shares.append(message["active"])
+            shares.append((message["active"], message.get("each_turn", False)))
         data = message.get("image")
         if data:
             with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as img:
@@ -129,10 +129,12 @@ def run():
             return page.evaluate("syntheticDisplay.calls")
 
         assert calls() == 0 and not frames and not shares
+        expect(page.locator("#eachTurn")).to_be_checked()
+        page.locator("#eachTurn").uncheck()
         page.locator("#share").click()
         surface = "screen" if monitor else "window"
         expect(page.locator("#shareStatus")).to_contain_text(f"Sharing {surface} on request")
-        assert shares == [True] and calls() == 1 and not frames
+        assert shares == [(True, False)] and calls() == 1 and not frames
         assert not page.evaluate("syntheticDisplay.withAudio")
 
         def ask(text):
@@ -195,7 +197,7 @@ def run():
         page.wait_for_function("syntheticDisplay.track.readyState === 'ended'")
         ask("Point to the Save button on my screen.")
         assert calls() == 1 and len(frames) == len(requests) == 2 and len(points) == 1
-        assert shares == [True, False]
+        assert [active for active, _ in shares] == [True, False]
         print("View-only answer verified. Revocation stopped capture and stale pointing.", flush=True)
 
         wide = base64.b64decode(page.evaluate("syntheticDisplay.wide()"))

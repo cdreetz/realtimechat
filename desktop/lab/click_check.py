@@ -35,8 +35,9 @@ window.WebSocket = class extends WebSocket {
   }
   send(raw) {
     if (!fixture.scripted) return super.send(raw);
-    const {type,id,ok,image,surface,reason} = JSON.parse(raw);
-    fixture.receipts.push({type,id,surface,reason,ok:image ? image.startsWith('/9j/') : ok});
+    const {type,id,ok,image,surface,reason,capture,turn,each_turn} = JSON.parse(raw);
+    fixture.receipts.push({type,id,surface,reason,turn,each_turn,tag:capture?.tag,
+      attached:capture?.image?.startsWith('/9j/') ?? false,ok:image ? image.startsWith('/9j/') : ok});
   }
 };
 """
@@ -63,12 +64,13 @@ def run():
 
         def share(surface, label):
             page.evaluate("v => syntheticDisplay.surface = v", surface)
+            page.locator("#eachTurn").uncheck()
             page.locator("#share").click()
             expect(page.locator("#shareStatus")).to_contain_text("Sharing " + label)
             expect(arm).not_to_be_checked()
 
-        def emit(kind, **kw):
-            page.evaluate("m => syntheticDisplay.emit(m)", {"type": kind, **kw})
+        def emit(message_type, **kw):
+            page.evaluate("m => syntheticDisplay.emit(m)", {"type": message_type, **kw})
 
         def receipt(kind, identifier, ok):
             result = page.wait_for_function(
@@ -187,6 +189,59 @@ def run():
         assert page.evaluate("syntheticDisplay.clicks") == [[800, 750]]
         assert page.evaluate("syntheticDisplay.receipts.filter(m => m.type==='frame').at(-1).id") == 50
         print("Unchanged follow-up waited for bridge acknowledgement. Timeout and changed pixels only showed a preview.", flush=True)
+        emit("answer_done")
+        mode = page.locator("#eachTurn")
+        mode.check()
+        expect(page.locator("#shareStatus")).to_contain_text("every turn")
+        assert page.evaluate("syntheticDisplay.receipts.filter(m=>m.type==='share').at(-1).each_turn")
+
+        def automatic(turn):
+            emit("turn_capture", turn=turn)
+            record = page.evaluate("syntheticDisplay.receipts.at(-1)")
+            assert record["type"] == "turn_frame" and record["turn"] == turn and record["attached"]
+            emit("transcript", turn=turn, source="speech", text="Click Save.")
+            emit("trace", stage="chat", kind="attachment",
+                 data={"status": "ok", "tag": record["tag"], "frame_id": turn})
+
+        automatic(7)
+        click(71, 7)  # A shared frame does not grant mouse control.
+        arm.check()
+        expect(status).to_contain_text("Clicks on")
+        click(72, 7)  # Captured before arming.
+        emit("answer_done")
+        automatic(8)
+        click(81, 8, True)
+        click(82, 8)
+        emit("answer_done")
+        automatic(9)
+        page.evaluate("""() => {
+            const ctx = syntheticDisplay.canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(900,470,250,140);
+        }""")
+        page.wait_for_function("""() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            ctx.drawImage(syntheticDisplay.probe, 1024, 540, 1, 1, 0, 0, 1, 1);
+            return ctx.getImageData(0,0,1,1).data[2] > 245;
+        }""")
+        click(91, 9)  # Button moved or disappeared.
+        emit("answer_done")
+        automatic(10)
+        mode.uncheck()
+        expect(page.locator("#shareStatus")).to_contain_text("on request")
+        click(101, 10)
+        emit("turn_capture", turn=11)
+        assert not page.evaluate("syntheticDisplay.receipts.at(-1).attached")
+        mode.check()
+        page.locator("#setting-view_window_enabled").evaluate("el=>el.click()")
+        expect(mode).to_be_disabled()
+        emit("turn_capture", turn=12)
+        assert not page.evaluate("syntheticDisplay.receipts.at(-1).attached")
+        page.locator("#stopShare").click()
+        emit("turn_capture", turn=13)
+        assert not page.evaluate("syntheticDisplay.receipts.at(-1).attached")
+        assert page.evaluate("syntheticDisplay.clicks") == [[800, 750], [800, 750]]
+        print("Automatic frames respected opt-in, single use, changed pixels, mode, Tools and sharing stop.")
         assert not errors
         browser.close()
         print("Revocation blocked further clicks and a new monitor share started disarmed.")

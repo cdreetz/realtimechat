@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolSettings {
-    view_window_enabled: bool,
+    pub view_window_enabled: bool,
     show_click_enabled: bool,
     click_enabled: bool,
     pub screenshot_history: usize,
@@ -54,7 +54,7 @@ pub fn definitions() -> Value {
     json!([
         {"type":"function","function":{"name":"view_window","description":"Take a fresh screenshot of the screen, window or tab the user is sharing. Returns an image or a sharing error.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
         {"type":"function","function":{"name":"show_click","description":"Point at a position on the most recent screenshot without clicking. Each call requests a new marker. The result identifies whether it was sent to the desktop or shown only in the chat preview.","parameters":point}},
-        {"type":"function","function":{"name":"click","description":"Send one real left mouse click on the user's Mac at the given coordinates. Requires a fresh view_window screenshot this turn, a full display share, and Allow clicks. Only for an explicitly requested click.","parameters":point}}
+        {"type":"function","function":{"name":"click","description":"Send one real left mouse click on the user's Mac at the given coordinates. Requires a fresh full-display screenshot this turn (automatically attached from the live share or captured with view_window) and Allow clicks. Only for an explicitly requested click.","parameters":point}}
     ])
 }
 

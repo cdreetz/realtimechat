@@ -168,6 +168,7 @@ def run():
         assert not requests and not frames
         print("Inspected one 1024px upload. Follow-up shows the same image from turn 1.", flush=True)
 
+        page.locator("#eachTurn").uncheck()
         page.locator("#share").click()
         expect(page.locator("#shareStatus")).to_contain_text("Sharing window on request")
         ask(QUESTIONS[2])

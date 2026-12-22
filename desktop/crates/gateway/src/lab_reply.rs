@@ -13,6 +13,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Frame};
 
+pub struct TurnCapture {
+    pub started: Instant,
+    pub frame: Option<Value>,
+}
+
 pub struct Request {
     pub model: &'static str,
     pub tools: lab_tools::ToolSettings,
@@ -20,6 +25,7 @@ pub struct Request {
     pub chat_key: String,
     pub text: String,
     pub image: Option<String>,
+    pub capture: Option<TurnCapture>,
     pub voice: String,
     pub sample: bool,
     pub history: Vec<Turn>,
@@ -295,6 +301,60 @@ async fn generate(
     generate_at(endpoint, &mut browser, req, out, tx, start).await
 }
 
+// An automatic attachment is part of the user's message. There is no synthetic
+// tool call. Only a frame from this specific live share can be used for input.
+async fn automatic_frame(
+    req: &Request,
+    browser: &mut Browser,
+    out: &Output,
+) -> Result<Option<(u64, String)>, String> {
+    let Some(capture) = &req.capture else {
+        return Ok(None);
+    };
+    if !browser.sharing || !req.tools.view_window_enabled || req.image.is_some() || req.sample {
+        return Ok(None);
+    }
+    let started = Instant::now();
+    let turn = req.timing.turn;
+    let late;
+    let frame = if let Some(frame) = &capture.frame {
+        frame
+    } else {
+        let left = Duration::from_millis(req.tools.frame_timeout_ms)
+            .saturating_sub(capture.started.elapsed());
+        late = tokio::time::timeout(left, async {
+            while let Some(mut msg) = browser.replies.recv().await {
+                if msg["type"] == "turn_frame" && msg["turn"] == turn {
+                    return msg["capture"].take();
+                }
+            }
+            Value::Null
+        })
+        .await
+        .unwrap_or(Value::Null);
+        &late
+    };
+    let tag = frame["tag"]
+        .as_u64()
+        .filter(|v| *v > 0 && *v <= 9_007_199_254_740_991);
+    let jpeg = frame["image"]
+        .as_str()
+        .filter(|s| tag.is_some() && s.starts_with("/9j/") && s.len() <= 491520);
+    let capture_ms = frame["capture_ms"]
+        .as_f64()
+        .filter(|ms| (0.0..=60_000.0).contains(ms));
+    let mut detail = json!({"frame_id":turn,"tag":tag,"capture_ms":capture_ms,
+        "wait_ms":started.elapsed().as_millis(),"status":if jpeg.is_some() {"ok"} else {"unavailable"}});
+    post(out, req.timing.now("screen_attached", detail.clone())).await?;
+    if jpeg.is_some() {
+        detail["image"] = json!(format!("[image:{turn}]"));
+    } else {
+        post(out, json!({"type":"note","text":"No fresh screenshot was attached. Check the shared view."})).await?;
+    }
+    trace(out, "attachment", detail).await?;
+    Ok(jpeg.map(|data| (turn, data.to_owned())))
+}
+
 async fn generate_at(
     endpoint: &str,
     browser: &mut Browser,
@@ -310,9 +370,11 @@ async fn generate_at(
         flush(&mut sample, &tx, true, &mut first, &req.tuning).await?;
         return Ok(turn);
     }
+    let live_frame = automatic_frame(req, browser, out).await?;
+    let mut clickable = live_frame.as_ref().map(|f| f.0);
     turn.push(
         json!({"role":"user","content":req.text}),
-        req.image.clone().map(|img| (req.timing.turn, img)),
+        live_frame.or_else(|| req.image.clone().map(|img| (req.timing.turn, img))),
     );
     let mut latest = turn.frames.last().copied().or_else(|| {
         req.history
@@ -328,7 +390,6 @@ async fn generate_at(
         .map_err(|_| "Could not initialize vLLM client")?;
     let mut received_text = false;
     let mut call_no = 0;
-    let mut clickable = None;
     let api = req.model != MODEL;
     let provider = if api { "OpenAI" } else { "vLLM" };
     for round in 0..=req.tools.max_tool_rounds {
@@ -753,6 +814,7 @@ mod tests {
             chat_key: "test".into(),
             text: "Tell me more".into(),
             image: None,
+            capture: None,
             voice: "af_heart".into(),
             sample: false,
             history: vec![],
@@ -760,6 +822,92 @@ mod tests {
             tuning: ReplyTuning::default(),
         }
     }
+    #[tokio::test]
+    async fn late_screen_matches_the_current_transcript_and_never_creates_a_tool_call() {
+        let mut req = request();
+        req.timing.turn = 8;
+        req.timing.source = "speech";
+        req.capture = Some(TurnCapture {
+            started: Instant::now(),
+            frame: None,
+        });
+        let (send, replies) = mpsc::channel(2);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let (out, mut wire) = mpsc::channel(4);
+        for turn in [7, 8] {
+            send.send(json!({"type":"turn_frame","turn":turn,
+                "capture":{"image": format!("/9j/{turn}"),"tag":turn,"capture_ms":4}}))
+                .await
+                .unwrap();
+        }
+        let frame = automatic_frame(&req, &mut browser, &out)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame, (8, "/9j/8".into()));
+        let mut turn = Turn::default();
+        turn.push(json!({"role":"user","content":req.text}), Some(frame));
+        assert_eq!(
+            body(&req, &turn)["messages"][1]["content"][0]["text"],
+            req.text
+        );
+        req.model = "gpt-6.2-sol";
+        let input = &body(&req, &turn)["input"];
+        assert_eq!(input.as_array().unwrap().len(), 2);
+        assert_eq!(
+            input[1]["content"][1]["image_url"],
+            "data:image/jpeg;base64,/9j/8"
+        );
+        for expected in ["screen_attached", "attachment"] {
+            let Message::Text(raw) = wire.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(raw.contains(expected) && !raw.contains("/9j/"));
+        }
+        assert!(wire.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn automatic_screen_requires_enabled_live_sharing_and_never_replaces_uploads() {
+        let mut req = request();
+        req.capture = Some(TurnCapture {
+            started: Instant::now(),
+            frame: Some(json!({"tag":1,"image":"/9j/live"})),
+        });
+        let (_, replies) = mpsc::channel(1);
+        let mut browser = Browser {
+            sharing: false,
+            replies,
+        };
+        let (out, mut wire) = mpsc::channel(4);
+        assert!(automatic_frame(&req, &mut browser, &out)
+            .await
+            .unwrap()
+            .is_none());
+        browser.sharing = true;
+        req.tools.view_window_enabled = false;
+        assert!(automatic_frame(&req, &mut browser, &out)
+            .await
+            .unwrap()
+            .is_none());
+        req.tools.view_window_enabled = true;
+        req.image = Some("/9j/upload".into());
+        assert!(automatic_frame(&req, &mut browser, &out)
+            .await
+            .unwrap()
+            .is_none());
+        req.image = None;
+        req.sample = true;
+        assert!(automatic_frame(&req, &mut browser, &out)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(wire.try_recv().is_err());
+    }
+
     #[test]
     fn openai_preserves_native_tool_images_and_call_ids_without_user_turns() {
         assert_eq!(models(false), [MODEL]);

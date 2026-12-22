@@ -34,6 +34,7 @@ def run():
         page.wait_for_selector("#connection.ready", timeout=20000)
         page.locator("#chatModel").select_option(value="gpt-6.2-sol")
         expect(page.locator("#models")).to_contain_text("gpt-6.2-sol")
+        page.locator("#eachTurn").uncheck()
         page.locator("#share").click()
         page.locator("#allowClicks").check()
         expect(page.locator("#clickStatus")).to_contain_text("Clicks on")

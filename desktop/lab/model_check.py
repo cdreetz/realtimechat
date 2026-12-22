@@ -93,6 +93,7 @@ def run():
 
         ask(MODEL, "What is three plus four? Reply with just the number.")
         switch(SOL)
+        page.locator("#eachTurn").uncheck()
         page.locator("#share").click()
         expect(page.locator("#shareStatus")).to_contain_text("Sharing window on request")
         requests, refs = ask(SOL, "Call view_window once to take a new screenshot. "
