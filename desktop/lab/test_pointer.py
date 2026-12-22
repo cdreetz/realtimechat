@@ -45,8 +45,11 @@ class PointerBridge(unittest.TestCase):
                 pass
 
         self.controls = []
+        self.events = []
+        self.indicator = self.events.append
         endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart,
-                                             controls=(ControlsSink(), acks, b"ready"))
+                                             controls=(ControlsSink(), acks, b"ready"),
+                                             indicator=lambda event: self.indicator(event))
         _, port, self.key = endpoint.split(b".")
         self.port = int(port)
 
@@ -68,12 +71,41 @@ class PointerBridge(unittest.TestCase):
         try:
             conn.request("POST", path, body=data, headers={"Content-Type": "text/plain", "Origin": origin})
             reply = conn.getresponse()
+            self.indicator_header = reply.getheader("X-Voice-Lab-Indicator")
             if reply.status in (200, 204):
                 self.assertEqual(reply.getheader("X-Voice-Lab-Helper"),
                                  "VoiceLabControls" if path == "/action" else "VoiceLabClicks")
             return reply.status, reply.read()
         finally:
             conn.close()
+
+    def test_indicator_only_follows_confirmed_mouse_input(self):
+        self.assertEqual(self.send(b"273 690"), (200, b"posted"))
+        self.assertEqual(self.indicator_header, "native")
+        self.assertEqual(self.send(b"500 300", "/mark"), (204, b""))
+        for obj, status in [
+            (dict(op="drag", button="middle", x=0, y=1000), b"posted"),
+            (dict(op="move", x=710, y=21), b"posted"),
+            (dict(op="text", text="private"), b"posted"),
+            (dict(op="release", key="shift"), b"released"),
+            (dict(op="release", button="middle"), b"released"),
+            (dict(op="click", button="right"), b"posted"),
+            (dict(op="click", x=3, y=4), b"input_busy"),
+            (dict(op="reset"), b"released"),
+        ]:
+            self.status = status
+            data = base64.b64encode(json.dumps(obj).encode())
+            self.assertEqual(self.send(data, "/action"), (200, status))
+        self.assertEqual(self.events, ["click 273 690", "down middle 0 1000", "move 710 21",
+                                      "up middle", "click", "hide"])
+
+    def test_lost_indicator_does_not_change_the_input_receipt(self):
+        def gone(event):
+            raise BrokenPipeError()
+        self.indicator = gone
+        self.assertEqual(self.send(b"10 20"), (200, b"posted"))
+        self.assertIsNone(self.indicator_header)
+        self.assertEqual(len(self.commands), 1)
 
     def test_controls_do_not_reach_legacy_click_helper(self):
         for payload, status in [

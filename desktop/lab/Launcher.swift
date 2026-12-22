@@ -2,8 +2,17 @@ import AppKit
 
 /// Own one connection for as long as the Voice Lab menu is present.
 /// Launch credentials pass directly from the connector to the browser.
-@MainActor
+@main @MainActor
 final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
+    static func main() {
+        let app = NSApplication.shared
+        let launcher = VoiceLabLauncher()
+        app.delegate = launcher
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(launcher) { app.run() }
+    }
+
+    private let indicator = InputIndicator()
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
     private let openItem = NSMenuItem(title: "Open Voice Lab", action: #selector(openLab), keyEquivalent: "o")
@@ -33,6 +42,7 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
     }
 
     private func disconnected() {
+        indicator.dismissIndicator()
         commands = nil
         child = nil
         openItem.isEnabled = true
@@ -56,6 +66,7 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
             ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SSH_AUTH_SOCK"].contains($0.key)
         }
         env["RT_LAB_LAUNCHER"] = "menu"
+        env["RT_LAB_INDICATOR"] = "1"
         process.environment = env
         process.currentDirectoryURL = support
         process.standardInput = input
@@ -74,6 +85,8 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
                         self.show("Voice Lab connected · \(port)", symbol: "waveform")
                         self.openItem.title = "Reopen Voice Lab"
                         self.openItem.isEnabled = true
+                    } else if line.hasPrefix("POINTER ") {
+                        self.indicator.accept(line.dropFirst(8))
                     }
                 }
             }
@@ -110,15 +123,10 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let child, child.isRunning else { return .terminateNow }
         quitting = true
+        indicator.dismissIndicator()
         openItem.isEnabled = false
         show("Disconnecting Voice Lab…", symbol: "ellipsis.circle")
         try? commands?.close()
         return .terminateLater
     }
 }
-
-let app = NSApplication.shared
-let launcher = VoiceLabLauncher()
-app.delegate = launcher
-app.setActivationPolicy(.accessory)
-app.run()

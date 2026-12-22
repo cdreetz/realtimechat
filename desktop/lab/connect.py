@@ -33,15 +33,36 @@ CONTROLS_APP = CLICK_APP.with_name("Voice Lab Controls.app")
 INPUT_OPS = {"move", "click", "drag", "scroll", "press", "hold", "text", "release", "draw", "reset"}
 
 
-def payload_op(payload):
+def payload_data(payload):
     try:
         raw = base64.b64decode(payload, validate=True)
         if len(raw) <= 65536:
             data = json.loads(raw.decode("utf-8"))
             if isinstance(data, dict) and isinstance(data.get("op"), str) and data["op"] in INPUT_OPS:
-                return data["op"]
+                return data
     except (ValueError, RecursionError):
         pass
+    return None
+
+
+def indicator_event(action, status):
+    """Only mouse locations and button state may enter the menu app's pipe."""
+    op = action.get("op")
+    if "button" in action and action["button"] not in ("left", "right", "middle"):
+        return None
+    if status == b"released":
+        if op == "reset":
+            return "hide"
+        if op == "release" and "key" not in action:
+            return "up " + action.get("button", "all")
+    if status != b"posted" or op not in ("click", "drag", "move"):
+        return None
+    event = "down " + action.get("button", "left") if op == "drag" else op
+    if "x" not in action and "y" not in action:
+        return event if op != "move" else None
+    x, y = action.get("x"), action.get("y")
+    if all(type(v) is int and 0 <= v <= 1000 for v in (x, y)):
+        return f"{event} {x} {y}"
     return None
 
 
@@ -68,7 +89,9 @@ class MarkerHandler(BaseHTTPRequestHandler):
     def reply(self, status):
         self.send_response(200 if status else 204)
         self.send_header("Access-Control-Allow-Origin", self.server.origin)
-        self.send_header("Access-Control-Expose-Headers", "X-Voice-Lab-Helper")
+        self.send_header("Access-Control-Expose-Headers", "X-Voice-Lab-Helper, X-Voice-Lab-Indicator")
+        if self.server.indicator:
+            self.send_header("X-Voice-Lab-Indicator", "native")
         self.send_header("X-Voice-Lab-Helper", "VoiceLabControls" if self.path == "/action" else "VoiceLabClicks")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/plain")
@@ -93,16 +116,20 @@ class MarkerHandler(BaseHTTPRequestHandler):
             return self.send_error(403)
         command = match[3]
         cleanup = False
+        action = {}
         if controls:
             if command not in (b"authorize", b"status"):
-                op = payload_op(command)
-                if op is None:
+                action = payload_data(command)
+                if action is None:
                     return self.send_error(403)
-                cleanup = op in ("release", "reset")
+                cleanup = action["op"] in ("release", "reset")
         elif not ((self.path == "/mark" and command == b"hide") or
                   (self.path == "/click" and command in (b"status", b"authorize")) or
                   re.fullmatch(rb"(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000)", command)):
             return self.send_error(403)
+        elif self.path == "/click" and command not in (b"status", b"authorize"):
+            x, y = map(int, command.split())
+            action = dict(op="click", x=x, y=y)
         # Wall-clock sequence numbers survive lab reloads. Never resend clicks,
         # even if the helper's acknowledgement didn't reach the browser.
         stamp = int(match[2])
@@ -144,6 +171,14 @@ class MarkerHandler(BaseHTTPRequestHandler):
                         b"click_expired", b"click_failed", b"released", b"drawn", b"invalid_arguments",
                         b"input_busy", b"input_failed", b"draw_failed"):
                     helper.denied = code == b"accessibility_denied"
+                    if server.indicator:
+                        event = indicator_event(action, code)
+                        if event:
+                            try:
+                                server.indicator(event)
+                            except OSError:
+                                # Losing a passive indicator must never invalidate a posted event.
+                                server.indicator = None
                     return self.reply(code)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
@@ -152,10 +187,11 @@ class MarkerHandler(BaseHTTPRequestHandler):
 
 
 def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False,
-                    controls=None, restart_controls=None):
+                    controls=None, restart_controls=None, indicator=None):
     server = cleanup.enter_context(HTTPServer((HOST, 0), MarkerHandler))
     server.origin = f"http://{HOST}:{port}"
     server.key = secrets.token_hex(32).encode()
+    server.indicator = indicator
     server.clicks = SimpleNamespace(last=0, sink=sink, acks=acks, restart=restart, denied=denied) if sink else None
     server.controls = None
     if controls:
@@ -217,9 +253,12 @@ def pointer(cleanup, port):
     if not clicks and not controls:
         return b""
     sink, acks, state = clicks or (None, None, None)
+    indicator = None
+    if os.getenv("RT_LAB_INDICATOR") == "1" and os.getenv("RT_LAB_LAUNCHER") == "menu":
+        indicator = lambda event: print("POINTER", event, flush=True)
     return marker_endpoint(cleanup, port, sink, acks, restart=restart,
                            denied=state == b"accessibility_denied", controls=controls,
-                           restart_controls=restart_controls)
+                           restart_controls=restart_controls, indicator=indicator)
 
 
 # Run inside the sandbox. Emit one bounded line, never the contents of any

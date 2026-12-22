@@ -61,7 +61,7 @@ function installHelper(launch) {
       credentials:"omit", cache:"no-store", redirect:"error", referrerPolicy:"no-referrer",
       keepalive:keepalive || path === "/mark", signal});
   }
-  async function inputRequest(path, line, signal, keepalive = false) {
+  async function inputRequest(path, line, signal, keepalive = false, action) {
     if (signal?.aborted) return "click_cancelled";
     const cancel = new AbortController();
     const abort = () => cancel.abort();
@@ -72,6 +72,11 @@ function installHelper(launch) {
     try {
       const response = await post(path, line, cancel.signal, keepalive);
       const status = response.ok && await response.text();
+      // Updated menu launchers paint locally at the native acknowledgement.
+      // Existing tunnels can use the passive point helper without a relaunch.
+      if (action && !cancel.signal.aborted && response.headers.get("X-Voice-Lab-Indicator") !== "native") {
+        feedback(action, status);
+      }
       const helper = path === "/action" ? "VoiceLabControls" : "VoiceLabClicks";
       if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== helper) return "old_launcher";
       if (line === "authorize" && status === "ready") return status;
@@ -90,7 +95,7 @@ function installHelper(launch) {
   }
   window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
   window.voiceLabClick = async (x,y,signal) =>
-    validPoint(x,y) ? inputRequest("/click", x + " " + y, signal) : "click_failed";
+    validPoint(x,y) ? inputRequest("/click", x + " " + y, signal, false, {op:"click",x,y}) : "click_failed";
   window.voiceLabControlsStatus = signal => inputRequest("/action", "authorize", signal);
   window.voiceLabAction = async (payload,signal) => {
     // UTF-8 preserves non-ASCII typing and labels. Keep the local wire format
@@ -102,9 +107,9 @@ function installHelper(launch) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     }
     const line = btoa(binary);
-    return inputRequest("/action", line, signal, payload.op === "reset" || payload.op === "release");
+    return inputRequest("/action", line, signal, payload.op === "reset" || payload.op === "release", payload);
   };
-  window.voiceLabPointer = async (x, y) => {
+  async function mark(x, y) {
     const valid = validPoint(x, y);
     if (!valid && !shown) return;
     shown = valid;
@@ -121,5 +126,46 @@ function installHelper(launch) {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // Legacy launchers have a single passive marker. Coalesce rapid moves so
+  // painting never waits on, retries, or queues ahead of the next input.
+  let pending, dismiss, held, feedbackVisible = false;
+  function clearFeedback() {
+    clearTimeout(pending);
+    clearTimeout(dismiss);
+    held = null;
+    if (feedbackVisible) void mark();
+    feedbackVisible = false;
+  }
+  function feedback({op,x,y,button,key}, status) {
+    if (op === "reset") return clearFeedback();
+    if (op === "release" && status === "released") {
+      if (held && !key && (!button || held === button)) {
+        held = null;
+        clearTimeout(dismiss);
+        dismiss = setTimeout(clearFeedback, 550);
+      }
+      return;
+    }
+    if (status !== "posted" || !["click","drag","move"].includes(op)) return;
+    if (op === "drag") held = button || "left";
+    if (!validPoint(x,y)) return; // Only the native launcher can read the cursor.
+    clearTimeout(pending);
+    clearTimeout(dismiss);
+    pending = setTimeout(() => {
+      feedbackVisible = true;
+      void mark(x,y);
+    }, 32);
+    dismiss = setTimeout(clearFeedback, held ? 5000 : 650);
+  }
+  window.voiceLabPointer = (x,y) => {
+    // A real show_click owns its own full lifetime. Never let a delayed
+    // input fade hide a newer point.
+    clearTimeout(pending);
+    clearTimeout(dismiss);
+    held = null;
+    feedbackVisible = false;
+    return mark(x,y);
   };
 }

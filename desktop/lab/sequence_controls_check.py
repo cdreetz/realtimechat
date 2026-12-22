@@ -152,12 +152,39 @@ def run():
                     for c in commands if c["op"] not in ("sleep", "wait")]
         assert posted() == expected, posted()
         assert page.evaluate("syntheticDisplay.clicks") == []
+        page.wait_for_function("() => syntheticDisplay.marks.at(-1) === '200 250'")
         start([text, hold, press, release])
         finish()
         assert posted() == [text, hold, press, release]
         blocked([text, dict(op="move", x=100, y=200)], "fresh_screenshot_required", 2)
         blocked([click], "fresh_screenshot_required")
         print("16 ordered steps returned one receipt with timings. UTF-8, drag, chords, waits, drawing and clicks passed.")
+
+        frame()
+        page.evaluate("syntheticDisplay.marks = []")
+        start([dict(op="drag", x=800, y=750), dict(op="sleep", ms=140),
+               dict(op="move", x=400, y=600), release])
+        finish()
+        page.wait_for_function("() => syntheticDisplay.marks.at(-1) === 'hide'")
+        assert page.evaluate("syntheticDisplay.marks") == ["800 750", "400 600", "hide"]
+
+        # A failed click cannot light up, and new launchers already draw locally.
+        frame()
+        page.evaluate("syntheticDisplay.marks = []")
+        start([click], fail_at=1)
+        finish("input_busy", 1)
+        frame()
+        page.evaluate("syntheticDisplay.nativeIndicator = true")
+        start([click, dict(op="sleep", ms=120)])
+        finish()
+        assert page.evaluate("syntheticDisplay.marks") == []
+        page.evaluate("syntheticDisplay.nativeIndicator = false; syntheticDisplay.markerError = true")
+        frame()
+        start([click, dict(op="sleep", ms=120)])
+        finish()
+        assert posted() == [click] and page.evaluate("syntheticDisplay.marks") == ["800 750"]
+        page.evaluate("syntheticDisplay.markerError = false")
+        print("Drag position, release, native deduplication and failed marker isolation passed.")
 
         frame()
         start([click, text], fail_at=2)

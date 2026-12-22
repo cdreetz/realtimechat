@@ -103,6 +103,14 @@ for the first token and, if reasoning came first, the first text or tool token.
     Settings. Add the matching helper under **Device Control and Data Access**
     or **Accessibility**, enable it, then check the switch again. No rebuild
     or browser restart is needed. **Stop sharing** revokes both switches.
+- The menu launcher draws a small mint ring at the last mouse position.
+  A click pulses. A held mouse button turns the ring amber, and the ring
+  follows the drag until release. It fades automatically and ignores mouse
+  events. The indicator only appears after the helper reports posted input.
+  It does not move the cursor, check what the click did, or call a model.
+  An already-running older launcher uses the existing point marker for
+  explicit coordinates after a tab reload. Quit and reopen **Open Voice Lab**
+  for the compact ring and feedback for clicks at the current cursor.
 - Input requires a fresh full-display frame from the current turn captured
   with the corresponding permission. An upload, tab or window cannot authorize
   input. A targeted click or drag compares the target area against current
@@ -449,6 +457,16 @@ changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
 
 ## Checks
+
+For a passive Mac check, run the following from the desktop directory.
+It briefly displays the ring and checks its window position and dismissal.
+No clicks or key presses are posted.
+
+```sh
+python3 -B -m unittest lab.test_pointer.PointerBridge lab.test_launcher
+xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library lab/InputIndicator.swift lab/indicator_check.swift -o target/indicator-check
+target/indicator-check
+```
 
 Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
 On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.

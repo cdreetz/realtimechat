@@ -19,7 +19,11 @@ window.fetch = async (url, init) => {
   if (!String(url).startsWith('http://127.0.0.1:49991/')) return originalFetch(url, init);
   const [key, stamp, line] = init.body.split(' ');
   if (key !== 'b'.repeat(64) || !/^\\d{16}$/.test(stamp)) throw Error('invalid envelope');
-  if (url.endsWith('/mark')) return new Response(null,{status:204});
+  if (url.endsWith('/mark')) {
+    fixture.marks.push(init.body.split(' ').slice(2).join(' '));
+    if (fixture.markerError) throw Error('display helper unavailable');
+    return new Response(null,{status:204});
+  }
   if (url.endsWith('/click')) {
     if (line !== 'authorize') fixture.clicks.push(line);
     return new Response(line === 'authorize' ? 'ready' : 'posted');
@@ -39,7 +43,8 @@ window.fetch = async (url, init) => {
       }));
     } else status = fixture.failure || (msg.op === 'draw' ? 'drawn' : 'posted');
   }
-  return new Response(status,{headers:{'X-Voice-Lab-Helper':'VoiceLabControls'}});
+  return new Response(status,{headers:{'X-Voice-Lab-Helper':'VoiceLabControls',
+    'X-Voice-Lab-Indicator':fixture.nativeIndicator ? 'native' : ''}});
 };
 """
 
@@ -150,9 +155,11 @@ def run():
         frame()
         emit("click",tool="click",frame_id=source,id=887,x=273,y=690)
         assert receipt("click_result",887)["ok"]
+        page.wait_for_function("() => syntheticDisplay.marks.at(-1) === '273 690'")
         action("text",text="Hello after the click")
         action("press",key="tab")
         assert latest() == dict(op="press",key="tab")
+        page.wait_for_function("() => syntheticDisplay.marks.at(-1) === 'hide'")
         action("move","fresh_screenshot_required",x=1,y=2)
         page.evaluate("syntheticDisplay.offset += 13000")
         action("text","fresh_screenshot_required",text="expired")

@@ -77,11 +77,11 @@ def install_controls():
 
 def install_launcher():
     binary = ROOT / "target/voice-launcher"
-    source = ROOT / "lab/Launcher.swift"
-    if not binary.is_file() or source.stat().st_mtime_ns > binary.stat().st_mtime_ns:
+    sources = [ROOT / "lab/Launcher.swift", ROOT / "lab/InputIndicator.swift"]
+    if not binary.is_file() or any(s.stat().st_mtime_ns > binary.stat().st_mtime_ns for s in sources):
         subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "swiftc", "-target",
                         f"{os.uname().machine}-apple-macosx13.0", "-swift-version", "6",
-                        "-O", source, "-o", binary], check=True)
+                        "-parse-as-library", "-O", *sources, "-o", binary], check=True)
     with tempfile.TemporaryDirectory(dir=LAUNCHER.parent) as directory:
         staged = Path(directory) / LAUNCHER.name
         contents = staged / "Contents"
