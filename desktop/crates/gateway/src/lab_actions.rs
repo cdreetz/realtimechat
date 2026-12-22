@@ -1,5 +1,8 @@
 //! Function schemas and receipts for extended Voice Lab controls.
 //! There is no command interpreter for model prose. Only named calls reach the bridge.
+#[path = "lab_sequence.rs"]
+pub(super) mod sequence;
+
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,7 +20,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
     let mut click = mouse.clone();
     click["label"] = point["properties"]["label"].clone();
     let delta = json!({"type":"integer","minimum":-10000,"maximum":10000});
-    vec![
+    let mut tools=vec![
         tool("click", "Send a real mouse click at x,y (both or neither; omit for current cursor). Default left. Requires current full screen share and input permission. Only for requested clicks.", click, &[]),
         tool("move", "Move the real pointer to x,y. Continues a held drag.", xy, &["x","y"]),
         tool("drag", "Press and hold a mouse button (default left) at optional x,y or the cursor. Follow with move and release in order. Holds expire after 5 seconds.", mouse, &[]),
@@ -29,7 +32,9 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
         tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
         tool("wait", "Wait until timestamp (Unix milliseconds, up to 10 seconds ahead).", json!({"timestamp":{"type":"integer","minimum":0}}), &["timestamp"]),
         tool("draw", "Annotate the shared full display on a transparent overlay. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
-    ]
+    ];
+    tools.push(sequence::definition(&tools));
+    tools
 }
 
 fn unix_ms() -> u64 {
@@ -39,17 +44,17 @@ fn unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-async fn delay(name: &str, args: &Value) -> ResultData {
+fn delay_ms(name: &str, args: &Value, now: u64) -> Option<u64> {
     let duration = match name {
         "sleep" if args == &json!({}) => Some(250),
         "sleep" => args["ms"].as_u64(),
-        _ => args["timestamp"]
-            .as_u64()
-            .map(|t| t.saturating_sub(unix_ms())),
+        _ => args["timestamp"].as_u64().map(|t| t.saturating_sub(now)),
     };
-    let Some(ms) =
-        duration.filter(|&n| n <= 10_000 && args.as_object().is_some_and(|o| o.len() <= 1))
-    else {
+    duration.filter(|&n| n <= 10_000 && args.as_object().is_some_and(|o| o.len() <= 1))
+}
+
+async fn delay(name: &str, args: &Value) -> ResultData {
+    let Some(ms) = delay_ms(name, args, unix_ms()) else {
         return failure("invalid_arguments");
     };
     // The reply task owns this future. Stop cancels it without blocking capture.
@@ -198,31 +203,37 @@ pub(super) async fn execute(
             local_ms: None,
         }
     } else {
-        failure(match msg["error"].as_str() {
-            Some(
-                e @ ("controls_not_enabled"
-                | "tool_disabled"
-                | "invalid_arguments"
-                | "sharing_not_enabled"
-                | "monitor_required"
-                | "multiple_displays"
-                | "display_changed"
-                | "fresh_screenshot_required"
-                | "click_cancelled"
-                | "hold_expired"
-                | "click_expired"
-                | "accessibility_denied"
-                | "old_launcher"
-                | "helper_unavailable"
-                | "input_busy"
-                | "input_failed"
-                | "draw_failed"),
-            ) => e,
-            _ => uncertain,
-        })
+        failure(input_error(&msg["error"]))
     };
     result.local_ms = local_ms(&msg);
     result
+}
+
+fn input_error(error: &Value) -> &str {
+    match error.as_str() {
+        Some(
+            e @ ("clicks_not_enabled"
+            | "click_failed"
+            | "controls_not_enabled"
+            | "tool_disabled"
+            | "invalid_arguments"
+            | "sharing_not_enabled"
+            | "monitor_required"
+            | "multiple_displays"
+            | "display_changed"
+            | "fresh_screenshot_required"
+            | "click_cancelled"
+            | "hold_expired"
+            | "click_expired"
+            | "accessibility_denied"
+            | "old_launcher"
+            | "helper_unavailable"
+            | "input_busy"
+            | "input_failed"
+            | "draw_failed"),
+        ) => e,
+        _ => "action_unconfirmed_do_not_retry",
+    }
 }
 
 #[cfg(test)]

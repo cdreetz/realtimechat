@@ -45,7 +45,7 @@ Audio processing stays on Prime. There is no automatic provider fallback.
 ## Chat and tools
 
 Each Qwen request to `/v1/chat/completions` has one system message, the retained
-conversation and the latest user message. The same 13 functions are
+conversation and the latest user message. The same 14 functions are
 listed in the top-level `tools` array every time. Tool choice is `auto`.
 Rust passes through the entered text or final transcript. An attached JPEG
 is an image part of the same user message.
@@ -114,11 +114,44 @@ for the first token and, if reasoning came first, the first text or tool token.
 
 ### Extended tools
 
-The model can return several calls together. The server runs them in order
-and returns one result per call. If a step fails, the rest of that batch
-receives `prior_call_failed`, except for `release`. A failed modifier
-therefore cannot turn a shortcut into an ordinary keypress. The default
-limit is five model rounds and the hard limit is 16 calls per turn.
+Use **action** for sequences that do not need a new model observation
+between steps. Its `commands` array contains up to 16 objects. Each object
+has an `op` and that tool's arguments. For example, this single call selects
+the text in the focused control, then replaces it.
+
+```json
+{
+  "commands": [
+    {"op":"hold","key":"cmd"},
+    {"op":"press","key":"a"},
+    {"op":"release"},
+    {"op":"text","text":"Hello"}
+  ]
+}
+```
+
+Rust checks every command and its tool switch before sending one request
+to the browser. The browser runs the commands in order through the same
+local helpers. It checks permissions before starting, then rechecks the share
+and targeted pixels during execution. Each step waits for local acknowledgment
+without a model call or network round trip to Prime. The remaining commands
+stop on the first error. Posted input is irreversible. The result lists
+the completed count, one-based failure index when known and a status and
+duration for each attempted step. **Raw trace** retains the original list.
+**Timing** includes each step and tracks the first click even if the sequence
+continues.
+
+All input, drawing and timer operations below work in an action. The
+combined delay budget is 10 seconds. There is no nesting. `view_window`
+and `show_click` stay separate. Request a new view when a later step depends
+on the result of an earlier one. A click reserves its frame for the current
+sequence. Multiple clicks require **Allow mouse & keyboard**. The original
+click-only helper accepts one explicit left click per frame.
+
+The individual functions are also available. When the model returns several
+calls together, a failure skips the remaining calls with `prior_call_failed`,
+except for `release`. The default limit is five model rounds and the hard
+limit is 16 function calls per turn.
 
 | Function | Arguments and behavior |
 | --- | --- |
@@ -423,6 +456,8 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/qwen_effort_check.py` switches Qwen between low and no reasoning in
   one browser conversation. It checks the actual model requests and requires
   a native screenshot call to return `sharing_not_enabled`.
+- `lab/sequence_controls_check.py` exercises 16 steps in one browser request,
+  preflight, failed shortcuts, consumed frames and Stop during a wait.
 - `lab/controls_check.py` uses a synthetic display, scripted calls and a
   fake local input endpoint with real browser encoding. It checks permissions,
   chords, drag release, drawing dimensions, disabled tools, Stop and stale frames.

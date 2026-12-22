@@ -746,6 +746,13 @@ async fn generate_at(
             // A real click consumes a fresh capture. Never retry an uncertain native event.
             let target = match name {
                 "click" => clickable.take(),
+                "action"
+                    if args["commands"]
+                        .as_array()
+                        .is_some_and(|cmds| cmds.iter().any(|c| c["op"] == "click")) =>
+                {
+                    clickable.take()
+                }
                 "view_window" => {
                     clickable = None;
                     None
@@ -765,7 +772,14 @@ async fn generate_at(
             batch_failed |= result.data["ok"] != true;
             let status = result.data["error"].as_str().unwrap_or("ok");
             fields["status"] = json!(status);
-            for key in ["surface", "input_posted", "reason"] {
+            for key in [
+                "surface",
+                "input_posted",
+                "reason",
+                "steps",
+                "completed",
+                "failed_step",
+            ] {
                 if let Some(v) = result.data.get(key) {
                     fields[key] = v.clone();
                 }

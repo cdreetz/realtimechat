@@ -13,7 +13,7 @@
   let image = "", queued = false, captureStream, imageEpoch = 0, capturing = false;
   let tools = false, sharing, point, pendingMarker;
   let checkingClicks, postingClick, turnStartedAt;
-  let checkingControls, postingAction;
+  let checkingControls, postingAction, activeBatch;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
   const onPrime = model => model.startsWith("Qwen/");
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
@@ -75,7 +75,8 @@
       const posted = op.tool === "click" && message.ok;
       const local = {type:"timing",event:"browser",id:message.id,turn:op.turn,tool:op.tool,
         local_ms:now-op.at,status:posted ? "posted" : message.error || message.status || (message.ok || message.image ? "ok" : "failed")};
-      if (posted && origin != null) local.end_to_ack_ms = now - origin;
+      const firstClick = posted ? now : op.firstClick;
+      if (firstClick != null && origin != null) local.end_to_ack_ms = firstClick - origin;
       if (op.capture != null) local.capture_ms = op.capture;
       operations.delete(message.id);
       message.local_ms = local.local_ms;
@@ -386,9 +387,12 @@
       const outcome = document.createElement("span"), time = document.createElement("time");
       const pre = document.createElement("pre");
       outcome.className = "outcome";
-      title.textContent = ({view_window:"Screenshot",show_click:"Point",click:"Click",move:"Move",drag:"Drag",
+      title.textContent = ({view_window:"Screenshot",show_click:"Point",action:"Action",click:"Click",move:"Move",drag:"Drag",
         scroll:"Scroll",press:"Press",hold:"Hold",release:"Release",text:"Type",draw:"Draw",sleep:"Sleep",wait:"Wait"})[data.name] || data.name;
       const a = data.arguments;
+      if (data.name === "action" && Array.isArray(a?.commands)) {
+        title.textContent += " · " + a.commands.length + (a.commands.length === 1 ? " step" : " steps");
+      }
       if (a?.button) title.textContent += " · " + a.button;
       if (a?.key) title.textContent += " · " + a.key;
       if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
@@ -410,6 +414,11 @@
         data.tool === "show_click" ? (result.surface === "desktop" ? "Sent to desktop" : "Chat preview only") :
         data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
         data.tool === "release" ? "Released" : result.input_posted ? "Input posted" : "Done";
+      if (data.tool === "action") {
+        if (data.status === "ok") r.outcome.textContent = "Completed";
+        else if (Number.isInteger(result.failed_step)) r.outcome.textContent =
+          "Step " + result.failed_step + " · " + r.outcome.textContent;
+      }
       r.pre.textContent = JSON.stringify({call:r.call,result:data},null,2);
       const frame = item.thumbnails[0]?.frame;
       if (frame) {
@@ -598,7 +607,7 @@
   const client = {eachTurn:true, inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
     echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:8};
   const inputTools = ["move","click","drag","scroll","press","hold","text"];
-  const visualTools = ["view_window","show_click","draw",...inputTools];
+  const visualTools = ["view_window","show_click","draw","action","sleep","wait",...inputTools];
   const enabled = tool => visualTools.includes(tool) && controls.get(tool + "_enabled")?.input.checked !== false;
   const historyLimit = () => Number(controls.get("screenshot_history")?.input.value) || 0;
   const localFields = [
@@ -1021,6 +1030,7 @@
   }
   async function startShare() {
     if (!connected() || !tools || sharing || image || capturing) return;
+    if (activeBatch) cancelAction();
     const session = sharing = {pending:new Map(),held:new Set()};
     $("shareStatus").textContent = "Choose a tab, window or screen…";
     notice();
@@ -1136,15 +1146,17 @@
     else session.clickError = Object.hasOwn(clickHints,status) ? status : "helper_unavailable";
     refreshClicks();
   }
-  async function click({id,tool,frame_id,x,y}) {
+  async function click({id,tool,frame_id,x,y}, batch) {
     if (!Number.isSafeInteger(id)) return;
     const ws = socket;
     const reply = error => {
-      if (error && sharing?.held.size) cancelAction();
+      if (batch) return error ? {error} : {status:"posted"};
+      if (error && !activeBatch && sharing?.held.size) cancelAction();
       if (socket === ws) send({type:"click_result",id,ok:!error,error});
     };
+    if (activeBatch && activeBatch !== batch) return reply("input_busy");
     if (tool !== "click" || ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return reply("invalid_arguments");
-    if (sharing?.controls) return action({id,tool,frame_id,args:{x,y,button:"left"}}, "click_result");
+    if (sharing?.controls) return action({id,tool,frame_id,args:{x,y,button:"left"}}, "click_result", batch);
     const session = sharing;
     const block = clickBlock(session);
     if (block) { refreshClicks(); return reply(block); }
@@ -1160,8 +1172,9 @@
       return reply("display_changed");
     }
     session.latest = null; // An attempted click consumes this frame.
+    if (batch) batch.consumed = still;
     const request = postingClick = new AbortController();
-    if (still.automatic) {
+    if (still.automatic || batch) {
       // An automatic capture can predate the end of transcription. Recheck
       // this target locally before allowing a click on possibly changed UI.
       let changed = true;
@@ -1187,7 +1200,7 @@
     const error = Object.hasOwn(clickHints,status) ? status : "click_failed";
     disarmClicks(error);
     refreshClicks();
-    reply(error);
+    return reply(error);
   }
   // Mouse and keyboard grants are scoped to a single live share. A new
   // grant gets a new identity so that earlier captures cannot authorize input.
@@ -1209,6 +1222,10 @@
       typeof window.voiceLabAction !== "function" ? "helper_unavailable" : "");
   }
   function cancelAction(reset = false) {
+    if (activeBatch) {
+      activeBatch.abort();
+      cancelClick();
+    }
     const session = sharing;
     const pending = postingAction;
     postingAction = null;
@@ -1246,7 +1263,8 @@
     const session = sharing, block = controlsBlock(session);
     if ((block && (session?.controls || checkingControls)) ||
         (session?.drawing && (!enabled("draw") || displayBlock(session)))) disarmControls();
-    else if ((postingAction && postingAction.tool !== "release" && !enabled(postingAction.tool)) ||
+    else if ((activeBatch && (!enabled("action") || activeBatch.commands.some(c => c.op !== "release" && !enabled(c.op)))) ||
+             (postingAction && postingAction.tool !== "release" && !enabled(postingAction.tool)) ||
              (session && [...session.held].some(name => !enabled(name.startsWith("key:") ? "hold" : "drag")))) cancelAction();
     const armed = !!session?.controls;
     $("allowControls").disabled = !!block || !!checkingControls || switching;
@@ -1267,6 +1285,7 @@
       refreshClicks();
       return;
     }
+    if (activeBatch) cancelAction();
     const check = checkingControls = new AbortController();
     refreshClicks();
     let status;
@@ -1285,7 +1304,7 @@
   }
   async function clearDrawing() {
     const session = sharing;
-    if (!session?.drawing || postingAction) return;
+    if (!session?.drawing || postingAction || activeBatch) return;
     const request = postingAction = new AbortController();
     request.tool = "draw";
     try {
@@ -1319,37 +1338,49 @@
       default: return false;
     }
   }
-  async function action({id,tool,frame_id,args}, resultType = "action_result") {
+  function actionBlock(session, tool, frame_id, still, batch, legacy = false) {
+    if (tool !== "release" && !enabled(tool)) return "tool_disabled";
+    const reason = legacy ? clickBlock(session) : displayBlock(session);
+    if (reason) return reason;
+    const drawing = tool === "draw";
+    if (legacy) {
+      if (!session.armed) return session.clickError || "clicks_not_enabled";
+    } else {
+      if (!drawing && !session.controls) return session.controlsError || "controls_not_enabled";
+      if (typeof window.voiceLabAction !== "function") return "helper_unavailable";
+    }
+    // Releasing a held key must still work after the frame expires.
+    if (tool === "release") return "";
+    // Do not send an unmodified key or pointer move after the Mac watchdog
+    // released a chord/drag. Leave a margin for delivery to the helper.
+    if (!drawing && session.held.size && performance.now() >= session.holdUntil) return "hold_expired";
+    if (activeTurn == null || turnStartedAt !== turnEpoch) return "click_cancelled";
+    // A click reserves the frame for the remainder of this sequence only.
+    // A newly captured frame, another turn, or a new grant invalidates it.
+    const reserved = batch && session.latest === null && batch.consumed === still;
+    if (!still || (batch && batch.frame !== still) || still.session !== session || still.turn !== activeTurn ||
+        (!reserved && session.latest !== frame_id) || performance.now() - still.at > 12000 ||
+        (legacy ? still.armed !== session.armed : !drawing && still.controls !== session.controls)) {
+      return "fresh_screenshot_required";
+    }
+    if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
+        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) return "display_changed";
+    return "";
+  }
+  async function action({id,tool,frame_id,args}, resultType = "action_result", batch) {
     if (!Number.isSafeInteger(id)) return;
+    if (tool === "action" && !batch) return runBatch(id,frame_id,args?.commands);
     const ws = socket, session = sharing, turn = activeTurn;
     const reply = (error,status) => {
-      if (error && session === sharing && turn === activeTurn && session?.held.size) cancelAction();
+      if (batch) return {error,status};
+      if (error && !activeBatch && session === sharing && turn === activeTurn && session?.held.size) cancelAction();
       if (socket === ws) send({type:resultType,id,ok:!error,error,status});
     };
     if (!validAction(tool,args)) return reply("invalid_arguments");
-    if (postingClick || postingAction || switching) return reply("input_busy");
+    if (postingClick || postingAction || switching || (activeBatch && activeBatch !== batch)) return reply("input_busy");
     const drawing = tool === "draw", releasing = tool === "release";
     const still = markerFrames.get(frame_id);
-    function blocked() {
-      if (!releasing && !enabled(tool)) return "tool_disabled";
-      const reason = displayBlock(session);
-      if (reason) return reason;
-      if (!drawing && !session.controls) return session.controlsError || "controls_not_enabled";
-      if (typeof window.voiceLabAction !== "function") return "helper_unavailable";
-      // Releasing a held key must still work after the frame expires.
-      if (releasing) return "";
-      // Do not send an unmodified key or pointer move after the Mac watchdog
-      // released a chord/drag. Leave a margin for delivery to the helper.
-      if (!drawing && session.held.size && performance.now() >= session.holdUntil) return "hold_expired";
-      if (activeTurn == null || turnStartedAt !== turnEpoch) return "click_cancelled";
-      if (!still || still.session !== session || still.turn !== activeTurn || session.latest !== frame_id ||
-          performance.now() - still.at > 12000 || (!drawing && still.controls !== session.controls)) {
-        return "fresh_screenshot_required";
-      }
-      if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
-          still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) return "display_changed";
-      return "";
-    }
+    const blocked = () => actionBlock(session, tool, frame_id, still, batch);
     let reason = blocked();
     if (reason) { refreshClicks(); return reply(reason); }
     const request = postingAction = new AbortController();
@@ -1360,9 +1391,15 @@
       if (session.cleanup) await session.cleanup;
       if (request !== postingAction) return reply("click_cancelled");
       if ((tool === "click" || tool === "drag") && args.x !== undefined) {
-        const img = new Image();
-        img.src = "data:image/jpeg;base64," + still.jpeg;
-        await img.decode();
+        // Decode the reference once per sequence. Sample the current shared
+        // video again at each target, even for back-to-back clicks.
+        let img = batch?.reference;
+        if (!img) {
+          img = new Image();
+          img.src = "data:image/jpeg;base64," + still.jpeg;
+          await img.decode();
+          if (batch) batch.reference = img;
+        }
         if (targetBlock(still,img,args.x,args.y)) reason = "fresh_screenshot_required";
       }
       if (request !== postingAction) return reply("click_cancelled");
@@ -1374,6 +1411,10 @@
       // The tool name is authoritative. Arguments must never change the op
       // (in particular, drawing does not require an input grant).
       const payload = {...args,op:tool};
+      if (batch && tool === "click") {
+        batch.consumed = still;
+        session.latest = null;
+      }
       if (drawing) {
         Object.assign(payload,still.picture);
         // Preserve Clear even if a helper posts a drawing but its reply is lost.
@@ -1401,7 +1442,95 @@
       else if (args.button) session.held.delete("button:" + args.button);
       else session.held.clear();
     }
-    reply(undefined,status);
+    return reply(undefined,status);
+  }
+  function delayStep(op,args,now = Date.now()) {
+    if (op === "sleep") return args.ms === undefined ? 250 : args.ms;
+    return Number.isSafeInteger(args.timestamp) && args.timestamp >= 0 ?
+      Math.max(0,args.timestamp - now) : NaN;
+  }
+  function waitStep(ms,signal) {
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort",done);
+        resolve(signal.aborted ? {error:"click_cancelled"} : {status:"waited"});
+      };
+      const timer = setTimeout(done,ms);
+      signal.addEventListener("abort",done,{once:true});
+    });
+  }
+  async function runBatch(id,frame_id,commands) {
+    const ws = socket, session = sharing, turn = activeTurn, steps = [];
+    const reply = (error,failed_step) => {
+      if (error && !activeBatch && session === sharing && activeTurn === turn && session?.held.size) cancelAction();
+      if (ws === socket) send({type:"action_result",id,ok:!error,error,failed_step,
+        status:error ? "failed" : "completed",steps});
+    };
+    if (activeBatch || postingAction || postingClick || switching) return reply("input_busy");
+    if (!enabled("action")) return reply("tool_disabled");
+    if (!Array.isArray(commands) || !commands.length || commands.length > 16) return reply("invalid_arguments");
+    if (turn == null || turnStartedAt !== turnEpoch) return reply("click_cancelled");
+    // Validate the complete list before posting any input. Every step then
+    // reuses the single-tool checks, including the comparison at click time.
+    const plan = [], now = Date.now();
+    let delay = 0, legacyClick = false;
+    for (const [i,command] of commands.entries()) {
+      if (!command || typeof command !== "object" || Array.isArray(command)) return reply("invalid_arguments",i+1);
+      const {op,label,...args} = command;
+      const timer = op === "sleep" || op === "wait";
+      if (!timer && !validAction(op,args)) return reply("invalid_arguments",i+1);
+      if (op !== "release" && !enabled(op)) return reply("tool_disabled",i+1);
+      const legacy = op === "click" && !session?.controls && args.x !== undefined &&
+        (args.button === undefined || args.button === "left");
+      if (timer) {
+        const ms = delayStep(op,args,now + delay);
+        if (!Number.isSafeInteger(ms) || ms < 0 || delay + ms > 10000) return reply("invalid_arguments",i+1);
+        delay += ms;
+      } else {
+        if (legacy && legacyClick) return reply("fresh_screenshot_required",i+1);
+        const reason = actionBlock(session,op,frame_id,markerFrames.get(frame_id),null,legacy);
+        if (reason) return reply(reason,i+1);
+        legacyClick ||= legacy;
+      }
+      plan.push({op,args,timer,legacy});
+    }
+    const batch = activeBatch = new AbortController();
+    batch.commands = plan;
+    batch.frame = markerFrames.get(frame_id);
+    let error;
+    try {
+      for (const {op,args,timer,legacy} of plan) {
+        const start = performance.now();
+        let result;
+        if (batch.signal.aborted || session !== sharing || turn !== activeTurn ||
+            turnStartedAt !== turnEpoch || !connected()) result = {error:"click_cancelled"};
+        else if (!enabled("action") || (op !== "release" && !enabled(op))) result = {error:"tool_disabled"};
+        else if (timer) {
+          // Recompute absolute deadlines after earlier steps have run.
+          const ms = delayStep(op,args);
+          result = ms > 10000 ? {error:"invalid_arguments"} : await waitStep(ms,batch.signal);
+        } else if (legacy) {
+          result = await click({id,tool:op,frame_id,x:args.x,y:args.y},batch);
+        } else {
+          result = await action({id,tool:op,frame_id,args},"action_result",batch);
+        }
+        error = result.error;
+        const end = performance.now();
+        if (op === "click" && result.status === "posted" && !error) {
+          const timing = operations.get(id);
+          if (timing) timing.firstClick ??= end;
+        }
+        steps.push({op,status:error ? "failed" : result.status,error,ms:Math.round((end-start)*100)/100});
+        if (error) break;
+      }
+    } catch {
+      error = batch.signal.aborted ? "click_cancelled" : "input_failed";
+      steps.push({op:plan[steps.length].op,status:"failed",error,ms:0});
+    } finally {
+      activeBatch = null;
+    }
+    reply(error,error ? steps.length : undefined);
   }
   function trimMarkerFrames() {
     const current = activeTurn ?? ((latestTurn ?? 0) + 1);

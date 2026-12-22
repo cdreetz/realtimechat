@@ -40,7 +40,10 @@
     if (e.event === "submitted" && e.queue_ms > 0) name += " · waited " + time(e.queue_ms);
     if (["first_delta","first_visible"].includes(e.event) && e.kind) name += " · " + e.kind;
     if (e.event === "model_complete" && Number.isInteger(e.calls)) name += e.calls === 0 ? (e.round > 1 ? " · No further calls" : " · No tool calls") : " · " + e.calls + (e.calls === 1 ? " call" : " calls");
-    if (e.event === "tool_result" && e.input_posted) name = e.tool === "click" ? "Click acknowledged" : e.tool + " acknowledged";
+    if (e.event === "tool_result" && e.tool === "action" && Array.isArray(e.steps)) {
+      name = "Action · " + e.completed + " completed";
+      if (e.failed_step) name += " · failed at step " + e.failed_step;
+    } else if (e.event === "tool_result" && e.input_posted) name = e.tool === "click" ? "Click acknowledged" : e.tool + " acknowledged";
     else if (e.tool) name += " · " + e.tool;
     if (e.surface) name += " · " + e.surface;
     if (e.event === "tool_result" && e.reason) name += " · " + e.reason.replaceAll("_"," ");
@@ -54,11 +57,15 @@
     const local = turn.local.get(e.id) || (Number.isFinite(e.local_ms) ? e : null);
     if (!local || !Number.isFinite(row.trip)) return "";
     const name = (e.input_posted || ["click","move","drag","scroll","press","hold","text","release","draw"].includes(e.tool)) ? "Mac round trip" : "Browser";
-    const parts = [name + " " + time(local.local_ms)];
+    const parts = [(e.tool === "action" ? "Local sequence" : name) + " " + time(local.local_ms)];
+    if (e.tool === "action" && Array.isArray(e.steps)) {
+      parts.push(...e.steps.map((step,i) => (i+1) + ". " + step.op + " " + time(step.ms) +
+        (step.status === "failed" ? " (failed)" : "")));
+    }
     if (Number.isFinite(local.capture_ms)) parts.push("capture within it " + time(local.capture_ms));
     if (row.trip >= local.local_ms) parts.push("transport + queue ≈ " + time(row.trip - local.local_ms));
     parts.push("total " + time(row.trip));
-    if (local.status === "posted" && Number.isFinite(local.end_to_ack_ms)) parts.push("Mac ack at " + time(local.end_to_ack_ms));
+    if (Number.isFinite(local.end_to_ack_ms)) parts.push("Mac ack at " + time(local.end_to_ack_ms));
     return parts.join(" · ");
   }
 
@@ -103,7 +110,7 @@
     if (local) {
       if (e.id == null || turn.local.size >= 64) return;
       turn.local.set(e.id,e);
-      if (e.tool === "click" && e.status === "posted" && Number.isFinite(e.end_to_ack_ms) && e.end_to_ack_ms >= 0) {
+      if (Number.isFinite(e.end_to_ack_ms) && e.end_to_ack_ms >= 0) {
         turn.macAck ??= e.end_to_ack_ms;
       }
     } else {

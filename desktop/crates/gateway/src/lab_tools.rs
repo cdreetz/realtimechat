@@ -13,6 +13,7 @@ pub struct ToolSettings {
     pub view_window_enabled: bool,
     show_click_enabled: bool,
     click_enabled: bool,
+    action_enabled: bool,
     move_enabled: bool,
     drag_enabled: bool,
     scroll_enabled: bool,
@@ -32,6 +33,7 @@ impl Default for ToolSettings {
             view_window_enabled: true,
             show_click_enabled: true,
             click_enabled: true,
+            action_enabled: true,
             move_enabled: true,
             drag_enabled: true,
             scroll_enabled: true,
@@ -48,6 +50,25 @@ impl Default for ToolSettings {
     }
 }
 impl ToolSettings {
+    fn enabled(&self, name: &str) -> Option<bool> {
+        Some(match name {
+            "action" => self.action_enabled,
+            "view_window" => self.view_window_enabled,
+            "show_click" => self.show_click_enabled,
+            "click" => self.click_enabled,
+            "move" => self.move_enabled,
+            "drag" => self.drag_enabled,
+            "scroll" => self.scroll_enabled,
+            "press" => self.press_enabled,
+            "hold" => self.hold_enabled,
+            "text" => self.text_enabled,
+            "draw" => self.draw_enabled,
+            "sleep" => self.sleep_enabled,
+            "wait" => self.wait_enabled,
+            "release" => true,
+            _ => return None,
+        })
+    }
     pub fn valid(&self) -> bool {
         self.screenshot_history <= 5
             && (250..=10000).contains(&self.frame_timeout_ms)
@@ -57,6 +78,7 @@ impl ToolSettings {
         json!([
             {"key":"view_window_enabled","label":"View Window","group":"Tools","type":"boolean"},
             {"key":"show_click_enabled","label":"Show Click","group":"Tools","type":"boolean"},
+            {"key":"action_enabled","label":"Action sequence","group":"Tools","type":"boolean"},
             {"key":"click_enabled","label":"Click (real mouse input)","group":"Tools","type":"boolean"},
             {"key":"move_enabled","label":"Move pointer","group":"Tools","type":"boolean"},
             {"key":"drag_enabled","label":"Drag","group":"Tools","type":"boolean"},
@@ -209,24 +231,14 @@ pub async fn execute(
     id: u64,
     latest: Option<u64>,
 ) -> ResultData {
-    let enabled = match name {
-        "view_window" => settings.view_window_enabled,
-        "show_click" => settings.show_click_enabled,
-        "click" => settings.click_enabled,
-        "move" => settings.move_enabled,
-        "drag" => settings.drag_enabled,
-        "scroll" => settings.scroll_enabled,
-        "press" => settings.press_enabled,
-        "hold" => settings.hold_enabled,
-        "text" => settings.text_enabled,
-        "draw" => settings.draw_enabled,
-        "sleep" => settings.sleep_enabled,
-        "wait" => settings.wait_enabled,
-        "release" => true,
-        _ => return failure("unknown_tool"),
+    let Some(enabled) = settings.enabled(name) else {
+        return failure("unknown_tool");
     };
     if !enabled {
         return failure("tool_disabled");
+    }
+    if name == "action" {
+        return actions::sequence::execute(browser, out, settings, args, id, latest).await;
     }
     if name == "view_window" {
         if !args.as_object().is_some_and(|v| v.is_empty()) {
@@ -522,6 +534,6 @@ mod tests {
             "tool_disabled"
         );
         assert!(responses.try_recv().is_err());
-        assert_eq!(definitions().as_array().unwrap().len(), 13);
+        assert_eq!(definitions().as_array().unwrap().len(), 14);
     }
 }

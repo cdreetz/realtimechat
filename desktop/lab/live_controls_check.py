@@ -21,7 +21,7 @@ def run():
         page = browser.new_page(viewport={"width": 1280, "height": 900},
                                 screen={"width": 1280, "height": 720})
         page.add_init_script(CONTROLS)
-        seen, errors = [], []
+        seen, errors, batches, dispatches = [], [], [], []
         page.on("pageerror", lambda _: errors.append("browser error"))
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token + ".49991." + "b" * 64)
@@ -32,7 +32,13 @@ def run():
             kind = data.get("type")
             if kind == "error":
                 errors.append("server error")
+            if kind == "action" and data.get("tool") == "action":
+                dispatches.append(data)
+            if kind == "timing" and data.get("tool") == "action" and data["event"] == "tool_result":
+                print("action browser_ms", data.get("local_ms"), "server_elapsed_ms", data.get("ms"), flush=True)
             if kind == "tool_result":
+                if data["tool"] == "action":
+                    batches.append(data["result"])
                 seen.append((data["tool"], data["status"]))
                 print(*seen[-1], flush=True)
 
@@ -45,8 +51,10 @@ def run():
         page.locator("#allowControls").click()
         expect(page.locator("#allowControls")).to_be_checked()
 
-        def ask(prompt, expected):
+        def ask(prompt, expected, single=False):
             seen.clear()
+            batches.clear()
+            dispatches.clear()
             page.evaluate("syntheticDisplay.actions = []")
             page.locator("#question").fill(prompt)
             start = monotonic()
@@ -55,22 +63,39 @@ def run():
                 page.locator("#send").click()
             assert not errors, errors
             assert all(status == "ok" for _, status in seen), seen
-            assert [name for name, _ in seen if name != "view_window"] == expected, seen
+            calls = [name for name, _ in seen if name != "view_window"]
+            if single:
+                assert calls == ["action"] and len(dispatches) == 1, calls
+            expanded = []
+            results = iter(batches)
+            for name in calls:
+                if name == "action":
+                    item = next(results)
+                    assert item["completed"] == len(item["steps"])
+                    assert all(step["ms"] >= 0 for step in item["steps"])
+                    expanded.extend(step["op"] for step in item["steps"])
+                else:
+                    expanded.append(name)
+            assert expanded == expected, expanded
             actions = page.evaluate("syntheticDisplay.actions")
             assert [a["op"] for a in actions] == [n for n in expected if n not in ("sleep", "wait")]
             print(MODEL, *expected, "turn_ms", round((monotonic()-start)*1000), flush=True)
             return actions
 
+        actions = ask("Use one action tool call to hold Shift, press Tab and release, in that order.",
+                      ["hold", "press", "release"], single=True)
+        assert [a["key"].lower() for a in actions[:2]] == ["shift", "tab"]
+        expect(page.locator("#chat .receipt[data-tool=action]")).to_have_count(1)
         actions = ask("Move the pointer to x=500 y=500, then scroll up exactly 120 pixels. "
                       "Use move then scroll, no clicks.", ["move", "scroll"])
         assert actions[0]["x"] == actions[0]["y"] == 500 and actions[1]["dy"] == 120
         actions = ask("Use draw to annotate this screen with the exact drawing command "
                       "'pen red 6 30,30 110,110'. Just draw, don't click.", ["draw"])
         assert "pen" in actions[0]["commands"] and actions[0]["width"] > 0 and actions[0]["height"] > 0
-        actions = ask("Press Shift+Tab once on this computer. Use hold shift, press tab and release.",
-                      ["hold", "press", "release"])
-        assert [a["key"].lower() for a in actions[:2]] == ["shift", "tab"]
-        expect(page.locator("#chat .receipt[data-tool=hold]")).to_have_count(1)
+        actions = ask("Use one action call to drag the left mouse button from x=500 y=500 to x=540 y=550. "
+                      "Use exactly drag, move, release in order.", ["drag", "move", "release"], single=True)
+        assert actions[0]["x"] == actions[0]["y"] == 500
+        assert actions[1]["x"] == 540 and actions[1]["y"] == 550
         print("Verified real tool calls against synthetic Mac bridge", MODEL, flush=True)
         browser.close()
 

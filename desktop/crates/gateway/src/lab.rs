@@ -624,7 +624,11 @@ impl Session {
             }
             "frame" | "marker_result" | "click_result" | "action_result" => {
                 if let Some(channel) = self.output.replies.as_ref() {
-                    if msg["type"] == "marker_result" || self.sharing {
+                    // Timer-only sequences can complete without a shared screen.
+                    if msg["type"] == "marker_result"
+                        || msg["type"] == "action_result"
+                        || self.sharing
+                    {
                         let _ = channel.try_send(msg);
                     }
                 }
