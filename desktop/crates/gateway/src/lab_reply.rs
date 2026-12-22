@@ -79,12 +79,10 @@ fn body(req: &Request) -> Value {
     let t = &req.tuning;
     let mut result = json!({"model":"Qwen3.5-35B-A3B","max_completion_tokens":t.max_completion_tokens,"stream":true,
         "temperature": t.temperature, "top_p": t.top_p, "top_k": t.top_k, "repeat_penalty": t.repeat_penalty});
-    if let Some(image) = &req.image {
-        lab_tools::inspect(&mut result, &req.text, image);
-    } else {
-        let mut messages = vec![
-            json!({"role":"system","content":"You are a voice assistant. Give a direct, concise spoken answer, one or two short sentences. No formatting. If asked about the screen or where to click, tell the user to choose Share view or attach a screenshot so you can see and mark it. You cannot click or control the desktop. Never claim to have taken an action."}),
-        ];
+    result["tools"] = lab_tools::definitions();
+    let mut messages =
+        vec![json!({"role":"system","content":lab_tools::instructions(req.image.is_some())})];
+    if req.image.is_none() {
         for entry in req.history.iter().skip(
             req.history
                 .len()
@@ -96,9 +94,9 @@ fn body(req: &Request) -> Value {
                 messages.push(json!({"role":role,"content":text}));
             }
         }
-        messages.push(json!({"role":"user","content":req.text}));
-        result["messages"] = Value::Array(messages);
     }
+    messages.push(json!({"role":"user","content":req.text}));
+    result["messages"] = Value::Array(messages);
     result
 }
 
@@ -143,6 +141,25 @@ async fn flush(
 }
 
 async fn generate(
+    view: Option<View>,
+    req: &Request,
+    out: &Output,
+    tx: mpsc::Sender<String>,
+    start: Instant,
+) -> Result<String, String> {
+    generate_at(
+        "http://127.0.0.1:9041/v1/chat/completions",
+        view,
+        req,
+        out,
+        tx,
+        start,
+    )
+    .await
+}
+
+async fn generate_at(
+    endpoint: &str,
     mut view: Option<View>,
     req: &Request,
     out: &Output,
@@ -162,21 +179,55 @@ async fn generate(
         .build()
         .map_err(|_| "Could not initialize chat")?;
     let mut payload = body(req);
-    if view.is_some() {
-        lab_tools::offer_view(&mut payload);
-    }
-    let mut vision = req.image.is_some();
+    let mut vision = false;
+    let mut unavailable: Option<&str> = None;
+    let mut selected_tool = String::new();
+    let mut pending_call: Option<lab_tools::Call> = None;
     let mut speech = String::new();
     let full = loop {
+        // A planner may introduce its tool call with prose. Withhold likely
+        // pointing preambles until the choice is settled. Regular conversation
+        // still streams, including while a display is shared.
+        let hold =
+            unavailable.is_some() || req.image.is_some() || lab_tools::hold_preamble(&req.text);
         let mut call = lab_tools::Call::default();
+        let mut calling = false;
         let mut res = client
-            .post("http://127.0.0.1:9041/v1/chat/completions")
+            .post(endpoint)
             .bearer_auth(&req.token)
             .json(&payload)
             .send()
             .await
             .map_err(|_| "Could not reach the chat gateway")?;
         if !res.status().is_success() {
+            if let Some(tool) = pending_call.take() {
+                let (status, reason) = match res.status().as_u16() {
+                    429 => (
+                        "vision_busy",
+                        "The visual tool is busy. Try again in a moment.",
+                    ),
+                    400 | 413 => (
+                        "frame_rejected",
+                        "The vision service couldn't accept the image. Try another screenshot.",
+                    ),
+                    _ => (
+                        "vision_unavailable",
+                        "The vision service is unavailable. I can't inspect the image right now.",
+                    ),
+                };
+                // Rebuild the text-only context. A failed frame must never
+                // be retried on the ordinary chat model.
+                payload = body(req);
+                tool.unavailable(&mut payload, status, reason);
+                post(
+                    out,
+                    json!({"type":"tool_result","tool":tool.name,"status":status}),
+                )
+                .await?;
+                unavailable = Some(reason);
+                vision = false;
+                continue;
+            }
             return Err(format!("Chat gateway returned {}", res.status()));
         }
         let mut pending = Vec::new();
@@ -208,22 +259,23 @@ async fn generate(
                     .get("tool_calls")
                     .filter(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
                 {
-                    if view.is_none() || vision || !full.trim().is_empty() {
-                        return Err("Unexpected tool request.".into());
+                    if vision {
+                        return Err("No further view is available for this question.".into());
                     }
                     call.push(calls)?;
+                    calling = true;
                 }
                 let Some(delta) = patch["content"].as_str().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                if full.is_empty() && !vision {
+                if full.is_empty() && !vision && !hold && !calling {
                     metric(out, start, "First text (ms)").await?;
                 }
                 if full.len() + delta.len() > 16_384 {
                     return Err("Reply exceeded its limit".into());
                 }
                 full.push_str(delta);
-                if vision {
+                if vision || hold || calling {
                     continue;
                 }
                 post(out, json!({"type":"delta","text":delta})).await?;
@@ -234,27 +286,68 @@ async fn generate(
         if !finished {
             return Err("Incomplete chat reply".into());
         }
-        if call.requested()? {
-            if !full.trim().is_empty() {
-                return Err("Ambiguous tool request.".into());
+        if let Some(reason) = unavailable {
+            // A repeated call is never executed and cannot cause a retry loop.
+            let reply = if calling || full.trim().is_empty() {
+                reason.to_owned()
+            } else {
+                full
+            };
+            metric(out, start, "First text (ms)").await?;
+            post(out, json!({"type":"delta","text":reply})).await?;
+            speech.push_str(&reply);
+            break reply;
+        }
+        if let Some(hint) = call.requested()? {
+            // Do not carry a pending phrase from the planner into the image
+            // response. If a preamble was already streamed, separate it.
+            speech.clear();
+            if !hold && !full.trim().is_empty() {
+                post(out, json!({"type":"delta","text":" "})).await?;
             }
-            let view = view.take().ok_or("No shared view.")?;
+            selected_tool = call.name.clone();
             metric(out, start, "View requested (ms)").await?;
-            post(out, json!({"type":"state","state":"Viewing shared screen"})).await?;
-            post(out, json!({"type":"view_window","id":view.id})).await?;
-            let frame = tokio::time::timeout(Duration::from_secs(5), view.frame)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
-            if frame.is_empty() {
-                let reply = "I couldn't see that view. Please share it again.";
-                post(out, json!({"type":"delta","text":reply})).await?;
-                speech.push_str(reply);
-                break reply.to_owned();
-            }
+            let input = if req.text.len() > 1024 {
+                Err(("question_too_long", "Please shorten the screen question."))
+            } else if let Some(jpeg) = req.image.as_ref() {
+                Ok(jpeg.clone())
+            } else if let Some(view) = view.take() {
+                post(out, json!({"type":"state","state":"Viewing shared screen"})).await?;
+                post(out, json!({"type":"view_window","id":view.id})).await?;
+                tokio::time::timeout(Duration::from_secs(5), view.frame)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .filter(|frame| !frame.is_empty())
+                    .ok_or((
+                        "frame_unavailable",
+                        "I couldn't read the shared view. Please share it again.",
+                    ))
+            } else {
+                Err(("sharing_not_enabled","Screen sharing is off. Choose Share view or attach a screenshot, then ask again."))
+            };
+            let frame = match input {
+                Ok(frame) => frame,
+                Err((status, reason)) => {
+                    post(
+                        out,
+                        json!({"type":"tool_result","tool":call.name,"status":status}),
+                    )
+                    .await?;
+                    call.unavailable(&mut payload, status, reason);
+                    unavailable = Some(reason);
+                    continue;
+                }
+            };
             metric(out, start, "Frame received (ms)").await?;
-            lab_tools::inspect(&mut payload, &req.text, &frame);
+            lab_tools::inspect(&mut payload, &hint.question(&req.text), &frame);
+            if selected_tool == "show_click" {
+                payload["messages"][0]["content"] = json!(format!(
+                    "{} The user wants a marker. Return show_click JSON if the target is visible.",
+                    payload["messages"][0]["content"].as_str().unwrap()
+                ));
+            }
+            pending_call = Some(call);
             vision = true;
             continue;
         }
@@ -264,12 +357,27 @@ async fn generate(
         if vision {
             let (point, reply) = lab_tools::interpret(&full);
             metric(out, start, "First text (ms)").await?;
+            let status = if point.is_none() && selected_tool == "show_click" {
+                "not_located"
+            } else {
+                "ok"
+            };
+            post(
+                out,
+                json!({"type":"tool_result","tool":selected_tool,"status":status}),
+            )
+            .await?;
             if let Some(point) = point {
                 post(out, point).await?;
             }
             post(out, json!({"type":"delta","text":reply})).await?;
             speech.push_str(&reply);
             break reply;
+        }
+        if hold {
+            metric(out, start, "First text (ms)").await?;
+            post(out, json!({"type":"delta","text":full})).await?;
+            speech.push_str(&full);
         }
         break full;
     };
@@ -432,7 +540,11 @@ mod tests {
         assert_eq!(body(&req)["messages"].as_array().unwrap().len(), 2);
         req.tuning.history_turns = 12;
         req.image = Some("AA==".into());
-        let image = body(&req);
+        let mut image = body(&req);
+        assert_eq!(image["tools"], chat["tools"]);
+        assert_eq!(image["tools"].as_array().unwrap().len(), 2);
+        assert!(!image.to_string().contains("base64"));
+        lab_tools::inspect(&mut image, &req.text, req.image.as_ref().unwrap());
         assert_eq!(image["rt_private_vision"], true);
         assert_eq!(image["messages"].as_array().unwrap().len(), 2);
         assert_eq!(
@@ -486,6 +598,81 @@ mod tests {
         flush(&mut buf, &tx, false, &mut first, &t).await.unwrap();
         assert_eq!(rx.try_recv().unwrap(), "four five six 3.14.");
         assert_eq!(rx.try_recv().unwrap(), "Done!");
+    }
+
+    #[tokio::test]
+    async fn mixed_planner_prose_and_fragmented_tool_yield_one_spoken_marker() {
+        use axum::{routing::post, Json, Router};
+        let (questions, mut captured) = mpsc::channel(2);
+        let app = Router::new().route("/", post(move |Json(payload):Json<Value>| {
+            let questions = questions.clone();
+            async move {
+                let deltas = if payload["rt_private_vision"] == true {
+                    vec![json!({"content":json!({"tool":"show_click","x":171,"y":640,
+                        "label":"Activity Monitor","say":"Here is the exposed title bar."}).to_string()})]
+                } else {
+                    vec![
+                        json!({"content":"I cannot click on windows or bring them to the front, but I can point to it."}),
+                        json!({"tool_calls":[{"index":0,"type":"function","function":{"name":"view_window","arguments":"{\"target\":\"Activity"}}]}),
+                        json!({"tool_calls":[{"index":0,"function":{"arguments":" Monitor\"}"}}]}),
+                    ]
+                };
+                questions.send(payload).await.unwrap();
+                let mut stream = String::new();
+                for delta in deltas {
+                    stream.push_str(&format!("data: {}\n\n",json!({"choices":[{"delta":delta}]})));
+                }
+                stream.push_str("data: [DONE]\n\n");
+                stream
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut req = request();
+        req.text = "You just need to click it so it comes to the front.".to_owned();
+        let (send, frame) = tokio::sync::oneshot::channel();
+        send.send("testJPEG".to_owned()).unwrap();
+        let (out, mut events) = mpsc::channel(24);
+        let (tx, mut words) = mpsc::channel(4);
+        let result = generate_at(
+            &endpoint,
+            Some(View { id: 9, frame }),
+            &req,
+            &out,
+            tx,
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+        task.abort();
+        let mut actions = vec![];
+        let mut text = String::new();
+        while let Ok(Message::Text(raw)) = events.try_recv() {
+            let m: Value = serde_json::from_str(&raw).unwrap();
+            match m["type"].as_str().unwrap() {
+                "view_window" | "show_click" => actions.push(m["type"].clone()),
+                "delta" => text.push_str(m["text"].as_str().unwrap()),
+                "state" | "metrics" | "tool_result" => {}
+                _ => panic!("unexpected event"),
+            }
+        }
+        assert_eq!(actions, [json!("view_window"), json!("show_click")]);
+        assert_eq!(result, "Here is the exposed title bar.");
+        assert_eq!(text, result);
+        assert_eq!(words.recv().await.unwrap(), result);
+        assert!(words.recv().await.is_none());
+        assert_eq!(
+            captured.recv().await.unwrap()["tools"][0]["function"]["name"],
+            "view_window"
+        );
+        let visual = captured.recv().await.unwrap();
+        assert!(visual["messages"][1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Activity Monitor"));
+        assert!(visual.get("tools").is_none());
+        assert_eq!(visual["messages"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

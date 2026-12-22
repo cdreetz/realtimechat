@@ -8,6 +8,14 @@ Reloading from the browser toolbar loses the private launch link.
 
 ## View and point
 
+The conversation model receives `view_window` and `show_click` on every turn.
+The tool handler checks access when called. Without a shared view or reviewed
+image it returns `sharing_not_enabled` to the model using the original call ID.
+It requests no pixels in this case. Each tool can consume at most one frame.
+The isolated vision worker receives the current question, an optional target
+label resolved from conversation and that single frame. A failure never forwards
+image data to the ordinary chat model.
+
 - Use **Share view** and choose a tab, window or entire display. The browser
   keeps the stream local. While sharing, the model can request a current still
   with `view_window`. Stop sharing, Stop, Esc and disconnect end capture.
@@ -61,6 +69,10 @@ Pillow, websockets and NumPy.
 
 - `python lab/check.py` tests synthetic mic, speech, one-shot images and reload.
 - `python lab/points_check.py` exercises window sharing, tool routing and revocation.
+- `python lab/tools_check.py` checks discovery and unavailable-tool responses
+  with screen sharing off and on.
+- `python lab/overlap_check.py` checks a partly obscured window, a spoken-style
+  correction and a subsequent nonvisual question.
 - `RT_TEST_MONITOR=1 python lab/points_check.py` uses synthetic speech and
   a simulated monitor, intercepting native marker requests.
 - `python lab/display_check.py` uses Xvfb and python-xlib to check that a real

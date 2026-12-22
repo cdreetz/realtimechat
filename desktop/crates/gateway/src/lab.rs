@@ -318,6 +318,9 @@ impl Session {
             }
             "share" => {
                 self.sharing = active;
+                if active {
+                    post(ws, json!({"type":"note","text":"View Window and Show Click are ready. Ask me where to point."})).await?;
+                }
                 if !active && self.output.shared {
                     self.clear(ws).await?;
                     self.state(ws).await?;
@@ -486,6 +489,7 @@ impl Session {
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
         post(ws,json!({"type":"ready","tools":true,"model":"Qwen3.5-35B-A3B · Q4_K_M","tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        post(ws, json!({"type":"note","text":"Tools available · View Window and Show Click. Sharing is off. Choose Share view or attach a screenshot."})).await?;
         loop {
             tokio::select! {
                 msg = ws.recv() => match msg {
