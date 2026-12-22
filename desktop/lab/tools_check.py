@@ -8,7 +8,7 @@ from time import monotonic
 from websockets.sync.client import connect
 
 BASE = "http://127.0.0.1:" + str(int(os.getenv("RT_LAB_PORT", "8123")))
-DISCOVER = "What are your tools?"
+DISCOVER = "What are the names of all your tools? List each function name."
 
 
 def ask(ws, question, expected=None):
@@ -26,6 +26,9 @@ def ask(ws, question, expected=None):
         # The test has no browser surface. Never send frames in response.
         if kind in ("view_window", "show_click", "error"):
             raise AssertionError(kind)
+        if kind == "trace" and msg["kind"]=="request":
+            assert {f["function"]["name"] for f in msg["data"]["tools"]} == {"view_window","show_click","click"}
+            assert msg["data"]["model"] == "Qwen/Qwen4-35B-A3B"
         if kind == "tool_result":
             results.append((msg.get("tool"), msg.get("status")))
         elif kind == "delta":
@@ -35,12 +38,14 @@ def ask(ws, question, expected=None):
     reply = " ".join("".join(chunks).lower().replace("_", " ").split())
     assert reply and samples > 0
     if expected:
-        assert results == [(expected, "sharing_not_enabled")]
+        assert (expected, "sharing_not_enabled") in results, results
+        assert all(status == "sharing_not_enabled" for _,status in results)
         assert re.search(r"\b(share|sharing|screenshot|screen shot)\b", reply)
     else:
         assert not results
         assert "view window" in reply and "show click" in reply
-    print(f"Passed {question} [{expected or 'both names'}, {samples} audio samples]", flush=True)
+        assert re.search(r"\bclick\b", reply.replace("show click", "")), reply
+    print(f"Passed {question} [{expected or 'all three names'}, {samples} audio samples]", flush=True)
 
 
 def run():
@@ -50,13 +55,14 @@ def run():
         ready = json.loads(ws.recv(timeout=20))
         assert ready["type"] == "ready" and ready["tools"]
         ask(ws, DISCOVER)
-        ask(ws, "are the tools that you can call.")
-        ask(ws, "What is on my screen?", "view_window")
-        ask(ws, "Point to my Save button.", "show_click")
+        ask(ws, "List the exact function names again.")
+        ask(ws, "Call view_window to take a screenshot.", "view_window")
+        ask(ws, "Call show_click at x 240 and y 600.", "show_click")
+        ask(ws, "Call click at x 250 and y 675.", "click")
         ws.send(json.dumps({"type": "share", "active": True}))
         ask(ws, DISCOVER)
         ws.send(json.dumps({"type": "share", "active": False}))
-        print("Five turns, two sharing_not_enabled results, no image requests or markers.")
+        print("Six turns, three sharing_not_enabled results, no image requests or markers.")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,10 @@
 
 Talk through a request and watch windows move as each instruction becomes clear. The [native Mac app](packaging/macos/README.md) captures audio, plays replies and controls **the Mac where you launched it**. A private [Linux inference server](crates/gateway/README.md) runs the speech and planning models. The desktop remains usable for built-in keyboard commands without a server. This Rust workspace lives alongside [the original project](../README.md).
 
+## Browser Voice Lab
+
+Open `~/Applications/Open Voice Lab.command` on the development Mac while the private Prime lab is running. In the [browser lab](lab/README.md), choose Qwen4 via vLLM or a configured OpenAI model for chat, screenshots and function calls. **Raw trace** shows the requests and results. **Show Click** draws a marker. **Click** can send real mouse input after you share an entire display and enable **Allow clicks**. The native app below has its own server configuration.
+
 ## Mac client and Linux inference
 
 **Build 53 on the development Mac** opens from `~/Applications/Start Realtime Voice.app`. It starts one private Prime H200 for up to 45 minutes. No Terminal window is needed. Wait for the little bar at the top right.

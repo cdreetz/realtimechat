@@ -14,16 +14,46 @@
   const match = /^#([a-f0-9]{64})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(location.hash);
   if (!match) return;
   history.replaceState(null, "", location.pathname + "#" + match[1]);
-  const url = "http://127.0.0.1:" + match[2] + "/mark";
+  const base = "http://127.0.0.1:" + match[2];
   let shown = false;
   let sequence = 0;
+  const validPoint = (x, y) => [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
+  function post(path, line, signal) {
+    // Also checked by the native helper at dispatch. Expire delayed requests,
+    // never retry a click, and keep ordering monotonic across a lab reload.
+    sequence = Math.max(Date.now() * 1000, sequence + 1);
+    return fetch(base + path, {method:"POST", body:match[3] + " " + sequence + " " + line,
+      credentials:"omit", cache:"no-store", redirect:"error", referrerPolicy:"no-referrer",
+      keepalive:path === "/mark", signal});
+  }
+  async function clickRequest(line, signal) {
+    if (signal?.aborted) return "click_cancelled";
+    const cancel = new AbortController();
+    const abort = () => cancel.abort();
+    signal?.addEventListener("abort",abort,{once:true});
+    const timer = setTimeout(abort, 900);
+    try {
+      const response = await post("/click", line, cancel.signal);
+      const status = response.ok && await response.text();
+      if (status === (line === "authorize" ? "ready" : "posted")) return status;
+      if (["accessibility_denied","multiple_displays","click_expired","click_cancelled",
+           "click_failed"].includes(status)) return status;
+      return "helper_unavailable";
+    } catch {
+      return signal?.aborted ? "click_cancelled" : "helper_unavailable";
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort",abort);
+    }
+  }
+  window.voiceLabClickStatus = signal => clickRequest("authorize", signal);
+  window.voiceLabClick = async (x,y,signal) =>
+    validPoint(x,y) ? clickRequest(x + " " + y, signal) : "click_failed";
   window.voiceLabPointer = (x, y) => {
-    const valid = [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
+    const valid = validPoint(x, y);
     if (!valid && !shown) return;
     shown = valid;
     const line = valid ? x + " " + y : "hide";
-    fetch(url, {method:"POST", body:match[3] + " " + (++sequence) + " " + line,
-      credentials:"omit", cache:"no-store", redirect:"error", referrerPolicy:"no-referrer",
-      keepalive:true}).catch(() => {}); // The in-page marker is always available.
+    post("/mark",line).catch(() => {}); // The in-page marker is always available.
   };
 })();

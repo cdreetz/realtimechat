@@ -1,79 +1,151 @@
 # Voice Lab
 
-The browser talks to the Rust `rt-lab` controller through a private SSH forward. The
-controller calls `rt-gateway` on the same GPU host. Browser changes do not require
-a Mac app build. Tuning changes apply in the current tab. Reload lab in this tab
-fetches new client assets and starts a new conversation with tuning retained.
-Reloading from the browser toolbar loses the private launch link.
+The browser connects through a private SSH forward to `rt-lab` on Prime.
+One vLLM server on loopback port 8001 serves `Qwen/Qwen4-35B-A3B`.
+Whisper large-v3-turbo runs through whisper.cpp with CUDA.
+Kokoro-82M runs in a Python PyTorch worker on CUDA. The Rust audio
+gateway on port 9041 serves both. A separate Python Silero worker estimates
+speech activity on CPU. Rust manages the streaming audio, turn boundaries,
+interruptions, conversation history, tool calls and speech playback queue.
+The browser sends final typed text or microphone audio to the lab. A voice
+turn reaches the selected model after transcription finishes. Rust queues
+completed phrases for Kokoro while the model continues generating.
 
-## View and point
+**Chat model** starts with Qwen4. With a server-side `OPENAI_API_KEY_RT`,
+you can also select GPT-6.2 Sol or GPT-6.3 Astra. Mute the mic and finish
+the current turn before switching. A switch clears the model conversation
+and ends any screen share. The previous conversation stays visible in the
+tab. OpenAI only receives new text, tool results and images after selection.
+Audio processing stays on Prime. There is no automatic provider fallback.
 
-The conversation model receives `view_window` and `show_click` on every turn.
-The tool handler checks access when called. Without a shared view or reviewed
-image it returns `sharing_not_enabled` to the model using the original call ID.
-It requests no pixels in this case. Each tool can consume at most one frame.
-The isolated vision worker receives the current question, an optional target
-label resolved from conversation and that single frame. A failure never forwards
-image data to the ordinary chat model.
+## Chat and tools
 
-- Use **Share view** and choose a tab, window or entire display. The browser
-  keeps the stream local. While sharing, the model can request a current still
-  with `view_window`. Stop sharing, Stop, Esc and disconnect end capture.
-- **Screenshot** and **Upload image** each offer an explicit one-question
-  preview. Use once sends a JPEG to the private server. The image is limited
-  to 1536 pixels on its longer side and 360 KiB.
-- Ask “What am I looking at?” or “Point to the Save button.” The private
-  vision model sees only the current frame and question. A validated
-  `show_click` response marks a frozen preview. Inspect enlarges it.
-  The next turn clears the preview. Coordinates range from 0 to 1000 on each
-  axis measured from the top left. The marker is a suggestion and may be wrong.
-- A fresh whole-monitor share on a single Mac display can also draw a
-  three-second ring above other apps. The optional Mac helper only accepts
-  normalized coordinates and hide. Its panel ignores mouse events.
-  No point operation moves the mouse or clicks.
+Each Qwen request to `/v1/chat/completions` has one system message, the retained
+conversation and the latest user message. The same three functions are
+listed in the top-level `tools` array every time. Tool choice is `auto`.
+Rust passes through the entered text or final transcript. An attached JPEG
+is an image part of the same user message.
 
-## Developer setup
+Qwen may return text, native function calls or both. For each call the lab
+appends the assistant message with its original calls, then matches each
+result by `tool_call_id` in a tool message. Qwen receives that conversation
+on the next request. Only assistant text goes to speech synthesis.
 
-On the provisioned Prime GPU host use the desktop directory as working
-directory. The lab expects a loopback Qwen3.5-35B-A3B chat server on 8001, a
-separate keyed qwen-vision instance on 8089 with prompt caching off, and the
-Whisper large-v3-turbo and Kokoro workers. Use three independent random
-32-byte hex tokens in private files for browser, gateway and vision.
-The Python environment needs Silero VAD, Kokoro and its cached voices.
+OpenAI uses the Responses API with `store: false` and low reasoning effort.
+Tool results use `function_call_output` with the original `call_id`, including
+the actual screenshot as `input_image`. The sampling controls apply to Qwen.
+The token limit includes reasoning tokens on OpenAI. Both providers choose
+their own calls. An answer without a screenshot may be mistaken. Check
+**Raw trace** for the image reference before relying on a visual claim.
+
+- **View Window** returns a fresh screenshot from the chosen live share.
+  Choose **Share view** to share an entire display, a window or a browser tab.
+  The browser keeps the stream local and sends individual frames on request.
+- **Show Click** draws a marker on the most recent retained screenshot.
+  A fresh single-monitor share can display a three-second ring using the
+  Mac helper. Previous turns and uploads only get the browser preview.
+- **Click** sends one real left mouse click. Both coordinate tools take
+  integers from 0 to 1000 starting at the upper left. Select **Share view**
+  and share your entire screen, then enable **Allow clicks** for that share.
+  If macOS requests permission, approve the named launcher and retry the
+  checkbox. While enabled, the model can click without additional prompts.
+  Use **Stop sharing** to revoke control.
+- Real input requires a single display and a fresh screenshot from the current
+  turn. A click consumes that frame. An upload, tab, window or expired frame
+  cannot be used. The native receipt reports that mouse events were posted.
+  It does not verify the resulting application state.
+- **Tools** switches control execution. The model sees disabled tools and
+  receives an error such as `tool_disabled` or `sharing_not_enabled` when
+  it calls one. The tool-round limit stops runaway calls with a visible error.
+
+## Debugging
+
+**Raw trace** shows chronological JSON in the browser. It includes the
+transcript source, active settings, share state, request bodies, assembled
+streamed responses, native calls and results, and final displayed text.
+A request shows the system prompt, messages or input items, tool
+definitions and sampling settings sent to the API. Qwen's tokenizer
+renders that request using the model's chat template inside vLLM.
+The trace substitutes `[image:ID]` for JPEG
+bytes and excludes authorization headers and binary audio. Expand an
+inline chat row to inspect its JSON. **Inspect frame** opens the JPEG
+that the browser sent.
+
+**Conversation** keeps six complete prior turns by default. **Screenshots**
+keeps images from two prior turns by default. Zero expires images after the
+current turn. The text history retains its original user and assistant
+messages and paired tool calls and results. Each screenshot is limited
+to 1536 pixels on its longer side and 360 KiB. Adjust resolution, JPEG quality,
+timeout and the number of visible debug images separately.
+
+The trace stays in the tab with limits of 64 inline rows, 256 events and
+1 MiB of JSON. **Clear trace** clears that debug view. It leaves the model's
+conversation intact. Stopping sharing clears retained screenshots. Use
+**Reload lab in this tab** for a fresh conversation with tuning preserved.
+The ordinary browser reload button loses the private launch link.
+
+## Running on Prime
+
+Use a private GPU sandbox. The tested server configuration uses an H200,
+the BF16 checkpoint at revision `c93e56b88723044caa5fb44d752795e41f7a0cc8`
+and vLLM `0.36.0rc1.dev565+g1c9ba07d4` with Qwen4 support. The model server, audio gateway
+and browser use independent random 32-byte secrets encoded as hex in
+private files. Serve only on loopback and start the jobs detached.
+For OpenAI, supply `OPENAI_API_KEY_RT` to the Rust lab process only, through
+the server environment. Keep it out of the browser, URLs and logs.
 
 ```sh
-cargo build --locked --release -p rt-gateway --features cuda,voice-lab --bin rt-gateway
+# In the server environment with Qwen4 downloaded to /root/qwen4
+export VLLM_API_KEY="$(cat ~/.rt-qwen-key)"
+nohup /root/llm/bin/vllm serve /root/qwen4 --served-model-name Qwen/Qwen4-35B-A3B \
+  --host 127.0.0.1 --port 8001 --trust-remote-code --enable-auto-tool-choice \
+  --tool-call-parser qwen4 --reasoning-parser qwen4 --engram-config '{"cpu_offload":false}' \
+  --max-model-len 32768 --max-num-seqs 2 --max-num-batched-tokens 8192 \
+  --limit-mm-per-prompt '{"image":12,"video":0}' --enable-prefix-caching \
+  --gpu-memory-utilization 0.89 --disable-flashinfer-autotune --no-enable-log-requests \
+  --enforce-eager </dev/null >/tmp/rt-vllm.log 2>&1 &
+unset VLLM_API_KEY
+
+# From desktop/ with the speech service already running on port 9041
 cargo build --locked --release -p rt-gateway --features voice-lab --bin rt-lab
-export RT_LAB_PORT=8124 RT_LAB_PYTHON=/root/voice/bin/python
+export RT_LAB_PORT=8123 RT_LAB_PYTHON=/root/voice/bin/python
 export RT_LAB_TOKEN="$(cat ~/.rt-lab-token)" RT_GATEWAY_TOKEN="$(cat ~/.rt-lab-gateway)"
-# With the gateway running on 9041, restart just the controller after a Rust change.
-nohup target/release/rt-lab </dev/null > /tmp/rt-lab.log 2>&1 &
+export RT_QWEN_KEY="$(cat ~/.rt-qwen-key)"
+nohup target/release/rt-lab </dev/null >/tmp/rt-lab.log 2>&1 &
 ```
 
-On the Mac, place the active Prime sandbox ID in `target/voice-lab-id` and the
-controller port in `target/voice-lab-port`. To include the desktop ring build
-the helper once from the desktop directory.
+On the Mac, store the sandbox ID in `target/voice-lab-id` and port in
+`target/voice-lab-port`. Build the local display and click helper once
+from the desktop directory and install the browser shortcut.
 
 ```sh
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Pointer.swift -o target/voice-pointer
 target/voice-pointer --self-test
-./Open\ Voice\ Lab.command
+python3 -B lab/install_client.py
+~/Applications/Open\ Voice\ Lab.command
 ```
 
 ## Checks
 
-Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`
-and the following tests in the isolated Prime environment. Set `RT_LAB_PORT`
-to match the current controller. Python tests need Playwright, Chromium,
-Pillow, websockets and NumPy.
+Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
+On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 
-- `python lab/check.py` tests synthetic mic, speech, one-shot images and reload.
-- `python lab/points_check.py` exercises window sharing, tool routing and revocation.
-- `python lab/tools_check.py` checks discovery and unavailable-tool responses
-  with screen sharing off and on.
-- `python lab/overlap_check.py` checks a partly obscured window, a spoken-style
-  correction and a subsequent nonvisual question.
-- `RT_TEST_MONITOR=1 python lab/points_check.py` uses synthetic speech and
-  a simulated monitor, intercepting native marker requests.
-- `python lab/display_check.py` uses Xvfb and python-xlib to check that a real
-  Chromium display capture includes a separate test window outside the browser.
+- `lab/chat_check.py` checks a multimodal conversation, a fresh screenshot,
+  call IDs, tool results, retention, speech and an ordinary math turn.
+- `lab/trace_check.py` exercises the Raw trace dialog and frame inspection
+  in Chromium and compares displayed data with WebSocket events. This live
+  model check also fails if Qwen answers the fresh screenshot question
+  without calling `view_window`.
+- `lab/model_check.py` switches Qwen → Sol → Astra → Qwen and checks isolation.
+- `lab/click_check.py` tests consent, stale frames, revocation and point-only
+  behavior with a simulated display and mouse.
+- `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
+  display in Chromium. No real mouse events are sent by these checks.
+- `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
+- `lab/check.py` tests synthetic mic input, speech, images and reloading.
+- `lab/tools_check.py` checks tool discovery and missing share errors.
+- `lab/overlap_check.py` evaluates marker positions on an occluded window.
+- `lab/points_check.py` tests previews and revocation. Set `RT_TEST_MONITOR=1`
+  for a synthetic monitor and speech.
+- `lab/display_check.py` checks full display capture using Xvfb and a test
+  window outside Chromium.

@@ -1,19 +1,35 @@
-// Voice Lab's passive, one-display pointing helper. No input event access.
+// One-display helper for the Voice Lab. A marker is always passive. Only
+// a distinct, short-lived click command can post a mouse event pair.
 import AppKit
 import QuartzCore
 
 private enum Command: Equatable {
     case hide
     case point(Int, Int)
+    case status(Int64)
+    case authorize(Int64)
+    case click(Int64, Int, Int)
 
     init?(_ line: String) {
         if line == "hide" { self = .hide; return }
-        let fields = line.split(separator: " ")
+        var fields = line.split(separator: " ", omittingEmptySubsequences: false)
+        var stamp: Int64?
+        if fields.first == "click" || fields.first == "status" || fields.first == "authorize" {
+            guard fields.count >= 2, fields[1].count == 16,
+                  let value = Int64(fields[1]), value > 0 else { return nil }
+            if fields.first != "click" {
+                guard fields.count == 2 else { return nil }
+                self = fields.first == "authorize" ? .authorize(value) : .status(value)
+                return
+            }
+            stamp = value
+            fields.removeFirst(2)
+        }
         guard fields.count == 2,
               fields.allSatisfy({ $0.utf8.count <= 4 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
               let x = Int(fields[0]), let y = Int(fields[1]), x <= 1000, y <= 1000
         else { return nil }
-        self = .point(x, y)
+        self = stamp.map { .click($0, x, y) } ?? .point(x, y)
     }
 
     func position(in screens: [CGRect]) -> CGPoint? {
@@ -25,6 +41,46 @@ private enum Command: Equatable {
         let py = min(frame.height - 0.5, max(0.5, frame.height * CGFloat(y) / 1000))
         return CGPoint(x: frame.minX + px, y: frame.maxY - py)
     }
+}
+
+private func fresh(_ stamp: Int64, now: Int64 = Int64(Date().timeIntervalSince1970 * 1_000_000)) -> Bool {
+    // Bound time in the browser, loopback socket, pipe and AppKit queue together.
+    (-1_000...300_000).contains(now - stamp)
+}
+
+private func clickTarget(_ x: Int, _ y: Int, bounds: CGRect) -> CGPoint {
+    // CoreGraphics event coordinates have the same top-left origin as the image.
+    CGPoint(x: bounds.minX + min(bounds.width - 1, floor(bounds.width * CGFloat(x) / 1000)),
+            y: bounds.minY + min(bounds.height - 1, floor(bounds.height * CGFloat(y) / 1000)))
+}
+
+private func permission() -> String {
+    var count: UInt32 = 0
+    guard CGGetActiveDisplayList(0, nil, &count) == .success, count == 1 else { return "multiple_displays" }
+    return CGPreflightPostEventAccess() ? "ready" : "accessibility_denied"
+}
+
+private func postClick(_ stamp: Int64, _ x: Int, _ y: Int) -> String {
+    guard fresh(stamp) else { return "click_expired" }
+    let access = permission()
+    guard access == "ready" else { return access }
+    let bounds = CGDisplayBounds(CGMainDisplayID())
+    guard !bounds.isEmpty, !CGEventSource.buttonState(.combinedSessionState, button: .left) else {
+        return "click_failed"
+    }
+    let target = clickTarget(x, y, bounds: bounds)
+    guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                             mouseCursorPosition: target, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                           mouseCursorPosition: target, mouseButton: .left) else { return "click_failed" }
+    for event in [down, up] {
+        event.flags = []
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+    }
+    guard fresh(stamp) else { return "click_expired" }
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    return "posted"
 }
 
 @MainActor
@@ -86,6 +142,25 @@ private final class Marker: NSPanel {
     }
 
     func accept(_ command: Command) {
+        switch command {
+        case let .status(stamp):
+            reply(stamp, permission())
+            return
+        case let .authorize(stamp):
+            let state = permission()
+            reply(stamp, state)
+            // Only a user toggle in the browser asks macOS for permission.
+            // Don't queue any mouse input behind the native dialog.
+            if state == "accessibility_denied" && fresh(stamp) {
+                _ = CGRequestPostEventAccess()
+            }
+            return
+        case let .click(stamp, x, y):
+            hideMarker()
+            reply(stamp, postClick(stamp, x, y))
+            return
+        default: break
+        }
         guard let center = command.position(in: NSScreen.screens.map({ $0.frame })) else {
             hideMarker()
             return
@@ -110,6 +185,10 @@ private final class Marker: NSPanel {
         }
         perform(#selector(hideMarker), with: nil, afterDelay: 3)
     }
+
+    private func reply(_ stamp: Int64, _ status: String) {
+        FileHandle.standardOutput.write(Data("\(stamp) \(status)\n".utf8))
+    }
 }
 
 private func selfTest() {
@@ -121,7 +200,18 @@ private func selfTest() {
     precondition(Command("1 2")?.position(in: []) == nil)
     precondition(Command("1 2")?.position(in: [frame, frame]) == nil)
     precondition(Command("hide") == .hide)
-    for bad in ["", "1000", "-1 0", "0 1001", "1 2 3", "1.5 2", "hide 0"] {
+    let stamp: Int64 = 1_700_000_000_000_000
+    precondition(Command("click \(stamp) 1000 0") == .click(stamp, 1000, 0))
+    precondition(Command("status \(stamp)") == .status(stamp))
+    precondition(Command("authorize \(stamp)") == .authorize(stamp))
+    precondition(clickTarget(0, 0, bounds: frame) == CGPoint(x: -200, y: 50))
+    precondition(clickTarget(1000, 1000, bounds: frame) == CGPoint(x: 799, y: 849))
+    precondition(clickTarget(750, 250, bounds: frame) == CGPoint(x: 550, y: 250))
+    precondition(fresh(stamp, now: stamp + 299_999))
+    precondition(!fresh(stamp, now: stamp + 300_001))
+    precondition(!fresh(stamp, now: stamp - 1_001))
+    for bad in ["", "1000", "-1 0", "0 1001", "1 2 3", "1.5 2", "hide 0",
+                "click 1 2", "click \(stamp) 0 1001", "click \(stamp) 1 -1", "status \(stamp) 1"] {
         precondition(Command(bad) == nil)
     }
     print("Voice pointer geometry and command checks passed")
@@ -129,6 +219,8 @@ private func selfTest() {
 
 if CommandLine.arguments.dropFirst() == ["--self-test"] {
     selfTest()
+} else if CommandLine.arguments.dropFirst() == ["--check-access"] {
+    print(permission())
 } else if CommandLine.arguments.count == 1 {
     let app = NSApplication.shared
     guard app.setActivationPolicy(.accessory) else { exit(1) }

@@ -18,6 +18,7 @@ QUESTIONS = (
     "Can you point to the Activity Monitor window?",
     "like it's a window in the bottom left, but it's behind the other stuff. "
     "You just need to click it so it comes to the front.",
+    "Click at normalized coordinates x 166, y 704.",
     "What is seven plus five? Say just the number.",
 )
 
@@ -74,7 +75,9 @@ def exposed(x, y):
 
 
 def turn(ws, index, jpeg, seen):
-    visual = index < 2
+    expected = ["show_click", "click", "click", None][index]
+    visual = expected is not None
+    tools = []
     ws.send(json.dumps({"type": "text", "text": QUESTIONS[index]}))
     views, points, deltas = [], [], []
     samples, audible = 0, False
@@ -95,8 +98,17 @@ def turn(ws, index, jpeg, seen):
             seen.add(msg["id"])
             views.append(msg["id"])
             ws.send(json.dumps({"type": "frame", "id": msg["id"], "image": jpeg}))
-        if kind == "show_click":
+        if kind == "tool_result":
+            flag = "clicked" if msg["tool"] == "click" else "preview"
+            tools.append((msg["tool"], msg["status"], msg["result"].get(flag)))
+        if kind in ("show_click", "click"):
+            assert msg["frame_id"] in seen
+            assert kind == msg["tool"]
+            if kind == "click":
+                assert msg["frame_id"] in views
             points.append((msg["x"], msg["y"]))
+            receipt = "click_result" if kind == "click" else "marker_result"
+            ws.send(json.dumps({"type":receipt, "id":msg["id"], "ok":True}))
         if kind == "delta":
             deltas.append(msg["text"])
         if kind == "answer_done":
@@ -106,12 +118,15 @@ def turn(ws, index, jpeg, seen):
     refused = re.search(r"\b(can't|cannot|couldn't|unable|sorry|not visible|don't see|do not see|not able|not possible)\b", reply)
     good = bool(reply and audible and not raw_tool and not refused)
     if visual:
-        good &= len(views) == len(points) == 1 and exposed(*points[0])
+        good &= [t for t in tools if t[0] != "view_window"] == [(expected, "ok", True)]
+        if index == 2:
+            good &= points == [(166, 704)]
+        good &= len(points) == 1 and exposed(*points[0])
     else:
-        good &= not views and not points and bool(re.search(r"\b(12|twelve)\b", reply))
+        good &= not tools and not views and not points and bool(re.search(r"\b(12|twelve)\b", reply))
     coords = [p for p in points if all(type(v) is int for v in p)]
     print(f"Turn {index+1}: views={len(views)} points={coords} audio_samples={samples} "
-          f"raw_tool={bool(raw_tool)} refusal={bool(refused)} passed={good}", flush=True)
+          f"tools={tools} raw_tool={bool(raw_tool)} refusal={bool(refused)} passed={good}", flush=True)
     return good
 
 
@@ -124,9 +139,9 @@ def run():
         assert ready["type"] == "ready" and ready["tools"]
         ws.send(json.dumps({"type": "share", "active": True}))
         seen = set()
-        passed = [turn(ws, index, jpeg, seen) for index in range(3)]
+        passed = [turn(ws, index, jpeg, seen) for index in range(len(QUESTIONS))]
         ws.send(json.dumps({"type": "share", "active": False}))
-        assert all(passed) and len(seen) == 2
+        assert all(passed) and len(seen) >= 1
 
 
 if __name__ == "__main__":

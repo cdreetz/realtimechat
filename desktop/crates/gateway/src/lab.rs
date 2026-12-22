@@ -40,9 +40,13 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 struct App {
     browser: String,
     gateway: String,
+    chat_key: String,
+    openai: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Tuning {
+    #[serde(flatten)]
+    tools: lab_tools::ToolSettings,
     #[serde(flatten)]
     gate: Settings,
     #[serde(flatten)]
@@ -56,6 +60,7 @@ struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            tools: lab_tools::ToolSettings::default(),
             gate: Settings {
                 threshold: 0.45,
                 onset_ms: 160,
@@ -91,6 +96,7 @@ impl Tuning {
     fn valid(&self) -> bool {
         let e = &self.extra;
         self.gate.valid()
+            && self.tools.valid()
             && self.reply.valid()
             && (100..=750).contains(&e.barge_ms)
             && (0.45..=0.98).contains(&e.barge_threshold)
@@ -104,7 +110,11 @@ impl Tuning {
             json!({"key":"min_chars","label":"Minimum recognized letters","group":"Transcript","min":1,"max":20,"step":1}),
             json!({"key":"partial_interval_ms","label":"Partial update interval (ms)","group":"Transcript","min":0,"max":1000,"step":20}),
         ];
-        for s in [Settings::schema(), ReplyTuning::schema()] {
+        for s in [
+            Settings::schema(),
+            ReplyTuning::schema(),
+            lab_tools::ToolSettings::schema(),
+        ] {
             v.extend(s.as_array().unwrap().iter().cloned())
         }
         v
@@ -183,11 +193,11 @@ async fn asr(key: &str) -> Result<Asr> {
 #[derive(Default)]
 struct Output {
     shared: bool,
-    view: Option<(u64, tokio::sync::oneshot::Sender<String>)>,
+    replies: Option<mpsc::Sender<Value>>,
     handle: Option<JoinHandle<()>>,
     receiver: Option<mpsc::Receiver<Message>>,
-    completed: Option<tokio::sync::oneshot::Receiver<std::result::Result<String, String>>>,
-    text: Option<String>,
+    completed: Option<tokio::sync::oneshot::Receiver<std::result::Result<lab_reply::Turn, String>>>,
+    remember: bool,
 }
 impl Drop for Output {
     fn drop(&mut self) {
@@ -200,7 +210,10 @@ struct Session {
     sharing: bool,
     turn: u64,
     cfg: Tuning,
-    history: Vec<Value>,
+    history: Vec<lab_reply::Turn>,
+    chat_key: String,
+    openai: Option<String>,
+    model: &'static str,
     image: Option<String>,
     output: Output,
     playing: bool,
@@ -226,7 +239,13 @@ impl Session {
         self.playing = false;
         post(ws, json!({"type":"clear"})).await
     }
-    async fn begin(&mut self, ws: &mut WebSocket, text: String, sample: bool) -> Result<()> {
+    async fn begin(
+        &mut self,
+        ws: &mut WebSocket,
+        text: String,
+        sample: bool,
+        from_mic: bool,
+    ) -> Result<()> {
         if text.trim().is_empty()
             || text.chars().count() > 2000
             || (self.image.is_some() && !sample && text.len() > 1024)
@@ -235,11 +254,16 @@ impl Session {
         }
         self.clear(ws).await?;
         self.reset().await?;
-        post(ws, json!({"type":"transcript","text":text})).await?;
+        post(ws, json!({"type":"transcript","text":text,"turn":self.turn+1,"source":if sample {"sample"} else if from_mic {"speech"} else {"typed"}})).await?;
         let image = if sample { None } else { self.image.take() };
         self.turn += 1;
-        let (send_frame, frame) = tokio::sync::oneshot::channel();
-        let shared = self.sharing && !sample && image.is_none() && text.len() <= 1024;
+        let (send_reply, replies) = mpsc::channel(4);
+        let shared = self.sharing && !sample;
+        let browser = lab_tools::Browser {
+            sharing: shared,
+            replies,
+        };
+        self.trim_history();
         if image.is_some() {
             post(ws, json!({"type":"image","active":false})).await?
         }
@@ -249,11 +273,15 @@ impl Session {
         )
         .await?;
         let req = Request {
-            view: shared.then_some(lab_tools::View {
-                id: self.turn,
-                frame,
-            }),
-            text: text.clone(),
+            tools: self.cfg.tools.clone(),
+            model: self.model,
+            chat_key: if self.model == lab_reply::MODEL {
+                self.chat_key.clone()
+            } else {
+                self.openai.clone().ok_or("OpenAI unavailable")?
+            },
+            turn: self.turn,
+            text,
             image,
             voice: self.cfg.gate.voice.clone(),
             sample,
@@ -264,21 +292,39 @@ impl Session {
         let (tx, rx) = mpsc::channel(24);
         let (done, result) = tokio::sync::oneshot::channel();
         let handle = tokio::spawn(async move {
-            let _ = done.send(lab_reply::answer(req, tx).await);
+            let _ = done.send(lab_reply::answer(req, browser, tx).await);
         });
         self.output = Output {
             shared,
-            view: shared.then_some((self.turn, send_frame)),
+            replies: Some(send_reply),
             handle: Some(handle),
             receiver: Some(rx),
             completed: Some(result),
-            text: (!sample).then_some(text),
+            remember: !sample,
         };
         Ok(())
     }
     async fn control(&mut self, ws: &mut WebSocket, msg: Value) -> Result<()> {
         let active = msg["active"].as_bool() == Some(true);
         match msg["type"].as_str().unwrap_or_default() {
+            "model" => {
+                let selected = lab_reply::models(self.openai.is_some())
+                    .into_iter()
+                    .find(|&id| msg["model"] == id);
+                if selected.is_none()
+                    || self.mic
+                    || self.output.handle.is_some()
+                    || self.image.is_some()
+                {
+                    return post(ws, json!({"type":"model","model":self.model,"error":
+                        if selected.is_none() {"This model is unavailable."} else {"Finish this turn, mute the mic and remove any pending image first."}})).await;
+                }
+                self.model = selected.unwrap();
+                self.sharing = false;
+                self.history.clear();
+                self.reset().await?;
+                post(ws, json!({"type":"model","model":self.model})).await?;
+            }
             "settings" => {
                 let Ok(cfg) = serde_json::from_value::<Tuning>(msg) else {
                     return post(ws, json!({"type":"error","text":"Invalid control value."})).await;
@@ -294,9 +340,11 @@ impl Session {
                     self.reset().await?;
                 }
                 self.cfg = cfg;
+                self.trim_history();
                 post(ws, json!({"type":"settings","tuning":self.cfg})).await?;
             }
             "stop" => {
+                self.forget_view();
                 self.mic = false;
                 self.sharing = false;
                 self.image = None;
@@ -317,33 +365,22 @@ impl Session {
                 }
             }
             "share" => {
+                if !active {
+                    self.forget_view();
+                }
                 self.sharing = active;
                 if active {
-                    post(ws, json!({"type":"note","text":"View Window and Show Click are ready. Ask me where to point."})).await?;
+                    post(ws, json!({"type":"note","text":"Sharing on request. Show Click points. Click sends real mouse input only with Allow clicks on for this screen."})).await?;
                 }
                 if !active && self.output.shared {
                     self.clear(ws).await?;
                     self.state(ws).await?;
                 }
             }
-            "frame" => {
-                // Only the current turn can consume one frame. Old responses
-                // cannot be queued as screenshots after Stop or interruption.
-                if self.sharing
-                    && self
-                        .output
-                        .view
-                        .as_ref()
-                        .is_some_and(|(id, _)| msg["id"].as_u64() == Some(*id))
-                {
-                    let data = msg["image"].as_str().unwrap_or_default();
-                    let data = if data.starts_with("/9j/") && data.len() <= 491520 {
-                        data
-                    } else {
-                        ""
-                    };
-                    if let Some((_, send)) = self.output.view.take() {
-                        let _ = send.send(data.to_owned());
+            "frame" | "marker_result" | "click_result" => {
+                if let Some(channel) = self.output.replies.as_ref() {
+                    if msg["type"] == "marker_result" || self.sharing {
+                        let _ = channel.try_send(msg);
                     }
                 }
             }
@@ -360,6 +397,7 @@ impl Session {
                     ws,
                     msg["text"].as_str().unwrap_or_default().to_owned(),
                     msg["type"] == "sample",
+                    false,
                 )
                 .await?
             }
@@ -450,7 +488,7 @@ impl Session {
                     "[blank_audio]" | "[silence]" | "(silence)" | "[music]"
                 )
             {
-                self.begin(ws, text.to_owned(), false).await?;
+                self.begin(ws, text.to_owned(), false, true).await?;
             } else {
                 self.reset().await?;
                 post(ws, json!({"type":"partial","text":""})).await?;
@@ -462,16 +500,24 @@ impl Session {
         }
         Ok(())
     }
+    fn trim_history(&mut self) {
+        lab_reply::trim_history(
+            &mut self.history,
+            self.cfg.reply.history_turns,
+            self.cfg.tools.screenshot_history,
+        );
+    }
+    fn forget_view(&mut self) {
+        for turn in &mut self.history {
+            turn.expire_images();
+        }
+    }
     async fn finish(&mut self, ws: &mut WebSocket) -> Result<()> {
         match self.output.completed.take().unwrap().await {
-            Ok(Ok(result)) => {
-                if let Some(text) = self.output.text.take() {
-                    self.history.extend([
-                        json!({"role":"user","content":text}),
-                        json!({"role":"assistant","content":result}),
-                    ]);
-                    let old = self.history.len().saturating_sub(24);
-                    self.history.drain(..old);
+            Ok(Ok(turn)) => {
+                if self.output.remember {
+                    self.history.push(turn);
+                    self.trim_history();
                 }
             }
             Ok(Err(reason)) => post(ws, json!({"type":"error","text":reason})).await?,
@@ -488,8 +534,8 @@ impl Session {
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
-        post(ws,json!({"type":"ready","tools":true,"model":"Qwen3.5-35B-A3B · Q4_K_M","tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
-        post(ws, json!({"type":"note","text":"Tools available · View Window and Show Click. Sharing is off. Choose Share view or attach a screenshot."})).await?;
+        post(ws,json!({"type":"ready","tools":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        post(ws, json!({"type":"note","text":"View Window takes a screenshot. Show Click points. Click sends a real left click. Sharing and mouse control are off."})).await?;
         loop {
             tokio::select! {
                 msg = ws.recv() => match msg {
@@ -565,6 +611,9 @@ async fn upgrade(
                     end: None,
                     last: Instant::now(),
                     key: app.gateway,
+                    chat_key: app.chat_key,
+                    openai: app.openai,
+                    model: lab_reply::MODEL,
                 };
                 let _ = s.run(&mut ws).await;
             }
@@ -580,7 +629,17 @@ fn file(path: &str, content: &str) -> Response {
 async fn main() -> Result<()> {
     let browser = env::var("RT_LAB_TOKEN")?;
     let gateway = env::var("RT_GATEWAY_TOKEN")?;
-    if browser.len() != 64 || gateway.len() != 64 || browser == gateway {
+    let chat_key = env::var("RT_QWEN_KEY")?;
+    let openai = env::var("OPENAI_API_KEY_RT")
+        .ok()
+        .filter(|k| !k.trim().is_empty());
+    if chat_key.len() != 64
+        || chat_key == gateway
+        || chat_key == browser
+        || browser.len() != 64
+        || gateway.len() != 64
+        || browser == gateway
+    {
         return Err("Invalid credentials".into());
     }
     let app = Router::new()
@@ -597,7 +656,12 @@ async fn main() -> Result<()> {
             get(|| async { file("lab/pointer.js", "text/javascript") }),
         )
         .route("/ws", get(upgrade))
-        .with_state(App { browser, gateway });
+        .with_state(App {
+            openai,
+            browser,
+            gateway,
+            chat_key,
+        });
     axum::serve(
         tokio::net::TcpListener::bind((
             "127.0.0.1",

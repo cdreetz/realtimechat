@@ -8,7 +8,12 @@
   let pendingSample, sampleEcho, finalWait = false;
   let starting = false, micEpoch = 0, turnEpoch = 0, audio, allowAudio = true, playback = false, until = 0, tail;
   let image = "", queued = false, captureStream, imageEpoch = 0, capturing = false;
-  let tools = false, sharing, frame, point;
+  let tools = false, sharing, point, pendingMarker;
+  let checkingClicks, postingClick, turnStartedAt;
+  let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
+  const onPrime = model => model.startsWith("Qwen/");
+  // Local frame IDs are for display only. A capture request always reads fresh pixels.
+  const markerFrames = new Map();
   const sources = new Set();
   const connected = () => ready && socket?.readyState === WebSocket.OPEN;
 
@@ -23,13 +28,25 @@
     $("notice").dataset.kind = error ? "error" : "note";
   }
   function refresh() {
-    const online = connected();
-    for (const id of ["voice", "sample", "stop", "question"]) $(id).disabled = !online;
+    const online = connected() && !switching;
+    const locked = starting || stream ? "Mute the mic to switch." :
+      turnBusy ? "Wait for this turn or press Stop to switch." :
+      image || capturing ? "Send or discard the image to switch." :
+      sharing && !sharing.active ? "Finish choosing a view to switch." : "";
+    const picker = $("chatModel");
+    picker.disabled = !online || !!locked || picker.options.length < 2;
+    const hint = switching ? "Switching models…" : locked ||
+      (picker.options.length < 2 ? "Only the GPU model is configured." :
+       "Switching starts a new chat and ends sharing. OpenAI receives new text and images when selected.");
+    if ($("modelHint").textContent !== hint) $("modelHint").textContent = hint;
+    $("stop").disabled = !connected();
+    for (const id of ["voice", "sample", "question"]) $(id).disabled = !online;
     $("mic").disabled = !online || starting || !navigator.mediaDevices?.getUserMedia;
     $("mic").setAttribute("aria-pressed", String(!!stream));
     $("micLabel").textContent = starting ? "Starting…" : stream ? "Mute mic" : "Start mic";
     const display = !!navigator.mediaDevices?.getDisplayMedia;
     $("sharing").hidden = !sharing;
+    refreshClicks();
     $("share").hidden = !tools || !!sharing || !display;
     $("share").disabled = !online || !!image || capturing;
     $("shareInfo").hidden = !tools || !display;
@@ -37,9 +54,28 @@
     $("upload").disabled = !online || !!image || !!sharing || capturing;
     $("send").disabled = !online || !$("question").value.trim() || (!!image && queued !== true);
     $("playing").hidden = !playback;
-    $("status").textContent = !online ? $("connection").textContent :
+    $("status").textContent = !connected() ? $("connection").textContent :
       starting ? "Waiting for microphone" : playback && stream && !$("barge").checked ? "Mic paused" :
       state || (stream ? "Listening" : "Ready · Mic off");
+  }
+  function displayModel(id) {
+    chatModel = id;
+    $("chatModel").value = id;
+    $("models").textContent = [asr,id,tts].filter(Boolean).join("  ·  ");
+    for (const key of ["temperature","top_p","top_k","repeat_penalty"]) {
+      const control = controls.get(key);
+      if (!control) continue;
+      control.input.disabled = control.number.disabled = !onPrime(id);
+    }
+    refresh();
+  }
+  function selectModel() {
+    const picker = $("chatModel");
+    const id = picker.value;
+    picker.value = chatModel;
+    if (picker.disabled || !id || id === chatModel) return;
+    switching = send({type:"model",model:id});
+    refresh();
   }
   function entry(kind, label, text) {
     const chat = $("chat");
@@ -55,6 +91,219 @@
     chat.append(row);
     if (follow || kind === "user") chat.scrollTop = chat.scrollHeight;
     return body;
+  }
+  // Keep trace state in the tab only. The original transcript is independent.
+  const traces = [];
+  let traceOpen = true, inspectingTrace, traceResponse, traceCalled = false;
+  const historyRows = [];
+  let historySize = 0, dropped = 0, latestTurn = null, latestStage = "", tailBracket;
+  let effective = {}, activeTurn = null;
+  function traceContext() {
+    // Only include recognized controls. Never copy arbitrary server fields,
+    // browser media device IDs, connection parameters or credentials.
+    const settings = snapshot();
+    for (const key of Object.keys(snapshot(false))) {
+      if (typeof effective[key] === typeof settings[key]) settings[key] = effective[key];
+    }
+    const track = stream?.getAudioTracks()[0]?.getSettings?.();
+    for (const key of ["noiseSuppression","echoCancellation","autoGainControl"]) {
+      if (typeof track?.[key] === "boolean") settings[key] = track[key];
+    }
+    return {type:"context",turn:activeTurn,model:chatModel,sharing:!!sharing?.active,clicksAllowed:!!sharing?.armed,settings};
+  }
+  function updateTraceStatus() {
+    $("traceLatest").disabled = !historyRows.length;
+    if (!historyRows.length && !dropped) {
+      $("traceStatus").textContent = "No events yet. Ask a question to see the model requests and replies.";
+      return;
+    }
+    const latest = latestTurn == null ? "Agent history" : "Latest turn " + latestTurn;
+    $("traceStatus").textContent = [latest,latestStage,historyRows.length + " events",
+      dropped ? dropped + " older events dropped" : ""].filter(Boolean).join(" · ");
+  }
+  function latestTrace() {
+    const area = $("traceJSON");
+    const start = historyRows.findLast(r => r.node.className === "transcript") || historyRows[0];
+    if (start) area.scrollTop += start.node.getBoundingClientRect().top - area.getBoundingClientRect().top - 12;
+  }
+  function record(event, item = null) {
+    if (!traceOpen && event.type !== "error" && event.type !== "model") return;
+    const area = $("traceJSON");
+    if (!historyRows.length) {
+      area.textContent = "[";
+      tailBracket = document.createElement("span");
+      tailBracket.textContent = "\n]";
+    }
+    // Append one node per event instead of rewriting the reader's selection.
+    const node = document.createElement("span");
+    if (event.type === "transcript") node.className = "transcript";
+    const json = "  " + JSON.stringify(event,null,2).replaceAll("\n","\n  ");
+    node.textContent = (historyRows.length ? ",\n" : "\n") + json;
+    const size = new TextEncoder().encode(node.textContent).length;
+    historyRows.push({node,size,item});
+    historySize += size;
+    area.append(node,tailBracket);
+    if (event.type === "transcript") { latestTurn = event.turn; latestStage = ""; }
+    if (event.type === "trace" && event.kind === "request") latestStage = event.stage + " request";
+    while (traces.length > 64 || historyRows.length > 256 || historySize > 1024 * 1024) {
+      const oldest = historyRows.shift();
+      historySize -= oldest.size;
+      dropped++;
+      oldest.node.remove();
+      if (oldest.item) {
+        traces.shift();
+        removeThumbnail(oldest.item);
+        oldest.item.row.remove();
+      }
+      const first = historyRows[0]?.node;
+      if (first) first.textContent = first.textContent.slice(1);
+    }
+    $("clearTrace").hidden = false;
+    updateTraceStatus();
+  }
+  function removeThumbnail(item) {
+    for (const thumb of item.thumbnails.splice(0)) releaseThumbnail(thumb);
+  }
+  function releaseThumbnail(thumb) {
+    if (inspectingTrace === thumb) closeInspect();
+    thumb.img.removeAttribute("src");
+    thumb.button.onclick = null;
+    thumb.button.remove();
+  }
+  function clearTrace(revoke = false) {
+    cancelClick();
+    clearPoint();
+    markerFrames.clear();
+    if ($("traceDialog").open) $("traceDialog").close();
+    $("traceJSON").replaceChildren();
+    $("traceStatus").textContent = "";
+    historyRows.length = historySize = dropped = 0;
+    tailBracket = activeTurn = latestTurn = null;
+    latestStage = "";
+    for (const item of traces.splice(0)) {
+      removeThumbnail(item);
+      item.row.remove();
+    }
+    traceResponse = null;
+    if (revoke) traceOpen = false;
+    $("clearTrace").hidden = true;
+  }
+  function trimTraceImages() {
+    let remaining = client.traceImages;
+    for (let i = traces.length - 1; i >= 0; --i) {
+      const item = traces[i];
+      while (item.thumbnails.length > remaining) {
+        const old = item.thumbnails.shift();
+        releaseThumbnail(old);
+        item.info.textContent += " · Frame " + old.id + " expired";
+      }
+      remaining -= item.thumbnails.length;
+    }
+  }
+  function attachThumbnail(item, {id,jpeg}) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "trace-inspect";
+    button.textContent = "Inspect frame " + id;
+    const img = document.createElement("img");
+    img.dataset.frameId = String(id);
+    img.className = "trace-frame";
+    img.alt = "Frame " + id + " sent to the model";
+    img.src = "data:image/jpeg;base64," + jpeg;
+    const thumb = {id,img,button};
+    item.thumbnails.push(thumb);
+    button.append(img);
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      inspectingTrace = thumb;
+      $("inspectLabel").textContent = img.alt;
+      $("inspectPhoto").replaceChildren(img.cloneNode(true));
+      $("inspectView").showModal();
+    };
+    item.summary.append(button);
+  }
+  function traceImages(item, messages) {
+    if (!Array.isArray(messages)) return;
+    for (const message of messages) {
+      const parts = message?.type === "function_call_output" ? message.output : message?.content;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        const url = part?.type === "input_image" ? part.image_url : part?.image_url?.url;
+        const match = typeof url === "string" && /^\[image:(\d+)\]$/.exec(url);
+        if (!match) continue;
+        const still = markerFrames.get(Number(match[1]));
+        if (!still || still.turn !== activeTurn || still.traced) continue;
+        still.traced = true;
+        if (client.traceImages) attachThumbnail(item,still);
+        else item.info.textContent += " · Frame previews off";
+      }
+    }
+  }
+  function trace(msg) {
+    const {kind,stage,data} = msg;
+    if (!traceOpen) return;
+    if (stage !== "chat" || !data || typeof data !== "object" ||
+        !["request","response","tool_call","tool_result"].includes(kind)) {
+      record(msg);
+      return;
+    }
+    const chat = $("chat");
+    const follow = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 65;
+    const row = document.createElement("details");
+    row.className = "trace";
+    row.dataset.stage = stage;
+    row.dataset.kind = kind;
+    const summary = document.createElement("summary");
+    const title = document.createElement("strong");
+    const info = document.createElement("span");
+    const item = {row,summary,info,thumbnails:[]};
+    const event = {request:"Model input",response:"Model output",tool_call:"Tool call",tool_result:"Tool result"}[kind];
+    title.textContent = event;
+    summary.append(title,info);
+    const count = (list, noun) => list?.length === 1 ? "1 " + noun : (list?.length || 0) + " " + noun + "s";
+    const short = value => String(value ?? "").replace(/\s+/g," ").trim().slice(0,85);
+    if (kind === "request") {
+      const input = data.messages ?? data.input;
+      info.textContent = " · " + count(input,data.messages ? "message" : "item") + " · " + count(data.tools,"tool") + " offered";
+      traceImages(item,input);
+    } else if (kind === "tool_call") {
+      traceCalled = true;
+      const args = typeof data.arguments === "string" ? data.arguments : JSON.stringify(data.arguments);
+      info.textContent = " · " + short(data.name) + " " + short(args);
+    } else if (kind === "tool_result") {
+      info.textContent = " · " + short(data.tool) + " · " + short(data.status);
+    } else {
+      traceResponse = info;
+      const output = Array.isArray(data.output) ? data.output : [];
+      const content = data.content || output.flatMap(m => m.content || []).map(p => p.text).join("");
+      const calls = data.tool_calls ?? output.filter(m => m.type === "function_call");
+      if (content) info.textContent = " · " + short(content);
+      if (calls.length) {
+        traceCalled = true;
+        info.textContent += " · " + count(calls,"tool call");
+      }
+    }
+    const raw = document.createElement("pre");
+    raw.textContent = JSON.stringify(msg,null,2);
+    row.append(summary,raw);
+    $("blank").hidden = true;
+    chat.append(row);
+    traces.push(item);
+    record(msg,item);
+    trimTraceImages();
+    if (follow) chat.scrollTop = chat.scrollHeight;
+  }
+  function finishTrace() {
+    if (activeTurn != null && (answer || sampleEcho)) {
+      record({type:"assistant",turn:activeTurn,text:answer?.textContent ?? sampleEcho});
+    }
+    activeTurn = null;
+    trimMarkerFrames();
+    if (traceResponse && !traceCalled) traceResponse.textContent = " · No tool calls" + traceResponse.textContent;
+    traceResponse = null;
+    traceCalled = false;
+    traceOpen = false;
   }
   function transcript(text, final) {
     if (!text) {
@@ -104,12 +353,16 @@
   }
   const controls = new Map();
   const client = {inputGain:1, playbackGain:1, echoTail:400, noiseSuppression:true,
-    echoCancellation:true, autoGainControl:false, jpegQuality:.82};
+    echoCancellation:true, autoGainControl:false, jpegQuality:.82, maxImageEdge:1536, traceImages:2};
+  const visualTools = ["view_window","show_click","click"];
+  const enabled = tool => visualTools.includes(tool) && controls.get(tool + "_enabled")?.input.checked !== false;
+  const historyLimit = () => Number(controls.get("screenshot_history")?.input.value) || 0;
   const localFields = [
     ["inputGain","Input gain ×",0,4,.05], ["playbackGain","Playback gain ×",0,2,.05],
     ["echoTail","Echo tail (ms)",0,1600,10], ["noiseSuppression","Noise suppression"],
     ["echoCancellation","Echo cancellation"], ["autoGainControl","Automatic gain"],
-    ["jpegQuality","JPEG quality",.25,1,.01]
+    ["jpegQuality","JPEG quality",.25,1,.01], ["maxImageEdge","Max image edge (px)",512,1536,32],
+    ["traceImages","Keep frames in trace",0,8,1]
   ];
   let timer, outputGain, slot = "A", initial, saved = {}, drafts = {}, pending = 0;
   const storageKey = id => "realtime.voice.lab.v1." + id;
@@ -141,6 +394,8 @@
       if (browser) client[key] = input.type === "checkbox" ? input.checked : +input.value;
     });
     if (outputGain) outputGain.gain.value = client.playbackGain;
+    trimMarkerFrames();
+    trimTraceImages();
     $("echo").textContent = $("barge").checked ?
       "Mic stays on while speaking. Use headphones to prevent feedback." :
       "Mic pauses during playback and for " + client.echoTail + " ms after.";
@@ -195,7 +450,7 @@
         const section = document.createElement("section");
         box = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = group || "More settings";
+        summary.textContent = group === "Sampling" ? "Sampling · Qwen only" : group || "More settings";
         box.append(summary);
         section.append(box);
         $("tune").append(section);
@@ -227,12 +482,18 @@
       if (!Object.hasOwn(client, field.key)) knob(field,false);
     }
     for (const [key,label,min,max,step] of localFields) {
-      knob({key,label,min,max,step,group:"Browser controls",type:min == null ? "boolean" : "number"},true);
+      const group = ["jpegQuality","maxImageEdge","traceImages"].includes(key) ? "Screenshots" : "Browser controls";
+      knob({key,label,min,max,step,group,type:min == null ? "boolean" : "number"},true);
     }
-    const hint = document.createElement("small");
-    hint.className = "hint";
-    hint.textContent = "Noise suppression, echo cancellation and automatic gain apply on the next mic start. JPEG quality applies on the next capture.";
-    groups.get("Browser controls").append(hint);
+    for (const [group, text] of [
+      ["Browser controls","Noise suppression, echo cancellation and automatic gain apply on the next mic start."],
+      ["Screenshots","Images adapt to fit 360 KiB. Screenshot history controls how many previous turns include images in chat. Trace previews stay in this tab."]
+    ]) {
+      const hint = document.createElement("small");
+      hint.className = "hint";
+      hint.textContent = text;
+      groups.get(group).append(hint);
+    }
     apply({...msg.tuning, ...client});
     initial = snapshot();
     for (const id of ["A","B"]) {
@@ -421,15 +682,17 @@
   function encode(source, width, height) {
     if (!(width > 0 && height > 0)) throw Error();
     const canvas = document.createElement("canvas");
-    let scale = Math.min(1, 1536 / Math.max(width, height));
+    let scale = Math.min(1, client.maxImageEdge / Math.max(width, height));
+    let quality = client.jpegQuality;
     let jpeg;
     for (let attempt = 0; attempt < 10; attempt++) {
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
       canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
-      jpeg = canvas.toDataURL("image/jpeg", client.jpegQuality).split(",")[1];
+      jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
       if (jpeg && jpeg.length <= 360 * 1024 * 4 / 3) break;
-      scale *= .77;
+      if (quality > .55 && attempt < 2) quality = Math.max(.55, quality * .8);
+      else scale *= .77;
     }
     if (!jpeg || jpeg.length > 360 * 1024 * 4 / 3) throw Error();
     return jpeg;
@@ -438,7 +701,7 @@
     image = encode(source, width, height);
     $("thumb").src = "data:image/jpeg;base64," + image;
     $("imageReview").hidden = false;
-    $("imageLabel").textContent = "Local preview. Use once shares it for your next question.";
+    $("imageLabel").textContent = "Local preview. Attach to share this image with your next question. Screenshot history applies.";
     $("use").hidden = false;
     notice();
     refresh();
@@ -450,21 +713,23 @@
     return display;
   }
   function closeInspect() {
+    inspectingTrace = null;
     if ($("inspectView").open) $("inspectView").close();
     $("inspectPhoto").replaceChildren();
     $("inspectLabel").textContent = "";
   }
   function clearPoint() {
-    frame = null;
+    pendingMarker?.(false);
     try { window.voiceLabPointer?.(); } catch {}
     closeInspect();
     point?.remove();
     point = null;
   }
-  function stopShare() {
+  function stopShare(keepTrace = false) {
     const old = sharing;
+    disarmClicks();
     sharing = null;
-    clearPoint();
+    if (!keepTrace) clearTrace(true);
     if (!old) return;
     old.stream?.getTracks().forEach(track => {
       track.onended = track.onmute = track.onunmute = null;
@@ -489,8 +754,9 @@
       const surface = {monitor:"screen",window:"window",browser:"tab"}[track.getSettings?.().displaySurface] || "view";
       const status = () => {
         if (session !== sharing) return;
-        if (track.muted) clearPoint();
+        if (track.muted) clearTrace(true);
         $("shareStatus").textContent = track.muted ? "Sharing paused" : "Sharing " + surface + " on request";
+        refreshClicks();
       };
       track.onmute = track.onunmute = status;
       const video = session.video = document.createElement("video");
@@ -504,6 +770,7 @@
       if (track.readyState !== "live" || !send({type:"share",active:true})) throw Error();
       session.active = true;
       status();
+      refresh();
     } catch {
       if (sharing !== session) return;
       stopShare();
@@ -514,39 +781,163 @@
     return session?.active && sharing === session && session.track.readyState === "live" &&
       session.track.enabled && !session.track.muted && session.video.readyState >= 2;
   }
-  function requestedFrame(id) {
+  const clickHints = {
+    tool_disabled:"Enable Click in Tools first.",
+    sharing_not_enabled:"Waiting for a live share.",
+    monitor_required:"Share your entire screen instead of a tab or window.",
+    multiple_displays:"Clicks require a single display.",
+    display_changed:"The display changed. Share your entire screen again.",
+    helper_unavailable:"Reopen the lab from Open Voice Lab.command to connect the Mac helper.",
+    accessibility_denied:"Allow the app named by macOS under Privacy & Security → Device Control and Data Access, then select Allow clicks again.",
+    click_expired:"The request expired. Check the screen and try again.",
+    click_cancelled:"The click was cancelled.",
+    click_failed:"The Mac helper could not confirm the click. Check the screen before retrying."
+  };
+  function clickBlock(session) {
+    if (!enabled("click")) return "tool_disabled";
+    if (!connected() || !live(session)) return "sharing_not_enabled";
+    if (session.track.getSettings?.().displaySurface !== "monitor") return "monitor_required";
+    const screen = window.screen;
+    if (screen?.isExtended !== false) return "multiple_displays";
+    const {videoWidth:w,videoHeight:h} = session.video;
+    if (!(Math.abs((w/h) / (screen.width/screen.height) - 1) < .01)) return "display_changed";
+    if (typeof window.voiceLabClick !== "function" || typeof window.voiceLabClickStatus !== "function") return "helper_unavailable";
+    return "";
+  }
+  function cancelClick() {
+    postingClick?.abort();
+    postingClick = null;
+  }
+  function disarmClicks(error = "") {
+    cancelClick();
+    checkingClicks?.abort();
+    checkingClicks = null;
+    if (sharing) {
+      sharing.armed = null;
+      sharing.clickError = error;
+    }
+    $("allowClicks").checked = false;
+    $("sharing").dataset.armed = "false";
+  }
+  function refreshClicks() {
+    const block = clickBlock(sharing);
+    if (block && (sharing?.armed || checkingClicks)) disarmClicks();
+    const armed = !!sharing?.armed;
+    $("allowClicks").disabled = !!block || !!checkingClicks || switching;
+    $("allowClicks").checked = armed;
+    $("sharing").dataset.armed = String(armed);
+    const reason = clickHints[block || sharing?.clickError] || "Allow real mouse clicks for this share. macOS may ask for permission.";
+    const status = checkingClicks ? "Checking Mac access…" : armed ?
+      "Clicks on · The agent can click your Mac without further prompts." : "Clicks off · " + reason;
+    if ($("clickStatus").textContent !== status) $("clickStatus").textContent = status;
+  }
+  async function toggleClicks(event) {
+    const session = sharing;
+    const allow = event.isTrusted && event.target.checked && !event.target.disabled;
+    disarmClicks();
+    if (!allow || clickBlock(session)) return refreshClicks();
+    const check = checkingClicks = new AbortController();
+    refreshClicks();
+    let status;
+    try { status = await window.voiceLabClickStatus(check.signal); }
+    catch { status = "helper_unavailable"; }
+    if (check !== checkingClicks) return;
+    checkingClicks = null;
+    if (status === "ready" && !clickBlock(session)) session.armed = {};
+    else session.clickError = Object.hasOwn(clickHints,status) ? status : "helper_unavailable";
+    refreshClicks();
+  }
+  async function click({id,tool,frame_id,x,y}) {
+    if (!Number.isSafeInteger(id)) return;
+    const ws = socket;
+    const reply = error => {
+      if (socket === ws) send({type:"click_result",id,ok:!error,error});
+    };
+    if (tool !== "click" || ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return reply("invalid_arguments");
+    const session = sharing;
+    const block = clickBlock(session);
+    if (block) { refreshClicks(); return reply(block); }
+    if (!session.armed) return reply(session.clickError || "clicks_not_enabled");
+    if (switching || postingClick || activeTurn == null || turnStartedAt !== turnEpoch) return reply("click_cancelled");
+    const still = markerFrames.get(frame_id);
+    if (!still || still.turn !== activeTurn || still.session !== session || still.armed !== session.armed ||
+        session.latest !== frame_id || performance.now() - still.at > 12000) return reply("fresh_screenshot_required");
+    if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
+        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) {
+      disarmClicks("display_changed");
+      refreshClicks();
+      return reply("display_changed");
+    }
+    session.latest = null; // An attempted click consumes this frame.
+    const request = postingClick = new AbortController();
+    let status;
+    try { status = await window.voiceLabClick(x,y,request.signal); }
+    catch { status = "click_failed"; }
+    if (request !== postingClick) return reply("click_cancelled");
+    postingClick = null;
+    if (status === "posted") return reply();
+    const error = Object.hasOwn(clickHints,status) ? status : "click_failed";
+    disarmClicks(error);
+    refreshClicks();
+    reply(error);
+  }
+  function trimMarkerFrames() {
+    const current = activeTurn ?? ((latestTurn ?? 0) + 1);
+    const oldest = current - historyLimit();
+    for (const [id,still] of markerFrames) {
+      if (still.turn < oldest || still.turn > current || markerFrames.size > 8 ||
+          (still.session && !live(still.session))) markerFrames.delete(id);
+    }
+  }
+  function rememberFrame(still) {
+    markerFrames.set(still.id,{...still,turn:activeTurn,traced:false});
+    trimMarkerFrames();
+  }
+  function requestedFrame(id, tool = "view_window") {
     if (!Number.isSafeInteger(id)) return;
     clearPoint();
+    markerFrames.delete(id);
     const session = sharing;
-    if (live(session)) {
+    let captured;
+    if (activeTurn != null && enabled(tool) && live(session)) {
       const {video} = session;
       const width = video.videoWidth, height = video.videoHeight;
       try {
         const jpeg = encode(video,width,height);
-        if (live(session)) frame = {jpeg,session,width,height,at:performance.now()};
+        if (live(session)) {
+          session.latest = id;
+          captured = {jpeg,session,width,height,id,at:performance.now(),armed:session.armed,
+            screenWidth:window.screen.width,screenHeight:window.screen.height};
+        }
       } catch { notice("Couldn’t read the shared view. Try sharing it again.", true); }
     }
-    send({type:"frame",id,image:frame?.jpeg || ""});
+    if (send({type:"frame",id,image:captured?.jpeg || ""}) && captured) rememberFrame(captured);
   }
   function matchesScreen(still) {
-    if (!live(still.session) || performance.now() - still.at > 4000) return false;
+    if (still.turn !== activeTurn || !live(still.session) || performance.now() - still.at > 4000) return false;
     const {track,video} = still.session;
     if (track.getSettings?.().displaySurface !== "monitor" || window.screen?.isExtended !== false) return false;
     return video.videoWidth === still.width && video.videoHeight === still.height &&
       Math.abs((still.width / still.height) / (window.screen.width / window.screen.height) - 1) < .01;
   }
-  function showClick({x,y,label}) {
-    const still = frame;
-    if (!still || (still.session && !live(still.session)) ||
-        ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return;
-    frame = null;
+  function showClick({id,frame_id,x,y,label,tool = "show_click"}) {
+    clearPoint();
+    const done = pendingMarker = ok => {
+      if (pendingMarker !== done) return;
+      pendingMarker = null;
+      if (Number.isSafeInteger(id)) send({type:"marker_result",id,ok});
+    };
+    trimMarkerFrames();
+    const still = markerFrames.get(frame_id);
+    if (!still || activeTurn == null || tool !== "show_click" || !enabled(tool) ||
+        ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return done(false);
     const card = point = document.createElement("figure");
     card.className = "point-preview";
+    card.dataset.frameId = String(frame_id);
     const photo = document.createElement("div");
     photo.className = "point-photo";
     const img = document.createElement("img");
     img.alt = "Frozen view with a location marked by the agent";
-    img.src = "data:image/jpeg;base64," + still.jpeg;
     const ring = document.createElement("span");
     ring.className = "point-ring";
     ring.style.left = x / 10 + "%";
@@ -573,10 +964,17 @@
     card.append(photo,caption);
     $("blank").hidden = true;
     $("chat").append(card);
-    img.onload = () => { if (point === card) $("chat").scrollTop = $("chat").scrollHeight; };
-    if (matchesScreen(still)) {
-      try { window.voiceLabPointer?.(x,y); } catch {}
-    }
+    img.onload = () => {
+      if (point !== card) return;
+      if (!enabled(tool) || markerFrames.get(frame_id) !== still) return clearPoint();
+      $("chat").scrollTop = $("chat").scrollHeight;
+      done(true);
+      if (matchesScreen(still)) {
+        try { window.voiceLabPointer?.(x,y); } catch {}
+      }
+    };
+    img.onerror = () => { if (point === card) clearPoint(); };
+    img.src = "data:image/jpeg;base64," + still.jpeg;
   }
   async function capture() {
     if (!connected() || sharing || image || capturing) return;
@@ -604,7 +1002,7 @@
     } finally { if (epoch === imageEpoch) { closeCapture(); refresh(); } }
   }
   async function upload(file) {
-    if (!file || image || !connected() || sharing || capturing) return;
+    if (!file || image || !connected() || switching || sharing || capturing) return;
     const epoch = ++imageEpoch;
     capturing = true;
     refresh();
@@ -619,11 +1017,12 @@
   function markQueued() {
     queued = true;
     $("use").hidden = true;
-    $("imageLabel").textContent = "Shared for the next question only.";
+    $("imageLabel").textContent = "Attached to the next question. Screenshot history applies.";
     refresh();
   }
   function stop() {
     turnEpoch++;
+    turnBusy = false;
     stopShare();
     send({type:"stop"});
     allowAudio = false;
@@ -639,16 +1038,18 @@
   }
   async function submit(type, field) {
     const text = field.value.trim();
-    if (!text || !connected()) return;
+    if (!text || !connected() || switching) return;
     const epoch = ++turnEpoch;
+    cancelClick();
     clearPoint();
     try { await unlockAudio(); } catch { notice("Playback unavailable. Check your browser’s audio settings.", true); }
-    if (epoch !== turnEpoch || !connected() || (type === "text" && image && queued !== true)) return;
+    if (epoch !== turnEpoch || !connected() || switching || (type === "text" && image && queued !== true)) return;
     allowAudio = true;
     answer = null;
     notice();
     if (timer) flush();
     if (!send({type, text})) return;
+    turnBusy = true;
     pendingSample = type === "sample" ? {text, voice: $("voice").value} : null;
     if (type === "text") field.value = "";
     refresh();
@@ -658,14 +1059,43 @@
     switch (msg.type) {
       case "ready":
         ready = true;
+        effective = msg.tuning || {};
         tools = msg.tools === true;
         $("connection").textContent = "Connected";
         $("connection").classList.add("ready");
-        $("models").textContent = [msg.asr, msg.model, msg.tts].filter(Boolean).join("  ·  ");
+        asr = msg.asr;
+        tts = msg.tts;
+        switching = turnBusy = false;
+        $("modelChoice").hidden = $("modelHint").hidden = !Array.isArray(msg.models);
+        $("chatModel").replaceChildren(...(msg.models || []).map(id =>
+          new Option(onPrime(id) ? "Prime GPU · " + id.slice(5) : "OpenAI · " + id, id)));
         voices(msg.voices);
         tune(msg);
+        displayModel(msg.model || "");
+        break;
+      case "model":
+        switching = false;
+        if (msg.error) {
+          notice(msg.error,true);
+          refresh();
+          break;
+        }
+        turnEpoch++;
+        silence();
+        clearPoint();
+        markerFrames.clear();
+        stopShare(true);
+        discard(false);
+        transcript("",false);
+        resetTimings();
+        $("waiting").textContent = "Waiting for a turn";
+        notice();
+        displayModel(msg.model);
+        record(msg);
+        entry("note","New conversation",chatModel + " · No earlier messages or images carried over. Sharing is off.");
         break;
       case "settings":
+        effective = msg.tuning || {};
         pending = Math.max(0, pending - 1);
         if (!timer && !pending) {
           const response = {...msg.tuning};
@@ -680,7 +1110,19 @@
         refresh();
         break;
       case "partial": transcript(text, false); break;
+      case "trace": trace(msg); break;
       case "transcript":
+        cancelClick();
+        turnStartedAt = turnEpoch;
+        turnBusy = true;
+        refresh();
+        traceOpen = true;
+        activeTurn = Number.isSafeInteger(msg.turn) ? msg.turn : (latestTurn ?? 0) + 1;
+        trimMarkerFrames();
+        record({type:"transcript",turn:activeTurn,source:msg.source,text});
+        record(traceContext());
+        traceResponse = null;
+        traceCalled = false;
         answer = null;
         if (!finalWait) resetTimings();
         finalWait = false;
@@ -700,19 +1142,40 @@
         if (follow) chat.scrollTop = chat.scrollHeight;
         break;
       }
-      case "answer_done": frame = answer = sampleEcho = null; break;
+      case "answer_done":
+        cancelClick();
+        turnBusy = false;
+        finishTrace();
+        answer = sampleEcho = null;
+        refresh();
+        break;
       case "metrics": metrics(msg.values); break;
       case "error": case "note":
-        if (msg.type === "error" && queued === "sending") discard();
+        if (msg.type === "error") {
+          if (activeTurn == null) turnBusy = false;
+          refresh();
+          const safe = text.replace(/(?:Bearer\s+|sk-)[^\s"']+|[a-f0-9]{64}/gi,"[redacted]");
+          record({type:"error",turn:activeTurn,text:safe});
+          if (queued === "sending") discard();
+        }
         entry(msg.type, msg.type === "error" ? "Error" : "Session", text);
         break;
-      case "clear": clearPoint(); silence(true); answer = null; break;
-      case "view_window": requestedFrame(msg.id); break;
+      case "clear":
+        cancelClick();
+        turnBusy = false;
+        if (activeTurn != null) {
+          record({type:"interrupted",turn:activeTurn,text:answer?.textContent ?? ""});
+          for (const [id,still] of markerFrames) if (still.turn === activeTurn) markerFrames.delete(id);
+          activeTurn = null;
+        }
+        clearPoint(); silence(true); answer = null; refresh(); break;
+      case "view_window": requestedFrame(msg.id,msg.tool); break;
       case "show_click": showClick(msg); break;
+      case "click": click(msg); break;
       case "image":
         if (msg.active === false && queued === true) {
           clearPoint();
-          frame = {jpeg:image};
+          if (activeTurn != null) rememberFrame({id:activeTurn,jpeg:image});
           discard(false);
         }
         else if (msg.active && queued === "sending") markQueued();
@@ -746,6 +1209,7 @@
     ws.onclose = () => {
       if (ws !== socket) return;
       ready = false;
+      switching = false;
       $("connection").textContent = "Disconnected";
       $("connection").classList.remove("ready");
       $("reconnect").hidden = false;
@@ -756,6 +1220,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     voices(defaults);
     $("mic").onclick = () => stream ? mute() : startMic();
+    $("chatModel").onchange = selectModel;
     $("stop").onclick = stop;
     $("reconnect").onclick = connect;
     for (const id of ["barge", "voice"]) $(id).oninput = settings;
@@ -787,7 +1252,18 @@
     };
     $("capture").onclick = capture;
     $("share").onclick = startShare;
-    $("stopShare").onclick = stopShare;
+    $("allowClicks").onchange = toggleClicks;
+    window.screen?.addEventListener?.("change",refreshClicks);
+    $("stopShare").onclick = () => stopShare();
+    $("clearTrace").onclick = () => clearTrace();
+    $("rawTrace").onclick = () => {
+      if (!historyRows.length) $("traceJSON").textContent = "[]";
+      updateTraceStatus();
+      $("traceDialog").showModal();
+      latestTrace();
+    };
+    $("traceLatest").onclick = latestTrace;
+    $("closeTrace").onclick = () => $("traceDialog").close();
     $("closePreview").onclick = closeInspect;
     $("upload").onclick = () => $("file").click();
     $("file").onchange = e => { upload(e.target.files[0]); e.target.value = ""; };

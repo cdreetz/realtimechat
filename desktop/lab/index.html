@@ -53,7 +53,20 @@ article>section{padding:18px 22px;border-bottom:1px solid var(--line)}
 h1,h2,p{margin:0}
 h1{font-size:22px;letter-spacing:-.6px;line-height:1.2}
 h2{font-size:15px;letter-spacing:-.2px}
-#models{margin-top:6px;overflow-wrap:anywhere}
+#traceTools{flex-wrap:wrap;gap:7px;margin-top:6px}
+#traceTools .cluster{flex-wrap:wrap;gap:7px}
+#models{display:block;overflow-wrap:anywhere;margin-top:4px}
+#traceTools label{color:var(--dim);font-size:13px;min-width:0}
+#chatModel{flex:0 1 auto;padding:6px 9px;font-size:13px;font-weight:560}
+#modelHint{overflow-wrap:anywhere}
+#rawTrace{background:var(--wash);color:var(--green);border-color:transparent}
+#clearTrace{font-size:12px}
+#traceDialog{width:min(950px,96vw);max-width:96vw;padding:16px;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:16px}
+#traceDialog::backdrop{background:#041b19ac}
+#traceDialog>.row{flex-wrap:wrap}
+#traceStatus{display:block;margin:5px 0 12px}
+#traceJSON{margin:0;max-height:68vh;overflow:auto;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;user-select:text;font:13px/1.5 ui-monospace,monospace;background:var(--soft);padding:12px}
+#traceJSON .transcript{color:var(--green);font-weight:600}
 #playing{font-size:13px;color:var(--green)}
 #chat{flex:1;overflow:auto;padding:20px 22px;display:flex;flex-direction:column;gap:19px;overscroll-behavior:contain}
 #blank{margin:auto;max-width:360px;text-align:center;padding:20px 0}
@@ -66,6 +79,15 @@ h2{font-size:15px;letter-spacing:-.2px}
 .entry.error,.entry.error b,#notice[data-kind=error]{color:var(--danger)}
 .entry.note,.entry.sample,.entry.partial{color:var(--dim);font-size:14px}
 .entry.partial{font-style:italic}
+.trace{border:1px solid var(--line);background:var(--soft);border-radius:9px;flex:none;min-width:0}
+.trace+.trace{margin-top:-14px}
+.trace>summary{padding:7px 11px;color:var(--dim);font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+.trace[open]>summary{margin:0;border-bottom:1px solid var(--line)}
+.trace>summary strong{color:var(--text);font-weight:600}
+.trace[data-kind^="tool"]>summary strong{color:var(--green)}
+.trace pre{margin:0;padding:10px 13px;max-height:340px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
+.trace-inspect{margin-left:10px;padding:3px 7px 3px 3px;vertical-align:middle;font-size:12px;border-radius:7px;color:var(--green)}
+.trace-frame{width:64px;height:38px;object-fit:contain;border-radius:4px;background:var(--soft)}
 #notice{font-size:13px;color:var(--dim);padding:8px 20px;background:var(--soft);overflow-wrap:anywhere}
 #composer{padding:12px;border-radius:14px;border:1px solid var(--line);margin:0 14px 14px}
 #composer:focus-within{border-color:var(--green)}
@@ -78,6 +100,9 @@ textarea{width:100%;border:none;padding:4px 5px;resize:vertical;min-height:42px;
 #share{background:var(--wash);color:var(--green);border-color:transparent}
 #sharing{padding:7px 10px;margin:0 0 8px;background:var(--wash);border-radius:9px;color:var(--green);font-size:13px}
 #shareStatus{flex:1;min-width:145px}
+#sharing label{display:flex;align-items:center;gap:6px;font-weight:600}
+#sharing[data-armed=true]{background:var(--danger-bg);color:var(--danger)}
+#clickStatus{width:100%;font-size:12px;line-height:1.3}
 #shareInfo{margin:8px 2px 0;font-size:12px}
 .point-preview{margin:0;width:min(100%,475px);padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
 .point-preview .row{margin-top:10px;flex-wrap:wrap}
@@ -145,7 +170,18 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
 </header>
 <main>
   <article id="surface">
-    <section><div class="row"><h1 id="status" aria-live="polite">Connecting</h1><span id="playing" hidden>Playing audio</span></div><p id="models"></p></section>
+    <section><div class="row"><h1 id="status" aria-live="polite">Connecting</h1><span id="playing" hidden>Playing audio</span></div>
+      <p id="models"></p>
+      <div class="row" id="traceTools">
+        <label class="cluster" id="modelChoice" hidden>Chat model
+          <select id="chatModel" aria-describedby="modelHint" disabled></select>
+        </label>
+        <div class="cluster">
+        <button class="slim" id="rawTrace" aria-haspopup="dialog" aria-controls="traceDialog">Raw trace</button>
+        <button class="link" id="clearTrace" hidden>Clear trace</button>
+      </div></div>
+      <small class="hint" id="modelHint" role="status" hidden></small>
+    </section>
     <div id="chat" role="log" aria-label="Conversation">
       <div id="blank">
         <svg width="62" height="36" class="mark" viewBox="0 0 62 36" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M4 16v4M11 11v14M18 4v28M25 13v10M32 8v20M39 3v30M46 10v16M53 15v6M60 17v2"/></svg>
@@ -156,11 +192,13 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
     <form id="composer">
       <div id="sharing" class="row" hidden>
         <span id="shareStatus" role="status"></span>
+        <label><input id="allowClicks" type="checkbox" autocomplete="off" aria-describedby="clickStatus" disabled>Allow clicks</label>
         <button type="button" id="stopShare" class="slim negative">Stop sharing</button>
+        <span id="clickStatus" role="status"></span>
       </div>
       <div id="imageReview" hidden>
         <img id="thumb" alt="Image for review"><small id="imageLabel">Review before sharing.</small>
-        <button type="button" id="use" class="slim primary">Use once</button>
+        <button type="button" id="use" class="slim primary">Attach</button>
         <button type="button" id="discard" class="slim">Discard</button>
       </div>
       <textarea id="question" rows="2" maxlength="2000" aria-label="Your question" placeholder="Ask anything…" disabled></textarea>
@@ -173,7 +211,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
         </div>
         <button type="submit" id="send" class="primary" disabled>Send</button>
       </div>
-      <small id="shareInfo" class="hint" hidden>Share a tab, window or screen. Video stays local. Only frames the agent requests go to your private sandbox.</small>
+      <small id="shareInfo" class="hint" hidden>Only requested frames go to the model. Share your entire screen to allow real clicks. Show Click only points.</small>
     </form>
   </article>
   <aside aria-label="Voice settings and timing">
@@ -207,7 +245,16 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
     </section>
   </aside>
 </main>
-<p class="privacy">Audio, messages and shared images go to your private Prime sandbox. The agent can point things out. It can’t click or move your pointer.</p>
+<p class="privacy">Audio stays on your private Prime sandbox. With an OpenAI model selected, Prime also sends new text and images to OpenAI. Real clicks start off for every share.</p>
+<dialog id="traceDialog" aria-labelledby="traceHeading">
+  <div class="row">
+    <h2 id="traceHeading">Raw trace</h2>
+    <div class="cluster"><button id="traceLatest" class="slim">Latest turn</button><button id="closeTrace" class="slim" autofocus>Close</button></div>
+  </div>
+  <small id="traceStatus"></small>
+  <pre id="traceJSON" tabindex="0" aria-label="Chronological JSON events"></pre>
+  <small class="hint">This tab only. Images appear as placeholders. Select text to copy.</small>
+</dialog>
 <dialog id="inspectView" aria-labelledby="inspectLabel">
   <div class="row"><span id="inspectLabel" class="point-label"></span><button id="closePreview" class="slim">Close</button></div>
   <div id="inspectPhoto"></div>

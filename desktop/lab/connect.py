@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shlex
 import signal
 import socket
 import subprocess
 import sys
 from threading import Thread
+import time
 
 # Share the Mac launcher's SSH lifetime checks and cleanup, not its app launcher.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging" / "macos"))
@@ -23,7 +25,7 @@ TARGET = Path(__file__).resolve().parents[1] / "target"
 
 
 class MarkerHandler(BaseHTTPRequestHandler):
-    """A foreground launcher's one local operation. No input event support."""
+    """A foreground launcher's loopback display helper, one operation at a time."""
 
     def setup(self):
         self.request.settimeout(1)
@@ -32,38 +34,68 @@ class MarkerHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def reply(self, status):
+        self.send_response(200 if status else 204)
+        self.send_header("Access-Control-Allow-Origin", self.server.origin)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(status)))
+        self.end_headers()
+        if status:
+            self.wfile.write(status)
+
     def do_POST(self):
         server = self.server
         length = self.headers.get("Content-Length", "")
-        if (self.path != "/mark" or self.headers.get("Origin") != server.origin
+        if (self.path not in ("/mark", "/click") or self.headers.get("Origin") != server.origin
                 or self.headers.get("Host") != f"{HOST}:{server.server_port}"
                 or self.headers.get_content_type() != "text/plain"
-                or not re.fullmatch("[0-9]{1,2}", length)):
+                or "Transfer-Encoding" in self.headers or not re.fullmatch("[0-9]{1,2}", length)):
             return self.send_error(403)
         body = self.rfile.read(int(length))
-        match = re.fullmatch(rb"([a-f0-9]{64}) ([0-9]{1,10}) (hide|(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000))", body)
-        if not match or not secrets.compare_digest(match[1], server.key):
+        match = re.fullmatch(rb"([a-f0-9]{64}) ([0-9]{16}) (hide|status|authorize|(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000))", body)
+        if (not match or not secrets.compare_digest(match[1], server.key)
+                or (self.path == "/mark" and match[3] in (b"status", b"authorize"))
+                or (self.path == "/click" and match[3] == b"hide")):
             return self.send_error(403)
-        # A delayed network request cannot bring back a revoked mark.
-        if int(match[2]) > server.last:
-            server.last = int(match[2])
-            try:
-                server.sink.write(match[3] + b"\n")
-                server.sink.flush()
-            except (OSError, ValueError):
-                return self.send_error(503)
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", server.origin)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
+        # Wall-clock sequence numbers survive lab reloads. Never resend clicks,
+        # even if the helper's acknowledgement didn't reach the browser.
+        stamp = int(match[2])
+        age = time.time_ns() // 1000 - stamp
+        if stamp <= server.last or age < -1000 or age > 300_000:
+            return self.reply(b"click_expired")
+        server.last = stamp
+        native = self.path == "/click"
+        command = match[3]
+        if native:
+            if select.select([self.connection], [], [], 0)[0]:
+                return self.reply(b"click_cancelled")
+            command = (command + b" " + match[2] if command in (b"status", b"authorize")
+                       else b"click " + match[2] + b" " + command)
+        try:
+            server.sink.write(command + b"\n")
+            server.sink.flush()
+            if not native:
+                return self.reply(b"")
+            # A stale reply after a timeout must never confirm a later click.
+            if select.select([server.acks], [], [], 0.6)[0]:
+                stamp_back, _, code = os.read(server.acks.fileno(), 96).strip().partition(b" ")
+                if stamp_back == match[2] and code in (
+                        b"posted", b"ready", b"accessibility_denied", b"multiple_displays",
+                        b"click_expired", b"click_failed"):
+                    return self.reply(code)
+        except (OSError, ValueError):
+            pass
+        self.reply(b"helper_unavailable")
 
 
-def marker_endpoint(cleanup, port, sink):
+def marker_endpoint(cleanup, port, sink, acks):
     server = cleanup.enter_context(HTTPServer((HOST, 0), MarkerHandler))
     server.origin = f"http://{HOST}:{port}"
     server.key = secrets.token_hex(32).encode()
     server.last = 0
     server.sink = sink
+    server.acks = acks
     Thread(target=server.serve_forever, daemon=True).start()
     cleanup.callback(server.shutdown)
     return b"." + str(server.server_port).encode() + b"." + server.key
@@ -75,9 +107,18 @@ def pointer(cleanup, port):
         return b""
     try:
         child = cleanup.enter_context(subprocess.Popen(
-            [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL))
-        return marker_endpoint(cleanup, port, child.stdin)
+            [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env={}))
+        # Query this exact helper process without opening any system dialog.
+        stamp = str(time.time_ns() // 1000).encode()
+        child.stdin.write(b"status " + stamp + b"\n")
+        child.stdin.flush()
+        if select.select([child.stdout], [], [], 1.5)[0]:
+            reply = os.read(child.stdout.fileno(), 96)
+            for state in (b"ready", b"accessibility_denied", b"multiple_displays"):
+                if reply.strip() == stamp + b" " + state:
+                    print("Mac click permission check", state.decode(), flush=True)
+        return marker_endpoint(cleanup, port, child.stdin, child.stdout)
     except OSError:
         print("Using in-page markers only.", flush=True)
         return b""
