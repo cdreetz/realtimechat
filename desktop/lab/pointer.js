@@ -31,10 +31,13 @@
     const cancel = new AbortController();
     const abort = () => cancel.abort();
     signal?.addEventListener("abort",abort,{once:true});
-    const timer = setTimeout(abort, 900);
+    // Permission checks can relaunch the helper after a macOS permission
+    // change. Real clicks always retain the original short timeout.
+    const timer = setTimeout(abort, line === "authorize" ? 3500 : 900);
     try {
       const response = await post("/click", line, cancel.signal);
       const status = response.ok && await response.text();
+      if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== "VoiceLabClicks") return "old_launcher";
       if (status === (line === "authorize" ? "ready" : "posted")) return status;
       if (["accessibility_denied","multiple_displays","click_expired","click_cancelled",
            "click_failed"].includes(status)) return status;

@@ -60,6 +60,8 @@ private func permission() -> String {
     return CGPreflightPostEventAccess() ? "ready" : "accessibility_denied"
 }
 
+private let clickHelperID = "com.cdreetz.VoiceLabClicks"
+
 private func postClick(_ stamp: Int64, _ x: Int, _ y: Int) -> String {
     guard fresh(stamp) else { return "click_expired" }
     let access = permission()
@@ -92,6 +94,7 @@ private final class Marker: NSPanel {
 
     private let ink = CALayer()
     private let pulse = CALayer()
+    private var accessChecked = false
 
     init() {
         let rect = CGRect(x: 0, y: 0, width: 96, height: 96)
@@ -147,15 +150,22 @@ private final class Marker: NSPanel {
             reply(stamp, permission())
             return
         case let .authorize(stamp):
+            guard fresh(stamp) else { reply(stamp, "click_expired"); return }
             let state = permission()
+            accessChecked = state == "ready"
             reply(stamp, state)
-            // Only a user toggle in the browser asks macOS for permission.
-            // Don't queue any mouse input behind the native dialog.
-            if state == "accessibility_denied" && fresh(stamp) {
-                _ = CGRequestPostEventAccess()
+            if state == "accessibility_denied" {
+                // Only a deliberate user toggle in the browser reaches this path.
+                // Reveal the exact app that needs permission, even if macOS
+                // has suppressed its one-time access dialog.
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(settings)
+                }
             }
             return
         case let .click(stamp, x, y):
+            guard accessChecked else { reply(stamp, "click_failed"); return }
             hideMarker()
             reply(stamp, postClick(stamp, x, y))
             return
@@ -221,9 +231,15 @@ if CommandLine.arguments.dropFirst() == ["--self-test"] {
     selfTest()
 } else if CommandLine.arguments.dropFirst() == ["--check-access"] {
     print(permission())
-} else if CommandLine.arguments.count == 1 {
+} else if CommandLine.arguments.dropFirst() == ["--bridge"],
+          Bundle.main.bundleIdentifier == clickHelperID,
+          isatty(STDIN_FILENO) == 0, isatty(STDOUT_FILENO) == 0 {
     let app = NSApplication.shared
-    guard app.setActivationPolicy(.accessory) else { exit(1) }
+    // LSUIElement already starts this bundle as an accessory. AppKit can
+    // return false when asked to transition to the policy it already has.
+    if app.activationPolicy() != .accessory {
+        _ = app.setActivationPolicy(.accessory)
+    }
     let marker = Marker()
     DispatchQueue.global(qos: .userInitiated).async {
         while let line = readLine() {
@@ -233,6 +249,13 @@ if CommandLine.arguments.dropFirst() == ["--self-test"] {
         DispatchQueue.main.async { NSApp.terminate(nil) }
     }
     app.run()
+} else if CommandLine.arguments.count == 1 && Bundle.main.bundleIdentifier == clickHelperID {
+    // Double-clicking the helper never starts an input session.
+    if permission() == "accessibility_denied",
+       let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        NSWorkspace.shared.open(settings)
+    }
 } else {
     exit(2)
 }

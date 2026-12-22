@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import os
 from pathlib import Path
 import runpy
+import sys
 import time
 import unittest
 
@@ -21,7 +22,13 @@ class PointerBridge(unittest.TestCase):
         self.commands = []
         self.status = b"posted"
         self.stale = False
-        endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks)
+        self.restarts = 0
+
+        def restart():
+            self.restarts += 1
+            return self, acks
+
+        endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart)
         _, port, self.key = endpoint.split(b".")
         self.port = int(port)
 
@@ -42,6 +49,8 @@ class PointerBridge(unittest.TestCase):
         try:
             conn.request("POST", path, body=data, headers={"Content-Type": "text/plain", "Origin": origin})
             reply = conn.getresponse()
+            if reply.status in (200, 204):
+                self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), "VoiceLabClicks")
             return reply.status, reply.read()
         finally:
             conn.close()
@@ -71,6 +80,41 @@ class PointerBridge(unittest.TestCase):
         self.key = b"0" * 64
         self.assertEqual(self.send(b"1 2")[0], 403)
         self.assertEqual(self.commands, [])
+
+    def test_only_new_consent_restarts_after_denial(self):
+        self.status = b"accessibility_denied"
+        self.assertEqual(self.send(b"authorize"), (200, self.status))
+        self.assertEqual(self.send(b"500 500"), (200, self.status))
+        self.assertEqual(self.restarts, 0)
+        self.status = b"ready"
+        self.assertEqual(self.send(b"authorize"), (200, b"ready"))
+        self.assertEqual(self.restarts, 1)
+        self.assertEqual([command.split()[0] for command in self.commands],
+                         [b"authorize", b"click", b"authorize"])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and bridge["CLICK_APP"].is_dir(),
+                     "Requires the installed Voice Lab Clicks app")
+class InstalledHelper(unittest.TestCase):
+    def test_non_interactive_permission_check(self):
+        # Exercise Launch Services, the real pipes and the browser HTTP path.
+        # Never ask for authorization, open Settings or post a mouse event.
+        with ExitStack() as cleanup:
+            endpoint = bridge["pointer"](cleanup, 48123)
+            self.assertTrue(endpoint)
+            _, port, key = endpoint.split(b".")
+            for _ in range(2):
+                conn = HTTPConnection("127.0.0.1", int(port), timeout=2)
+                try:
+                    body = key + f" {time.time_ns() // 1000} status".encode()
+                    conn.request("POST", "/click", body=body, headers={
+                        "Content-Type": "text/plain", "Origin": "http://127.0.0.1:48123"})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), "VoiceLabClicks")
+                    self.assertEqual(reply.status, 200)
+                    self.assertIn(reply.read(), (b"ready", b"accessibility_denied", b"multiple_displays"))
+                finally:
+                    conn.close()
 
 
 if __name__ == "__main__":

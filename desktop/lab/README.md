@@ -47,8 +47,13 @@ their own calls. An answer without a screenshot may be mistaken. Check
 - **Click** sends one real left mouse click. Both coordinate tools take
   integers from 0 to 1000 starting at the upper left. Select **Share view**
   and share your entire screen, then enable **Allow clicks** for that share.
-  If macOS requests permission, approve the named launcher and retry the
-  checkbox. While enabled, the model can click without additional prompts.
+  Chrome supplies the shared screen. The local **Voice Lab Clicks.app**
+  helper sends mouse events. If access is denied, the helper reveals its
+  location in Finder and opens System Settings. Under **Device Control and
+  Data Access**, use **+** to add `~/Applications/Voice Lab Clicks.app`,
+  enable it, then check **Allow clicks** again in that tab. The next attempt
+  rechecks access in a fresh helper process. No lab restart is required.
+  While enabled, the model can click without additional prompts.
   Use **Stop sharing** to revoke control.
 - Real input requires a single display and a fresh screenshot from the current
   turn. A click consumes that frame. An upload, tab, window or expired frame
@@ -135,6 +140,11 @@ python3 -B lab/install_client.py
 ~/Applications/Open\ Voice\ Lab.command
 ```
 
+The installer leaves an identical installed helper untouched. Changing this
+locally signed binary can invalidate the macOS grant. Browser and server
+changes alone do not require a helper rebuild. When upgrading from the old
+command-line helper, use the new tab opened by the updated launcher once.
+
 ## Checks
 
 Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
@@ -152,6 +162,8 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
   display in Chromium. No real mouse events are sent by these checks.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
+  On a Mac with the helper installed it also checks native permission twice
+  without showing a dialog or sending any mouse events.
 - `lab/check.py` tests synthetic mic input, speech, images and reloading.
 - `lab/tools_check.py` checks tool discovery and missing share errors.
 - `lab/overlap_check.py` evaluates marker positions on an occluded window.

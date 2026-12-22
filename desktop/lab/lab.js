@@ -831,8 +831,9 @@
     monitor_required:"Share your entire screen instead of a tab or window.",
     multiple_displays:"Clicks require a single display.",
     display_changed:"The display changed. Share your entire screen again.",
-    helper_unavailable:"Reopen the lab from Open Voice Lab.command to connect the Mac helper.",
-    accessibility_denied:"Allow the app named by macOS under Privacy & Security → Device Control and Data Access, then select Allow clicks again.",
+    helper_unavailable:"Open ~/Applications/Open Voice Lab.command to connect Voice Lab Clicks.app.",
+    old_launcher:"This tab uses the old Mac helper. Open ~/Applications/Open Voice Lab.command and use the new tab.",
+    accessibility_denied:"In Device Control and Data Access, add ~/Applications/Voice Lab Clicks.app with + and turn it on. Then check Allow clicks again.",
     click_expired:"The request expired. Check the screen and try again.",
     click_cancelled:"The click was cancelled.",
     click_failed:"The Mac helper could not confirm the click. Check the screen before retrying."
@@ -870,7 +871,7 @@
     $("allowClicks").disabled = !!block || !!checkingClicks || switching;
     $("allowClicks").checked = armed;
     $("sharing").dataset.armed = String(armed);
-    const reason = clickHints[block || sharing?.clickError] || "Allow real mouse clicks for this share. macOS may ask for permission.";
+    const reason = clickHints[block || sharing?.clickError] || "Allow Voice Lab Clicks.app to click your Mac during this share.";
     const status = checkingClicks ? "Checking Mac access…" : armed ?
       "Clicks on · The agent can click your Mac without further prompts." : "Clicks off · " + reason;
     if ($("clickStatus").textContent !== status) $("clickStatus").textContent = status;

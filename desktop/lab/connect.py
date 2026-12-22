@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 import time
 
@@ -22,6 +23,7 @@ import connect as transport
 HOST = "127.0.0.1"
 PRIME = Path.home() / ".local" / "bin" / "prime"
 TARGET = Path(__file__).resolve().parents[1] / "target"
+CLICK_APP = Path.home() / "Applications/Voice Lab Clicks.app"
 
 
 class MarkerHandler(BaseHTTPRequestHandler):
@@ -37,6 +39,8 @@ class MarkerHandler(BaseHTTPRequestHandler):
     def reply(self, status):
         self.send_response(200 if status else 204)
         self.send_header("Access-Control-Allow-Origin", self.server.origin)
+        self.send_header("Access-Control-Expose-Headers", "X-Voice-Lab-Helper")
+        self.send_header("X-Voice-Lab-Helper", "VoiceLabClicks")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(status)))
@@ -67,12 +71,23 @@ class MarkerHandler(BaseHTTPRequestHandler):
         server.last = stamp
         native = self.path == "/click"
         command = match[3]
+        stamp_out = match[2]
         if native:
             if select.select([self.connection], [], [], 0)[0]:
                 return self.reply(b"click_cancelled")
-            command = (command + b" " + match[2] if command in (b"status", b"authorize")
-                       else b"click " + match[2] + b" " + command)
         try:
+            # macOS can invalidate an existing process when the user changes
+            # a grant. Only a new, deliberate opt-in may reopen it. Never
+            # retry a mouse event or refresh its timestamp.
+            if command == b"authorize" and server.restart is not None and (
+                    server.denied or select.select([server.acks], [], [], 0)[0]):
+                server.sink, server.acks = server.restart()
+                if select.select([self.connection], [], [], 0)[0]:
+                    return self.reply(b"click_cancelled")
+                stamp_out = str(time.time_ns() // 1000).encode()
+            if native:
+                command = (command + b" " + stamp_out if command in (b"status", b"authorize")
+                           else b"click " + stamp_out + b" " + command)
             server.sink.write(command + b"\n")
             server.sink.flush()
             if not native:
@@ -80,47 +95,74 @@ class MarkerHandler(BaseHTTPRequestHandler):
             # A stale reply after a timeout must never confirm a later click.
             if select.select([server.acks], [], [], 0.6)[0]:
                 stamp_back, _, code = os.read(server.acks.fileno(), 96).strip().partition(b" ")
-                if stamp_back == match[2] and code in (
+                if stamp_back == stamp_out and code in (
                         b"posted", b"ready", b"accessibility_denied", b"multiple_displays",
                         b"click_expired", b"click_failed"):
+                    server.denied = code == b"accessibility_denied"
                     return self.reply(code)
-        except (OSError, ValueError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             pass
+        server.denied = True
         self.reply(b"helper_unavailable")
 
 
-def marker_endpoint(cleanup, port, sink, acks):
+def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False):
     server = cleanup.enter_context(HTTPServer((HOST, 0), MarkerHandler))
     server.origin = f"http://{HOST}:{port}"
     server.key = secrets.token_hex(32).encode()
     server.last = 0
     server.sink = sink
     server.acks = acks
+    server.restart = restart
+    server.denied = denied
     Thread(target=server.serve_forever, daemon=True).start()
     cleanup.callback(server.shutdown)
     return b"." + str(server.server_port).encode() + b"." + server.key
 
 
-def pointer(cleanup, port):
-    executable = TARGET / "voice-pointer"
-    if not executable.is_file():
-        return b""
-    try:
-        child = cleanup.enter_context(subprocess.Popen(
-            [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env={}))
-        # Query this exact helper process without opening any system dialog.
+def click_bridge(cleanup):
+    # Launch Services gives the signed helper its own macOS privacy record.
+    # Keep only anonymous pipe ends after the handshake. No extra listening port.
+    if CLICK_APP.resolve() != CLICK_APP or not CLICK_APP.is_dir():
+        raise OSError("Install Voice Lab Clicks first.")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
+                    '=identifier "com.cdreetz.VoiceLabClicks"', CLICK_APP],
+                   check=True, timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory(prefix="voice-lab-") as folder, ExitStack() as bootstrap:
+        commands, replies = (Path(folder) / name for name in ("commands", "replies"))
+        for path in (commands, replies):
+            os.mkfifo(path, 0o600)
+            bootstrap.callback(os.close, os.open(path, os.O_RDWR | os.O_NONBLOCK))
+        sink = cleanup.enter_context(open(commands, "wb", buffering=0))
+        acks = cleanup.enter_context(open(replies, "rb", buffering=0))
+        subprocess.run(["/usr/bin/open", "-n", "-g", "--stdin", commands, "--stdout", replies,
+                        "--stderr", "/dev/null", CLICK_APP, "--args", "--bridge"],
+                       check=True, timeout=4, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stamp = str(time.time_ns() // 1000).encode()
-        child.stdin.write(b"status " + stamp + b"\n")
-        child.stdin.flush()
-        if select.select([child.stdout], [], [], 1.5)[0]:
-            reply = os.read(child.stdout.fileno(), 96)
-            for state in (b"ready", b"accessibility_denied", b"multiple_displays"):
-                if reply.strip() == stamp + b" " + state:
-                    print("Mac click permission check", state.decode(), flush=True)
-        return marker_endpoint(cleanup, port, child.stdin, child.stdout)
-    except OSError:
-        print("Using in-page markers only.", flush=True)
+        sink.write(b"status " + stamp + b"\n")
+        if not select.select([acks], [], [], 3)[0]:
+            raise OSError("Voice Lab Clicks did not start.")
+        echoed, _, state = acks.readline(96).strip().partition(b" ")
+        if echoed != stamp or state not in (b"ready", b"accessibility_denied", b"multiple_displays"):
+            raise OSError("Unexpected click permission response.")
+        print("Voice Lab Clicks.app permission check", state.decode(), flush=True)
+    return sink, acks, state
+
+
+def pointer(cleanup, port):
+    lifetime = cleanup.enter_context(ExitStack())
+
+    def restart():
+        lifetime.close()
+        return click_bridge(lifetime)[:2]
+
+    try:
+        sink, acks, state = click_bridge(lifetime)
+        return marker_endpoint(cleanup, port, sink, acks, restart=restart,
+                               denied=state == b"accessibility_denied")
+    except (OSError, subprocess.SubprocessError):
+        lifetime.close()
+        print("Voice Lab Clicks.app unavailable. Using in-page markers only.", flush=True)
         return b""
 
 # Run inside the sandbox. Emit one bounded line, never the contents of any
@@ -223,7 +265,7 @@ def main(args):
             process, port = tunnel(args[0])
             cleanup.callback(transport.close, process)
             monitor = open_lab(process, port, cleanup)
-            print("Voice Lab opened. Keep this window open. Press Control+C to disconnect.", flush=True)
+            print(f"Voice Lab opened on 127.0.0.1:{port}. Keep this window open. Press Control+C to disconnect.", flush=True)
             monitor(block=True)
     except KeyboardInterrupt:
         print("\nVoice Lab disconnected.")

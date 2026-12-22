@@ -1,14 +1,18 @@
 """Install the foreground terminal shortcut outside macOS Documents."""
 from pathlib import Path
 import os
+import plistlib
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = Path.home() / "Library/Application Support/Realtime Voice/Lab"
 LINK = Path.home() / "Applications/Open Voice Lab.command"
+HELPER = LINK.parent / "Voice Lab Clicks.app"
+IDENTIFIER = "com.cdreetz.VoiceLabClicks"
 
 
 def ensure(folder):
@@ -17,6 +21,46 @@ def ensure(folder):
     if (folder.resolve(strict=True) != folder or not stat.S_ISDIR(info.st_mode)
             or info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise ValueError("Expected a private installation location")
+
+
+def install_clicks():
+    """Give the click receiver a separate Launch Services identity.
+
+    Never re-sign a working installation when updating the browser client.
+    A rebuilt ad-hoc development app can require a new macOS grant.
+    """
+    binary = ROOT / "target/voice-pointer"
+    if not binary.is_file():
+        raise ValueError("Build target/voice-pointer first.")
+    with tempfile.TemporaryDirectory(dir=LINK.parent) as directory:
+        staged = Path(directory) / HELPER.name
+        contents = staged / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        program = contents / "MacOS/VoiceLabClicks"
+        shutil.copyfile(binary, program)
+        program.chmod(0o700)
+        plist = dict(CFBundleName=HELPER.stem, CFBundleDisplayName=HELPER.stem,
+                     CFBundleExecutable=program.name, CFBundleIdentifier=IDENTIFIER,
+                     CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
+                     CFBundleShortVersionString="1.0", CFBundleVersion="1", LSUIElement=True,
+                     LSMinimumSystemVersion="13.0",
+                     NSAccessibilityUsageDescription="Post mouse clicks you allow during a Voice Lab screen share.")
+        (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                        "--timestamp=none", staged], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
+        if os.path.lexists(HELPER):
+            if HELPER.is_symlink() or HELPER.resolve() != HELPER:
+                raise ValueError("Unexpected Voice Lab Clicks installation location.")
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
+                            '=identifier "' + IDENTIFIER + '"', HELPER], check=True)
+            installed = HELPER / "Contents/MacOS/VoiceLabClicks"
+            if (installed.read_bytes() != program.read_bytes()
+                    or (HELPER / "Contents/Info.plist").read_bytes() != (contents / "Info.plist").read_bytes()):
+                raise ValueError("A different Voice Lab Clicks build is installed. Keep the existing grant or move the old app before replacing it.")
+        else:
+            staged.rename(HELPER)
+    print(HELPER)
 
 
 def install():
@@ -32,21 +76,21 @@ exec "./Open Voice Lab.command"
     ensure(LINK.parent)
     if os.path.lexists(LINK) and (LINK.is_symlink() or LINK.read_bytes() != script):
         raise ValueError("Refusing to overwrite a different shortcut")
+    install_clicks()
     ensure(SUPPORT.parent)
     ensure(SUPPORT)
     for folder in ["target", "lab", "packaging", "packaging/macos"]:
         ensure(SUPPORT / folder)
     with tempfile.TemporaryDirectory(dir=SUPPORT) as staging:
         files = ["lab/connect.py", "packaging/macos/connect.py", "packaging/macos/signing.py",
-                 "Open Voice Lab.command", "target/voice-lab-id", "target/voice-lab-port",
-                 "target/voice-pointer"]
+                 "Open Voice Lab.command", "target/voice-lab-id", "target/voice-lab-port"]
         for filename in files:
             target = Path(staging) / Path(filename).name
             if filename == "target/voice-lab-port" and not (ROOT / filename).exists():
                 target.write_text("8123\n")
             else:
                 shutil.copyfile(ROOT / filename, target)
-            target.chmod(0o700 if filename.endswith((".command","voice-pointer")) else 0o600)
+            target.chmod(0o700 if filename.endswith(".command") else 0o600)
             os.replace(target, SUPPORT / filename)
     if not LINK.exists():
         with LINK.open("xb") as handle:
