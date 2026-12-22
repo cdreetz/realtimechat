@@ -53,7 +53,7 @@ pub fn definitions() -> Value {
         "required":["x","y"],"additionalProperties":false});
     json!([
         {"type":"function","function":{"name":"view_window","description":"Take a fresh screenshot of the screen, window or tab the user is sharing. Returns an image or a sharing error.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
-        {"type":"function","function":{"name":"show_click","description":"Point to a position on the most recent screenshot. Draws a marker without clicking.","parameters":point}},
+        {"type":"function","function":{"name":"show_click","description":"Point at a position on the most recent screenshot without clicking. Each call requests a new marker. The result identifies whether it was sent to the desktop or shown only in the chat preview.","parameters":point}},
         {"type":"function","function":{"name":"click","description":"Send one real left mouse click on the user's Mac at the given coordinates. Requires a fresh view_window screenshot this turn, a full display share, and Allow clicks. Only for an explicitly requested click.","parameters":point}}
     ])
 }
@@ -153,11 +153,20 @@ struct Point {
 pub struct ResultData {
     pub data: Value,
     pub frame: Option<(u64, String)>,
+    // Separate browser-side duration, never combined with server timestamps
+    // or included in the model's tool result.
+    pub local_ms: Option<f64>,
+}
+fn local_ms(msg: &Value) -> Option<f64> {
+    msg["local_ms"]
+        .as_f64()
+        .filter(|v| (0.0..=60_000.0).contains(v))
 }
 fn failure(status: &str) -> ResultData {
     ResultData {
         data: json!({"ok":false,"error":status}),
         frame: None,
+        local_ms: None,
     }
 }
 
@@ -206,6 +215,7 @@ pub async fn execute(
         return ResultData {
             data: json!({"ok":true,"frame_id":id}),
             frame: Some((id, jpeg.to_owned())),
+            local_ms: local_ms(&msg),
         };
     }
     let Ok(p) = serde_json::from_value::<Point>(args.clone()) else {
@@ -235,7 +245,7 @@ pub async fn execute(
             return failure("click_unconfirmed_do_not_retry");
         };
         if reply["ok"] != true {
-            return failure(match reply["error"].as_str() {
+            let mut result = failure(match reply["error"].as_str() {
                 Some(
                     e @ ("clicks_not_enabled"
                     | "sharing_not_enabled"
@@ -246,6 +256,7 @@ pub async fn execute(
                     | "invalid_arguments"
                     | "click_cancelled"
                     | "accessibility_denied"
+                    | "old_launcher"
                     | "helper_unavailable"
                     | "click_expired"
                     | "click_failed"
@@ -253,20 +264,42 @@ pub async fn execute(
                 ) => e,
                 _ => "click_unconfirmed_do_not_retry",
             });
+            result.local_ms = local_ms(&reply);
+            return result;
         }
         return ResultData {
-            data: json!({"ok":true,"clicked":true,"input_posted":true,"frame_id":frame_id,"x":p.x,"y":p.y}),
+            data: json!({"ok":true,"clicked":true,"input_posted":true,"verified":false,"frame_id":frame_id,"x":p.x,"y":p.y}),
             frame: None,
+            local_ms: local_ms(&reply),
         };
     }
     let msg=browser.request(out,json!({"type":"show_click","tool":name,"id":id,"frame_id":frame_id,"x":p.x,"y":p.y,"label":p.label}),
-        "marker_result",settings.frame_timeout_ms).await;
-    if !msg.is_some_and(|v| v["ok"] == true) {
+        "marker_result",settings.frame_timeout_ms.max(1200)).await;
+    let Some(msg) = msg.filter(|v| v["ok"] == true) else {
         return failure("preview_unavailable");
+    };
+    // A successful page preview does not imply the desktop overlay was
+    // requested. Legacy pages can only confirm the in-browser preview.
+    let desktop = msg["surface"] == "desktop";
+    let mut data = json!({"ok":true,"preview":true,"clicked":false,
+        "surface":if desktop {"desktop"} else {"preview"},
+        "frame_id":frame_id,"x":p.x,"y":p.y});
+    if desktop {
+        data["verified"] = json!(false);
+    } else {
+        data["reason"] = json!(match msg["reason"].as_str() {
+            Some(
+                reason @ ("image_only" | "share_ended" | "monitor_required" | "multiple_displays"
+                | "display_changed" | "target_changed" | "comparison_failed"
+                | "helper_unavailable" | "helper_timeout" | "helper_unconfirmed"),
+            ) => reason,
+            _ => "helper_unconfirmed",
+        });
     }
     ResultData {
-        data: json!({"ok":true,"preview":true,"clicked":false,"frame_id":frame_id,"x":p.x,"y":p.y}),
+        data,
         frame: None,
+        local_ms: local_ms(&msg),
     }
 }
 
@@ -305,12 +338,68 @@ mod tests {
             assert_eq!(result.data["ok"], ok);
             if ok {
                 assert_eq!(result.data["input_posted"], true);
+                assert_eq!(result.data["verified"], false);
             } else {
                 assert_eq!(result.data["error"], "accessibility_denied");
                 assert!(result.data.get("clicked").is_none());
             }
         }
         assert!(wire.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn browser_preview_never_implies_a_desktop_marker() {
+        let (out, mut wire) = mpsc::channel(4);
+        let (ack, replies) = mpsc::channel(4);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        for (index, mut msg) in [
+            json!({"surface":"desktop","local_ms":17.25}),
+            json!({"surface":"preview","reason":"target_changed"}),
+            json!({}),
+            json!({"surface":"unknown","reason":"arbitrary browser text","local_ms":-2}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = index as u64 + 1;
+            msg["id"] = json!(id);
+            msg["type"] = json!("marker_result");
+            msg["ok"] = json!(true);
+            ack.send(msg).await.unwrap();
+            let result = execute(
+                &mut browser,
+                &out,
+                &ToolSettings::default(),
+                "show_click",
+                &json!({"x":99,"y":101}),
+                id,
+                Some(100),
+            )
+            .await;
+            assert_eq!(result.data["clicked"], false);
+            assert_eq!(result.data["preview"], true);
+            assert!(result.data.get("local_ms").is_none());
+            if index == 0 {
+                assert_eq!(result.data["surface"], "desktop");
+                assert_eq!(result.data["verified"], false);
+                assert_eq!(result.local_ms, Some(17.25));
+            } else {
+                assert_eq!(result.data["surface"], "preview");
+                assert_eq!(
+                    result.data["reason"],
+                    if index == 1 {
+                        "target_changed"
+                    } else {
+                        "helper_unconfirmed"
+                    }
+                );
+                assert!(result.local_ms.is_none());
+            }
+            assert!(wire.try_recv().is_ok());
+        }
     }
     #[test]
     fn standard_call_fragments_keep_verbatim_arguments() {

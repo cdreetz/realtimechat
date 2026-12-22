@@ -8,7 +8,9 @@ from points_check import BASE, DISPLAY
 
 # Select Sol on the real socket. After selection, inject deterministic model
 # events and keep the browser's replies in memory. No real screens or model calls.
-FIXTURE = DISPLAY.replace("displaySurface: 'window'", "displaySurface: fixture.surface") + """
+FIXTURE = DISPLAY.replace("displaySurface: 'window'", "displaySurface: fixture.surface").replace(
+    "const canvas = draw(1);", "const canvas = fixture.canvas = draw(1);"
+) + """
 fixture.receipts = [];
 fixture.clicks = [];
 fixture.marks = [];
@@ -20,8 +22,11 @@ window.voiceLabClick = async (x, y) => {
   fixture.clicks.push([x, y]);
   return 'posted';
 };
-window.voiceLabPointer = (x, y) => {
-  if (Number.isInteger(x)) fixture.marks.push([x, y]);
+window.voiceLabPointer = async (x, y) => {
+  if (!Number.isInteger(x)) return;
+  fixture.marks.push([x, y]);
+  if (fixture.hold) return new Promise(resolve => fixture.deliver = resolve);
+  return fixture.ack || "sent";
 };
 window.WebSocket = class extends WebSocket {
   constructor(...args) {
@@ -30,8 +35,8 @@ window.WebSocket = class extends WebSocket {
   }
   send(raw) {
     if (!fixture.scripted) return super.send(raw);
-    const {type,id,ok,image} = JSON.parse(raw);
-    fixture.receipts.push({type,id,ok:image ? image.startsWith('/9j/') : ok});
+    const {type,id,ok,image,surface,reason} = JSON.parse(raw);
+    fixture.receipts.push({type,id,surface,reason,ok:image ? image.startsWith('/9j/') : ok});
   }
 };
 """
@@ -71,6 +76,7 @@ def run():
                 arg=[kind, identifier], timeout=5000).json_value()
             assert result["ok"] is ok
             assert not errors
+            return result
 
         def frame(identifier):
             emit("view_window", id=identifier, tool="view_window")
@@ -90,6 +96,10 @@ def run():
             assert not arm.is_visible() or not arm.is_enabled()
             begin(turn)
             frame(turn * 10)
+            emit("show_click", id=turn*10+2, frame_id=turn*10, tool="show_click", x=800, y=750)
+            result = receipt("marker_result", turn*10+2, True)
+            assert result["surface"] == "preview" and result["reason"] == "monitor_required"
+            assert page.evaluate("syntheticDisplay.marks") == []
             click(turn * 10 + 1, turn * 10)
             emit("answer_done")
             page.locator("#stopShare").click()
@@ -115,7 +125,7 @@ def run():
         click(40, 30)
         frame(41)
         emit("show_click", id=42, frame_id=41, tool="show_click", x=800, y=750, label="Save")
-        receipt("marker_result", 42, True)
+        assert receipt("marker_result", 42, True)["surface"] == "desktop"
         expect(page.locator(".point-ring").last).to_be_visible()
         assert page.evaluate("syntheticDisplay.clicks") == []
         assert page.evaluate("syntheticDisplay.marks") == [[800, 750]]
@@ -137,6 +147,46 @@ def run():
         frame(50)
         click(51, 50)
         assert page.evaluate("syntheticDisplay.clicks") == [[800, 750]]
+        emit("answer_done")
+        # A passive marker on a retained image should reach the desktop when
+        # its target is unchanged, even after 4s, without granting a click.
+        page.evaluate("syntheticDisplay.offset += 14000; syntheticDisplay.hold = true")
+        begin(6)
+        emit("show_click", id=60, frame_id=50, tool="show_click", x=800, y=750)
+        page.wait_for_function("typeof syntheticDisplay.deliver === 'function'")
+        assert not page.evaluate("syntheticDisplay.receipts.some(m => m.id === 60)")
+        page.evaluate("syntheticDisplay.hold = false; syntheticDisplay.deliver('sent')")
+        assert receipt("marker_result", 60, True)["surface"] == "desktop"
+        expect(page.locator(".point-status")).to_contain_text("Marker sent to Mac")
+        click(61, 50)
+        page.evaluate("syntheticDisplay.ack = 'helper_timeout'")
+        emit("show_click", id=62, frame_id=50, tool="show_click", x=800, y=750)
+        result = receipt("marker_result", 62, True)
+        assert result["surface"] == "preview" and result["reason"] == "helper_timeout"
+        expect(page.locator(".point-status")).to_contain_text("Preview only")
+        assert page.evaluate("syntheticDisplay.marks.length") == 3
+        page.evaluate("""async () => {
+            const fixture = syntheticDisplay;
+            const video = fixture.probe = document.createElement('video');
+            video.muted = true;
+            video.srcObject = new MediaStream([fixture.track]);
+            await video.play();
+            const ctx = fixture.canvas.getContext('2d');
+            ctx.fillStyle = 'black';
+            ctx.fillRect(900,470,250,140);
+        }""")
+        page.wait_for_function("""() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            ctx.drawImage(syntheticDisplay.probe, 1024, 540, 1, 1, 0, 0, 1, 1);
+            return ctx.getImageData(0,0,1,1).data[2] < 10;
+        }""")
+        emit("show_click", id=63, frame_id=50, tool="show_click", x=800, y=750)
+        result = receipt("marker_result", 63, True)
+        assert result["surface"] == "preview" and result["reason"] == "target_changed"
+        assert page.evaluate("syntheticDisplay.marks.length") == 3
+        assert page.evaluate("syntheticDisplay.clicks") == [[800, 750]]
+        assert page.evaluate("syntheticDisplay.receipts.filter(m => m.type==='frame').at(-1).id") == 50
+        print("Unchanged follow-up waited for bridge acknowledgement. Timeout and changed pixels only showed a preview.", flush=True)
         assert not errors
         browser.close()
         print("Revocation blocked further clicks and a new monitor share started disarmed.")

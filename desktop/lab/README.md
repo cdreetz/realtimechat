@@ -41,9 +41,14 @@ their own calls. An answer without a screenshot may be mistaken. Check
 - **View Window** returns a fresh screenshot from the chosen live share.
   Choose **Share view** to share an entire display, a window or a browser tab.
   The browser keeps the stream local and sends individual frames on request.
-- **Show Click** draws a marker on the most recent retained screenshot.
-  A fresh single-monitor share can display a three-second ring using the
-  Mac helper. Previous turns and uploads only get the browser preview.
+- **Show Click** marks the most recent retained screenshot without moving the
+  mouse. Leave **Allow clicks** off for pointing. A single-display, entire
+  screen share can also show a three-second ring on the Mac. Even on a
+  follow-up, the browser checks that the share, dimensions and pixels around
+  the target still match. This comparison stays local.
+  **Sent to desktop** means the bridge accepted the marker for delivery to
+  the Mac helper. Rendering on the display is unverified. **Chat preview only**
+  gives the reason, such as a tab share, upload, changed target or timeout.
 - **Click** sends one real left mouse click. Both coordinate tools take
   integers from 0 to 1000 starting at the upper left. Select **Share view**
   and share your entire screen, then enable **Allow clicks** for that share.
@@ -76,7 +81,13 @@ stay available on follow-ups and after a tool returns. They do not accumulate
 as extra turns. **Model input** shows how many images went with that request.
 **No tool calls** means the model answered without invoking a tool.
 
-Chat displays tool names, arguments, results and returned screenshots inline.
+Chat pairs each call with its result in one row. Expand it for arguments
+and the full result. **Text only · No tool calls** means the model took no
+action on this turn, regardless of what it said. The visible system prompt
+asks the model to report an action only after a matching success this turn.
+The lab does not force calls or rewrite the model's answer.
+
+**Details** shows each model request, response, call and result inline.
 Images on later requests show which turn supplied them. Select an image to
 inspect the exact JPEG the browser sent and select it again to zoom. Expand
 a row for JSON. **Raw trace** includes a gallery and **Jump to tool…** for
@@ -98,6 +109,25 @@ conversation intact. Stopping sharing clears retained screenshots while
 preserving the text of calls and results. Use
 **Reload lab in this tab** for a fresh conversation with tuning preserved.
 The ordinary browser reload button loses the private launch link.
+
+## Speech to click timing
+
+**Timing** streams the current turn. Select any of the last 24 turns,
+choose **Expand** for the full log, or **Copy log** for tab-separated
+timings. The panel starts collapsed on shorter screens.
+
+- **Elapsed ms** uses the server's monotonic clock from the estimated last
+  voiced frame or arrival of a typed request. **Gap ms** measures time since
+  the preceding step on the main path. Speech playback runs in parallel.
+- Follow end detection, final transcription, each model request, the first
+  stream event, the first text or argument delta, the complete call, dispatch
+  and result. Each round is numbered. The summary totals end detection,
+  final ASR, model time and tool round trips through the first posted click.
+- The browser separately estimates **Speech → click ack** from the mic
+  callback covering the last voiced sample to the Mac helper's reply.
+  **Send → click ack** starts at typed submission. Browser time is already
+  included in the server tool round trip. The exact physical end of speech,
+  mouse event time and resulting visual change are unknown.
 
 ## Running on Prime
 
@@ -161,9 +191,16 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   behavior with a simulated display and mouse.
 - `lab/live_tool_check.py` uses Sol to click and then point on a synthetic
   display in Chromium. No real mouse events are sent by these checks.
+- `lab/calendar_check.py` asks Sol to read a circled date, point to it and
+  point again. It checks both markers with mouse control off.
+- `lab/timing_check.py` sends generated speech through Whisper and Sol, then
+  checks the timing log, simulated click receipt and a text-only follow-up.
 - `lab/test_pointer.py` exercises the Mac loopback bridge with test pipes.
   On a Mac with the helper installed it also checks native permission twice
-  without showing a dialog or sending any mouse events.
+  without showing a dialog or sending any mouse events. Set `RT_TEST_MARKER=1`
+  to briefly show a passive marker on a single display and verify its window
+  position and dismissal through WindowServer. The probe checks geometry
+  without reading screen pixels.
 - `lab/check.py` tests synthetic mic input, speech, images and reloading.
 - `lab/tools_check.py` checks tool discovery and missing share errors.
 - `lab/overlap_check.py` evaluates marker positions on an occluded window.

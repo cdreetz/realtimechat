@@ -72,7 +72,7 @@ impl Settings {
 pub enum Event {
     Start,
     Audio(Vec<i16>),
-    Commit,
+    Commit { quiet_ms: u32 },
 }
 
 #[derive(Default)]
@@ -149,7 +149,11 @@ impl Gate {
         if self.quiet_ms >= settings.endpoint_ms
             || self.sent >= (settings.max_turn_ms / MS) as usize
         {
-            events.push(Event::Commit);
+            // Preserve the actual number of silent audio frames, including
+            // frame rounding and early cutoffs caused by the duration cap.
+            events.push(Event::Commit {
+                quiet_ms: self.quiet_ms,
+            });
             self.reset();
         }
         events
@@ -247,11 +251,20 @@ mod tests {
         for _ in 0..16 {
             assert_eq!(gate.feed(&VOICE, 0.67, &s).len(), 1);
         }
-        assert_eq!(gate.feed(&VOICE, 0.67, &s).last(), Some(&Event::Commit));
+        assert_eq!(
+            gate.feed(&VOICE, 0.67, &s).last(),
+            Some(&Event::Commit { quiet_ms: 544 })
+        );
         for _ in 0..92 {
-            assert!(!gate.feed(&VOICE, 1., &s).contains(&Event::Commit));
+            assert!(!matches!(
+                gate.feed(&VOICE, 1., &s).last(),
+                Some(Event::Commit { .. })
+            ));
         }
-        assert_eq!(gate.feed(&VOICE, 1., &s).last(), Some(&Event::Commit));
+        assert_eq!(
+            gate.feed(&VOICE, 1., &s).last(),
+            Some(&Event::Commit { quiet_ms: 0 })
+        );
     }
 
     #[test]
@@ -342,7 +355,12 @@ mod tests {
         }
         assert_eq!(
             gate.feed(&SILENT, 1., &s),
-            vec![Event::Audio(SILENT.to_vec()), Event::Commit]
+            vec![
+                Event::Audio(SILENT.to_vec()),
+                Event::Commit {
+                    quiet_ms: s.endpoint_ms.div_ceil(MS) * MS
+                }
+            ]
         );
         assert!(gate.feed(&SILENT, 0., &s).is_empty());
     }
@@ -370,11 +388,20 @@ mod tests {
         for _ in 0..7 {
             assert_eq!(gate.feed(&SILENT, 0., &s).len(), 1);
         }
-        assert_eq!(gate.feed(&SILENT, 0., &s).last(), Some(&Event::Commit));
+        assert_eq!(
+            gate.feed(&SILENT, 0., &s).last(),
+            Some(&Event::Commit { quiet_ms: 256 })
+        );
         for _ in 1..687 {
-            assert!(!gate.feed(&VOICE, 1., &s).contains(&Event::Commit));
+            assert!(!matches!(
+                gate.feed(&VOICE, 1., &s).last(),
+                Some(Event::Commit { .. })
+            ));
         }
-        assert_eq!(gate.feed(&VOICE, 1., &s).last(), Some(&Event::Commit));
+        assert_eq!(
+            gate.feed(&VOICE, 1., &s).last(),
+            Some(&Event::Commit { quiet_ms: 0 })
+        );
         assert!(gate.feed(&VOICE, 1., &s).is_empty());
     }
 }

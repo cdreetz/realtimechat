@@ -17,8 +17,49 @@
   const sources = new Set();
   const connected = () => ready && socket?.readyState === WebSocket.OPEN;
 
+  // Match the last voiced sample on Prime to the mic callback on this Mac.
+  // Only sample counts and local monotonic times are retained, never PCM.
+  let micSamples = 0, typedAt;
+  const micTimes = [], localStart = new Map(), operations = new Map();
+  function timing(msg) {
+    if (msg.event === "speech_end" && Number.isSafeInteger(msg.sample_end)) {
+      const block = micTimes.find(b => b.start < msg.sample_end && msg.sample_end <= b.end);
+      if (block) localStart.set(msg.turn, block.at - (block.end - msg.sample_end) / 16);
+    }
+    if (msg.event === "submitted" && msg.source === "typed" && typedAt != null) {
+      localStart.set(msg.turn, typedAt);
+      typedAt = null;
+    }
+    if (localStart.size > 24) localStart.delete(localStart.keys().next().value);
+    if (msg.event === "tool_dispatch") {
+      const row = receipts.get(msg.call_id);
+      if (row) row.start = msg.ms;
+    }
+    if (msg.event === "tool_result") {
+      const row = receipts.get(msg.call_id);
+      if (row && row.start != null) row.time.textContent = Math.round(msg.ms - row.start) + " ms";
+    }
+    window.labTiming?.receive(msg);
+  }
+  function browserStart({id,tool}) {
+    if (operations.size >= 16) operations.delete(operations.keys().next().value);
+    operations.set(id,{turn:activeTurn,tool,at:performance.now()});
+  }
   function send(message) {
     if (!connected()) return false;
+    const op = operations.get(message.id);
+    if (op && ["click_result","marker_result","frame"].includes(message.type)) {
+      const now = performance.now(), origin = localStart.get(op.turn);
+      const posted = message.type === "click_result" && message.ok;
+      const local = {type:"timing",event:"browser",id:message.id,turn:op.turn,tool:op.tool,
+        local_ms:now-op.at,status:posted ? "posted" : message.error || (message.ok || message.image ? "ok" : "failed")};
+      if (posted && origin != null) local.end_to_ack_ms = now - origin;
+      if (op.capture != null) local.capture_ms = op.capture;
+      operations.delete(message.id);
+      message.local_ms = local.local_ms;
+      window.labTiming?.receive(local);
+    }
+    if (message.type === "text") typedAt = performance.now();
     socket.send(JSON.stringify(message));
     return true;
   }
@@ -49,7 +90,7 @@
     refreshClicks();
     $("share").hidden = !tools || !!sharing || !display;
     $("share").disabled = !online || !!image || capturing;
-    $("shareInfo").hidden = !tools || !display;
+    $("shareInfo").hidden = !tools || !display || !!sharing;
     $("capture").disabled = !online || !!image || !display || !!sharing || capturing;
     $("upload").disabled = !online || !!image || !!sharing || capturing;
     $("send").disabled = !online || !$("question").value.trim() || (!!image && queued !== true);
@@ -93,7 +134,7 @@
     return body;
   }
   // Keep trace state in the tab only. The original transcript is independent.
-  const traces = [];
+  const traces = [], receipts = new Map();
   let inspectingTrace, calledThisTurn = false;
   const historyRows = [];
   let historySize = 0, dropped = 0, latestTurn = null, latestStage = "", tailBracket;
@@ -174,6 +215,10 @@
     debugFrames.delete(frame.id);
   }
   function removeThumbnail(item) {
+    if (item.receipt) {
+      item.receipt.row.remove();
+      if (receipts.get(item.receipt.id) === item.receipt) receipts.delete(item.receipt.id);
+    }
     for (const {frame,button} of item.thumbnails) {
       frame.buttons.delete(button);
       if (!frame.buttons.size && debugFrames.get(frame.id) === frame) forgetFrame(frame,"expired");
@@ -187,6 +232,7 @@
     menu.options[0].textContent = menu.disabled ? "No tool calls" : "Jump to tool…";
   }
   function clearTrace() {
+    window.labTiming?.clear();
     if ($("traceDialog").open) $("traceDialog").close();
     $("traceJSON").replaceChildren();
     $("traceStatus").textContent = "";
@@ -280,6 +326,76 @@
     for (const id of [...ids].reverse()) attachFrame(item,id,"Attached");
     return ids.size;
   }
+  function activity(item, kind, data) {
+    if (kind === "tool_call") {
+      const row = document.createElement("details");
+      row.className = "receipt";
+      row.dataset.tool = data.name;
+      const summary = document.createElement("summary"), title = document.createElement("strong");
+      const outcome = document.createElement("span"), time = document.createElement("time");
+      const pre = document.createElement("pre");
+      outcome.className = "outcome";
+      title.textContent = ({view_window:"Screenshot",show_click:"Point",click:"Click"})[data.name] || data.name;
+      const a = data.arguments;
+      if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
+      outcome.textContent = "Running…";
+      pre.textContent = JSON.stringify({call:data},null,2);
+      summary.append(title,outcome,time);
+      row.append(summary,pre);
+      item.receipt = {row,summary,pre,outcome,time,id:data.id,call:data,turn:activeTurn};
+      receipts.set(data.id,item.receipt);
+      $("chat").append(row);
+    } else if (kind === "tool_result") {
+      const r = receipts.get(data.id);
+      if (!r || r.turn !== activeTurn) return;
+      const result = data.result || {};
+      r.complete = true;
+      r.row.dataset.state = data.status === "ok" ? "ok" : "failed";
+      r.outcome.textContent = data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
+        data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
+        data.tool === "show_click" ? (result.surface === "desktop" ? "Sent to desktop" : "Chat preview only") :
+        data.tool === "view_window" ? "Captured" : "Done";
+      r.pre.textContent = JSON.stringify({call:r.call,result:data},null,2);
+      const frame = item.thumbnails[0]?.frame;
+      if (frame) {
+        const button = makeFrameButton(frame,"Inspect screenshot");
+        frame.buttons.add(button);
+        item.thumbnails.push({frame,button});
+        r.summary.insertBefore(button,r.time);
+      }
+    }
+  }
+  function finishActions() {
+    for (const r of receipts.values()) {
+      if (!r.complete && r.turn === activeTurn) {
+        r.complete = true;
+        r.row.dataset.state = "failed";
+        r.outcome.textContent = "No result received";
+      }
+    }
+  }
+  function finishMessage() {
+    if (!answer) return;
+    const raw = answer.textContent;
+    record({type:"assistant",turn:activeTurn,text:raw});
+    // Format simple emphasis safely while leaving raw output byte-for-byte intact.
+    if (raw.includes("**")) {
+      const parts = raw.split(/\*\*([^*\n]+)\*\*/g);
+      answer.replaceChildren(...parts.map((s,i) => {
+        if (!(i % 2)) return document.createTextNode(s);
+        const bold = document.createElement("strong");
+        bold.textContent = s;
+        return bold;
+      }));
+    }
+    if (!calledThisTurn) {
+      const badge = document.createElement("small");
+      badge.className = "no-tools";
+      badge.textContent = "Text only · No tool calls";
+      answer.previousElementSibling.append(badge);
+    }
+    answer = null;
+  }
   function trace(msg) {
     const {kind,stage,data} = msg;
     if (stage !== "chat" || !data || typeof data !== "object" ||
@@ -330,6 +446,7 @@
         data.status === "incomplete" || data.status === "failed" ? " · " + data.status :
         (calledThisTurn ? " · No further calls" : " · No tool calls");
       if (calls.length) calledThisTurn = true;
+      finishMessage();
     }
     summary.append(photos);
     const raw = document.createElement("pre");
@@ -337,15 +454,16 @@
     row.append(summary,raw);
     $("blank").hidden = true;
     chat.append(row);
+    activity(item,kind,data);
     traces.push(item);
     record(msg,item);
     trimTraceImages();
     if (follow) chat.scrollTop = chat.scrollHeight;
   }
   function finishTrace() {
-    if (activeTurn != null && (answer || sampleEcho)) {
-      record({type:"assistant",turn:activeTurn,text:answer?.textContent ?? sampleEcho});
-    }
+    finishActions();
+    finishMessage();
+    if (activeTurn != null && sampleEcho) record({type:"assistant",turn:activeTurn,text:sampleEcho});
     activeTurn = null;
     trimMarkerFrames();
   }
@@ -693,7 +811,13 @@
             }
           }
         }
-        if (bytes) socket.send(out.buffer.slice(0, bytes));
+        if (bytes) {
+          const start = micSamples;
+          micSamples += bytes / 4;
+          micTimes.push({start,end:micSamples,at:performance.now()});
+          if (micTimes.length > 256) micTimes.shift();
+          socket.send(out.buffer.slice(0, bytes));
+        }
       };
       micSource.connect(processor);
       processor.connect(ctx.destination); // Output is silent.
@@ -948,7 +1072,10 @@
       const {video} = session;
       const width = video.videoWidth, height = video.videoHeight;
       try {
+        const began = performance.now();
         const jpeg = encode(video,width,height);
+        const op = operations.get(id);
+        if (op) op.capture = performance.now() - began;
         if (live(session)) {
           session.latest = id;
           captured = {jpeg,session,width,height,id,at:performance.now(),armed:session.armed,
@@ -958,19 +1085,68 @@
     }
     if (send({type:"frame",id,image:captured?.jpeg || ""}) && captured) rememberFrame(captured);
   }
-  function matchesScreen(still) {
-    if (still.turn !== activeTurn || !live(still.session) || performance.now() - still.at > 4000) return false;
+  // A retained image can support a passive marker on a later turn. Compare
+  // only the target patch locally. No second screenshot goes to the model,
+  // and this check never authorizes mouse input.
+  function markerBlock(still, img, x, y) {
+    if (!still.session) return "image_only";
+    if (!live(still.session)) return "share_ended";
     const {track,video} = still.session;
-    if (track.getSettings?.().displaySurface !== "monitor" || window.screen?.isExtended !== false) return false;
-    return video.videoWidth === still.width && video.videoHeight === still.height &&
-      Math.abs((still.width / still.height) / (window.screen.width / window.screen.height) - 1) < .01;
+    if (track.getSettings?.().displaySurface !== "monitor") return "monitor_required";
+    if (window.screen?.isExtended !== false) return "multiple_displays";
+    if (video.videoWidth !== still.width || video.videoHeight !== still.height ||
+        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height ||
+        !(Math.abs((still.width / still.height) / (still.screenWidth / still.screenHeight) - 1) < .01)) {
+      return "display_changed";
+    }
+    if (typeof window.voiceLabPointer !== "function") return "helper_unavailable";
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const cx = Math.min(w-1,Math.floor(w*x/1000)), cy = Math.min(h-1,Math.floor(h*y/1000));
+    const radius = Math.max(8, Math.min(48, Math.round(22*w/still.screenWidth)));
+    const left = Math.max(0,cx-radius), top = Math.max(0,cy-radius);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(w,cx+radius+1)-left;
+    canvas.height = Math.min(h,cy+radius+1)-top;
+    const ctx = canvas.getContext("2d",{willReadFrequently:true});
+    const pixels = source => {
+      ctx.drawImage(source,-left,-top,w,h);
+      return ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    };
+    const before = pixels(img), current = pixels(video);
+    // Allow JPEG noise. Check the middle separately so a small icon that
+    // has moved cannot hide in a larger patch of unchanged background.
+    let total = 0, center = 0, changed = 0;
+    for (let py=0, i=0; py<canvas.height; py++) {
+      for (let px=0; px<canvas.width; px++, i+=4) {
+        const diff = (Math.abs(current[i]-before[i]) + Math.abs(current[i+1]-before[i+1]) +
+          Math.abs(current[i+2]-before[i+2])) / 3;
+        total += diff;
+        if (Math.abs(px+left-cx) <= radius/2 && Math.abs(py+top-cy) <= radius/2) {
+          center++;
+          if (diff > 40) changed++;
+        }
+      }
+    }
+    return total > 13*canvas.width*canvas.height || changed > .08*center ? "target_changed" : "";
   }
+  const previewReasons = {
+    image_only:"Attached image",
+    share_ended:"Share ended",
+    monitor_required:"A tab or window is shared",
+    multiple_displays:"One display required",
+    display_changed:"Display changed",
+    target_changed:"The area has changed since capture",
+    comparison_failed:"Couldn’t check the current view",
+    helper_unavailable:"Mac helper unavailable",
+    helper_timeout:"Mac helper timed out",
+    helper_unconfirmed:"Mac helper did not confirm the request"
+  };
   function showClick({id,frame_id,x,y,label,tool = "show_click"}) {
     clearPoint();
-    const done = pendingMarker = ok => {
+    const done = pendingMarker = (ok, surface, reason) => {
       if (pendingMarker !== done) return;
       pendingMarker = null;
-      if (Number.isSafeInteger(id)) send({type:"marker_result",id,ok});
+      if (Number.isSafeInteger(id)) send({type:"marker_result",id,ok,surface,reason});
     };
     trimMarkerFrames();
     const still = markerFrames.get(frame_id);
@@ -1006,17 +1182,31 @@
     dismiss.textContent = "Dismiss";
     dismiss.onclick = clearPoint;
     caption.append(name,inspect,dismiss);
-    card.append(photo,caption);
-    $("blank").hidden = true;
-    $("chat").append(card);
-    img.onload = () => {
+    const status = document.createElement("small");
+    status.className = "hint point-status";
+    status.setAttribute("role","status");
+    card.append(photo,caption,status);
+    img.onload = async () => {
       if (point !== card) return;
       if (!enabled(tool) || markerFrames.get(frame_id) !== still) return clearPoint();
+      let reason;
+      try { reason = markerBlock(still,img,x,y); }
+      catch { reason = "comparison_failed"; }
+      $("blank").hidden = true;
+      $("chat").append(card);
+      status.textContent = "Requesting Mac marker…";
       $("chat").scrollTop = $("chat").scrollHeight;
-      done(true);
-      if (matchesScreen(still)) {
-        try { window.voiceLabPointer?.(x,y); } catch {}
+      if (!reason) {
+        try {
+          const ack = await window.voiceLabPointer(x,y);
+          if (ack !== "sent") reason = Object.hasOwn(previewReasons,ack) ? ack : "helper_unconfirmed";
+        } catch { reason = "helper_unavailable"; }
+        if (point !== card || pendingMarker !== done) return;
+        if (!enabled(tool) || !live(still.session)) return clearPoint();
       }
+      card.dataset.surface = reason ? "preview" : "desktop";
+      status.textContent = reason ? "Preview only · " + previewReasons[reason] : "Marker sent to Mac · No click";
+      done(true,card.dataset.surface,reason || undefined);
     };
     img.onerror = () => { if (point === card) clearPoint(); };
     img.src = "data:image/jpeg;base64," + still.jpeg;
@@ -1103,6 +1293,11 @@
     const text = typeof msg.text === "string" ? msg.text : "";
     switch (msg.type) {
       case "ready":
+        micTimes.length = micSamples = 0;
+        typedAt = null;
+        localStart.clear();
+        operations.clear();
+        window.labTiming?.clear();
         ready = true;
         effective = msg.tuning || {};
         tools = msg.tools === true;
@@ -1193,6 +1388,7 @@
         refresh();
         break;
       case "metrics": metrics(msg.values); break;
+      case "timing": timing(msg); break;
       case "error": case "note":
         if (msg.type === "error") {
           if (activeTurn == null) turnBusy = false;
@@ -1204,6 +1400,7 @@
         entry(msg.type, msg.type === "error" ? "Error" : "Session", text);
         break;
       case "clear":
+        finishActions();
         cancelClick();
         turnBusy = false;
         if (activeTurn != null) {
@@ -1212,9 +1409,9 @@
           activeTurn = null;
         }
         clearPoint(); silence(true); answer = null; refresh(); break;
-      case "view_window": requestedFrame(msg.id,msg.tool); break;
-      case "show_click": showClick(msg); break;
-      case "click": click(msg); break;
+      case "view_window": browserStart(msg); requestedFrame(msg.id,msg.tool); break;
+      case "show_click": browserStart(msg); showClick(msg); break;
+      case "click": browserStart(msg); click(msg); break;
       case "image":
         if (msg.active === false && queued === true) {
           clearPoint();
@@ -1299,6 +1496,13 @@
     window.screen?.addEventListener?.("change",refreshClicks);
     $("stopShare").onclick = () => stopShare();
     $("clearTrace").onclick = () => clearTrace();
+    $("traceMode").onclick = () => {
+      const chat = $("chat");
+      const bottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 65;
+      const expanded = chat.classList.toggle("expanded");
+      $("traceMode").setAttribute("aria-pressed",String(expanded));
+      if (bottom) chat.scrollTop = chat.scrollHeight;
+    };
     $("rawTrace").onclick = () => {
       if (!historyRows.length) $("traceJSON").textContent = "[]";
       updateTraceStatus();

@@ -6,6 +6,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>Realtime · Voice lab</title>
+<link rel="stylesheet" href="/timing.css">
+<script src="/timing.js" defer></script>
 <script src="/pointer.js"></script>
 <script src="/lab.js"></script>
 <style>
@@ -73,7 +75,51 @@ h2{font-size:15px;letter-spacing:-.2px}
 #traceJSON{margin:0;min-height:90px;max-height:68vh;overflow:auto;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain;user-select:text;font:13px/1.5 ui-monospace,monospace;background:var(--soft);padding:12px}
 #traceJSON .transcript{color:var(--green);font-weight:600}
 #playing{font-size:13px;color:var(--green)}
-#chat{flex:1;overflow:auto;padding:20px 22px;display:flex;flex-direction:column;gap:19px;overscroll-behavior:contain}
+#chat{flex:1;min-height:0;min-width:0;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:16px;overscroll-behavior:contain;scrollbar-gutter:stable}
+#chat>*{flex-shrink:0}
+#chat:not(.expanded) .trace,#chat.expanded .receipt{display:none}
+#chat:not(.expanded) .note{font-size:12px;line-height:1.45}
+#chat:not(.expanded) .user{align-self:flex-end;background:var(--soft);border-radius:15px 15px 4px 15px;padding:9px 14px;max-width:86%}
+#chat:not(.expanded) .user b{display:none}
+#chat:not(.expanded) .assistant{margin:1px 0 3px;max-width:96%}
+.no-tools{font:400 12px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:0;text-transform:none;color:var(--dim);margin-left:10px}
+.entry.assistant strong{font-weight:650}
+.receipt{min-width:0;color:var(--dim);font-size:13px}
+.receipt+.receipt{margin-top:-11px}
+.receipt summary{list-style:none;display:flex;gap:8px;align-items:center;min-height:28px;font-size:13px;font-weight:440}
+.receipt summary::-webkit-details-marker{display:none}
+.receipt summary:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--dim);flex:none;margin:0 3px}
+.receipt[data-state=ok] summary:before{background:var(--green)}
+.receipt[data-state=failed] summary:before{background:var(--danger)}
+.receipt[data-state=failed] .outcome{color:var(--danger)}
+.receipt summary:after{content:"›";font-size:17px;color:var(--dim)}
+.receipt[open] summary:after{transform:rotate(90deg)}
+.receipt summary strong{font-weight:580;color:var(--text);overflow-wrap:anywhere}
+.receipt .outcome{overflow-wrap:anywhere}
+.receipt time{margin-left:auto;white-space:nowrap;font:12px ui-monospace,monospace}
+.receipt pre{font:12px/1.45 ui-monospace,monospace;margin:4px 0 8px;padding:10px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft)}
+.receipt .trace-inspect{padding:1px;border-radius:5px}
+.receipt .trace-frame{width:48px;height:30px}
+.receipt .trace-inspect span,.receipt .trace-missing{display:none}
+.receipt[open] .trace-inspect{display:flex}
+.receipt[open]>summary{margin-bottom:0}
+#traceMode[aria-pressed=true]{color:var(--green);background:var(--wash)}
+#surface>section:first-child{padding:13px 18px}
+#surface #status{font-size:19px}
+#surface #models,#surface #modelHint{font-size:12px}
+#surface #models{margin-top:2px}
+#surface #modelHint:empty,#shareInfo[hidden]{display:none}
+#surface #question{display:block;min-height:34px;resize:none;field-sizing:content}
+#surface #composer{padding:9px;margin:0 12px 12px}
+#surface #sharing{gap:6px}
+#surface #shareStatus{font-weight:550}
+#surface #clickStatus{font-size:12px}
+#surface #composer .row>button{padding:6px 10px}
+#surface #composer .cluster>button[disabled]{display:none}
+#surface #chat:not(.expanded) .entry.note{display:none}
+#surface #chat:not(.expanded) .entry.note:last-child{display:block}
+#surface #timingPanel{flex:none}
+@media(max-height:790px){#surface #models,.privacy{display:none}#surface>section:first-child{padding:9px 14px}#surface #shareInfo{display:none}}
 #blank{margin:auto;max-width:360px;text-align:center;padding:20px 0}
 #blank h2{font-size:20px;letter-spacing:-.5px;margin-bottom:5px}
 #blank p{font-size:14px;color:var(--dim)}
@@ -126,6 +172,13 @@ textarea{width:100%;border:none;padding:4px 5px;resize:vertical;min-height:42px;
 .point-label{font-size:14px;overflow-wrap:anywhere;flex:1;min-width:100px}
 .point-photo{position:relative;border-radius:6px;overflow:hidden}
 .point-photo img{width:100%;display:block}
+#chat:not(.expanded) .point-preview{display:grid;grid-template-columns:minmax(96px,39%) 1fr;gap:4px 12px;width:min(100%,470px);align-items:center;padding:8px}
+#chat:not(.expanded) .point-preview .point-photo{grid-row:1/3;align-self:center}
+#chat:not(.expanded) .point-preview .point-ring{width:16px;height:16px;border-width:2px}
+#chat:not(.expanded) .point-preview figcaption{margin:0;gap:5px}
+#chat:not(.expanded) .point-preview .point-label{flex-basis:100%;font-weight:580}
+#chat:not(.expanded) .point-preview .point-status{margin:0}
+.receipt:has(+.point-preview){margin-bottom:-10px}
 .point-ring{position:absolute;transform:translate(-50%,-50%);width:28px;height:28px;border-radius:50%;border:3px solid #ed3d25;box-shadow:0 0 0 2px white,0 0 7px #0008,inset 0 0 0 2px white;pointer-events:none}
 #inspectView{padding:14px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:15px;max-width:97vw;max-height:97vh}
 #inspectView::backdrop{background:#041b19ac}
@@ -194,6 +247,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
           <select id="chatModel" aria-describedby="modelHint" disabled></select>
         </label>
         <div class="cluster">
+        <button class="slim" id="traceMode" aria-pressed="false" aria-controls="chat">Details</button>
         <button class="slim" id="rawTrace" aria-haspopup="dialog" aria-controls="traceDialog">Raw trace</button>
         <button class="link" id="clearTrace" hidden>Clear trace</button>
       </div></div>
@@ -205,6 +259,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
         <h2>Talk or type a question</h2><p>Start the mic when you’re ready. You can also try a voice sample without using the mic.</p>
       </div>
     </div>
+    <section id="timingPanel" aria-label="Turn timing"></section>
     <div id="notice" role="status" hidden></div>
     <form id="composer">
       <div id="sharing" class="row" hidden>
@@ -218,7 +273,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
         <button type="button" id="use" class="slim primary">Attach</button>
         <button type="button" id="discard" class="slim">Discard</button>
       </div>
-      <textarea id="question" rows="2" maxlength="2000" aria-label="Your question" placeholder="Ask anything…" disabled></textarea>
+      <textarea id="question" rows="1" maxlength="2000" aria-label="Your question" placeholder="Ask anything…" disabled></textarea>
       <div class="row">
         <div class="cluster">
           <button type="button" id="share" class="slim" aria-describedby="shareInfo" hidden>Share view</button>

@@ -1,5 +1,6 @@
 """Prime-only. The model, tool calls and browser are real. The monitor and mouse are synthetic."""
 import json
+import os
 import re
 from pathlib import Path
 
@@ -54,9 +55,19 @@ def run():
         assert len(coords) == 1 and abs(coords[0][0]-800)<125 and abs(coords[0][1]-750)<90
         print("Sol selected the Save button within bounds", coords, flush=True)
         ask("Show me where Cancel is on that image. Just point, do not click.")
+        if os.environ.get("RT_SCREENSHOT"):
+            page.screenshot(path="/tmp/voice-point.png")
         assert page.evaluate("syntheticDisplay.clicks") == coords
         assert results[-1]["tool"] == "show_click" and results[-1]["status"] == "ok"
         expect(page.locator(".point-ring")).to_be_visible()
+        assert results[-1]["result"]["surface"] == "desktop"
+        marks = page.evaluate("syntheticDisplay.marks")
+        assert len(marks) == 1 and abs(marks[0][0]-200)<125 and abs(marks[0][1]-250)<90
+        expect(page.locator(".receipt")).to_have_count(len(results))
+        expect(page.locator(".receipt[data-tool=show_click]")).to_contain_text("Sent to desktop")
+        expect(page.locator("#chat .trace:visible")).to_have_count(0)
+        expect(page.locator("#chat .receipt img")).to_have_count(1)
+        page.locator("#traceMode").click()
         calls = page.locator("#chat .trace[data-kind=tool_call]")
         receipts = page.locator("#chat .trace[data-kind=tool_result]")
         expect(calls).to_have_count(len(results))

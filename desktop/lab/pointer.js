@@ -52,11 +52,22 @@
   window.voiceLabClickStatus = signal => clickRequest("authorize", signal);
   window.voiceLabClick = async (x,y,signal) =>
     validPoint(x,y) ? clickRequest(x + " " + y, signal) : "click_failed";
-  window.voiceLabPointer = (x, y) => {
+  window.voiceLabPointer = async (x, y) => {
     const valid = validPoint(x, y);
     if (!valid && !shown) return;
     shown = valid;
     const line = valid ? x + " " + y : "hide";
-    post("/mark",line).catch(() => {}); // The in-page marker is always available.
+    const cancel = new AbortController();
+    const timer = setTimeout(() => cancel.abort(), 750);
+    try {
+      // Both Mac launcher versions acknowledge the pipe write with 204.
+      // We do not have a receipt from the window compositor.
+      const response = await post("/mark",line,cancel.signal);
+      return response.status === 204 ? "sent" : "helper_unconfirmed";
+    } catch {
+      return cancel.signal.aborted ? "helper_timeout" : "helper_unavailable";
+    } finally {
+      clearTimeout(timer);
+    }
   };
 })();

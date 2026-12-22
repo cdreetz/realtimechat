@@ -127,6 +127,7 @@ def run():
         page.wait_for_selector("#connection.ready", timeout=20000)
         sync = page.locator("#sync")
         expect(sync).to_have_text("Applied")
+        page.locator("#traceMode").click()
 
         def ask(text):
             page.locator("#question").fill(text)

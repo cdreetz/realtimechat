@@ -1,10 +1,12 @@
-"""Exercise the foreground Voice Lab bridge with pipes only. No native events."""
+"""Exercise the Voice Lab bridge. Optional passive overlay test. No mouse events."""
 from contextlib import ExitStack
 from http.client import HTTPConnection
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -96,6 +98,44 @@ class PointerBridge(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "darwin" and bridge["CLICK_APP"].is_dir(),
                      "Requires the installed Voice Lab Clicks app")
 class InstalledHelper(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("RT_TEST_MARKER") == "1",
+                         "Opt in to briefly displaying a passive marker")
+    def test_passive_marker_window(self):
+        # The bridge acknowledges a pipe write. Ask WindowServer independently
+        # whether the installed app has a panel at the expected coordinates.
+        # Check only the helper's window geometry. No screen pixels are read.
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+            probe = str(Path(tmp) / "marker-probe")
+            subprocess.run(["xcrun", "swiftc", str(Path(__file__).with_name("marker_probe.swift")),
+                            "-o", probe], check=True, timeout=15)
+            endpoint = bridge["pointer"](cleanup, 48123)
+            self.assertTrue(endpoint)
+            _, port, key = endpoint.split(b".")
+
+            def mark(command):
+                conn = HTTPConnection("127.0.0.1", int(port), timeout=2)
+                try:
+                    body = key + f" {time.time_ns() // 1000} ".encode() + command
+                    conn.request("POST", "/mark", body=body, headers={
+                        "Content-Type": "text/plain", "Origin": "http://127.0.0.1:48123"})
+                    self.assertEqual(conn.getresponse().status, 204)
+                finally:
+                    conn.close()
+
+            def visible():
+                result = subprocess.run([probe], capture_output=True, check=True, timeout=2)
+                return result.stdout.strip() == b"visible"
+
+            self.assertFalse(visible(), "A marker is already present")
+            try:
+                mark(b"80 368")
+                time.sleep(.12)  # Let AppKit display the first animation frame.
+                self.assertTrue(visible(), "Missing marker panel at the requested position")
+            finally:
+                mark(b"hide")
+            time.sleep(.08)
+            self.assertFalse(visible(), "Marker still present after dismissal")
+
     def test_non_interactive_permission_check(self):
         # Exercise Launch Services, the real pipes and the browser HTTP path.
         # Never ask for authorization, open Settings or post a mouse event.
