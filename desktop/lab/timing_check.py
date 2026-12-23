@@ -135,7 +135,9 @@ def run():
                 for key in ("ttft_ms", "decode_tps"):
                     assert math.isfinite(engine[key]) and engine[key] >= 0
                 print("Native Qwen", event_data["round"], "TTFT ms", engine["ttft_ms"],
-                      "decode tok/s", engine["decode_tps"], flush=True)
+                      "decode tok/s", engine["decode_tps"], "prep ms", engine.get("prep_ms"),
+                      "engine total ms", engine.get("e2e_ms"), "cached", engine.get("cached_tokens"),
+                      "of", engine.get("prompt_tokens"), flush=True)
         assert names.count("first_delta") >= 2
         check_first_request(1, transcripts[0]["text"], requests[0], events, automatic)
         posted, = [e for e in events if e.get("input_posted")]
