@@ -37,6 +37,23 @@ use tokio_tungstenite::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+// The Mac launcher binds an ephemeral, private speech socket before starting
+// this client. Browser messages can never select a speech host or port.
+static MLX_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+fn speech_url(query: &str) -> String {
+    let port = MLX_PORT.get().copied().unwrap_or(9041);
+    format!("ws://127.0.0.1:{port}/v1/realtime?{query}")
+}
+
+fn available_models(with_api: bool) -> Vec<&'static str> {
+    let mut ids = lab_reply::models(with_api);
+    if MLX_PORT.get().is_some() {
+        ids.retain(|&id| id != lab_reply::MODEL);
+    }
+    ids
+}
+
 #[derive(Clone)]
 struct App {
     browser: String,
@@ -231,8 +248,7 @@ fn upsample(raw: &[u8]) -> Vec<i16> {
 type Asr =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 async fn asr(key: &str) -> Result<Asr> {
-    let mut request =
-        "ws://127.0.0.1:9041/v1/realtime?intent=transcription".into_client_request()?;
+    let mut request = speech_url("intent=transcription").into_client_request()?;
     request
         .headers_mut()
         .insert("Authorization", format!("Bearer {key}").parse()?);
@@ -577,7 +593,7 @@ impl Session {
         let active = msg["active"].as_bool() == Some(true);
         match msg["type"].as_str().unwrap_or_default() {
             "model" => {
-                let selected = lab_reply::models(self.openai.is_some())
+                let selected = available_models(self.openai.is_some())
                     .into_iter()
                     .find(|&id| msg["model"] == id);
                 if selected.is_none()
@@ -985,7 +1001,20 @@ impl Session {
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
-        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"custom_qwen":self.qwen != Qwen::Vllm,"qwen_engine":self.qwen.name(),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        let local = MLX_PORT.get().is_some();
+        post(
+            ws,
+            json!({
+                "type":"ready", "tools":true, "each_turn":true, "model":self.model,
+                "models":available_models(self.openai.is_some()),
+                "custom_qwen":!local && self.qwen != Qwen::Vllm,
+                "qwen_engine":if local { "offline" } else { self.qwen.name() },
+                "tts":if local { "Kokoro-82M (MLX)" } else { "Kokoro-82M" },
+                "asr":if local { "Whisper large-v3-turbo (MLX)" } else { "Whisper large-v3-turbo" },
+                "tuning":self.cfg, "schema":Tuning::schema()
+            }),
+        )
+        .await?;
         post(ws, json!({"type":"note","text":"View Window captures a shared view. Show Click points. Draw annotates. Sharing, mouse and keyboard control are off."})).await?;
         loop {
             tokio::select! {
@@ -1049,6 +1078,10 @@ async fn upgrade(
         .protocols(["lab"])
         .max_message_size(540000)
         .on_upgrade(move |mut ws| async move {
+            let local = MLX_PORT.get().is_some();
+            if local {
+                println!("MLX_OPEN");
+            }
             if let Ok(vad) = Vad::new().await {
                 let mut s = Session {
                     sharing: false,
@@ -1073,10 +1106,13 @@ async fn upgrade(
                     key: app.gateway,
                     chat_key: app.chat_key,
                     qwen: app.qwen,
+                    model: available_models(app.openai.is_some())[0],
                     openai: app.openai,
-                    model: lab_reply::MODEL,
                 };
                 let _ = s.run(&mut ws).await;
+            }
+            if local {
+                println!("MLX_CLOSE");
             }
         })
 }
@@ -1090,8 +1126,16 @@ fn file(path: &str, content: &str) -> Response {
 async fn main() -> Result<()> {
     let browser = env::var("RT_LAB_TOKEN")?;
     let gateway = env::var("RT_GATEWAY_TOKEN")?;
+    if let Some(port) = env::var_os("RT_LAB_MLX_PORT") {
+        let port = port
+            .to_str()
+            .ok_or("Invalid MLX port")?
+            .parse::<std::num::NonZeroU16>()?;
+        MLX_PORT.set(port.get()).map_err(|_| "Already configured")?;
+    }
+    let local = MLX_PORT.get().is_some();
     let qwen = Qwen::configured()?;
-    let chat_key = if qwen == Qwen::Native {
+    let chat_key = if local || qwen == Qwen::Native {
         None
     } else {
         Some(env::var("RT_QWEN_KEY")?)
@@ -1107,6 +1151,9 @@ async fn main() -> Result<()> {
         || browser == gateway
     {
         return Err("Invalid credentials".into());
+    }
+    if local && openai.is_none() {
+        return Err("Local MLX speech mode requires an OpenAI chat key".into());
     }
     let app = Router::new()
         .route(
@@ -1137,17 +1184,19 @@ async fn main() -> Result<()> {
             gateway,
             chat_key,
         });
-    axum::serve(
-        tokio::net::TcpListener::bind((
-            "127.0.0.1",
-            env::var("RT_LAB_PORT")
-                .unwrap_or_else(|_| "8123".into())
-                .parse::<u16>()?,
-        ))
-        .await?,
-        app,
-    )
-    .await?;
+    let port = env::var("RT_LAB_PORT")
+        .unwrap_or_else(|_| "8123".into())
+        .parse::<u16>()?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    if local {
+        // A dropped launcher pipe must never leave a detached chat client.
+        std::thread::spawn(|| {
+            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+            std::process::exit(0);
+        });
+        println!("MLX_READY {}", listener.local_addr()?.port());
+    }
+    axum::serve(listener, app).await?;
     Ok(())
 }
 

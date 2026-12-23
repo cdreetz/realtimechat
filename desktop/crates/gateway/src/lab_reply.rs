@@ -1166,7 +1166,7 @@ async fn speak(
     mut phrases: mpsc::Receiver<String>,
     start: Instant,
 ) -> Result<(), String> {
-    let mut request = "ws://127.0.0.1:9041/v1/realtime?model=voice"
+    let mut request = crate::speech_url("model=voice")
         .into_client_request()
         .map_err(|_| "Invalid voice endpoint")?;
     request.headers_mut().insert(

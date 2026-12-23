@@ -16,6 +16,7 @@
   let checkingControls, postingAction, activeBatch;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
   const onPrime = model => model.startsWith("Qwen/");
+  const localSpeech = document.documentElement.hasAttribute("data-mlx");
   let customQwen = false, nativeQwen = false;
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
   const markerFrames = new Map();
@@ -2345,7 +2346,8 @@
     refresh();
     if (!/^[a-f0-9]{64}$/i.test(token)) {
       $("connection").textContent = "Open Voice Lab";
-      notice("Choose Reopen Voice Lab from the waveform menu on your Mac, or open ~/Applications/Open Voice Lab.app. This tab has no private connection.", true);
+      notice(localSpeech ? "Choose Reopen Voice Lab MLX from the chip menu on your Mac." :
+        "Choose Reopen Voice Lab from the waveform menu on your Mac, or open ~/Applications/Open Voice Lab.app. This tab has no private connection.", true);
       refresh();
       return;
     }
@@ -2368,7 +2370,8 @@
       $("connection").classList.remove("ready");
       $("reconnect").hidden = false;
       stop();
-      notice("Check your private server and SSH tunnel, then reconnect.");
+      notice(localSpeech ? "Open Voice Lab MLX again from the chip menu on your Mac." :
+        "Check your private server and SSH tunnel, then reconnect.");
     };
   }
   document.addEventListener("DOMContentLoaded", () => {

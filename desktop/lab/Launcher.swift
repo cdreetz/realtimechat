@@ -5,6 +5,21 @@ import AppKit
 @main @MainActor
 final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
     static func main() {
+#if VOICE_MLX
+        if CommandLine.arguments.dropFirst().first == "--open-mlx" {
+            // Supply the current shell's API configuration to this launch only.
+            // Never put it in a command line, preference, URL or bundle.
+            guard let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY_RT"],
+                  !key.isEmpty else { exit(1) }
+            let config = NSWorkspace.OpenConfiguration()
+            config.environment = ["OPENAI_API_KEY_RT": key]
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) {
+                _, error in exit(error == nil ? 0 : 1)
+            }
+            RunLoop.main.run()
+            return
+        }
+#endif
         let app = NSApplication.shared
         let launcher = VoiceLabLauncher()
         app.delegate = launcher
@@ -20,6 +35,9 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
     private var commands: FileHandle?
     private var quitting = false
     private var pending = ""
+#if VOICE_MLX
+    private var apiKey = ProcessInfo.processInfo.environment["OPENAI_API_KEY_RT"] ?? ""
+#endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
@@ -58,15 +76,42 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
         let process = Process()
         let input = Pipe()
         let output = Pipe()
+#if VOICE_MLX
+        if apiKey.isEmpty {
+            let ask = NSAlert()
+            ask.messageText = "Voice Lab MLX"
+            ask.informativeText = "Enter an OpenAI API key for chat. It stays in memory until you quit. Speech runs on this Mac."
+            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            ask.accessoryView = field
+            ask.window.initialFirstResponder = field
+            ask.addButton(withTitle: "Open")
+            ask.addButton(withTitle: "Cancel")
+            guard ask.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else {
+                NSApp.terminate(nil)
+                return
+            }
+            apiKey = field.stringValue
+        }
+        show("Warming up MLX on this Mac…", symbol: "cpu")
+        let support = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Realtime Voice/MLX")
+        process.executableURL = support.appendingPathComponent("python/bin/python")
+        process.arguments = ["-I", "-B", "-u", "lab/mlx/client.py"]
+#else
         let support = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Realtime Voice/Lab")
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [support.appendingPathComponent("Open Voice Lab.command").path]
+#endif
         var env = ProcessInfo.processInfo.environment.filter {
             ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SSH_AUTH_SOCK"].contains($0.key)
         }
         env["RT_LAB_LAUNCHER"] = "menu"
         env["RT_LAB_INDICATOR"] = "2"
+#if VOICE_MLX
+        env["OPENAI_API_KEY_RT"] = apiKey
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+#endif
         process.environment = env
         process.currentDirectoryURL = support
         process.standardInput = input
@@ -82,8 +127,13 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
                     let line = self.pending[..<end]
                     self.pending.removeSubrange(...end)
                     if line.hasPrefix("READY "), let port = UInt16(line.dropFirst(6)) {
+#if VOICE_MLX
+                        self.show("Voice Lab MLX · \(port)", symbol: "cpu")
+                        self.openItem.title = "Reopen Voice Lab MLX"
+#else
                         self.show("Voice Lab connected · \(port)", symbol: "waveform")
                         self.openItem.title = "Reopen Voice Lab"
+#endif
                         self.openItem.isEnabled = true
                     } else if line.hasPrefix("MARK ") {
                         let fields = line.split(separator: " ", maxSplits: 2)
