@@ -106,6 +106,51 @@ fn thirty_ms_clicks_dc_mains_and_hiss_do_not_start_speech() {
 }
 
 #[test]
+fn faint_mic_updates_and_playback_leakage_cannot_start_a_turn() {
+    for (playback, level) in [(false, 430.), (true, 850.)] {
+        let mut vad = Vad::default();
+        for _ in 0..25 {
+            vad.push(&SILENCE);
+        }
+        for frame in 0..80 {
+            let peak = if frame == 52 { 3000. } else { level };
+            assert!(vad
+                .push_during_playback(&tone(310., peak, frame), playback)
+                .is_none());
+        }
+        assert!(!vad.speaking());
+        vad.push(&SILENCE);
+        let speaker = tone(250., 2600., 0);
+        assert_eq!(vad.push_during_playback(&speaker, playback), None);
+        assert_eq!(vad.push_during_playback(&speaker, playback), None);
+        assert!(matches!(
+            vad.push_during_playback(&speaker, playback),
+            Some(VadEvent::Start { .. })
+        ));
+    }
+}
+
+#[test]
+fn brief_noise_evidence_outlives_the_commit_but_not_a_new_segment() {
+    let mut vad = Vad::default();
+    let voice = tone(300., 4200., 0);
+    for _ in 0..3 {
+        vad.push(&voice);
+    }
+    assert!(vad.brief_burst());
+    for _ in 0..30 {
+        vad.push(&SILENCE);
+    }
+    assert!(!vad.speaking() && vad.brief_burst());
+    for _ in 0..6 {
+        vad.push(&voice);
+    }
+    assert!(vad.speaking() && !vad.brief_burst());
+    vad.reset();
+    assert!(!vad.brief_burst());
+}
+
+#[test]
 fn exact_pcm_preroll_pause_resume_then_endpoint() {
     let mut vad = Vad::default();
     for _ in 0..100 {

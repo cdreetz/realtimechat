@@ -275,7 +275,7 @@ async function testInference(browser, url) {
     assert.equal(await tip.textContent(), "Open Calculator");
     await reconnect("local", {platform: "macos", live: true, limited: true, gmail_search: true});
     await checkGuide(["Open Chrome", "List my windows", "app names", "Screen questions are off",
-      "Live control in Session settings"], /Inspect window|on my screen/);
+      "Check setup → Screen Recording", "Live control in Session settings"], /Inspect window|on my screen/);
     assert.equal(await tip.textContent(), "Find the latest email from Jeff");
     await reconnect("local", {live: true, limited: true, forecasts: true});
     assert.equal(await tip.textContent(), "Open Calculator and check the weather in Austin");
@@ -293,7 +293,7 @@ async function testInference(browser, url) {
     await checkGuide(["List my windows", "Move window one left", "Inspect window one", "What’s on my screen?",
       "before capture and sharing"], /Session settings|Screen questions are off/);
     await reconnect("local", {platform: "macos", live: true, remote: true});
-    await checkGuide(["List my windows", "app names", "Inspect window one", "Screen questions are off"],
+    await checkGuide(["List my windows", "app names", "Inspect window one", "Screen questions are off", "Check setup → Screen Recording"],
       /Session settings|on my screen/);
     assert.equal(await page.locator("#mode").textContent(), "Live control");
     assert.doesNotMatch(await page.locator("#hint").innerText(), /Launch only|No screenshots/);

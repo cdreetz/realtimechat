@@ -3463,6 +3463,20 @@ fn visual_answers_wait_for_a_successful_live_share_and_stay_out_of_history() {
         "What can you see on my screen?",
         "Can you read what's on my screen?",
         "What does the error on my screen say?",
+        "Hey, what's on my screen?",
+        "Hey, what’s on my screen?",
+        "Can you tell me what I’m looking at?",
+        "Can you see what I’m looking at?",
+        "Tell me what you see on my screen.",
+        "What’s displayed on the screen?",
+        "Hey, can you describe what I am looking at right now?",
+        "Okay, can you explain what's on my screen, please?",
+        "What is happening on my display?",
+        "What does my screen show?",
+        "What do you see on my monitor?",
+        "Please read the error on the screen.",
+        "Can you explain the message on my screen?",
+        "Can you summarize my screen?",
     ] {
         assert!(rt_engine::visual_request(text), "{text}");
         let mut e = listening(true).with_live_guidance(true);
@@ -3520,6 +3534,29 @@ fn visual_answers_wait_for_a_successful_live_share_and_stay_out_of_history() {
 }
 
 #[test]
+fn non_visual_continuations_can_still_start_replying_before_final() {
+    for text in [
+        "Tell me what I should know about coffee",
+        "Explain what makes stars shine",
+        "What’s happening on the stock market",
+    ] {
+        let mut e = listening(true);
+        e.mark_voice();
+        assert!(e.push(partial(text), 100).is_empty());
+        assert!(
+            matches!(
+                e.push(Input::Tick, 900).as_slice(),
+                [Effect::Plan {
+                    speculative: true,
+                    ..
+                }]
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn mixed_or_unsupported_screen_questions_stay_private_before_other_routes() {
     for text in [
         "Look at my screen and describe Payroll.",
@@ -3539,6 +3576,11 @@ fn mixed_or_unsupported_screen_questions_stay_private_before_other_routes() {
         "She said “read my screen”.",
         "What am I looking at? Then open Notes.",
         "What does this say about Payroll?",
+        "Please don't tell me what I'm looking at.",
+        "Hey, tell me what I'm looking at and open Payroll.",
+        "She said “Can you describe what I am looking at?”",
+        "Explain what's on my screen. Actually cancel.",
+        "Hey, what's on my\nscreen?",
     ] {
         assert!(rt_engine::visual_request(text), "{text}");
         let mut e = listening(true).with_live_guidance(true);
@@ -3552,6 +3594,41 @@ fn mixed_or_unsupported_screen_questions_stay_private_before_other_routes() {
             Effect::Done => true,
             _ => false,
         }));
+    }
+}
+
+#[test]
+fn mac_screen_failure_gives_setup_steps_without_speaking_private_diagnostics() {
+    for (live, review, hint) in [
+        (false, false, "Launch only"),
+        (true, false, "Screen Recording"),
+        (true, true, "couldn’t check"),
+    ] {
+        let mut e = listening(true)
+            .with_live_guidance(live)
+            .with_available_tools(true, review, false);
+        let question = "Can you tell me what I'm looking at?";
+        let id = dispatch(
+            &e.push(commit(question), 10),
+            Action::Look {
+                question: question.into(),
+            },
+            false,
+        );
+        let result = e.push(
+            Input::ActionResult {
+                id,
+                ok: !live,
+                detail: "Private window title".into(),
+            },
+            12,
+        );
+        assert!(
+            result.iter().any(|effect| matches!(effect,
+                Effect::Speak { text } if text.contains(hint) && !text.contains("Private")
+            )),
+            "{result:?}"
+        );
     }
 }
 

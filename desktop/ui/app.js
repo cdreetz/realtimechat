@@ -664,7 +664,8 @@ function actionGuide(session) {
   const list = "“List my windows” shows app names.";
   const screen = session.screen_review
     ? "“What’s on my screen?” asks before capture and sharing."
-    : "Screen questions are off.";
+    : mac ? "Screen questions are off. Check setup → Screen Recording."
+      : "Screen questions are off.";
   if (session.limited) {
     example.textContent = mac ? "Try “Open Chrome”" : "Try “Open Calculator”";
     scope.textContent = list + " " + screen;

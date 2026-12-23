@@ -18,8 +18,9 @@ fn polite<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
     }
 }
 
-// Keep voice greetings out of the window-control, file and screen grammars.
-fn chrome_words<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
+// For the Chrome grammar and local routing only. Native controls, files
+// and screenshot review use their own stricter grammar.
+fn spoken_words<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
     let words = match words {
         ["hey" | "okay" | "ok", ",", rest @ ..] | ["hey" | "okay" | "ok", rest @ ..] => rest,
         _ => words,
@@ -305,32 +306,67 @@ fn visual(words: &[&str]) -> bool {
         .strip_suffix(&["right", "now"])
         .or_else(|| words.strip_suffix(&["now"]))
         .unwrap_or(words);
+    // "Tell me what I'm looking at" and "What am I looking at?" are
+    // equally explicit. Never extract a substring from a mixed request.
+    if let ["tell", "me", rest @ ..] | ["describe" | "explain" | "see", rest @ ..] = words {
+        if matches!(
+            rest,
+            ["what", "i'm" | "im", "looking", "at"] | ["what", "i", "am", "looking", "at"]
+        ) {
+            return true;
+        }
+    }
     let words = words.strip_prefix(&["tell", "me"]).unwrap_or(words);
+    if let [request @ .., "my" | "the", "screen" | "monitor" | "display"] = words {
+        return matches!(
+            request,
+            ["describe" | "read" | "explain" | "summarize"]
+                | ["look", "at"]
+                | ["what's", "on"]
+                | ["what", "is", "on"]
+                | [
+                    "what's",
+                    "happening" | "visible" | "shown" | "displayed",
+                    "on"
+                ]
+                | [
+                    "what",
+                    "is",
+                    "happening" | "visible" | "shown" | "displayed",
+                    "on"
+                ]
+                | ["what", "can" | "do", "you", "see", "on"]
+                | ["what", "you", "see", "on"]
+                | ["what", "am", "i", "looking", "at", "on"]
+                | [
+                    "describe" | "read" | "explain" | "summarize",
+                    "what's",
+                    "on"
+                ]
+                | [
+                    "describe" | "read" | "explain" | "summarize",
+                    "what",
+                    "is",
+                    "on"
+                ]
+                | [
+                    "read" | "explain",
+                    "the",
+                    "text" | "message" | "error",
+                    "on"
+                ]
+        );
+    }
     matches!(
         words,
         ["what", "am", "i", "looking", "at"]
             | ["what", "does", "this", "say"]
-            | ["describe" | "read", "my" | "the", "screen"]
-            | ["look", "at", "my" | "the", "screen"]
-            | ["what's", "on", "my" | "the", "screen"]
-            | ["what", "is", "on", "my" | "the", "screen"]
             | [
                 "what",
-                "can" | "do",
-                "you",
-                "see",
-                "on",
+                "does",
                 "my" | "the",
-                "screen"
-            ]
-            | ["describe" | "read", "what's", "on", "my" | "the", "screen"]
-            | [
-                "describe" | "read",
-                "what",
-                "is",
-                "on",
-                "my" | "the",
-                "screen"
+                "screen" | "monitor" | "display",
+                "say" | "show"
             ]
             | [
                 "what",
@@ -339,7 +375,7 @@ fn visual(words: &[&str]) -> bool {
                 "text" | "message" | "error",
                 "on",
                 "my" | "the",
-                "screen",
+                "screen" | "monitor" | "display",
                 "say"
             ]
     )
@@ -378,7 +414,12 @@ fn screen_request(text: &str, partial: bool) -> bool {
     let lower = text.to_ascii_lowercase();
     let words: Vec<_> = lower.split(boundary).filter(|w| !w.is_empty()).collect();
     let phrase = |part: &[&str]| words.windows(part.len()).any(|w| w == part);
-    if phrase(&["what", "am", "i", "looking", "at"]) || phrase(&["what", "does", "this", "say"]) {
+    if phrase(&["what", "am", "i", "looking", "at"])
+        || phrase(&["what", "i", "am", "looking", "at"])
+        || phrase(&["what", "i", "m", "looking", "at"])
+        || phrase(&["what", "im", "looking", "at"])
+        || phrase(&["what", "does", "this", "say"])
+    {
         return true;
     }
     let reading = |word: &str| matches!(word, "look" | "read" | "describe");
@@ -441,7 +482,7 @@ fn screen_request(text: &str, partial: bool) -> bool {
         ) {
             continue;
         }
-        if read
+        if (read || matches!(before, [.., "explain" | "summarize", "my" | "the"]))
             && (matches!(
                 before,
                 [
@@ -522,7 +563,7 @@ fn point_request(text: &str) -> bool {
     // Withhold as soon as a second clause begins with a click, before
     // the button name or display scope arrives. In particular, "Open
     // Calculator and click ..." must not settle a launch at this point.
-    let request = chrome_words(&words);
+    let request = spoken_words(&words);
     if matches!(
         request,
         [
@@ -592,9 +633,26 @@ pub(super) fn protected(text: &str, is_final: bool) -> Option<Intent> {
     if matches!(core, ["see", "what's", "on", "my" | "the", "screen"]) {
         return None;
     }
-    let action = visual(polite(&tokens)).then(|| Action::Look {
-        question: text.to_owned(),
-    });
+    // A greeting alone isn't a wake word. Accept a complete question after
+    // it, but keep e.g. “Hey, look at my screen” as local guidance only.
+    // Look requests a review. Capture and sharing need separate approvals.
+    let words = match tokens.as_slice() {
+        ["hey" | "ok" | "okay", tail @ ..] => {
+            let after = tail.strip_prefix(&[","]).unwrap_or(tail);
+            if !matches!(
+                after,
+                ["what" | "what's", ..] | ["can" | "could" | "would" | "will", "you", ..]
+            ) {
+                return Some(held(Question::Screen, None, true));
+            }
+            after
+        }
+        _ => &tokens,
+    };
+    let action =
+        (!text.chars().any(char::is_control) && visual(polite(words))).then(|| Action::Look {
+            question: text.to_owned(),
+        });
     Some(held(Question::Screen, action, is_final))
 }
 
@@ -678,6 +736,34 @@ fn point_command(text: &str) -> Option<String> {
     valid.then(|| label.join(" "))
 }
 
+// As soon as the partial diverges from a screen question, ordinary
+// conversation can start planning again. Never use this to grant access.
+fn visual_prefix(words: &[&str]) -> bool {
+    let words = match words {
+        ["tell", "me", rest @ ..]
+        | ["describe" | "read" | "explain" | "summarize" | "see", rest @ ..] => rest,
+        _ => words,
+    };
+    if let ["what's", rest @ ..] | ["what", "is", rest @ ..] = words {
+        let rest = match rest {
+            ["happening" | "visible" | "shown" | "displayed", rest @ ..] => rest,
+            _ => rest,
+        };
+        return matches!(rest, [] | ["on"] | ["on", "my" | "the"]);
+    }
+    matches!(
+        words,
+        [] | ["what"]
+            | ["what", "i" | "i'm" | "im" | "you"]
+            | ["what", "i", "am"]
+            | ["what", "i", "am", "looking"]
+            | ["what", "i'm" | "im", "looking"]
+            | ["what", "you", "see"]
+            | ["what", "you", "see", "on"]
+            | ["what", "you", "see", "on", "my" | "the"]
+    )
+}
+
 fn prefix(words: &[&str]) -> bool {
     // Keyboard snapshots also end inside words. Keep partial courtesies
     // and the first few letters of a click verb on the local path.
@@ -713,34 +799,39 @@ fn prefix(words: &[&str]) -> bool {
             )
         });
     }
-    matches!(
-        words,
-        [] | ["describe" | "read" | "look" | "what" | "what's" | "go" | "switch"]
-            | ["go" | "switch", "to", "mac"]
-            | ["what", "am" | "does"]
-            | ["what", "am", "i"]
-            | ["what", "am", "i", "looking"]
-            | ["what", "does", "this" | "the"]
-            | ["what", "does", "the", "text" | "message" | "error", ..]
-            | ["what's", "on"]
-            | ["what's", "on", "my" | "the"]
-            | ["what", "is", "on"]
-            | ["what", "is", "on", "my" | "the"]
-            | ["what", "can" | "do", "you"]
-            | ["what", "can" | "do", "you", "see", ..]
-            | ["describe" | "read", "my" | "the"]
-            | ["describe" | "read", "what's" | "what", ..]
-            | ["look", "at"]
-            | ["look", "at", "my" | "the"]
-            | ["tell", "me", "what" | "what's"]
-            | [
-                "tell",
-                "me",
-                "what" | "what's",
-                "am" | "is" | "does" | "on",
-                ..
-            ]
-    )
+    visual_prefix(words)
+        || matches!(
+            words,
+            ["look" | "go" | "switch" | "tell"]
+                | ["go" | "switch", "to", "mac"]
+                | ["what", "am" | "does" | "can" | "do"]
+                | ["what", "am", "i"]
+                | ["what", "am", "i", "looking"]
+                | ["what", "does", "this" | "the"]
+                | ["what", "does", "my"]
+                | [
+                    "what",
+                    "does",
+                    "my" | "the",
+                    "screen" | "monitor" | "display"
+                ]
+                | ["what", "does", "the", "text" | "message" | "error", ..]
+                | ["what", "can" | "do", "you"]
+                | ["what", "can" | "do", "you", "see", ..]
+                | ["describe" | "read", "my" | "the"]
+                | ["describe" | "read", "what's" | "what", ..]
+                | ["explain" | "summarize", "my" | "the"]
+                | ["explain", "the", "text" | "message" | "error", ..]
+                | ["look", "at"]
+                | ["look", "at", "my" | "the"]
+                | [
+                    "tell",
+                    "me",
+                    "what" | "what's",
+                    "am" | "is" | "does" | "on",
+                    ..
+                ]
+        )
 }
 
 fn held(question: Question, action: Option<Action>, is_final: bool) -> Intent {
@@ -801,7 +892,31 @@ pub(super) fn parse(text: &str, is_final: bool, recent_native: bool) -> Option<I
         .unwrap_or(&normalized);
     let tokens: Vec<_> = normalized.split_whitespace().collect();
     let words = polite(&tokens);
-    let spoken = chrome_words(&tokens);
+    let spoken = spoken_words(&tokens);
+    // These ask about access, not the contents of a specific screen. Keep
+    // them local and explain review without reading windows or an image.
+    let access = spoken
+        .strip_suffix(&["right", "now"])
+        .or_else(|| spoken.strip_suffix(&["now"]))
+        .unwrap_or(spoken);
+    if matches!(
+        access,
+        ["what", "can" | "do", "you", "see"]
+            | ["see", "my" | "the", "monitor" | "display"]
+            | ["do", "you", "see", "my" | "the", "monitor" | "display"]
+            | [
+                "do",
+                "you",
+                "have",
+                "access",
+                "to",
+                "my" | "the",
+                "screen" | "desktop" | "monitor" | "display"
+            ]
+            | ["do", "you", "have", "screen", "access"]
+    ) {
+        return Some(held(Question::Screen, None, is_final));
+    }
     // This loose scan can only block execution. Do not strip quotes,
     // arbitrary punctuation or clause boundaries from a real command.
     let mut has_chrome = false;
@@ -910,6 +1025,7 @@ pub(super) fn parse(text: &str, is_final: bool, recent_native: bool) -> Option<I
     }
     if !is_final
         && (prefix(words)
+            || (spoken != words && prefix(spoken))
             || chrome_prefix(spoken)
             || matches!(spoken, [] | ["can" | "could" | "would" | "will"]))
     {

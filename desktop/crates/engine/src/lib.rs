@@ -1187,8 +1187,14 @@ impl Engine {
         let populated = !response.is_empty() && !empty_inventory;
         // Only this fixed explanation may be spoken. The window list itself
         // stays in the panel, even when a separate image review is available.
-        let visibility_hint = if self.screen_review {
+        let visibility_hint = if self.mac_tools && empty_inventory && self.screen_review {
+            "No visible app windows found. Ask “What am I looking at?” to review a screenshot before sharing it."
+        } else if self.mac_tools && empty_inventory {
+            "No visible app windows found. For images, open Check setup for Screen Recording and use a vision model."
+        } else if self.screen_review {
             "I checked the window list without reading screen contents. Ask “What am I looking at?” to review a screenshot before sharing it."
+        } else if self.mac_tools {
+            "I checked window names and focus without reading screen contents. For images, open Check setup for Screen Recording and use a vision model."
         } else {
             "This checks window names and focus, without reading screen contents."
         };
@@ -1238,6 +1244,9 @@ impl Engine {
                         response.push_str(INSPECT_HINT);
                     }
                 }
+                Some(intent::Question::Visibility) if self.mac_tools && empty_inventory => {
+                    response = visibility_hint.into();
+                }
                 Some(
                     intent::Question::WindowControls
                     | intent::Question::DesktopFile
@@ -1267,7 +1276,15 @@ impl Engine {
                     response = "Name one corner of your desktop. For example, say “Open the file on the top right of my desktop.”".into();
                 }
                 Some(intent::Question::Screen) => {
-                    response = "Ask a separate screen question, like “What am I looking at?” I’ll ask before sharing a screenshot.".into();
+                    response = if self.mac_tools && !self.live {
+                        "Preview is on. Choose Launch only or Live control in Session settings to review a screenshot."
+                    } else if self.mac_tools && !self.screen_review {
+                        "Screen questions are off. Open Check setup for Screen Recording and choose a vision model in Session settings."
+                    } else if self.mac_tools {
+                        "I don’t watch your screen. Ask separately, “What am I looking at?” I’ll ask before taking or sharing a screenshot."
+                    } else {
+                        "Ask a separate screen question, like “What am I looking at?” I’ll ask before sharing a screenshot."
+                    }.into();
                 }
                 Some(intent::Question::Point) => {
                     response = "Name one visible button by label or color, like “Click the blue button on my screen.” This needs full live control, private vision and separate approvals for the screenshot and button press.".into();
@@ -1342,6 +1359,12 @@ impl Engine {
                     "I couldn’t confirm the button press. Check the panel."
                 }
                 Action::Point { .. } => "Pressed the approved button.",
+                Action::Look { .. } if !self.live && self.mac_tools => {
+                    "Preview is on. For a screenshot, choose Launch only or Live control in Session settings."
+                }
+                Action::Look { .. } if self.turn.failed && self.mac_tools && !self.screen_review => {
+                    "Screen questions are off. Open Check setup for Screen Recording and choose a vision model in Session settings."
+                }
                 Action::Look { .. } if self.turn.failed => "I couldn’t check the screen.",
                 Action::Look { .. } => "Preview only. No screenshot was shared.",
                 Action::DesktopFile { .. } if self.turn.failed => {
@@ -1353,7 +1376,13 @@ impl Engine {
                 _ if self.turn.failed => {
                     "I couldn’t complete that window request. Check the panel."
                 }
-                Action::ListWindows if self.live && empty_inventory => EMPTY_WINDOWS,
+                Action::ListWindows if self.live && empty_inventory => {
+                    if self.mac_tools && matches!(self.turn.intent.question, Some(intent::Question::Visibility)) {
+                        visibility_hint
+                    } else {
+                        EMPTY_WINDOWS
+                    }
+                }
                 _ if matches!(
                     self.turn.intent.question,
                     Some(intent::Question::Visibility)

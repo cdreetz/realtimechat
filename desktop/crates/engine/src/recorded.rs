@@ -244,7 +244,9 @@ fn recorded_replay() {
 {"cases":5}
 "#;
     let report = compare(input.as_slice());
-    assert_eq!((report.planner[0].starts, report.planner[0].reuses), (2, 0));
+    // “Tell me” can prefix a private screen request. Holding it leaves the
+    // fixed policy one more start for the final "Tell me about trains".
+    assert_eq!((report.planner[0].starts, report.planner[0].reuses), (2, 1));
     assert_eq!((report.planner[1].starts, report.planner[1].reuses), (1, 1));
     assert_eq!(report.verified, 2);
     assert_eq!(report.native[1].starts, 0);

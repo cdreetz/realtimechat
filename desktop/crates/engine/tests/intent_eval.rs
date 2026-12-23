@@ -206,7 +206,7 @@ fn spoken_question_wrappers_never_reparse_commands_or_quotations() {
     for phrase in [
         "Hey, open Calculator.",
         "Hey, look at my screen.",
-        "Hey, what’s on my screen?",
+        "Hey, what’s on my screen? Never mind.",
         "Hey, can you see my desktop and open Calculator?",
         "Hey, can you see my desktop? Never mind.",
         "Hey, can you see my desktop, please? Take that back.",
@@ -238,7 +238,7 @@ fn spoken_question_wrappers_never_reparse_commands_or_quotations() {
         );
         if matches!(
             phrase,
-            "Hey, look at my screen." | "Hey, what’s on my screen?"
+            "Hey, look at my screen." | "Hey, what’s on my screen? Never mind."
         ) {
             // The greeting does not authorize capture. The screen request
             // must also stay out of the planner and conversation history.
@@ -379,19 +379,67 @@ fn desktop_visibility_speaks_the_inventory_status_but_never_window_names() {
                     panic!("{reply:?}");
                 };
                 if detail == EMPTY {
-                    assert_eq!(text, EMPTY);
-                    assert_eq!(spoken, EMPTY);
-                    continue;
+                    assert!(text.starts_with(EMPTY));
+                    assert_eq!(spoken, text);
+                } else {
+                    assert!(text.contains(WINDOWS));
                 }
-                assert!(text.contains(WINDOWS));
                 assert!(!spoken.contains("PrivateApp"));
                 for answer in [text, spoken] {
-                    assert!(answer.contains("without reading screen contents"));
+                    assert_eq!(
+                        answer.contains("without reading screen contents"),
+                        detail != EMPTY
+                    );
                     assert_eq!(answer.contains("What am I looking at?"), screen);
                     assert_eq!(answer.contains("before sharing"), screen);
-                    assert_eq!(answer.contains("Inspect window one"), !limited);
+                    assert_eq!(answer.contains("Screen Recording"), !screen);
+                    assert_eq!(
+                        answer.contains("Inspect window one"),
+                        !limited && detail != EMPTY
+                    );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn screen_access_questions_explain_review_without_reading_the_desktop() {
+    for phrase in [
+        "What do you see?",
+        "What can you see right now?",
+        "Can you see my monitor?",
+        "Do you have screen access?",
+        "Hey, do you have access to my desktop?",
+    ] {
+        for screen in [false, true] {
+            let mut engine = Engine::new(true)
+                .with_live_guidance(true)
+                .with_available_tools(true, screen, false);
+            engine.push(Input::SpeechStart, 0);
+            engine.mark_voice();
+            let events = engine.push(
+                Input::Transcript {
+                    text: phrase.into(),
+                    is_final: true,
+                },
+                1200,
+            );
+            let [Effect::Reply { text }, chunks @ .., Effect::Done] = events.as_slice() else {
+                panic!("{phrase}: {events:?}");
+            };
+            let speech = chunks
+                .iter()
+                .map(|chunk| match chunk {
+                    Effect::Speak { text } => text.trim(),
+                    _ => panic!("{phrase}: {events:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(text, &speech);
+            assert_eq!(speech.contains("What am I looking at?"), screen);
+            assert_eq!(speech.contains("Screen Recording"), !screen);
+            assert!(engine.private_input());
         }
     }
 }

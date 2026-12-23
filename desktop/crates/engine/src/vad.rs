@@ -12,6 +12,11 @@ pub const FRAME_SAMPLES: usize = 480;
 pub const FRAME_MS: usize = 20;
 const PREROLL: usize = 300 / FRAME_MS * FRAME_SAMPLES;
 const ATTACK: usize = 60 / FRAME_MS;
+// A quiet room can settle the adaptive estimate below the level of a fan
+// or residual loudspeaker audio. Require a strong majority in the existing
+// attack window. Do not raise the sustain threshold on quiet consonants.
+const ONSET_RMS: f32 = 360.;
+const PLAYBACK_RMS: f32 = 720.;
 const SILENCE: usize = 420 / FRAME_MS;
 const SIBILANT_GRACE: usize = 120 / FRAME_MS;
 const UNFINISHED_SILENCE: usize = 900 / FRAME_MS;
@@ -39,6 +44,7 @@ pub struct Vad {
     previous: f32,
     noise: f32,
     onset: usize,
+    strong_onset: u8,
     quiet: usize,
     high_band_frames: usize,
     active_frames: usize,
@@ -61,6 +67,7 @@ impl Default for Vad {
             previous: 0.,
             noise: 80.,
             onset: 0,
+            strong_onset: 0,
             quiet: 0,
             high_band_frames: 0,
             active_frames: 0,
@@ -77,6 +84,13 @@ impl Default for Vad {
 impl Vad {
     pub fn speaking(&self) -> bool {
         self.active_frames != 0
+    }
+
+    /// A short transient can cross the onset gate before a speech provider
+    /// returns a whole phrase. Keep this evidence through the matching End.
+    /// A tail of an already split utterance is never a separate short burst.
+    pub fn brief_burst(&self) -> bool {
+        !self.continued && self.voiced_frames != 0 && self.voiced_frames * FRAME_MS < 100
     }
 
     // Duration in received PCM, never elapsed wall time while input stalls.
@@ -201,6 +215,12 @@ impl Vad {
     /// Supply exactly 20 ms of signed 16-bit PCM per call. Invalid frame
     /// sizes are ignored. No allocation on the steady-state audio path.
     pub fn push(&mut self, frame: &[i16]) -> Option<VadEvent> {
+        self.push_during_playback(frame, false)
+    }
+
+    /// As above, with a higher attack threshold while the controller has
+    /// audio queued. Strong speech still interrupts after the same 60 ms.
+    pub fn push_during_playback(&mut self, frame: &[i16], playback: bool) -> Option<VadEvent> {
         self.ended_voice = None;
         if frame.len() != FRAME_SAMPLES {
             return None;
@@ -265,20 +285,25 @@ impl Vad {
             }
             self.history.extend(frame);
             if voiced_band && rms >= (self.noise * 2.6).max(180.) {
-                self.onset += 1;
-                if self.onset == ATTACK {
+                let floor = if playback { PLAYBACK_RMS } else { ONSET_RMS };
+                self.onset = (self.onset + 1).min(ATTACK);
+                self.strong_onset =
+                    (self.strong_onset << 1 | u8::from(rms >= floor)) & ((1 << ATTACK) - 1);
+                if self.onset == ATTACK && self.strong_onset.count_ones() >= 2 {
                     self.segment = self.segment.wrapping_add(1);
                     self.active_frames = self.history.len() / FRAME_SAMPLES;
                     self.voiced_frames = ATTACK;
                     self.recent_voice = (1 << ATTACK) - 1;
                     self.continued = false;
                     self.onset = 0;
+                    self.strong_onset = 0;
                     return Some(VadEvent::Start {
                         preroll: self.history.drain(..).collect(),
                     });
                 }
             } else {
                 self.onset = 0;
+                self.strong_onset = 0;
                 // Update only outside speech, and limit the effect of transients.
                 let rate = if rms < self.noise { 0.16 } else { 0.045 };
                 self.noise += rate * (rms.min(2. * self.noise) - self.noise);

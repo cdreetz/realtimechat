@@ -1,6 +1,7 @@
 //! The single writer to the inference engine. No provider or desktop I/O
 //! runs on this path. All workers are bounded and tied to the socket lifetime.
 mod chrome;
+mod feedback;
 mod local;
 mod overlap;
 mod point;
@@ -478,6 +479,7 @@ struct Session {
     asr_generation: u64,
     speech_generation: u64,
     vad: Vad,
+    playback: feedback::Playback,
     recovery: Recovery,
     mic_request: u64,
     prepared: Option<realtime::PreparedMic>,
@@ -522,6 +524,7 @@ impl Session {
             asr_generation: 0,
             speech_generation: 0,
             vad: Vad::default(),
+            playback: feedback::Playback::default(),
             recovery: Recovery::default(),
             mic_request: 0,
             prepared: None,
@@ -995,6 +998,9 @@ impl Session {
                     self.turn.first_audio = true;
                     self.metric("First audio");
                 }
+                if self.mic.is_some() {
+                    self.playback.sent(&chunk, Instant::now());
+                }
                 self.send(Message::Binary(chunk.into()));
             }
             Event::SpeechError { generation, error } if generation == self.speech_generation => {
@@ -1138,7 +1144,16 @@ impl Session {
         }
     }
 
-    fn transcript(&mut self, text: String, done: bool) {
+    fn transcript(&mut self, mut text: String, done: bool) {
+        // Withhold guesses over a transient before task, mail, action and
+        // model routing. An empty revision still withdraws stale work. An
+        // explicit Stop always takes precedence, even after a short sound.
+        if self.turn.voice
+            && rt_engine::stop_phrase(&text).is_none()
+            && (self.vad.brief_burst() || feedback::annotation(&text))
+        {
+            text.clear();
+        }
         if self.turn.voice && !done {
             self.vad.partial(&text);
         }
@@ -1324,6 +1339,7 @@ impl Session {
         self.mic = None;
         self.recovery = Recovery::default();
         self.vad.reset();
+        self.playback = feedback::Playback::default();
         self.emit(match spoken {
             Some(phrase) => {
                 json!({"type":"mic","enabled":false,"reason":"spoken_stop","phrase":phrase})
@@ -1390,7 +1406,8 @@ impl Session {
             return;
         }
         let sending = self.vad.speaking();
-        let event = self.vad.push(&frame);
+        let playback = self.playback.filter(&mut frame, Instant::now());
+        let event = self.vad.push_during_playback(&frame, playback);
         // A pause can begin and end entirely between recognition results.
         // Expire only pending evidence, never a dispatched window receipt.
         if self.turn.private_chrome_lead.is_some()
@@ -1476,6 +1493,7 @@ impl Session {
     fn drop_voice(&mut self) {
         self.speech_generation += 1;
         self.speech = None;
+        self.playback = feedback::Playback::default();
     }
 
     fn fail_voice(&mut self, message: &str) {
@@ -2003,6 +2021,8 @@ impl Session {
                                 Some(Err("This planner only accepts text. Choose a vision-capable planner for screen questions. No image was captured.".into()))
                             } else if question.len() > 1024 || self.cfg.chat.is_none() {
                                 Some(Err("Configure a vision-capable planner and ask a short screen question.".into()))
+                            } else if self.cfg.bundled_mac() && !self.cfg.screen_review() {
+                                Some(Err("No screenshot taken. On macOS 14 or later, open Check setup → Screen Recording, allow this app, then quit and reopen it.".into()))
                             } else {
                                 Some(Ok("Capture the main display once for local review? Check for private information. A separate approval is required to share the image.".into()))
                             }
@@ -4846,6 +4866,96 @@ mod tests {
         let (tx, _) = mpsc::channel(1);
         let (outbound, output) = mpsc::channel(64);
         (Session::new(cfg, tx, outbound), output)
+    }
+
+    fn mic_fixture(s: &mut Session) -> mpsc::Receiver<Audio> {
+        let (sender, receiver) = mpsc::channel(80);
+        s.mic = Some(Worker {
+            sender,
+            task: tokio::spawn(std::future::pending()),
+        });
+        receiver
+    }
+
+    fn mic_tone(period: usize, level: i16) -> Vec<u8> {
+        (0..FRAME_SAMPLES)
+            .flat_map(|i| {
+                if i % period < period / 2 {
+                    level
+                } else {
+                    -level
+                }
+                .to_le_bytes()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn feedback_does_not_cancel_speech_or_send_echo_to_asr() {
+        let (mut s, mut output) = session().await;
+        let mut frames = mic_fixture(&mut s);
+        s.tts = true;
+        let generation = s.speech_generation;
+        s.handle(Event::Speech {
+            generation,
+            chunk: mic_tone(48, 5500).repeat(20),
+        });
+        assert!(matches!(output.try_recv(), Ok(Message::Text(_))));
+        assert!(matches!(output.try_recv(), Ok(Message::Binary(_))));
+        for _ in 0..8 {
+            s.frame(&mic_tone(48, 1700));
+        }
+        for _ in 0..5 {
+            s.frame(&mic_tone(80, 550));
+        }
+        assert!(frames.try_recv().is_err() && output.try_recv().is_err());
+        assert_eq!(s.speech_generation, generation);
+        // A distinct human-like onset can still interrupt in three frames.
+        for _ in 0..3 {
+            s.frame(&mic_tone(80, 3600));
+        }
+        assert!(s.turn.voice && s.speech_generation != generation);
+        let Audio::Pcm(preroll) = frames.try_recv().unwrap() else {
+            panic!("expected a fresh mic segment")
+        };
+        assert!(!preroll.iter().any(|v| v.abs() == 1700));
+    }
+
+    #[tokio::test]
+    async fn feedback_short_bursts_and_markers_never_reach_the_planner_or_actions() {
+        for (n, text) in [
+            (3, "What are you doing?"),
+            (3, "Open Calculator."),
+            (8, "[BLANK_AUDIO]"),
+            (8, "..."),
+            (3, "Stop."),
+        ] {
+            let (mut s, mut out) = session_with_speech(true).await;
+            let _frames = mic_fixture(&mut s);
+            for _ in 0..n {
+                s.frame(&mic_tone(48, 3000));
+            }
+            assert!(s.turn.voice);
+            for _ in 0..25 {
+                s.frame(&[0; FRAME_SAMPLES * 2]);
+            }
+            assert!(s.turn.waiting.is_some());
+            s.handle(Event::Transcript {
+                generation: s.asr_generation,
+                text: text.to_owned(),
+                done: true,
+            });
+            assert_eq!(s.mic.is_none(), text == "Stop.");
+            assert!(s.turn.waiting.is_none() && !s.turn.voice);
+            assert!(s.active.is_none() && s.plan.is_none() && s.history.is_empty());
+            while let Ok(Message::Text(data)) = out.try_recv() {
+                let item: Value = serde_json::from_str(&data).unwrap();
+                assert!(!matches!(
+                    item["type"].as_str(),
+                    Some("action" | "reply" | "error")
+                ));
+            }
+        }
     }
 
     #[tokio::test]
