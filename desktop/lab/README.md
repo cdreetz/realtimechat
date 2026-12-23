@@ -13,7 +13,10 @@ show partial transcripts during speech. Only the final transcript goes to
 the selected chat model. Each completed sentence goes straight to Kokoro
 while generation continues. The **First phrase** and **Later phrases**
 limits also break up long stretches without punctuation. The browser starts
-Web Audio on the first buffer and schedules later buffers in order.
+Web Audio on the first buffer and schedules later buffers in order. At the
+start of a reply, Rust checks up to 300 ms for leading quiet below about
+−60 dBFS. It retains 16 ms before the first sound and all later pauses.
+The first audio timing event includes `leading_quiet_trimmed_ms`.
 
 ## Speaking while the agent works
 
@@ -22,17 +25,28 @@ Web Audio on the first buffer and schedules later buffers in order.
   Increase it if pauses inside a sentence split your request. A pause is
   an acoustic boundary, with no second model judging whether you are done.
 - You can start the next instruction while Whisper finalizes the previous
-  one, the model streams or a tool runs. The lab handles model and tool
-  turns in order. If one is busy, the next transcript appears as **Queued**.
+  one, the model streams or a tool runs. Speech transcribes independently.
+  The current turn owns desktop input. While waiting for that turn to
+  finish, a transcript appears as **Queued**.
   Up to six spoken requests can be finalizing or waiting. Further requests
   show an error. **Timing** shows how long a turn spent waiting.
 - **Interrupt voice replies** is on by default. Speaking over a reply silences
-  the older voice. Its tool calls continue and their results enter history.
+  the older voice. A voice onset by itself leaves tool execution alone.
   With interruption off, new speech detection pauses during audio playback
   and the configured echo tail. An utterance already underway keeps recording.
   During playback the default gate needs 180 ms of speech at 0.65 confidence.
   Older A/B profiles and reload drafts get interruption enabled once. New
   saved settings can turn it off again.
+- **Interruption → Interrupt tools on a new transcript** defaults on with
+  voice interruption. Every accepted spoken follow-up can supersede an
+  active tool loop, including unrelated speech. A partial transcript alone
+  never does. Turn this off for strictly ordered back-to-back requests.
+  The next request retains the original user text and tool receipts,
+  including explicit cancellations and any uncertain delivery. Images
+  from the interrupted turn expire. Automatic attachment takes a fresh
+  frame. Raw trace records the handoff and Timing names the new turn.
+  Previously posted input cannot be undone. An input with uncertain
+  delivery must be checked before repeating it.
 - **Stop** or **Esc** cancels active and queued work, mutes the mic and ends
   sharing. It cannot undo a click already sent. Sending typed text or playing
   a voice sample also replaces pending work.
@@ -48,10 +62,15 @@ Audio processing stays on Prime. There is no automatic provider fallback.
 ## Chat and tools
 
 Each Qwen request to `/v1/chat/completions` has one system message, the retained
-conversation and the latest user message. The same 14 functions are
+conversation and the latest user message. The same 16 functions are
 listed in the top-level `tools` array every time. Tool choice is `auto`.
 Rust passes through the entered text or final transcript. An attached JPEG
 is an image part of the same user message.
+When sharing is active, View Window is enabled and this turn has no image,
+the system message states that a current view is missing and asks the
+model to call `view_window` for screen tasks. This is visible in Raw trace.
+The model still chooses the tool. An assistant statement by itself cannot
+post input or confirm that any action took place.
 
 Qwen may return text, native function calls or both. For each call the lab
 appends the assistant message with its original calls, then matches each
@@ -95,7 +114,8 @@ for the first token and, if reasoning came first, the first text or tool token.
 - Choose **Share view → Entire Screen** for pointing or input. With several
   monitors, the selected screen must have a unique aspect ratio. The lab
   matches the actual capture dimensions, even with Chrome on another display.
-  For real input, choose one of the following switches.
+  For real input, choose one of the following switches. Selecting either
+  clears the other grant. A failed switch leaves input off.
   - **Allow clicks only** permits left clicks at explicit coordinates. It uses
     `~/Applications/Voice Lab Clicks.app` on a single display and
     `~/Applications/Voice Lab Controls.app` on extended desktops.
@@ -103,6 +123,13 @@ for the first token and, if reasoning came first, the first text or tool token.
     for all pointer and keyboard input, including left clicks. This switch
     alone is enough. It lets the model send real input to the focused app
     without further prompts during the share.
+  - **Window titles & layout** appears after mouse and keyboard access.
+    It separately authorizes listing and arranging app windows entirely
+    within the shared display on the current Space, including covered
+    windows. Titles and bounds go to the selected model on a window list
+    call and stay in text history. Minimized windows, other Spaces and
+    windows spanning displays are outside this scope. Turning layout
+    off revokes this grant and invalidates old frames.
   - **Remember controls** saves a successful choice in this browser.
     **Share + clicks** or **Share + mouse & keyboard** shows what will be
     restored after you choose an entire screen and the Mac passes a new
@@ -158,7 +185,10 @@ around the grab point at the requested displacement. Matching motion yields
 This confirms movement near the pointer. It cannot identify a window by name.
 Identical valid captures yield `screen_unchanged: true`. Ambiguous matches,
 missing frames and mixed operations leave verification absent. Expand the
-action in chat to see the full receipt and frame IDs.
+action in chat to see the full receipt and frame IDs. If the images show
+no change around either endpoint on two consecutive identical drags,
+the lab blocks further matching attempts on that frame chain and reports
+`no_progress` with zero input posted.
 
 The voice queue skips a standalone “Done” following a tool. The original
 reply stays visible in chat and the raw trace.
@@ -205,9 +235,15 @@ duration for each attempted step. **Raw trace** retains the original list.
 **Timing** includes each step and tracks the first click even if the sequence
 continues.
 
+If a valid sequence ends in `get_screen` but lacks a current input frame,
+the tool returns the requested image alongside `fresh_screenshot_required`.
+The receipt keeps `completed: 0` and `input_posted: false`. Only a new model
+call can send the input. A malformed sequence or disabled capture cannot
+use this recovery path.
+
 All input, drawing and timer operations below work in an action. The
 combined delay budget is 10 seconds. There is no nesting. `view_window`
-and `show_click` stay separate. Request a new view when a later step depends
+and `show_click` stay separate, as do the two window functions. Request a new view when a later step depends
 on the result of an earlier one. A click reserves its frame for the current
 sequence. Multiple clicks require **Allow mouse & keyboard**. The original
 click-only helper accepts one explicit left click per frame.
@@ -225,7 +261,10 @@ includes the same tool definitions with `tool_choice: "none"`.
 | `click` | Optional `button` is left (default), right or middle. Include both `x,y` or omit both for the cursor. |
 | `drag` | Give `x,y` and `to_x,to_y` for a full press, move and release with the same button options as click. Both Drag and Move must be enabled. To move a window up, start on the title bar and decrease `to_y`. Only inside an `action` sequence can you omit the destination for a separate move and release. |
 | `scroll` | Signed pixel `dy` (negative down, positive up), optional `dx` (positive right). Maximum 10,000 per axis. Supply both `x` and `y` to move inside a pane first. This requires Move and no held mouse button. Omit both to scroll at the cursor. |
-| `press`, `hold` | `key` is a named key or character. Physical character positions follow US ANSI. Use `text` for literal Unicode. |
+| `list_windows` | No arguments. Returns up to 24 windows in front-to-back order with ID, app, title and work area bounds. |
+| `set_window_frame` | Supply a recent `window_id` with `x,y,width,height` on a 0–1000 work area excluding the menu bar and Dock. Each listed ID can be used once within 12 seconds. Separate calls can share a model response. Success requires readback from Accessibility and WindowServer. |
+| `hotkey` | Send one complete shortcut, e.g. `{"modifiers":"cmd","key":"tab"}`. Separate multiple modifiers with `+`. Requires Hotkey, Hold and Press. |
+| `press`, `hold` (sequence only for `hold`) | `key` is a named key or character. Physical character positions follow US ANSI. Use `text` for literal Unicode. |
 | `text` | `text` is up to 2048 UTF-8 bytes. Release held keys first. |
 | `release` | Optional `key` or `button`. Empty arguments release everything held by the helper. |
 | `sleep` | `ms` defaults to 250. Affects only the active sequence. |
@@ -234,8 +273,9 @@ includes the same tool definitions with `tool_choice: "none"`.
 
 Keys include `backspace`, `cmd`, `ctrl`, `delete`, `down`, `up`, `end`,
 `enter`, `escape`, `fn`, `home`, `left`, `right`, `option`, `page down`,
-`pageup`, `shift`, `space` and `tab`. Use hold → press → release within a
-single turn. The browser releases holds at turn end, cancellation or
+`pageup`, `shift`, `space`, `tab` and `f1` through `f12`. Function-key
+behavior depends on macOS settings. Every `hold` must be released inside
+the same action sequence. The entire sequence is validated before dispatch. The browser releases holds at turn end, cancellation or
 disconnect. The Mac helper also releases after five seconds of input inactivity.
 
 Drawing coordinates use **screenshot pixels**. A signed component is relative
@@ -304,11 +344,11 @@ current turn. The text history retains its original user and assistant
 messages and paired tool calls and results. Each screenshot is limited
 to 1536 pixels on its longer side and 360 KiB. Adjust resolution, JPEG quality,
 timeout and the number of visible debug images separately. **Keep frames in
-trace** defaults to eight unique images. Reducing this limit expires older
+trace** defaults to eight unique images, configurable up to 32. Reducing this limit expires older
 previews without changing the images sent to the model.
 
-The trace stays in the tab with limits of 64 inline rows, 256 events and
-1 MiB of JSON. **Clear trace** clears that debug view. It leaves the model's
+The trace stays in the tab with limits of 1,024 inline rows, 2,048 events and
+16 MiB of JSON. **Clear trace** clears that debug view. It leaves the model's
 conversation intact. Stopping sharing clears retained screenshots while
 preserving the text of calls and results.
 
@@ -493,21 +533,21 @@ See [Qwen serving and benchmarks](QWEN.md) for prerequisites and direct
 vLLM measurements using generated images.
 
 On the Mac, store the sandbox ID in `target/voice-lab-id` and port in
-`target/voice-lab-port`. Build the two local helpers once
-from the desktop directory and install the browser shortcut.
+`target/voice-lab-port`. From the desktop directory, build the click helper
+and install the browser shortcut.
 
 ```sh
 xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Pointer.swift -o target/voice-pointer
 target/voice-pointer --self-test
-xcrun --sdk macosx swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -swift-version 6 -O lab/Controls.swift lab/Drawing.swift -o target/voice-controls
-target/voice-controls --self-test
 python3 -B lab/install_client.py
 open "$HOME/Applications/Open Voice Lab.app"
 ```
 
-The installer builds the menu launcher and leaves identical installed
-helpers untouched. For a native upgrade, `python3 -B lab/install_client.py --upgrade-controls`
-backs up and replaces a changed Controls helper. Changing the locally
+The installer builds the menu launcher. On first install or explicit upgrade
+it compiles Controls from source and runs its offline self-test before signing.
+Ordinary updates verify and preserve the installed Controls app. For a native
+upgrade, `python3 -B lab/install_client.py --upgrade-controls` backs up and
+replaces a changed Controls helper. Changing the locally
 signed binary can invalidate its macOS grant. Browser and server
 changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
@@ -528,6 +568,26 @@ target/indicator-check --active-screen-check
 Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
 On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 
+Run the browser and model checks together against an isolated H200 lab
+with its own token and port. The lab must already be running with the
+custom Qwen engine. Run from `desktop/` on Prime.
+
+```sh
+umask 077
+nohup /root/voice/bin/python -Bu lab/harness_check.py </dev/null >harness-check.log 2>&1 &
+```
+
+The runner writes one JSON result per check and exits unsuccessfully if
+any scenario fails or times out. The Mac is simulated. This suite cannot
+certify macOS permissions, actual window movement, or real display latency.
+
+- `lab/window_check.py` runs the covered-window layout scenario in Chromium.
+  It requires the model to identify both windows and checks their resulting
+  bounds in a simulated Mac. It also checks revocation and remembered access.
+- `lab/interrupt_actions_check.py` runs a live model and speech stack against
+  a simulated Mac. A spoken Escape interrupts an eight-second batch.
+  The test checks the actual next model request, fresh screenshot, matched
+  call and receipt, zero queued time, a single Escape and a still-active mic.
 - `lab/chat_check.py` checks a multimodal conversation, a fresh screenshot,
   call IDs, tool results, retention, speech and an ordinary math turn.
 - `lab/scroll_check.py` uses a real model and an isolated Chromium menu.
@@ -594,7 +654,8 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   without reading screen pixels.
 - `lab/check.py` tests synthetic mic input, speech, images and reloading.
 - `lab/tools_check.py` checks tool discovery and missing share errors.
-- `lab/overlap_check.py` evaluates marker positions on an occluded window.
+- `lab/overlap_check.py` evaluates on-demand screenshots, desktop markers
+  and follow-up clicks on the exposed part of a covered window.
 - `lab/extended_check.py` checks cross-display pointing, ambiguous display
   errors, click-only scope and restoring or forgetting a control choice.
 - `lab/points_check.py` tests desktop markers and revocation. Set `RT_TEST_MONITOR=1`

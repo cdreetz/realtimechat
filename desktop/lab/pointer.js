@@ -70,7 +70,7 @@ function installHelper(launch) {
     signal?.addEventListener("abort",abort,{once:true});
     // Permission checks can relaunch the helper after a macOS permission
     // change. Real clicks always retain the original short timeout.
-    const authorizing = line === "authorize" || line.startsWith("authorize ");
+    const authorizing = /^authorize(?:_windows)?(?: |$)/.test(line);
     const timer = setTimeout(abort, authorizing ? 3500 : 900);
     try {
       const response = await post(path, line, cancel.signal, keepalive);
@@ -81,7 +81,16 @@ function installHelper(launch) {
         feedback(action, status);
       }
       const helper = path === "/action" ? "VoiceLabControls" : "VoiceLabClicks";
+      if (line.startsWith("authorize_windows") && (response.status === 403 || status === "invalid_arguments")) {
+        return "controls_update_required";
+      }
       if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== helper) return "old_launcher";
+      if (typeof status === "string" && status.startsWith("window ") && status.length <= 16384 &&
+          path === "/action" && ["list_windows","set_window_frame"].includes(action?.op) &&
+          response.headers.get("X-Voice-Lab-Helper") === helper) {
+        const bytes = Uint8Array.from(atob(status.slice(7)), c => c.charCodeAt(0));
+        return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+      }
       if (authorizing && status === "ready") return status;
       if (!authorizing && status === "posted") return status;
       if (path === "/action" && ["invalid_arguments","input_failed","input_busy",
@@ -110,9 +119,10 @@ function installHelper(launch) {
   };
   window.voiceLabClick = async (x,y,signal) =>
     validPoint(x,y) ? inputRequest("/click", x + " " + y, signal, false, {op:"click",x,y}) : "click_failed";
-  window.voiceLabControlsStatus = (signal, screen) => {
+  window.voiceLabControlsStatus = (signal, screen, layout = false) => {
     if (screen && !dimensions(screen)) return "display_changed";
-    return inputRequest("/action", screen ? "authorize " + dimensions(screen) : "authorize", signal);
+    const op = layout ? "authorize_windows" : "authorize";
+    return inputRequest("/action", screen ? op + " " + dimensions(screen) : op, signal);
   };
   window.voiceLabAction = async (payload,signal,screen) => {
     // Capture geometry comes from the live browser track, never tool arguments.

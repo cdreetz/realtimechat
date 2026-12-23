@@ -79,6 +79,9 @@ def probe(pw, first, second, barge, stop_queued=False, force_queue=False):
         select_model(page, MODEL)
         page.locator("#endpoint").fill("350")
         page.locator("#barge").set_checked(barge)
+        # This is the FIFO-mode test. The default interruptible policy has
+        # its own speech and action regression in interrupt_actions_check.py.
+        page.locator("#setting-interrupt_actions").evaluate("el => { if (el.checked) el.click() }")
         expect(page.locator("#sync")).to_have_text("Applied")
         page.locator("#share").click()
         page.locator("#allowClicks").check()
@@ -93,8 +96,12 @@ def probe(pw, first, second, barge, stop_queued=False, force_queue=False):
                     "voice_interrupted", "interrupted", "done", "error"):
                 print(msg["turn"], msg["event"], msg["ms"], msg.get("tool", ""), msg.get("status", ""))
                 observed.append((msg["turn"], msg["event"]))
-                if msg["event"] == "tool_result" and msg.get("tool") == "click":
-                    receipts.append((msg["turn"], msg.get("status"), msg.get("input_posted")))
+                if msg["event"] == "tool_result" and msg.get("input_posted"):
+                    steps = [s["op"] for s in msg.get("steps", []) if s["status"] == "posted"]
+                    if msg.get("tool") == "click" or (msg.get("tool") == "action" and steps == ["click"]):
+                        receipts.append((msg["turn"], msg.get("status"), True))
+                    else:
+                        failures.append("unexpected input")
             elif kind == "transcript":
                 print(msg["turn"], msg["text"][:150])
                 words.append((msg["turn"], msg["text"].lower()))

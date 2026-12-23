@@ -26,6 +26,7 @@
 
   function label(e) {
     let name = labels[e.event] || e.event.replaceAll("_"," ");
+    if (e.event === "interrupted" && e.by_turn) name += " by turn " + e.by_turn;
     if (e.event === "action_screen" && e.stale) name = "New screen after blocked input";
     if (e.event === "screen_attached") {
       if (e.status !== "ok") return "Screenshot unavailable";
@@ -57,7 +58,7 @@
     if (e.event !== "tool_result") return "";
     const local = turn.local.get(e.id) || (Number.isFinite(e.local_ms) ? e : null);
     if (!local || !Number.isFinite(row.trip)) return "";
-    const name = (e.input_posted || ["click","move","drag","scroll","press","hold","text","release","draw"].includes(e.tool)) ? "Mac round trip" : "Browser";
+    const name = (e.input_posted || ["click","move","drag","scroll","press","hold","hotkey","list_windows","set_window_frame","text","release","draw"].includes(e.tool)) ? "Mac round trip" : "Browser";
     const parts = [(e.tool === "action" ? "Local sequence" : name) + " " + time(local.local_ms)];
     if (e.tool === "action" && Array.isArray(e.steps)) {
       parts.push(...e.steps.map((step,i) => (i+1) + ". " + step.op + " " + time(step.ms) +

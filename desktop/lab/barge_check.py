@@ -8,7 +8,7 @@ import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
 from check import sample
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 
 
 def run(short=False):
@@ -39,8 +39,7 @@ def run(short=False):
             page.goto(BASE + "/#" + token)
         ws = opened.value
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=model)
-        expect(page.locator("#models")).to_contain_text(model)
+        select_model(page, model)
         expect(page.locator("#barge")).to_be_checked()
         if short:
             expect(page.locator("#endpoint")).to_have_value("460")

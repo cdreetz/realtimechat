@@ -264,6 +264,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
         <span id="shareStatus" role="status"></span>
         <label><input id="allowClicks" type="checkbox" autocomplete="off" aria-describedby="clickStatus" disabled>Allow clicks only</label>
         <label><input id="allowControls" type="checkbox" autocomplete="off" aria-describedby="controlsStatus" disabled>Allow mouse &amp; keyboard</label>
+        <label id="windowAccess" hidden title="List and arrange windows on this screen, including covered window titles"><input id="allowWindows" type="checkbox" autocomplete="off">Window titles &amp; layout</label>
         <label title="Restore the last input choice only when you choose an entire screen"><input id="rememberInput" type="checkbox" autocomplete="off" checked>Remember controls</label>
         <button type="button" id="clearDrawing" class="slim" hidden>Clear drawing</button>
         <button type="button" id="stopShare" class="slim negative">Stop sharing</button>
@@ -321,7 +322,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
     </section>
   </aside>
 </main>
-<p class="privacy">Audio stays on your private Prime sandbox. With an OpenAI model selected, Prime also sends new text and images to OpenAI. Mouse and keyboard control start off for every share.</p>
+<p class="privacy">Audio stays on your private Prime sandbox. With an OpenAI model selected, Prime also sends new text and images to OpenAI. A whole-screen share can restore remembered controls. Window layout also shares window titles with the selected model.</p>
 <dialog id="traceDialog" aria-labelledby="traceHeading">
   <div class="row">
     <h2 id="traceHeading">Raw trace</h2>

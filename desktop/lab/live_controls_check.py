@@ -23,7 +23,7 @@ def run():
         page.add_init_script(CONTROLS)
         seen, errors, batches, dispatches = [], [], [], []
         choices = []
-        page.on("pageerror", lambda _: errors.append("browser error"))
+        page.on("pageerror", lambda err: (errors.append("browser error"), print("Browser",type(err).__name__,flush=True)))
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token + ".49991." + "b" * 64)
         ws = opened.value
@@ -33,6 +33,7 @@ def run():
             kind = data.get("type")
             if kind == "error":
                 errors.append("server error")
+                print("Gateway",str(data.get("text",""))[:160],flush=True)
             if kind == "trace" and data.get("kind") == "request" and data.get("stage") == "chat":
                 choices.append(data["data"].get("tool_choice"))
             if kind == "action" and data.get("tool") == "action":
@@ -114,6 +115,8 @@ def run():
                       ["hold", "press", "release"], single=True)
         assert [a["key"].lower() for a in actions[:2]] == ["shift", "tab"]
         expect(page.locator("#chat .receipt[data-tool=action]")).to_have_count(1)
+        actions = ask("Switch applications with Command-Tab in one hotkey. No other actions.", ["hotkey"])
+        assert actions[0]["modifiers"] == ["cmd"] and actions[0]["key"].lower() == "tab"
         actions = ask("Move the pointer to x=500 y=500, then scroll up exactly 120 pixels. "
                       "Use move then scroll, no clicks.", ["move", "scroll"])
         assert actions[0]["x"] == actions[0]["y"] == 500 and actions[1]["dy"] == 120

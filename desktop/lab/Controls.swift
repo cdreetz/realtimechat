@@ -1,5 +1,6 @@
 // The local Voice Lab Controls helper receives one bounded, time-stamped
-// command per line. It never reads a screen, keyboard stream or clipboard.
+// command per line. Window tools inspect metadata on the granted display.
+// It never reads screen pixels, the keyboard stream or the system clipboard.
 import AppKit
 
 private let helperID = "com.cdreetz.VoiceLabControls"
@@ -87,7 +88,10 @@ private struct Key {
             "fn": (63, .maskSecondaryFn), "home": (115, []), "left": (123, []),
             "right": (124, []), "option": (58, .maskAlternate), "alt": (58, .maskAlternate),
             "pagedown": (121, []), "pageup": (116, []), "shift": (56, .maskShift),
-            "space": (49, []), "tab": (48, [])
+            "space": (49, []), "tab": (48, []),
+            "f1": (122, []), "f2": (120, []), "f3": (99, []), "f4": (118, []),
+            "f5": (96, []), "f6": (97, []), "f7": (98, []), "f8": (100, []),
+            "f9": (101, []), "f10": (109, []), "f11": (103, []), "f12": (111, [])
         ]
         if let (code, flag) = named[name.lowercased().filter({ !" _-".contains($0) })] {
             self.code = code
@@ -126,6 +130,7 @@ private enum Action {
     case move(Point), click(Button, Point?), drag(Button, Point?), scroll(Int, Int)
     case press(Key), hold(Key), text(String), release(Button?, Key?), reset
     case draw([String: Any])
+    case hotkey(Key, [Key]), window(WindowCommand)
 
     init?(_ data: [String: Any]) {
         func only(_ names: String...) -> Bool {
@@ -163,6 +168,22 @@ private enum Action {
             if let k = Key(name) { self = op == "hold" ? .hold(k) : .press(k) }
             else if op != "hold", name.count == 1, Self.validText(name) { self = .text(name) }
             else { return nil }
+        case "hotkey":
+            guard only("key", "modifiers"), let name = data["key"] as? String,
+                  name.utf8.count <= 64, name.utf8.allSatisfy({ $0 < 128 }),
+                  let k = Key(name.lowercased()), ![55, 56, 58, 59, 63].contains(k.code),
+                  let names = data["modifiers"] as? [String], (1...5).contains(names.count),
+                  Set(names).count == names.count else { return nil }
+            var modifiers = [Key]()
+            for name in names {
+                guard ["cmd","ctrl","option","shift","fn"].contains(name), let modifier = Key(name)
+                else { return nil }
+                modifiers.append(modifier)
+            }
+            self = .hotkey(k, modifiers)
+        case "list_windows", "set_window_frame":
+            guard let command = WindowCommand(data) else { return nil }
+            self = .window(command)
         case "text":
             guard only("text"), let text = data["text"] as? String, Self.validText(text) else { return nil }
             self = .text(text)
@@ -200,11 +221,12 @@ private final class Controls: NSObject {
     private let cursor: () -> CGPoint?
     private let clock: () -> Int64
     private var last: Int64 = 0
-    private var grant: (capture: Capture, display: Display)?
+    private var grant: (capture: Capture, display: Display, layout: Bool)?
     private var keys: [(key: Key, up: CGEvent)] = []
     private var drag: (button: Button, up: CGEvent)?
     private var watchdog: Task<Void, Never>?
     private var overlay: DrawingOverlay?
+    private let windows: WindowControls
 
     init(send: @escaping (CGEvent) -> Void,
          canPost: @escaping () -> String = permission,
@@ -213,13 +235,15 @@ private final class Controls: NSObject {
          },
          displays: @escaping () -> [Display] = Display.active,
          cursor: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
-         clock: @escaping () -> Int64 = clockMicros) {
+         clock: @escaping () -> Int64 = clockMicros,
+         windows: WindowControls = WindowControls()) {
         self.send = send
         self.canPost = canPost
         self.busy = busy
         self.displays = displays
         self.cursor = cursor
         self.clock = clock
+        self.windows = windows
     }
 
     private var flags: CGEventFlags {
@@ -247,6 +271,7 @@ private final class Controls: NSObject {
 
     @objc func reset() {
         grant = nil
+        windows.clear()
         release()
         overlay?.clear()
         overlay = nil
@@ -327,6 +352,27 @@ private final class Controls: NSObject {
             event.location = location
             guard fresh(stamp) else { return "click_expired" }
             send(event)
+        case .hotkey(let k, let modifiers):
+            // The app switcher completes Cmd-Tab on Command up. Prepare
+            // every release before emitting the first down, then dispatch
+            // the entire chord in one synchronous operation.
+            guard keys.isEmpty, drag == nil, !busy() else { return "input_busy" }
+            var events = [CGEvent](), flags = CGEventFlags()
+            for modifier in modifiers {
+                flags.formUnion(modifier.flag)
+                guard let down = keyboard(modifier.code, true, flags) else { return "input_failed" }
+                events.append(down)
+            }
+            guard let down = keyboard(k.code, true, flags.union(k.flag)),
+                  let up = keyboard(k.code, false, flags) else { return "input_failed" }
+            events += [down, up]
+            for modifier in modifiers.reversed() {
+                flags.subtract(modifier.flag)
+                guard let up = keyboard(modifier.code, false, flags) else { return "input_failed" }
+                events.append(up)
+            }
+            guard fresh(stamp) else { return "click_expired" }
+            for event in events { send(event) }
         case .press(let k), .hold(let k):
             guard !keys.contains(where: { $0.key.code == k.code }), keys.count < 12 else { return "input_busy" }
             guard let down = keyboard(k.code, true, flags.union(k.flag)),
@@ -361,10 +407,11 @@ private final class Controls: NSObject {
             return access
         }
 
-        if fields[0] == "authorize" {
+        if fields[0] == "authorize" || fields[0] == "authorize_windows" {
             guard stamp > last, fresh(stamp) else { return "click_expired" }
             last = stamp
             grant = nil
+            windows.clear()
             release()
             guard let capture = fields.count == 2 ? Capture.single : Capture(fields[2]) else {
                 return "invalid_arguments"
@@ -372,7 +419,9 @@ private final class Controls: NSObject {
             let matches = capture.matches(displays())
             guard matches.count == 1 else { return matches.isEmpty ? "display_changed" : "multiple_displays" }
             let access = canPost()
-            if access == "ready" { grant = (capture, matches[0]) }
+            let layout = fields[0] == "authorize_windows"
+            if layout && !windows.trusted { return "accessibility_denied" }
+            if access == "ready" { grant = (capture, matches[0], layout) }
             return access
         }
 
@@ -414,9 +463,17 @@ private final class Controls: NSObject {
             if overlay == nil { overlay = DrawingOverlay() }
             return overlay?.apply(payload, displayID: display.id) == true ? "drawn" : "draw_failed"
         }
-        guard grant != nil else { return "accessibility_denied" }
+        guard let grant else { return "accessibility_denied" }
         let access = canPost()
         guard access == "ready" else { reset(); return access }
+        if case .window(let command) = action {
+            guard grant.layout else { return windows.disabled }
+            guard keys.isEmpty, drag == nil, !busy() else { release(); return "input_busy" }
+            return windows.run(command, display: display.id, bounds: display.bounds) {
+                self.fresh(stamp) && self.canPost() == "ready" && !self.busy() &&
+                    capture.matches(self.displays()) == [display]
+            }
+        }
         let state = perform(action, stamp, in: display.bounds)
         if state != "posted" { release() }
         return state
@@ -426,7 +483,7 @@ private final class Controls: NSObject {
         let result = process(line)
         do { try FileHandle.standardOutput.write(contentsOf: Data((result + "\n").utf8)) }
         catch { reset(); NSApp.terminate(nil); return }
-        if line.hasPrefix("authorize "), result.hasSuffix(" accessibility_denied") {
+        if line.hasPrefix("authorize ") || line.hasPrefix("authorize_windows "), result.hasSuffix(" accessibility_denied") {
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
@@ -441,6 +498,7 @@ private enum VoiceLabControls {
         let args = CommandLine.arguments.dropFirst()
         if args == ["--self-test"] {
             selfTest()
+            WindowControls.selfTest()
             DrawingOverlay.selfTest()
             return
         }
@@ -498,7 +556,7 @@ private enum VoiceLabControls {
         var screens = [Display(id: 1, bounds: CGRect(x: -200, y: 50, width: 1000, height: 800))]
         let controls = Controls(send: { events.append($0) }, canPost: { grant }, busy: { busy },
                                 displays: { screens },
-                                cursor: { CGPoint(x: 32, y: 64) }, clock: { now })
+                                cursor: { CGPoint(x: 32, y: 64) }, clock: { now }, windows: .emptyFixture())
         var stamp = now
         func line(_ args: [String: Any]) -> String {
             let bytes = try! JSONSerialization.data(withJSONObject: args)
@@ -510,16 +568,48 @@ private enum VoiceLabControls {
             precondition(received == "\(stamp) \(status)", "\(args) received \(received)")
         }
         precondition(controls.process("status \(stamp)") == "\(stamp) ready")
+        check(["op":"list_windows","_screen":[1000,800]], "accessibility_denied")
         check(["op":"move","x":1,"y":2], "accessibility_denied")
         stamp += 1
         precondition(controls.process("authorize \(stamp)") == "\(stamp) ready")
         precondition(controls.process("authorize \(stamp)") == "\(stamp) click_expired")
         precondition(controls.process("action \(stamp) bad") == "\(stamp) invalid_arguments")
+        func checkWindowList(_ params: [String: Any], disabled: Bool = false) {
+            stamp += 1
+            let reply = controls.process(line(params))
+            let prefix = "\(stamp) window "
+            precondition(reply.hasPrefix(prefix))
+            let data = Data(base64Encoded: String(reply.dropFirst(prefix.count)))!
+            let result = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+            if disabled {
+                precondition(result["error"] as? String == "window_access_disabled")
+                return
+            }
+            precondition(result["ok"] as? Bool == true && (result["windows"] as? [Any])?.isEmpty == true)
+        }
+        checkWindowList(["op":"list_windows"], disabled: true)
+        stamp += 1
+        precondition(controls.process("authorize_windows \(stamp)") == "\(stamp) ready")
+        checkWindowList(["op":"list_windows"])
+        stamp += 1
+        precondition(controls.process("authorize \(stamp)") == "\(stamp) ready")
+        checkWindowList(["op":"list_windows"], disabled: true)
         for bad: [String: Any] in [
             ["op":"move","x":true,"y":3], ["op":"move","x":30.5,"y":3],
             ["op":"move","x":0,"y":1001], ["op":"click","x":0], ["op":"click","button":"extra"],
             ["op":"scroll","dy":-10001], ["op":"scroll","dy":0], ["op":"scroll","dy":5,"dx":"1"],
             ["op":"press","key":"made up"], ["op":"hold","key":"🐈"], ["op":"text","text":""],
+            ["op":"press","key":"f13"], ["op":"hotkey","key":"t","modifiers":[]],
+            ["op":"hotkey","key":"cmd","modifiers":["shift"]],
+            ["op":"hotkey","key":"t","modifiers":["cmd","cmd"]],
+            ["op":"hotkey","key":"tab","modifiers":["cmd","tab"]],
+            ["op":"hotkey","key":"λ","modifiers":["option"]],
+            ["op":"hotkey","key":"tab","modifiers":["cmd"],"ignored":2],
+            ["op":"list_windows","pid":43],
+            ["op":"set_window_frame","window_id":true,"x":0,"y":0,"width":500,"height":1000],
+            ["op":"set_window_frame","window_id":5,"x":0,"y":0,"width":0,"height":1000],
+            ["op":"set_window_frame","window_id":5,"x":0,"y":1,"width":500,"height":1000],
+            ["op":"set_window_frame","window_id":5,"x":0,"y":0,"width":500.1,"height":1000],
             ["op":"text","text":"a\u{0}"], ["op":"text","text":String(repeating:"猫",count:683)],
             ["op":"release","button":"left","key":"cmd"], ["op":"text","text":"foo","extra":"ignored"]
         ] { check(bad, "invalid_arguments") }
@@ -556,6 +646,31 @@ private enum VoiceLabControls {
             precondition(Key(key) != nil)
         }
         for byte in UInt8(32)...UInt8(126) { precondition(Key(String(UnicodeScalar(byte))) != nil) }
+        for i in 1...12 { precondition(Key("F\(i)") != nil) }
+        check(["op":"press","key":"f3"])
+        precondition(events[0].getIntegerValueField(.keyboardEventKeycode) == 99)
+        events.removeAll()
+        let shortcut: [String: Any] = ["op":"hotkey","key":"tab","modifiers":["cmd"]]
+        check(shortcut)
+        check(["op":"hotkey","key":"T","modifiers":["cmd"]])
+        check(["op":"hotkey","key":"T","modifiers":["cmd","shift"]])
+        check(["op":"press","key":"tab"])
+        precondition(events.count == 16)
+        precondition(events.prefix(4).map(\.type) == [.flagsChanged,.keyDown,.keyUp,.flagsChanged])
+        precondition(events.prefix(4).map { $0.getIntegerValueField(.keyboardEventKeycode) } == [55,48,48,55])
+        precondition(events[1].flags == .maskCommand && events[3].flags.isEmpty &&
+                     events[5].flags == .maskCommand && events[10].flags == [.maskCommand,.maskShift] &&
+                     events[12].flags == .maskCommand && events[13].flags.isEmpty &&
+                     events[14].flags.isEmpty && events[15].flags.isEmpty)
+        events.removeAll()
+        check(["op":"hold","key":"ctrl"])
+        check(shortcut,"input_busy")
+        precondition(events.map(\.type) == [.flagsChanged,.flagsChanged])
+        events.removeAll()
+        check(["op":"drag"])
+        check(shortcut,"input_busy")
+        precondition(events.map(\.type) == [.leftMouseDown,.leftMouseUp])
+        events.removeAll()
         check(["op":"hold","key":"cmd"])
         check(["op":"hold","key":"shift"])
         check(["op":"key","key":"a"])
@@ -587,10 +702,11 @@ private enum VoiceLabControls {
         grant = "ready"
         check(["op":"click"],"accessibility_denied")
         events.removeAll()
-        func authorize(_ dimensions: String, _ expected: String) {
+        func authorize(_ dimensions: String, _ expected: String, layout: Bool = false) {
             stamp += 1
             let suffix = dimensions.isEmpty ? "" : " " + dimensions
-            let result = controls.process("authorize \(stamp)\(suffix)")
+            let command = layout ? "authorize_windows" : "authorize"
+            let result = controls.process("\(command) \(stamp)\(suffix)")
             precondition(result == "\(stamp) \(expected)", "\(dimensions) received \(result)")
         }
         let portrait = Display(id: 2, bounds: CGRect(x: -1080, y: -150, width: 1080, height: 1920))
@@ -603,8 +719,12 @@ private enum VoiceLabControls {
             authorize(bad, "invalid_arguments")
         }
         authorize("800x600", "display_changed")
-        authorize("2160x3840", "ready")
+        authorize("2160x3840", "ready", layout: true)
         let tall = [2160,3840]
+        checkWindowList(["op":"list_windows","_screen":tall])
+        check(["op":"reset"], "released")
+        check(["op":"list_windows","_screen":tall], "accessibility_denied")
+        authorize("2160x3840", "ready")
         check(["op":"move","x":500,"y":500,"_screen":tall])
         precondition(events.count == 1 && events[0].location == CGPoint(x:-540, y:810))
         events.removeAll()
@@ -634,7 +754,8 @@ private enum VoiceLabControls {
         check(["op":"move","x":0,"y":0,"_screen":[3840,2160]], "display_changed")
         screens.append(Display(id: 6, bounds: CGRect(x: 3500, y: 0, width: 1280, height: 720)))
         authorize("1920x1080", "multiple_displays")
-        authorize("1512x982", "ready")
+        authorize("1512x982", "ready", layout: true)
+        check(["op":"list_windows"], "multiple_displays")
         check(["op":"click","x":50,"y":50], "multiple_displays")
         precondition(events.isEmpty)
         print("Three-display mapping passed rotation, Retina scaling, origin offsets, missing scope, ambiguous display, replacement and cursor bounds checks.")

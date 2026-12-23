@@ -27,7 +27,9 @@ def ask(ws, question, expected=None):
         if kind in ("view_window", "show_click", "action", "click", "error"):
             raise AssertionError(kind)
         if kind == "trace" and msg["kind"]=="request":
-            assert {f["function"]["name"] for f in msg["data"]["tools"]} == {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hold", "release", "text", "sleep", "wait", "draw", "action"}
+            assert {f["function"]["name"] for f in msg["data"]["tools"]} == {
+                "view_window", "show_click", "click", "move", "drag", "scroll", "press", "hotkey",
+                "release", "text", "sleep", "wait", "draw", "action", "list_windows", "set_window_frame"}
             assert msg["data"]["model"] == "Qwen/Qwen4-35B-A3B"
         if kind == "tool_result":
             results.append((msg.get("tool"), msg.get("status")))

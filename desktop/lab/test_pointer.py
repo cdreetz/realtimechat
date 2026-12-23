@@ -106,6 +106,33 @@ class PointerBridge(unittest.TestCase):
         self.assertEqual(self.events, ["click 273 690", "down middle 0 1000", "move 710 21",
                                       "up middle", "click", "hide"])
 
+    def test_window_grant_is_separate_and_window_receipts_are_scoped(self):
+        self.status = b"ready"
+        self.assertEqual(self.send(b"authorize_windows 1920x1080","/action"), (200,b"ready"))
+        self.assertEqual(self.controls[-1].split()[0::2], [b"authorize_windows", b"1920x1080"])
+        self.assertEqual(self.send(b"authorize_windows 0x700","/action")[0],403)
+        self.assertEqual(self.send(b"authorize_windows","/click")[0],403)
+        self.status = b"window " + base64.b64encode(json.dumps({"ok":True, "windows":[
+            {"app":"Codex","title":"Covered" * 12,"window_id":i} for i in range(1,20)
+        ]}).encode())
+        self.assertGreater(len(self.status),96)
+        payload = base64.b64encode(json.dumps(dict(op="list_windows")).encode())
+        self.assertEqual(self.send(payload,"/action"),(200,self.status))
+        self.assertFalse(self.events)
+        # An unsolicited window list cannot become a successful key receipt.
+        key = base64.b64encode(json.dumps(dict(op="press",key="tab")).encode())
+        self.assertEqual(self.send(key,"/action"),(200,b"helper_unavailable"))
+
+    def test_partial_window_response_and_out_of_order_stamps(self):
+        read = bridge["read_receipt"]
+        from unittest.mock import patch
+        with patch.object(bridge["os"], "read", side_effect=[b"123 win", b"dow YWJj\n"]), \
+             patch.object(bridge["select"], "select",return_value=([self.ack],[],[])):
+            self.assertEqual(read(self.ack,b"123",True), b"window YWJj")
+        with patch.object(bridge["os"], "read", return_value=b"124 posted\n"), \
+             patch.object(bridge["select"], "select",return_value=([self.ack],[],[])):
+            self.assertIsNone(read(self.ack,b"123",True))
+
     def test_lost_indicator_does_not_change_the_input_receipt(self):
         def gone(event):
             raise BrokenPipeError()
@@ -201,6 +228,8 @@ class PointerBridge(unittest.TestCase):
     def test_controls_do_not_reach_legacy_click_helper(self):
         for payload, status in [
             ({"op": "text", "text": "👋" * 500}, b"posted"),
+            ({"op": "hotkey", "modifiers": ["cmd"], "key": "tab"}, b"posted"),
+            ({"op": "press", "key": "f3"}, b"posted"),
             ({"op": "draw", "commands": "text1 2,3: hello"}, b"drawn"),
             ({"op": "release"}, b"released"),
         ]:
@@ -210,7 +239,7 @@ class PointerBridge(unittest.TestCase):
             self.assertEqual(self.send(data, "/action", stamp), (200, status))
             self.assertEqual(self.controls[-1], f"action {stamp} ".encode() + data + b"\n")
             self.assertEqual(self.send(data, "/action", stamp), (200, b"click_expired"))
-        self.assertEqual(len(self.controls), 3)
+        self.assertEqual(len(self.controls), 5)
         self.assertFalse(self.commands)
 
     def test_delayed_stop_survives_a_later_marker(self):

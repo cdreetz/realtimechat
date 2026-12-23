@@ -13,7 +13,9 @@ fn tool(name: &str, description: &str, fields: Value, required: &[&str]) -> Valu
 
 pub(super) fn definitions(point: &Value) -> Vec<Value> {
     let button = json!({"type":"string","enum":["left","right","middle"]});
-    let key = json!({"type":"string","maxLength":64,"description":"One character or backspace, cmd, ctrl, delete, down, up, end, enter, escape, fn, home, left, right, option, page down, pageup, shift, space, tab."});
+    let key = json!({"type":"string","maxLength":64,"description":"One character or backspace, cmd, ctrl, delete, down, up, end, enter, escape, fn, home, left, right, option, page down, page up, shift, space, tab, f1 through f12."});
+    let modifiers = json!({"type":"string","minLength":2,"maxLength":24,
+        "description":"One or more distinct modifiers cmd, ctrl, option, shift, fn. Join with +, e.g. cmd or cmd+shift."});
     let xy = json!({"x":point["properties"]["x"], "y":point["properties"]["y"]});
     let mut mouse = xy.clone();
     mouse["button"] = button.clone();
@@ -29,7 +31,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
         tool("drag", "Move a window or item in one mouse gesture. Grab the title bar at x,y, move to to_x,to_y and release. Coordinates are absolute 0–1000. Smaller y moves up.", drag, &["x","y","to_x","to_y"]),
         tool("scroll", "Scroll a menu or pane. Move to x,y inside it and scroll by dy pixels (negative down, positive up) and optional dx (positive right). Omit x and y for current cursor.", json!({"dy":delta,"dx":delta,"x":xy["x"],"y":xy["y"]}), &["dy"]),
         tool("press", "Press and release one named key or character on the Mac.", json!({"key":key}), &["key"]),
-        tool("hold", "Hold a key or character for a shortcut. Follow with press and release in order. Holds expire after 5 seconds.", json!({"key":key}), &["key"]),
+        tool("hotkey", "Send a complete Mac shortcut in one operation. Supply modifiers and one non-modifier named key or printable ASCII key. Use modifiers='cmd', key='tab' to switch apps. Use modifiers='ctrl', key='up' for Mission Control by default. No modifier stays held.", json!({"modifiers":modifiers,"key":key}), &["modifiers","key"]),
         tool("release", "Release a held key or mouse button. Omit both to release all.", json!({"key":key,"button":button}), &[]),
         tool("text", "Type Unicode text into the focused app. Maximum 2048 UTF-8 bytes.", json!({"text":{"type":"string","minLength":1,"maxLength":2048}}), &["text"]),
         tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
@@ -96,6 +98,21 @@ fn annotation_commands(script: &str) -> bool {
     count > 0
 }
 
+fn modifier(key: &str) -> bool {
+    matches!(key, "cmd" | "ctrl" | "option" | "shift" | "fn")
+}
+
+// The H200 adapter accepts only flat action items and reserves array
+// parameters for lists of commands. Keep a single public shortcut format.
+// The Mac wire protocol carries the validated modifiers as discrete names.
+fn native_args(name: &str, args: &mut Value) {
+    args.as_object_mut().unwrap().remove("label");
+    if name == "hotkey" {
+        let mods: Vec<_> = args["modifiers"].as_str().unwrap().split('+').collect();
+        args["modifiers"] = json!(mods);
+    }
+}
+
 fn valid(name: &str, args: &Value) -> bool {
     let Some(obj) = args.as_object() else {
         return false;
@@ -124,6 +141,18 @@ fn valid(name: &str, args: &Value) -> bool {
                             | "enter"
                             | "escape"
                             | "fn"
+                            | "f1"
+                            | "f2"
+                            | "f3"
+                            | "f4"
+                            | "f5"
+                            | "f6"
+                            | "f7"
+                            | "f8"
+                            | "f9"
+                            | "f10"
+                            | "f11"
+                            | "f12"
                             | "home"
                             | "left"
                             | "right"
@@ -138,6 +167,9 @@ fn valid(name: &str, args: &Value) -> bool {
                     ))
         })
     };
+    // Only a plain press can use the native Unicode text fallback. A
+    // held key or shortcut must resolve to a physical key on the Mac.
+    let physical_key = || key() && args["key"].as_str().is_some_and(str::is_ascii);
     let delta = |k: &str| {
         args[k]
             .as_i64()
@@ -171,8 +203,27 @@ fn valid(name: &str, args: &Value) -> bool {
                 && (!obj.contains_key("dx") || delta("dx"))
                 && (args["dy"] != 0 || args["dx"].as_i64().unwrap_or_default() != 0)
         }
-        "press" | "hold" => only(&["key"]) && key(),
-        "release" => obj.is_empty() || (only(&["key"]) && key()) || (only(&["button"]) && button()),
+        "press" => only(&["key"]) && key(),
+        "hold" => only(&["key"]) && physical_key(),
+        "hotkey" => {
+            only(&["key", "modifiers"])
+                && physical_key()
+                && !modifier(&args["key"].as_str().unwrap().to_ascii_lowercase())
+                && args["modifiers"]
+                    .as_str()
+                    .filter(|s| s.len() <= 24)
+                    .is_some_and(|s| {
+                        let mods: Vec<_> = s.split('+').collect();
+                        (1..=5).contains(&mods.len())
+                            && mods
+                                .iter()
+                                .enumerate()
+                                .all(|(i, m)| modifier(m) && !mods[..i].contains(m))
+                    })
+        }
+        "release" => {
+            obj.is_empty() || (only(&["key"]) && physical_key()) || (only(&["button"]) && button())
+        }
         "text" => {
             only(&["text"])
                 && args["text"].as_str().is_some_and(|s| {
@@ -211,7 +262,7 @@ pub(super) async fn execute(
         }
     }
     let mut args = args.clone();
-    args.as_object_mut().unwrap().remove("label");
+    native_args(name, &mut args);
     let data = json!({"type":"action","tool":name,"id":id,"args":args,"frame_id":frame});
     let uncertain = "action_unconfirmed_do_not_retry";
     let Some(msg) = browser
@@ -258,6 +309,7 @@ fn input_error(error: &Value) -> &str {
             | "fresh_screenshot_required"
             | "click_cancelled"
             | "hold_expired"
+            | sequence::UNBALANCED_HOLD
             | "click_expired"
             | "accessibility_denied"
             | "old_launcher"
@@ -289,7 +341,23 @@ mod tests {
             ("scroll", json!({"dy":-100,"x":20})),
             ("scroll", json!({"dy":-100,"x":20,"y":-3})),
             ("press", json!({"key":"cmd+w"})),
+            ("press", json!({"key":"f0"})),
+            ("press", json!({"key":"f13"})),
+            ("press", json!({"key":"f03"})),
+            ("hotkey", json!({"key":"tab"})),
+            ("hotkey", json!({"modifiers":[],"key":"tab"})),
+            ("hotkey", json!({"modifiers":"","key":"tab"})),
+            ("hotkey", json!({"modifiers":"cmd+cmd","key":"tab"})),
+            ("hotkey", json!({"modifiers":"cmd+a","key":"tab"})),
+            ("hotkey", json!({"modifiers":"cmd","key":"CTRL"})),
+            ("hotkey", json!({"modifiers":"cmd","key":"😃"})),
+            (
+                "hotkey",
+                json!({"modifiers":"cmd","key":"t","extra":"oops"}),
+            ),
+            ("hotkey", json!({"modifiers":"cmd","key":"tab+space"})),
             ("hold", json!({"key":"abc"})),
+            ("hold", json!({"key":"🐈"})),
             ("release", json!({"button":"left","key":"cmd"})),
             ("text", json!({"text":"x".repeat(2049)})),
             ("draw", json!({"commands":"clear","op":"click"})),
@@ -325,6 +393,15 @@ mod tests {
         ] {
             assert!(valid("hold", &json!({"key":key})), "{key}");
         }
+        for n in 1..=12 {
+            assert!(valid("press", &json!({"key":format!("f{n}")})));
+            assert!(valid(
+                "hotkey",
+                &json!({"modifiers":"fn","key":format!("F{n}")})
+            ));
+        }
+        assert!(valid("press", &json!({"key":"🐈"})));
+        assert!(valid("hotkey", &json!({"modifiers":"cmd+shift","key":"T"})));
     }
 
     #[tokio::test]
@@ -365,7 +442,7 @@ mod tests {
             ("scroll", json!({"dy":0,"dx":-500}), "posted"),
             ("scroll", json!({"dy":-300,"x":625,"y":510}), "posted"),
             ("press", json!({"key":"enter"}), "posted"),
-            ("hold", json!({"key":"cmd"}), "posted"),
+            ("hotkey", json!({"modifiers":"cmd","key":"tab"}), "posted"),
             ("text", json!({"text":"Olá 👋"}), "posted"),
             ("draw", json!({"commands":"pen 1,2 3,4"}), "drawn"),
         ]
@@ -392,6 +469,11 @@ mod tests {
                 panic!()
             };
             let action: Value = serde_json::from_str(&raw).unwrap();
+            let args = if tool == "hotkey" {
+                json!({"modifiers":["cmd"],"key":"tab"})
+            } else {
+                args
+            };
             assert_eq!(
                 action,
                 json!({"type":"action","tool":tool,"args":args,"id":id,"frame_id":99})
@@ -403,8 +485,8 @@ mod tests {
         let r = execute(
             &mut browser,
             &out,
-            "hold",
-            &json!({"key":"cmd"}),
+            "hotkey",
+            &json!({"modifiers":"cmd","key":"tab"}),
             22,
             Some(1),
             500,

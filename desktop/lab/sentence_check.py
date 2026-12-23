@@ -27,13 +27,16 @@ Soon the train is racing through fields again, heading toward the coast."""
 OBSERVE = """
 window.proof = {buffers: 0, beforeLastDelta: false, beforeComplete: false};
 const start = AudioBufferSourceNode.prototype.start;
-let first;
+let first, initial;
 AudioBufferSourceNode.prototype.start = function(...args) {
   const result = start.apply(this, args);
   if (this.buffer?.length) {
     proof.buffers++;
+    if (!initial) initial = {at: args[0] || this.context.currentTime, when: performance.now()};
     if (!first && this.buffer.getChannelData(0).some(value => Math.abs(value) > 0.001)) {
       first = {context: this.context, at: args[0] || this.context.currentTime};
+      proof.leadingQuietMs = Math.round((first.at - initial.at) * 1000);
+      proof.quietDeliveryMs = Math.round(performance.now() - initial.when);
     }
   }
   return result;

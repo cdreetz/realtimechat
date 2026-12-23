@@ -10,7 +10,8 @@ from websockets.sync.client import connect
 from desktop_fixture import BASE, desktop
 
 MODEL = "Qwen/Qwen4-35B-A3B"
-TOOLS = {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hold", "release", "text", "sleep", "wait", "draw", "action"}
+TOOLS = {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hotkey",
+         "release", "text", "sleep", "wait", "draw", "action", "list_windows", "set_window_frame"}
 QUESTIONS = [
     "Read the filename at the bottom right of the attached screenshot.",
     "What’s the date on it?",
@@ -55,6 +56,12 @@ def validate_request(body, questions, tools):
     drag, = [t["function"]["parameters"] for t in body["tools"] if t["function"]["name"] == "drag"]
     assert set(drag["required"]) == {"x", "y", "to_x", "to_y"}
     assert all(drag["properties"][key]["maximum"] == 1000 for key in drag["required"])
+    hotkey, = [t["function"]["parameters"] for t in body["tools"] if t["function"]["name"] == "hotkey"]
+    assert set(hotkey["required"]) == {"modifiers", "key"}
+    action, = [t["function"]["parameters"] for t in body["tools"] if t["function"]["name"] == "action"]
+    items = action["properties"]["commands"]["items"]["properties"]
+    assert {"hold", "release", "hotkey"} <= set(items["op"]["enum"])
+    assert items["modifiers"] == hotkey["properties"]["modifiers"]
     assert tools is None or body["tools"] == tools
     messages = body["messages"]
     assert messages[0]["role"] == "system" and sum(m["role"] == "system" for m in messages) == 1
@@ -67,7 +74,7 @@ def validate_request(body, questions, tools):
         if role == "tool":
             name = pending.pop(m["tool_call_id"])
             if images(m):
-                assert name in {"view_window","action","drag","click","scroll","press","text"}
+                assert name in {"view_window","action","drag","click","scroll","press","hotkey","text","set_window_frame"}
                 receipt = json.loads(text(m))
                 assert images(m) == [f"[image:{receipt['frame_id']}]"]
         else:

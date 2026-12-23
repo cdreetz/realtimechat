@@ -86,10 +86,29 @@ def install_clicks():
 
 
 def install_controls(*, upgrade=False):
-    install_helper(LINK.parent / "Voice Lab Controls.app", "com.cdreetz.VoiceLabControls",
-                   ROOT / "target/voice-controls",
-                   "Post mouse and keyboard input you allow during a Voice Lab screen share.",
-                   upgrade=upgrade)
+    app = LINK.parent / "Voice Lab Controls.app"
+    identifier = "com.cdreetz.VoiceLabControls"
+    if not upgrade and os.path.lexists(app):
+        # Updating the browser connection must not replace a user's signed
+        # copy of Controls, even after the developer has rebuilt it locally.
+        if app.resolve() != app or not app.is_dir():
+            raise ValueError("Unexpected Voice Lab Controls.app installation location.")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R",
+                        '=identifier "' + identifier + '"', app], check=True)
+        print("Keeping installed", app)
+        return
+    # Never package an old target/voice-controls after the wire format changes.
+    # The test runs without asking for access or sending desktop input.
+    sources = [ROOT / "lab" / name for name in ("Controls.swift", "Drawing.swift", "WindowControls.swift")]
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "voice-controls"
+        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "swiftc", "-target",
+                        f"{os.uname().machine}-apple-macosx13.0", "-swift-version", "6",
+                        "-parse-as-library", "-O", *sources, "-o", binary], check=True)
+        subprocess.run([binary, "--self-test"], check=True, timeout=15)
+        install_helper(app, identifier, binary,
+                       "Post input and, when enabled, list and arrange windows on the display shared with Voice Lab.",
+                       upgrade=upgrade)
 
 
 def install_launcher():

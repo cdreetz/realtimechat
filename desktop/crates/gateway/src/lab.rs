@@ -85,6 +85,7 @@ impl Default for Tuning {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Extra {
+    interrupt_actions: bool,
     barge_ms: u32,
     barge_threshold: f32,
     min_chars: usize,
@@ -95,6 +96,7 @@ impl Default for Extra {
         Self {
             // Six 32 ms frames let a short "stop" cut off playback. Keep
             // the confidence floor above idle speech to reject weak echoes.
+            interrupt_actions: true,
             barge_ms: 180,
             barge_threshold: 0.65,
             min_chars: 2,
@@ -103,6 +105,10 @@ impl Default for Extra {
     }
 }
 impl Tuning {
+    fn interrupts(&self, output: &Output) -> bool {
+        self.gate.barge && self.extra.interrupt_actions && output.progress.active()
+    }
+
     fn speech_gate(&self, during_playback: bool) -> Settings {
         let mut gate = self.gate.clone();
         if during_playback {
@@ -124,6 +130,7 @@ impl Tuning {
     }
     fn schema() -> Vec<Value> {
         let mut v = vec![
+            json!({"key":"interrupt_actions","label":"Interrupt tools on a new transcript","group":"Interruption","type":"boolean"}),
             json!({"key":"barge_ms","label":"Speech to interrupt (ms)","group":"Interruption","min":100,"max":750,"step":10}),
             json!({"key":"barge_threshold","label":"Interruption confidence","group":"Interruption","min":0.45,"max":0.98,"step":0.01}),
             json!({"key":"min_chars","label":"Minimum recognized letters","group":"Transcript","min":1,"max":20,"step":1}),
@@ -211,8 +218,10 @@ impl Vad {
 }
 fn upsample(raw: &[u8]) -> Vec<i16> {
     let pcm = raw
-        .chunks_exact(4)
-        .map(|x| f32::from_le_bytes(x.try_into().unwrap()).clamp(-1., 1.) * 32767.)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|x| f32::from_le_bytes(*x).clamp(-1., 1.) * 32767.)
         .collect::<Vec<_>>();
     (0..768)
         .map(|i| {
@@ -237,6 +246,7 @@ async fn asr(key: &str) -> Result<Asr> {
 }
 #[derive(Default)]
 struct Output {
+    progress: lab_reply::Progress,
     timing: Option<Timing>,
     mute: Option<watch::Sender<bool>>,
     shared: bool,
@@ -442,8 +452,44 @@ impl Session {
         self.dispatch(ws, input).await
     }
 
-    // Exactly one turn owns the tool channel and history. A later voice
-    // command waits only for that turn, never for playback on the laptop.
+    // The session is the sole writer to the browser tool channel. Drop the
+    // old receiver before any replacement can send input. Recognition and
+    // share state survive. The new turn gets a fresh image and distinct IDs.
+    async fn supersede(&mut self, ws: &mut WebSocket, by: u64) -> Result<()> {
+        let Some(timing) = self.output.timing else {
+            return Ok(());
+        };
+        let progress = self.output.progress.clone();
+        self.output = Output::default();
+        self.playing = false;
+        let (turn, receipts) = progress.interrupted();
+        self.history.push(turn);
+        self.trim_history();
+        post(
+            ws,
+            json!({"type":"superseded","turn":timing.turn,"by_turn":by,"receipts":receipts}),
+        )
+        .await?;
+        post(
+            ws,
+            timing.now("interrupted", json!({"stage":"tools","by_turn":by})),
+        )
+        .await
+    }
+
+    // A final accepted transcript can cut through a long-running tool loop.
+    // A VAD onset alone only mutes playback. Do not discard other ASR finals.
+    async fn handoff(&mut self, ws: &mut WebSocket) -> Result<bool> {
+        if self.inbox.waiting.is_empty() || !self.cfg.interrupts(&self.output) {
+            return Ok(false);
+        }
+        let next = self.inbox.waiting.pop_front().unwrap();
+        self.supersede(ws, next.timing.turn).await?;
+        self.dispatch(ws, next).await?;
+        Ok(true)
+    }
+
+    // Exactly one turn owns the tool channel and history.
     async fn dispatch(&mut self, ws: &mut WebSocket, input: Input) -> Result<()> {
         let Input {
             timing,
@@ -490,7 +536,9 @@ impl Session {
             json!({"type":"state","state":if sample{"Synthesizing"}else{"Thinking"}}),
         )
         .await?;
+        let progress = lab_reply::Progress::default();
         let req = Request {
+            progress: progress.clone(),
             tools: self.cfg.tools.clone(),
             model: self.model,
             chat_key: if self.model == lab_reply::MODEL {
@@ -515,6 +563,7 @@ impl Session {
             let _ = done.send(lab_reply::answer_with_voice(req, browser, tx, voice).await);
         });
         self.output = Output {
+            progress,
             timing: Some(timing),
             mute: Some(mute),
             shared,
@@ -639,7 +688,15 @@ impl Session {
                 }
             }
             "frame" | "marker_result" | "click_result" | "action_result" => {
-                if let Some(channel) = self.output.replies.as_ref() {
+                // A superseded browser task may still complete. Its reply must
+                // never occupy a slot in the replacement's bounded channel.
+                let current = self.output.timing.is_some_and(|t| {
+                    let first = 1_000_000 + t.turn * 100;
+                    msg["id"]
+                        .as_u64()
+                        .is_some_and(|id| (first + 1..=first + 16).contains(&id))
+                });
+                if let Some(channel) = self.output.replies.as_ref().filter(|_| current) {
                     // Timer-only sequences can complete without a shared screen.
                     if msg["type"] == "marker_result"
                         || msg["type"] == "action_result"
@@ -681,7 +738,7 @@ impl Session {
         self.samples_received = self
             .samples_received
             .saturating_add((bytes.len() / 4) as u64);
-        if !self.mic || bytes.len() > 32768 || bytes.len() % 4 != 0 {
+        if !self.mic || bytes.len() > 32768 || !bytes.len().is_multiple_of(4) {
             return Ok(());
         }
         // Playback is the only echo source. Thinking, tools and ASR finals
@@ -857,6 +914,11 @@ impl Session {
             return self.state(ws).await;
         }
         input.text = text;
+        if self.inbox.waiting.is_empty() && self.cfg.interrupts(&self.output) {
+            self.supersede(ws, timing.turn).await?;
+            input.capture = None;
+            return self.dispatch(ws, input).await;
+        }
         if self.output.handle.is_some() {
             input.queued = Some(now);
             input.capture = None;
@@ -871,6 +933,7 @@ impl Session {
             )
             .await?;
             self.inbox.waiting.push_back(input);
+            self.handoff(ws).await?;
             Ok(())
         } else {
             self.dispatch(ws, input).await
@@ -941,6 +1004,11 @@ impl Session {
                     self.recognition(ws, text).await?;
                 },
                 item = async { self.output.receiver.as_mut().unwrap().recv().await }, if self.output.receiver.is_some() => {
+                    // A transcript can arrive before the previous model has
+                    // decided to call a tool. Recheck before forwarding a call.
+                    if item.is_some() && self.handoff(ws).await? {
+                        continue;
+                    }
                     match item {
                         Some(Message::Binary(_)) if self.output.mute.as_ref().is_some_and(|m| *m.borrow()) => (),
                         Some(message) => timeout(Duration::from_secs(4), ws.send(message)).await??,

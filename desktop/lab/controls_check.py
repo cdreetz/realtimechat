@@ -94,7 +94,7 @@ def run():
             result = receipt("action_result", seq)
             assert result["ok"] == (error is None) and result.get("error") == error, result
             if not error:
-                assert result["status"] == {"release":"released", "draw":"drawn"}.get(name, "posted")
+                assert result["status"] == {"release":"released", "draw":"drawn", "action":"completed"}.get(name, "posted")
 
         def latest():
             return page.evaluate("syntheticDisplay.actions.at(-1)")
@@ -133,7 +133,8 @@ def run():
         arm.click()
         expect(arm).to_be_checked()
         expect(clicks).not_to_be_checked()
-        action("hold", "fresh_screenshot_required", key="cmd")
+        shortcut = dict(modifiers=["cmd"], key="tab")
+        action("hotkey", "fresh_screenshot_required", **shortcut)
         print("Window share blocked. Full-screen drawing, local clear, denied access and pre-grant frame checks passed.")
         frame()
         action("move","invalid_arguments",x=-1,y=500)
@@ -144,19 +145,26 @@ def run():
             dict(op="drag",x=800,y=750,button="left"),dict(op="move",x=800,y=720),
             dict(op="release",button="left")]
         action("click","invalid_arguments",button="extra")
-        action("hold",key="shift")
-        action("move",x=500,y=500)
-        action("drag",button="middle")
-        action("move",x=800,y=750)
-        action("release",button="middle")
-        action("release",key="shift")
+        before = page.evaluate("syntheticDisplay.actions.length")
+        action("hold", "hold_requires_release_in_same_action", key="cmd")
+        action("hotkey", "invalid_arguments", modifiers=["cmd", "cmd"], key="tab")
+        action("hotkey", "invalid_arguments", modifiers=["cmd"], key="shift")
+        assert page.evaluate("syntheticDisplay.actions.length") == before
+        action("hotkey", **shortcut)
+        assert latest() == dict(op="hotkey", **shortcut)
+        assert page.evaluate("syntheticDisplay.actions.length") == before + 1
+        modified_drag = [dict(op="hold", key="shift"), dict(op="move", x=500, y=500),
+                         dict(op="drag", button="middle"), dict(op="move", x=800, y=750),
+                         dict(op="release", button="middle"), dict(op="release", key="shift")]
+        action("action", commands=modified_drag)
+        assert page.evaluate("syntheticDisplay.actions.slice(-6)") == modified_drag
         action("scroll",dy=500,dx=-35)
         assert latest() == dict(op="scroll",dy=500,dx=-35)
         action("scroll","invalid_arguments",dy=-350,x=800)
         action("scroll",dy=-350,x=800,y=750)
         assert page.evaluate("syntheticDisplay.actions.slice(-2)") == [
             dict(op="move",x=800,y=750),dict(op="scroll",dy=-350)]
-        action("hold",key="cmd")
+        action("drag",button="right")
         page.evaluate("syntheticDisplay.offset += 5000")
         action("press","hold_expired",key="w")
         assert latest() == dict(op="release")
@@ -178,19 +186,46 @@ def run():
         action("text",text="Hello after the click")
         action("press",key="tab")
         assert latest() == dict(op="press",key="tab")
+        action("hotkey", **shortcut)
+        assert latest() == dict(op="hotkey", **shortcut)
         page.wait_for_function("() => syntheticDisplay.marks.at(-1) === 'hide'")
         action("move","fresh_screenshot_required",x=1,y=2)
         page.evaluate("syntheticDisplay.offset += 13000")
         action("text","fresh_screenshot_required",text="expired")
         frame()
+        # A denied change to clicks only must never retain keyboard access.
+        page.evaluate("""window.realStatus = window.voiceLabClickStatus;
+            window.voiceLabClickStatus = async () => 'accessibility_denied'""")
+        clicks.click()
+        expect(page.locator("#clickStatus")).to_contain_text("~/Applications/Voice Lab Clicks.app")
+        expect(clicks).not_to_be_checked()
+        expect(arm).not_to_be_checked()
+        action("press","controls_not_enabled",key="enter")
+        page.evaluate("window.voiceLabClickStatus = window.realStatus")
+        arm.click()
+        expect(arm).to_be_checked()
+        frame()
         clicks.click()
         expect(clicks).to_be_checked()
-        action("hold",key="cmd")
+        expect(arm).not_to_be_checked()
+        action("press","controls_not_enabled",key="enter")
+        arm.click()
+        expect(arm).to_be_checked()
+        expect(clicks).not_to_be_checked()
+        action("press","fresh_screenshot_required",key="enter")
+        frame()
+        modifier_click = [dict(op="hold", key="cmd"), dict(op="click", button="left", x=800, y=750),
+                          dict(op="release")]
+        action("action", commands=modifier_click)
+        assert page.evaluate("syntheticDisplay.actions.slice(-3)") == modifier_click
+        frame()
         emit("click",tool="click",frame_id=source,id=888,x=800,y=750)
         assert receipt("click_result",888)["ok"] and latest()["button"] == "left"
         assert page.evaluate("syntheticDisplay.clicks") == []
+        frame()
+        action("drag",button="middle")
         emit("silence")
-        assert latest()["op"] == "click"
+        assert latest()["op"] == "drag"
         emit("answer_done")
         assert latest() == dict(op="release")
         print("UTF-8, scrolling, mouse buttons, drag, modifier + click, barge-in and turn cleanup passed.")
@@ -217,18 +252,25 @@ def run():
         action("scroll","fresh_screenshot_required",x=800,y=750,dy=-200)
         assert page.evaluate("syntheticDisplay.blocked.slice(-2)") == ["blocked 800 750"] * 2
         frame()
-        action("hold",key="shift")
+        action("drag",button="middle")
         page.evaluate("syntheticDisplay.offset += 13000")
         action("release")
         action("text","fresh_screenshot_required",text="expired")
         frame()
         action("drag",button="right")
-        clicks.uncheck()
-        assert latest() == dict(op="release")
-        action("hold",key="shift")
+        clicks.click()
+        expect(clicks).to_be_checked()
+        expect(arm).not_to_be_checked()
+        assert latest() == dict(op="reset")
+        action("drag","controls_not_enabled",button="middle")
+        arm.click()
+        expect(arm).to_be_checked()
+        expect(clicks).not_to_be_checked()
+        frame()
+        action("drag",button="middle")
         emit("error",turn=3,text="Fixture")
         assert latest() == dict(op="release")
-        action("hold",key="cmd")
+        action("drag",button="middle")
         emit("trace",stage="chat",kind="tool_result",data=dict(
             id="bad-args",status="invalid_arguments",tool="press",result={"ok":False}))
         assert latest() == dict(op="release")
@@ -241,7 +283,7 @@ def run():
         action("press","fresh_screenshot_required",key="enter")
         frame()
         page.evaluate("syntheticDisplay.failure = 'input_failed'")
-        action("hold","input_failed",key="shift")
+        action("hotkey","input_failed",**shortcut)
         assert latest() == dict(op="reset")
         expect(arm).not_to_be_checked()
         print("Moved targets, expired frames, click revoke, error cleanup, disarm, re-arm and unconfirmed input passed.")
@@ -262,10 +304,10 @@ def run():
         emit("trace",stage="chat",kind="attachment",data=dict(status="ok",tag=record["tag"],frame_id=source))
         action("draw",commands=commands)
         assert latest() == dict(op="draw",commands=commands,width=640,height=360)
-        action("hold",key="shift")
         page.locator("#setting-hold_enabled").evaluate("el => el.click()")
-        assert latest() == dict(op="release")
-        action("hold","tool_disabled",key="shift")
+        action("hotkey","tool_disabled",**shortcut)
+        action("action","tool_disabled",commands=modified_drag)
+        assert latest()["op"] == "draw"
         action("move",x=10,y=20)
         print("Automatic screenshot dimensions, disabled Hold and independent Move passed.")
         # Revoke Move immediately after the native move, before the wheel.

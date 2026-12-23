@@ -6,7 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 from points_check import BASE, DISPLAY
 
 
-# Select Sol on the real socket. After selection, inject deterministic model
+# Use the real socket. After the handshake, inject deterministic model
 # events and keep the browser's replies in memory. No real screens or model calls.
 FIXTURE = DISPLAY.replace("displaySurface: 'window'", "displaySurface: fixture.surface").replace(
     "const canvas = draw(1);", "const canvas = fixture.canvas = draw(1);"
@@ -56,8 +56,6 @@ def run():
         page.goto(BASE + "/#" + token)
         page.wait_for_selector("#connection.ready", timeout=20000)
         expect(page.locator("#sync")).to_have_text("Applied")
-        page.locator("#chatModel").select_option(value="gpt-6.2-sol")
-        expect(page.locator("#models")).to_contain_text("gpt-6.2-sol")
         page.evaluate("syntheticDisplay.scripted = true")
         arm = page.locator("#allowClicks")
         status = page.locator("#clickStatus")

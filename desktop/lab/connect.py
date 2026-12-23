@@ -31,7 +31,8 @@ CLICK_APP = Path.home() / "Applications/Voice Lab Clicks.app"
 
 
 CONTROLS_APP = CLICK_APP.with_name("Voice Lab Controls.app")
-INPUT_OPS = {"move", "click", "drag", "scroll", "press", "hold", "text", "release", "draw", "reset"}
+WINDOW_OPS = {"list_windows", "set_window_frame"}
+INPUT_OPS = WINDOW_OPS | {"hotkey", "move", "click", "drag", "scroll", "press", "hold", "text", "release", "draw", "reset"}
 DIMENSIONS = re.compile(rb"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})")
 
 
@@ -101,6 +102,30 @@ def write_line(sink, data):
     sink.flush()
 
 
+def read_receipt(acks, stamp, window_op):
+    # FIFOs can split a long Unicode window list across multiple reads. Bound
+    # both time and memory, and never use a late receipt to confirm a new op.
+    limit = 16_408 if window_op else 96
+    deadline = time.monotonic() + 0.6
+    buf = bytearray()
+    while len(buf) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([acks], [], [], remaining)[0]:
+            break
+        chunk = os.read(acks.fileno(), limit - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if b"\n" in buf:
+            if buf.count(b"\n") != 1 or buf[-1] != 10:
+                break
+            echoed, _, code = bytes(buf[:-1]).partition(b" ")
+            if echoed == stamp:
+                return code
+            break
+    return None
+
+
 class MarkerHandler(BaseHTTPRequestHandler):
     """A foreground launcher's loopback display helper, one operation at a time."""
 
@@ -149,11 +174,11 @@ class MarkerHandler(BaseHTTPRequestHandler):
         cleanup = False
         action = {}
         if controls:
-            if command.startswith(b"authorize "):
+            if command.startswith((b"authorize ", b"authorize_windows ")):
                 command, _, scope = command.partition(b" ")
                 if not valid_dimensions(scope):
                     return self.send_error(403)
-            if command not in (b"authorize", b"status"):
+            if command not in (b"authorize", b"authorize_windows", b"status"):
                 action = payload_data(command)
                 if action is None:
                     return self.send_error(403)
@@ -223,14 +248,14 @@ class MarkerHandler(BaseHTTPRequestHandler):
             # macOS can invalidate an existing process when the user changes
             # a grant. Only a new, deliberate opt-in may reopen it. Never
             # retry a mouse event or refresh its timestamp.
-            if command == b"authorize" and helper.restart is not None and (
+            if command in (b"authorize", b"authorize_windows") and helper.restart is not None and (
                     helper.denied or select.select([helper.acks], [], [], 0)[0]):
                 helper.sink, helper.acks = helper.restart()
                 if select.select([self.connection], [], [], 0)[0]:
                     return self.reply(b"click_cancelled")
                 stamp_out = str(time.time_ns() // 1000).encode()
             if native:
-                if command in (b"status", b"authorize"):
+                if command in (b"status", b"authorize", b"authorize_windows"):
                     command += b" " + stamp_out + (b" " + scope if scope else b"")
                 else:
                     command = (b"action " if controls else b"click ") + stamp_out + b" " + command
@@ -238,9 +263,12 @@ class MarkerHandler(BaseHTTPRequestHandler):
             if not native:
                 return self.reply(b"")
             # A stale reply after a timeout must never confirm a later click.
-            if select.select([helper.acks], [], [], 0.6)[0]:
-                stamp_back, _, code = os.read(helper.acks.fileno(), 96).strip().partition(b" ")
-                if stamp_back == stamp_out and code in (
+            window_op = action.get("op") in WINDOW_OPS
+            code = read_receipt(helper.acks, stamp_out, window_op)
+            if code is not None:
+                if window_op and len(code) <= 16384 and re.fullmatch(rb"window [A-Za-z0-9+/]+={0,2}", code):
+                    return self.reply(code)
+                if code in (
                         b"posted", b"ready", b"accessibility_denied", b"multiple_displays", b"display_changed",
                         b"click_expired", b"click_failed", b"released", b"drawn", b"invalid_arguments",
                         b"input_busy", b"input_failed", b"draw_failed"):

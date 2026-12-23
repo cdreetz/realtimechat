@@ -1,6 +1,8 @@
 //! Native Chat Completions tools. Only a function call can reach the browser.
 #[path = "lab_actions.rs"]
 mod actions;
+#[path = "lab_windows.rs"]
+mod windows;
 use axum::extract::ws::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,12 +14,15 @@ use tokio::sync::mpsc;
 pub struct ToolSettings {
     pub view_window_enabled: bool,
     show_click_enabled: bool,
+    list_windows_enabled: bool,
+    set_window_frame_enabled: bool,
     click_enabled: bool,
     action_enabled: bool,
     move_enabled: bool,
     drag_enabled: bool,
     scroll_enabled: bool,
     press_enabled: bool,
+    hotkey_enabled: bool,
     hold_enabled: bool,
     text_enabled: bool,
     draw_enabled: bool,
@@ -34,12 +39,15 @@ impl Default for ToolSettings {
         Self {
             view_window_enabled: true,
             show_click_enabled: true,
+            list_windows_enabled: true,
+            set_window_frame_enabled: true,
             click_enabled: true,
             action_enabled: true,
             move_enabled: true,
             drag_enabled: true,
             scroll_enabled: true,
             press_enabled: true,
+            hotkey_enabled: true,
             hold_enabled: true,
             text_enabled: true,
             draw_enabled: true,
@@ -59,11 +67,14 @@ impl ToolSettings {
             "action" => self.action_enabled,
             "view_window" => self.view_window_enabled,
             "show_click" => self.show_click_enabled,
+            "list_windows" => self.list_windows_enabled,
+            "set_window_frame" => self.list_windows_enabled && self.set_window_frame_enabled,
             "click" => self.click_enabled,
             "move" => self.move_enabled,
             "drag" => self.drag_enabled,
             "scroll" => self.scroll_enabled,
             "press" => self.press_enabled,
+            "hotkey" => self.hotkey_enabled && self.press_enabled && self.hold_enabled,
             "hold" => self.hold_enabled,
             "text" => self.text_enabled,
             "draw" => self.draw_enabled,
@@ -84,12 +95,15 @@ impl ToolSettings {
             {"key":"view_window_enabled","label":"View Window","group":"Tools","type":"boolean"},
             {"key":"show_click_enabled","label":"Show Click","group":"Tools","type":"boolean"},
             {"key":"action_enabled","label":"Action sequence","group":"Tools","type":"boolean"},
+            {"key":"list_windows_enabled","label":"List windows","group":"Tools","type":"boolean"},
+            {"key":"set_window_frame_enabled","label":"Position windows (requires List windows)","group":"Tools","type":"boolean"},
             {"key":"click_enabled","label":"Click (real mouse input)","group":"Tools","type":"boolean"},
             {"key":"move_enabled","label":"Move pointer","group":"Tools","type":"boolean"},
             {"key":"drag_enabled","label":"Drag","group":"Tools","type":"boolean"},
             {"key":"scroll_enabled","label":"Scroll","group":"Tools","type":"boolean"},
             {"key":"press_enabled","label":"Press key","group":"Tools","type":"boolean"},
-            {"key":"hold_enabled","label":"Hold key","group":"Tools","type":"boolean"},
+            {"key":"hold_enabled","label":"Hold key within a sequence","group":"Tools","type":"boolean"},
+            {"key":"hotkey_enabled","label":"Keyboard shortcuts (requires Press and Hold)","group":"Tools","type":"boolean"},
             {"key":"text_enabled","label":"Type text","group":"Tools","type":"boolean"},
             {"key":"draw_enabled","label":"Draw on screen","group":"Tools","type":"boolean"},
             {"key":"sleep_enabled","label":"Sleep","group":"Tools","type":"boolean"},
@@ -114,6 +128,7 @@ pub fn definitions() -> Value {
         json!({"type":"function","function":{"name":"show_click","description":"Show a temporary pointer on the live shared Mac display without clicking. Use the most recent screenshot coordinates. Requires a whole display share.","parameters":point}}),
     ];
     tools.extend(actions::definitions(&point));
+    tools.extend(windows::definitions());
     Value::Array(tools)
 }
 
@@ -242,7 +257,10 @@ fn needs_move(name: &str, args: &Value) -> bool {
 }
 
 pub fn changes_view(name: &str, args: &Value) -> bool {
-    let changes = |op: &str| matches!(op, "click" | "scroll" | "press" | "text");
+    let changes = |op: &str| matches!(op, "click" | "scroll" | "press" | "hotkey" | "text");
+    if name == "set_window_frame" {
+        return true;
+    }
     if name == "drag" {
         return args.get("to_x").is_some();
     }
@@ -297,7 +315,9 @@ pub async fn observe(
             "frame_unavailable"
         });
     }
-    if explicit {
+    // Preserve the original failure index and zero completed inputs. A
+    // recovery image is evidence for the next decision, not a successful step.
+    if explicit && result.data["ok"] == true {
         let mut step = json!({"op":"get_screen","ms":start.elapsed().as_millis() as u64});
         let completed = result.data["completed"].as_u64().unwrap_or(0);
         if result.frame.is_some() {
@@ -323,11 +343,17 @@ pub async fn execute(
     id: u64,
     latest: Option<u64>,
 ) -> ResultData {
+    if name == "hold" {
+        return failure(actions::sequence::UNBALANCED_HOLD);
+    }
     let Some(enabled) = settings.enabled(name) else {
         return failure("unknown_tool");
     };
     if !enabled || (needs_move(name, args) && !settings.move_enabled) {
         return failure("tool_disabled");
+    }
+    if matches!(name, "list_windows" | "set_window_frame") {
+        return windows::execute(browser, out, name, args, id, latest).await;
     }
     if name == "action" {
         return actions::sequence::execute(browser, out, settings, args, id, latest).await;
@@ -447,14 +473,24 @@ pub async fn execute(
     };
     // A page preview or an unknown receipt cannot confirm a desktop request.
     if msg["ok"] != true || msg["surface"] != "desktop" {
-        let reason = match msg["reason"].as_str() {
-            Some(
-                reason @ ("image_only" | "share_ended" | "monitor_required" | "multiple_displays"
-                | "display_changed" | "target_changed" | "comparison_failed"
-                | "helper_unavailable" | "helper_timeout" | "helper_unconfirmed"),
-            ) => reason,
-            _ => "helper_unconfirmed",
-        };
+        let reason = msg["reason"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "image_only"
+                        | "share_ended"
+                        | "monitor_required"
+                        | "multiple_displays"
+                        | "display_changed"
+                        | "target_changed"
+                        | "comparison_failed"
+                        | "helper_unavailable"
+                        | "helper_timeout"
+                        | "helper_unconfirmed"
+                )
+            })
+            .unwrap_or("helper_unconfirmed");
         let mut result = failure(reason);
         result.local_ms = local_ms(&msg);
         return result;
@@ -607,6 +643,16 @@ mod tests {
         };
         let mut cfg = ToolSettings::default();
         for (tool, args, err) in [
+            (
+                "hold",
+                json!({"key":"cmd"}),
+                "hold_requires_release_in_same_action",
+            ),
+            (
+                "hotkey",
+                json!({"key":"tab","modifiers":"cmd"}),
+                "sharing_not_enabled",
+            ),
             ("view_window", json!({}), "sharing_not_enabled"),
             ("click", json!({"x":1,"y":1001}), "invalid_arguments"),
             (
@@ -639,6 +685,60 @@ mod tests {
             "tool_disabled"
         );
         assert!(responses.try_recv().is_err());
-        assert_eq!(definitions().as_array().unwrap().len(), 14);
+    }
+
+    #[test]
+    fn all_schemas_fit_the_flat_h200_parameter_decoder() {
+        // lab/qwen4/tools.rs::parameter accepts scalars and Vec<Command>.
+        // A nested array silently breaks both hotkey and action on that path.
+        let scalar = |s: &Value| {
+            matches!(
+                s["type"].as_str(),
+                Some("string" | "integer" | "boolean" | "number")
+            )
+        };
+        for tool in definitions().as_array().unwrap() {
+            let f = &tool["function"];
+            for (key, schema) in f["parameters"]["properties"].as_object().unwrap() {
+                if f["name"] == "action" && key == "commands" {
+                    assert_eq!(schema["type"], "array");
+                    assert_eq!(schema["items"]["type"], "object");
+                    for (arg, item) in schema["items"]["properties"].as_object().unwrap() {
+                        assert!(scalar(item), "action.{arg}");
+                    }
+                } else {
+                    assert!(scalar(schema), "{}.{key}", f["name"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_atomic_and_hold_is_sequence_only() {
+        let defs = definitions();
+        let tools = defs.as_array().unwrap();
+        assert_eq!(tools.len(), 16);
+        let schema = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["function"]["name"] == name)
+                .map(|t| &t["function"]["parameters"])
+        };
+        let hotkey = schema("hotkey").unwrap();
+        assert_eq!(hotkey["required"], json!(["modifiers", "key"]));
+        assert!(schema("hold").is_none());
+        let items = &schema("action").unwrap()["properties"]["commands"]["items"]["properties"];
+        assert_eq!(items["modifiers"], hotkey["properties"]["modifiers"]);
+        for name in ["hold", "hotkey", "release"] {
+            assert!(items["op"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)));
+        }
+        assert!(changes_view("hotkey", &json!({})));
+        assert!(changes_view(
+            "action",
+            &json!({"commands":[{"op":"hotkey"}]})
+        ));
     }
 }

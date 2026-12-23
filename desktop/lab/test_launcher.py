@@ -6,11 +6,55 @@ from pathlib import Path
 import runpy
 import select
 import socket
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
+import subprocess
 
 
 open_lab = runpy.run_path(str(Path(__file__).with_name("connect.py")))["open_lab"]
+install_controls = runpy.run_path(str(Path(__file__).with_name("install_client.py")))["install_controls"]
+
+
+class ControlsInstallTests(unittest.TestCase):
+    def setUp(self):
+        cleanup = ExitStack()
+        self.addCleanup(cleanup.close)
+        root = Path(cleanup.enter_context(TemporaryDirectory())).resolve()
+        self.app = root / "Voice Lab Controls.app"
+        self.app.mkdir()
+        self.install = Mock()
+        cleanup.enter_context(patch.dict(install_controls.__globals__, {
+            "LINK": root / "test.command", "install_helper": self.install
+        }))
+        self.run = cleanup.enter_context(patch.object(subprocess, "run"))
+        cleanup.enter_context(redirect_stdout(StringIO()))
+
+    def test_connection_update_only_verifies_the_existing_controls_app(self):
+        install_controls()
+        self.run.assert_called_once()
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[:3], ["/usr/bin/codesign", "--verify", "--strict"])
+        self.assertEqual(args[-1], self.app)
+        self.assertIn('=identifier "com.cdreetz.VoiceLabControls"', args)
+        self.install.assert_not_called()
+
+    def test_explicit_upgrade_builds_and_tests_the_exact_candidate(self):
+        install_controls(upgrade=True)
+        build = self.run.call_args_list[0].args[0]
+        self.assertEqual({Path(s).name for s in build if str(s).endswith(".swift")},
+                         {"Controls.swift", "WindowControls.swift", "Drawing.swift"})
+        binary = build[-1]
+        self.assertEqual(self.run.call_args_list[1], call([binary, "--self-test"], check=True, timeout=15))
+        self.install.assert_called_once()
+        self.assertEqual(self.install.call_args.args[2], binary)
+        self.assertTrue(self.install.call_args.kwargs["upgrade"])
+
+    def test_failed_self_test_does_not_replace_a_working_helper(self):
+        self.run.side_effect = [None, subprocess.CalledProcessError(1, "self-test")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            install_controls(upgrade=True)
+        self.install.assert_not_called()
 
 
 class LauncherTests(unittest.TestCase):

@@ -88,6 +88,7 @@ def run():
             page.locator("#setting-" + tool + "_enabled").evaluate("el => el.click()")
 
         hold = dict(op="hold", key="cmd")
+        hotkey = dict(op="hotkey", modifiers=["cmd"], key="tab")
         press = dict(op="press", key="a")
         release = dict(op="release")
         text = dict(op="text", text="Café 東京 🎤\n")
@@ -95,6 +96,7 @@ def run():
         emit("transcript", turn=1, source="typed", text="Try the input sequence.")
         frame()
         blocked([hold, press, release], "controls_not_enabled")
+        blocked([hotkey], "controls_not_enabled")
         clicks = page.locator("#allowClicks")
         clicks.click()
         expect(clicks).to_be_checked()
@@ -112,7 +114,29 @@ def run():
         toggle("action")
         toggle("press")
         blocked([hold, press, release], "tool_disabled", 2)
+        blocked([hotkey], "tool_disabled", 1)
         toggle("press")
+        for disabled in ("hold", "hotkey"):
+            toggle(disabled)
+            blocked([text, hotkey], "tool_disabled", 2)
+            if disabled == "hotkey":
+                blocked([hold, press, release], "tool_disabled", 2)
+                blocked([hold, dict(op="hold", key="tab"), release], "tool_disabled", 2)
+            toggle(disabled)
+        blocked([text, hold], "hold_requires_release_in_same_action", 2)
+        blocked([hold, dict(op="release", key="shift")], "hold_requires_release_in_same_action", 1)
+        blocked([hold, dict(op="release", button="left")], "hold_requires_release_in_same_action", 1)
+        blocked([hold, hold, release], "invalid_arguments", 2)
+        blocked([hold, hotkey, release], "invalid_arguments", 2)
+        blocked([dict(op="drag"), hotkey, release], "invalid_arguments", 2)
+        for invalid in (dict(hotkey, modifiers=[]), dict(hotkey, modifiers=["ctrl", "ctrl"]),
+                        dict(hotkey, modifiers=["cmd", "t"]), dict(hotkey, key="option"),
+                        dict(hotkey, key="cmd+w"), dict(hotkey, key="f13")):
+            blocked([text, invalid], "invalid_arguments", 2)
+        start([hotkey, dict(op="press", key="f3")])
+        assert [s["op"] for s in finish()] == ["hotkey", "press"]
+        assert posted() == [hotkey, dict(op="press", key="f3")]
+        print("Only complete shortcuts posted. Unbalanced holds and invalid chords blocked before any step.")
         wheel = dict(op="scroll",x=715,y=535,dy=-300)
         toggle("move")
         blocked([press,wheel], "tool_disabled", 2)
@@ -230,7 +254,7 @@ def run():
         blocked([text], "fresh_screenshot_required")
 
         frame()
-        start([hold, press, text, click], fail_at=2)
+        start([hold, press, release, text, click], fail_at=2)
         steps = finish("input_busy", 2)
         assert [(s["op"], s["status"]) for s in steps] == [("hold", "posted"), ("press", "failed")], steps
         assert steps[1]["error"] == "input_busy", steps
@@ -238,7 +262,7 @@ def run():
         print("The failed press released Command without posting any suffix or retry.")
 
         frame()
-        start([hold, dict(op="sleep", ms=800), text, click])
+        start([hold, dict(op="sleep", ms=800), release, text, click])
         page.wait_for_function("syntheticDisplay.actions[0]?.op === 'hold'")
         page.locator("#stop").click()
         steps = finish("click_cancelled", 2)
