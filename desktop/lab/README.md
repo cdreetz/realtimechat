@@ -1,7 +1,8 @@
 # Voice Lab
 
 The browser connects through a private SSH forward to `rt-lab` on Prime.
-One vLLM server on loopback port 8001 serves `Qwen/Qwen4-35B-A3B`.
+Loopback port 8001 serves Qwen4 through either [the custom H200 engine](qwen4/README.md)
+or [vLLM](QWEN.md). The model picker identifies the custom engine as **H200 · Qwen4-35B-A3B-FP8**.
 Whisper large-v3-turbo runs through whisper.cpp with CUDA.
 Kokoro-82M runs in a Python PyTorch worker on CUDA. The Rust audio
 gateway on port 9041 serves both. A separate Python Silero worker estimates
@@ -63,8 +64,9 @@ their own calls. An answer without a screenshot may be mistaken. Check
 **Raw trace** for the image reference before relying on a visual claim.
 
 **Sampling · Qwen only → Reasoning effort** toggles the Qwen request field
-`reasoning_effort` between `low` (default) and `none`. It applies on the next
-turn and leaves the tools, messages and OpenAI settings alone. Check **Timing**
+`reasoning_effort` between `low` and `none`. The custom engine defaults to
+`none` and uses greedy decoding. vLLM defaults to `low`. Saved A/B settings
+override these defaults. The change applies on the next turn. Check **Timing**
 for the first token and, if reasoning came first, the first text or tool token.
 **Conversation → Maximum reply tokens** defaults to 512 for both providers.
 
@@ -411,6 +413,9 @@ capture callback and transport timing. These sessions did not measure
 network latency to the Mac or time to a visible desktop change.
 
 ## Running on Prime
+
+For the custom image use the [H200 setup](qwen4/README.md). The commands
+below start the vLLM configuration.
 
 Use a private GPU sandbox. The tested server configuration uses an H200,
 the BF16 checkpoint at revision `c93e56b88723044caa5fb44d752795e41f7a0cc8`

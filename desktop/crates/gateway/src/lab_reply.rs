@@ -208,6 +208,9 @@ impl SpeechQueue {
 // The conversation is a list of complete turns, with the exact messages
 // vLLM accepted. The frame IDs are UI metadata, never part of the user text.
 pub const MODEL: &str = "Qwen/Qwen4-35B-A3B";
+pub fn custom_qwen() -> bool {
+    std::env::var("RT_QWEN_ENGINE").as_deref() == Ok("qwen4-h200")
+}
 pub fn models(with_api: bool) -> Vec<&'static str> {
     let mut ids = vec![MODEL];
     if with_api {
@@ -282,9 +285,17 @@ fn body(req: &Request, turn: &Turn) -> Value {
     }
     let t = &req.tuning;
     let effort = if t.qwen_low_reasoning { "low" } else { "none" };
-    json!({"model":MODEL,"messages":messages,"tools":lab_tools::definitions(),"tool_choice":"auto","stream":true,
-       "reasoning_effort":effort,"temperature":t.temperature,"top_p":t.top_p,"top_k":t.top_k,
-       "repetition_penalty":t.repeat_penalty,"max_completion_tokens":t.max_completion_tokens})
+    let mut payload = json!({"model":MODEL,"messages":messages,"tools":lab_tools::definitions(),"tool_choice":"auto",
+       "stream":true,"reasoning_effort":effort,"max_completion_tokens":t.max_completion_tokens});
+    if custom_qwen() {
+        payload["temperature"] = json!(0);
+    } else {
+        payload["temperature"] = json!(t.temperature);
+        payload["top_p"] = json!(t.top_p);
+        payload["top_k"] = json!(t.top_k);
+        payload["repetition_penalty"] = json!(t.repeat_penalty);
+    }
+    payload
 }
 
 fn trace_request(payload: &Value, history: &[Turn], turn: &Turn) -> Value {
@@ -346,13 +357,18 @@ fn delta_kind(event: &Value) -> Option<&'static str> {
             let delta = &event["choices"][0]["delta"];
             if nonempty(&delta["content"]) {
                 Some("text")
-            } else if delta["tool_calls"].as_array().is_some_and(|calls| {
-                calls.iter().any(|c| {
-                    nonempty(&c["function"]["name"]) || nonempty(&c["function"]["arguments"])
+            } else if delta["tool_start"] == true
+                || delta["tool_calls"].as_array().is_some_and(|calls| {
+                    calls.iter().any(|c| {
+                        nonempty(&c["function"]["name"]) || nonempty(&c["function"]["arguments"])
+                    })
                 })
-            }) {
+            {
                 Some("arguments")
-            } else if nonempty(&delta["reasoning"]) || nonempty(&delta["reasoning_content"]) {
+            } else if delta["reasoning_tokens"].as_u64().is_some_and(|n| n > 0)
+                || nonempty(&delta["reasoning"])
+                || nonempty(&delta["reasoning_content"])
+            {
                 Some("reasoning")
             } else {
                 None
@@ -520,11 +536,17 @@ async fn generate_at(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|_| "Could not initialize vLLM client")?;
+        .map_err(|_| "Could not initialize model client")?;
     let mut received_text = false;
     let mut call_no = 0;
     let api = req.model != MODEL;
-    let provider = if api { "OpenAI" } else { "vLLM" };
+    let provider = if api {
+        "OpenAI"
+    } else if custom_qwen() {
+        "Qwen4 H200"
+    } else {
+        "vLLM"
+    };
     for round in 0..=req.tools.max_tool_rounds {
         let n = round + 1;
         let timing = req.timing;
@@ -670,10 +692,17 @@ async fn generate_at(
                     }
                 }
                 if event.get("error").is_some() {
+                    if !api && custom_qwen() {
+                        match event["error"]["code"].as_str() {
+                            Some("context_limit") => return Err("Qwen's input is too long. Reduce Previous turns with images or Previous turns.".into()),
+                            Some("tool_format" | "tool_boundary" | "bad_control") => return Err("Qwen returned an invalid tool call. No input was sent for that response.".into()),
+                            _ => {}
+                        }
+                    }
                     return Err(format!("{provider} generation failed."));
                 }
                 if !api && event["model"].as_str().is_some_and(|model| model != MODEL) {
-                    return Err("Unexpected model served by vLLM".into());
+                    return Err(format!("Unexpected model served by {provider}."));
                 }
                 let choice = &event["choices"][0];
                 if choice["finish_reason"].is_string() {

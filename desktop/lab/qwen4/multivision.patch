@@ -1,0 +1,213 @@
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -2,6 +2,7 @@
+ use crate::config::Qwen4Config;
+ use crate::cuda::*;
+ use crate::kv_cache::{ModelState, PrefixSnapshot, QsaLayerState};
++use crate::vision_preproc::PreprocessedImage;
+ use crate::weights::{DecoderLayerWeights, HcWeights, LayerAttn, ModelWeights};
+ use anyhow::{bail, Result};
+ use std::collections::HashMap;
+@@ -10,11 +11,7 @@
+ use std::time::Instant;
+
+ pub struct VisionInput {
+-    pub patches_bf16: Vec<u16>,
+-    pub num_patches: usize,
+-    pub interp_indices: Vec<i32>,
+-    pub interp_weights: Vec<f32>,
+-    pub pos_hw: Vec<i32>,
++    pub images: Vec<PreprocessedImage>,
+     pub image_token_positions: Vec<i32>,
+     pub pos_3d: Vec<i32>,
+     pub next_text_pos: i32,
+@@ -786,7 +783,7 @@
+         buf_in: usize,
+         buf_out: usize,
+         is_verify: bool,
+-        vision_embeds_opt: Option<(&DeviceBuf, &DeviceBuf, usize)>,
++        vision_embeds_opt: Option<(&DeviceBuf, &[(DeviceBuf, usize)])>,
+         lm_head_last_only: bool,
+     ) -> Result<()> {
+         let h = self.cfg.text_config.hidden_size;
+@@ -805,17 +802,23 @@
+                 self.stream.raw,
+             );
+         }
+-        if let Some((img_pos_buf, vis_emb_buf, num_img)) = vision_embeds_opt {
+-            unsafe {
+-                qwen4_scatter_vision_embeds_hc(
+-                    img_pos_buf.as_ptr(),
+-                    vis_emb_buf.as_ptr(),
+-                    self.scratch.hyper.as_mut_ptr(),
+-                    num_img as i32,
+-                    h as i32,
+-                    hc as i32,
+-                    self.stream.raw,
+-                );
++        if let Some((positions, frames)) = vision_embeds_opt {
++            // Scatter each ViT result into its slice of the shared position
++            // array, avoiding a copy of the embedding tensors on the GPU.
++            let mut offset = 0;
++            for (embeddings, count) in frames {
++                unsafe {
++                    qwen4_scatter_vision_embeds_hc(
++                        positions.offset(offset * 4),
++                        embeddings.as_ptr(),
++                        self.scratch.hyper.as_mut_ptr(),
++                        *count as i32,
++                        h as i32,
++                        hc as i32,
++                        self.stream.raw,
++                    );
++                }
++                offset += *count;
+             }
+         }
+
+@@ -1428,7 +1431,7 @@
+     // ------------------------------------------------------------------------
+     // Vision Encoder (27-layer ViT using cuBLAS Strided Batched BF16 Tensor Cores!)
+     // ------------------------------------------------------------------------
+-    pub fn encode_image(&self, vis: &VisionInput) -> Result<DeviceBuf> {
++    pub fn encode_image(&self, vis: &PreprocessedImage) -> Result<DeviceBuf> {
+         let n = vis.num_patches;
+         let d = self.cfg.vision_config.hidden_size; // 1152
+         let inter = self.cfg.vision_config.intermediate_size; // 4304
+@@ -1847,13 +1850,21 @@
+         let b_cur = self.state.buf_idx;
+
+         let vis_bufs = if let Some(vis) = vision {
+-            let vis_emb = self.encode_image(vis)?;
++            if vis.image_token_positions.iter().any(|&p| p < prefix_hit as i32) {
++                bail!("the text prefix cache must not include image tokens");
++            }
++            // Keep self-attention separate for each frame. All embeddings stay
++            // resident until the shared prefill has completed on this stream.
++            let mut frames = Vec::with_capacity(vis.images.len());
++            for image in &vis.images {
++                frames.push((self.encode_image(image)?, image.num_vision_tokens));
++            }
+             let rel_pos: Vec<i32> = vis.image_token_positions.iter().map(|&p| p - prefix_hit as i32).collect();
+             let d_img_pos = DeviceBuf::alloc(rel_pos.len().max(1) * 4)?;
+             if !rel_pos.is_empty() {
+                 d_img_pos.copy_from_host_async(rel_pos.as_ptr() as *const c_void, rel_pos.len() * 4, &self.stream)?;
+             }
+-            Some((d_img_pos, vis_emb, rel_pos.len()))
++            Some((d_img_pos, frames))
+         } else {
+             None
+         };
+@@ -1879,7 +1890,7 @@
+             b_cur,
+             b_cur,
+             false,
+-            vis_bufs.as_ref().map(|(a, b, c)| (a, b, *c)),
++            vis_bufs.as_ref().map(|(positions, frames)| (positions, frames.as_slice())),
+             true,
+         )?;
+
+@@ -2397,7 +2408,7 @@
+
+         println!("\n=== GPU PREFILL PROFILE: T = 960 ===");
+         let t = 960usize;
+-        if let Some(vis) = vis_opt {
++        for vis in vis_opt.into_iter().flat_map(|v| &v.images) {
+             let vit_us = time_us(&mut || { let _ = self.encode_image(vis)?; Ok(()) }, 5)?;
+             println!("  ViT 27-layer ({} patches): {:.2} ms", vis.num_patches, vit_us / 1000.0);
+         }
+--- a/src/vision_preproc.rs
++++ b/src/vision_preproc.rs
+@@ -191,18 +191,36 @@
+     image_token_id: i32,
+     prep: PreprocessedImage,
+ ) -> Result<VisionInput> {
+-    let mut img_positions = Vec::with_capacity(prep.num_vision_tokens);
++    build_multi_vision_input(prompt_ids, image_token_id, vec![prep])
++}
++
++pub fn build_multi_vision_input(
++    prompt_ids: &[i32],
++    image_token_id: i32,
++    images: Vec<PreprocessedImage>,
++) -> Result<VisionInput> {
++    if images.is_empty() || prompt_ids.len() > i32::MAX as usize {
++        return Err(anyhow!("invalid image count or prompt length"));
++    }
++    let mut img_positions = Vec::new();
+     let mut pos_3d = Vec::with_capacity(prompt_ids.len() * 3);
+
+     let mut cur_pos: i32 = 0;
+     let mut i = 0usize;
+-    let mut img_used = false;
++    let mut next_image = images.iter();
+     while i < prompt_ids.len() {
+         if prompt_ids[i] == image_token_id {
+-            if img_used {
+-                return Err(anyhow!("only single-image prompts supported in this helper"));
+-            }
+-            img_used = true;
++            let prep = next_image.next().ok_or_else(|| anyhow!("unexpected image placeholder"))?;
++            let n = prep.num_vision_tokens;
++            if n == 0 || n > prompt_ids.len() - i
++                || prep.merged_h.checked_mul(prep.merged_w) != Some(n)
++                || prep.num_patches != 4 * n
++            {
++                return Err(anyhow!("invalid image token grid"));
++            }
++            if prompt_ids.get(i + n) == Some(&image_token_id) {
++                return Err(anyhow!("image placeholder exceeds its grid"));
++            }
+             let start_pos = cur_pos;
+             for h in 0..prep.merged_h {
+                 for w in 0..prep.merged_w {
+@@ -227,22 +245,38 @@
+         }
+     }
+
+-    if img_positions.len() != prep.num_vision_tokens {
+-        return Err(anyhow!(
+-            "expected {} image tokens, found {}",
+-            prep.num_vision_tokens,
+-            img_positions.len()
+-        ));
++    if next_image.next().is_some() {
++        return Err(anyhow!("missing image placeholder"));
+     }
+
+     Ok(VisionInput {
+-        patches_bf16: prep.patches_bf16,
+-        num_patches: prep.num_patches,
+-        interp_indices: prep.interp_indices,
+-        interp_weights: prep.interp_weights,
+-        pos_hw: prep.pos_hw,
++        images,
+         image_token_positions: img_positions,
+         pos_3d,
+         next_text_pos: cur_pos,
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn two_images_share_the_text_position_but_reset_their_grids() {
++        let prep = |w, h| preprocess_rgb(&image::RgbImage::new(w, h)).unwrap();
++        let frames = || vec![prep(512, 128), prep(128, 512)];
++        let mut prompt = vec![1; 131];
++        prompt[0] = 0;
++        prompt[65] = 0;
++        prompt[130] = 0;
++        let vis = build_multi_vision_input(&prompt, 1, frames()).unwrap();
++        assert_eq!(vis.image_token_positions, (1..65).chain(66..130).collect::<Vec<_>>());
++        assert_eq!(&vis.pos_3d[64*3..67*3], &[1, 4, 16, 17, 17, 17, 18, 18, 18]);
++        assert_eq!(&vis.pos_3d[129*3..], &[18, 33, 21, 34, 34, 34]);
++        assert_eq!(vis.next_text_pos, 35);
++        assert!(build_multi_vision_input(&prompt[..66], 1, frames()).is_err());
++        assert!(build_vision_input(&prompt, 1, prep(512, 128)).is_err());
++        prompt[65] = 1;
++        assert!(build_multi_vision_input(&prompt, 1, frames()).is_err());
++    }
++}

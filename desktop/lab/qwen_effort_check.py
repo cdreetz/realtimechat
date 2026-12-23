@@ -33,7 +33,11 @@ def run():
         ws.on("framereceived", receive)
         page.wait_for_selector("#connection.ready", timeout=20000)
         setting = page.locator("#setting-qwen_low_reasoning")
-        expect(setting).to_be_checked()
+        custom = "H200" in page.locator("#models").inner_text()
+        expect(setting).to_be_checked(checked=not custom)
+        if custom:
+            for key in ["temperature", "top_p", "top_k", "repeat_penalty"]:
+                expect(page.locator("#setting-" + key)).to_be_disabled()
 
         for effort, question in [("low", "Take a screenshot now."),
                                  ("none", "What is two plus two? Say just the number.")]:
@@ -52,6 +56,9 @@ def run():
             for body in requests[before:]:
                 validate_request(body, questions, requests[0]["tools"])
                 assert body["reasoning_effort"] == effort
+                if custom:
+                    assert body["temperature"] == 0
+                    assert not {"top_p", "top_k", "repetition_penalty"}.intersection(body)
                 assert body["max_completion_tokens"] == 512
             print(effort, "requests", len(requests)-before, "results", results, "timings", stamps)
             assert results == [("view_window", "sharing_not_enabled")]

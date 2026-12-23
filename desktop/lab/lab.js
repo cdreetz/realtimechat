@@ -16,6 +16,7 @@
   let checkingControls, postingAction, activeBatch;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
   const onPrime = model => model.startsWith("Qwen/");
+  let customQwen = false;
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
   const markerFrames = new Map();
   let captureSupported = false, captureTag = 0, turnPhotoHost;
@@ -140,12 +141,18 @@
   function displayModel(id) {
     chatModel = id;
     $("chatModel").value = id;
-    $("models").textContent = [asr,id,tts].filter(Boolean).join("  ·  ");
+    const custom = customQwen && onPrime(id);
+    $("models").textContent = [asr,custom ? id + "-FP8 · H200" : id,tts].filter(Boolean).join("  ·  ");
     for (const key of ["temperature","top_p","top_k","repeat_penalty","qwen_low_reasoning"]) {
       const control = controls.get(key);
       if (!control) continue;
-      control.input.disabled = !onPrime(id);
-      if (control.number) control.number.disabled = !onPrime(id);
+      const fixed = custom && key !== "qwen_low_reasoning";
+      control.input.disabled = !onPrime(id) || fixed;
+      control.input.title = fixed ? "The custom engine uses greedy decoding at temperature 0." : "";
+      if (control.number) {
+        control.number.disabled = control.input.disabled;
+        control.number.title = control.input.title;
+      }
     }
     refresh();
   }
@@ -1816,10 +1823,11 @@
         $("connection").classList.add("ready");
         asr = msg.asr;
         tts = msg.tts;
+        customQwen = msg.custom_qwen === true;
         switching = turnBusy = false;
         $("modelChoice").hidden = $("modelHint").hidden = !Array.isArray(msg.models);
         $("chatModel").replaceChildren(...(msg.models || []).map(id =>
-          new Option(onPrime(id) ? "Prime GPU · " + id.slice(5) : "OpenAI · " + id, id)));
+          new Option(onPrime(id) ? (customQwen ? "H200 · Qwen4-35B-A3B-FP8" : "Prime GPU · " + id.slice(5)) : "OpenAI · " + id, id)));
         voices(msg.voices);
         const resumeModel = tune(msg);
         displayModel(msg.model || "");

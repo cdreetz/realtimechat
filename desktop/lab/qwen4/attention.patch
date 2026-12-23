@@ -1,0 +1,58 @@
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -705,7 +705,9 @@
+                 }
+             }
+
+-            let use_sparse = (kv_start + t) > 2051;
++            // The v1 eager sparse path diverged across identical lab inputs.
++            // Use full causal attention for both prefill and graph decode.
++            let use_sparse = false;
+             let top_groups_ptr = if use_sparse {
+                 unsafe {
+                     qwen4_qsa_indexer_topk(
+@@ -1926,7 +1928,7 @@
+                 unsafe {
+                     qwen4_set_decode_meta(self.state.d_kv_start.as_mut_ptr(), self.state.d_pos_3d.as_mut_ptr(), kv_s as i32, pos_b, 1, self.stream.raw);
+                 }
+-                if self.use_cuda_graphs && kv_s + 1 <= 2051 {
++                if self.use_cuda_graphs {
+                     if let Some(ref g) = self.graph_decode_m1[b] {
+                         g.launch(&self.stream)?;
+                     } else {
+@@ -2002,7 +2004,7 @@
+                             self.stream.raw,
+                         );
+                     }
+-                    if self.use_cuda_graphs && self.state.mtp_kv_len + spec_k <= 2051 {
++                    if self.use_cuda_graphs {
+                         if let Some(g) = self.graph_mtp_chain.get(&spec_k) {
+                             g.launch(&self.stream)?;
+                         } else {
+@@ -2043,7 +2045,7 @@
+                         self.stream.raw,
+                     );
+                 }
+-                if self.use_cuda_graphs && kv_s + m_verify <= 2051 {
++                if self.use_cuda_graphs {
+                     if let Some(g) = self.graphs_verify[b_in].get(&m_verify) {
+                         g.launch(&self.stream)?;
+                     } else {
+@@ -2120,7 +2122,7 @@
+                 self.state.mtp_kv_len = kv_s + num_new;
+
+                 let next_b_in = self.state.buf_idx;
+-                if self.use_cuda_graphs && (kv_s + num_new + m_verify) <= 2051 {
++                if self.use_cuda_graphs {
+                     {
+                         let hm = self.scratch.h_super_meta.as_mut_slice();
+                         hm[0] = kv_s as i32;
+@@ -2155,7 +2157,7 @@
+                     self.rollback_verify_state(b_in, b_out, num_new)?;
+                 }
+
+-                // Fallback (seq > 2051 or no graphs)
++                // Fallback when graphs are unavailable
+                 self.scratch.mtp_hid_in.copy_from_device_async(&self.scratch.hyper, num_new * 8192 * 2, &self.stream)?;
+                 unsafe {
+                     qwen4_set_decode_meta(self.state.d_mtp_kv_start.as_mut_ptr(), self.state.d_mtp_pos_3d.as_mut_ptr(), kv_s as i32, pos_b, num_new as i32, self.stream.raw);

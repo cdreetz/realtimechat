@@ -71,7 +71,12 @@ impl Default for Tuning {
                 onset_gap_ms: 32,
                 ..Settings::default()
             },
-            reply: ReplyTuning::default(),
+            // The H200 engine can spend the entire tool budget on reasoning.
+            // Start with direct answers. The live effort setting still applies.
+            reply: ReplyTuning {
+                qwen_low_reasoning: !lab_reply::custom_qwen(),
+                ..ReplyTuning::default()
+            },
             extra: Extra::default(),
         }
     }
@@ -912,7 +917,7 @@ impl Session {
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
-        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"custom_qwen":lab_reply::custom_qwen(),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
         post(ws, json!({"type":"note","text":"View Window captures a shared view. Show Click points. Draw annotates. Sharing, mouse and keyboard control are off."})).await?;
         loop {
             tokio::select! {
