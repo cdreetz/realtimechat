@@ -15,7 +15,7 @@ from time import monotonic
 CHECKS = (
     "controls_check", "sequence_controls_check", "click_check", "extended_check",
     "tools_check", "chat_check", "trace_check", "overlap_check", "live_controls_check",
-    "scroll_check", "drag_check", "window_check", "navigation_check",
+    "scroll_check", "drag_check", "window_check", "settle_check", "navigation_check",
     "timing_check", "sentence_check", "barge_check", "interrupt_actions_check",
     "sequence_probe",
 )

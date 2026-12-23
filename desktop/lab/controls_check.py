@@ -15,6 +15,8 @@ fixture.actions = [];
 fixture.blocked = [];
 fixture.cursor = [];
 fixture.ack = 'ready';
+fixture.protocol = '2';
+fixture.inspections = 0;
 fixture.surface = 'monitor';
 const originalFetch = window.fetch.bind(window);
 window.fetch = async (url, init) => {
@@ -34,7 +36,10 @@ window.fetch = async (url, init) => {
   }
   if (!url.endsWith('/action')) throw Error('unknown helper path');
   let status = fixture.ack;
-  if (line !== 'authorize') {
+  if (line === 'capabilities') {
+    fixture.inspections++;
+    status = fixture.protocol === '1' ? 'controls_update_required' : 'ready';
+  } else if (line !== 'authorize') {
     const msg = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(line), c=>c.charCodeAt(0))));
     fixture.actions.push(msg);
     if (msg.op === 'reset' || msg.op === 'release') {
@@ -48,6 +53,7 @@ window.fetch = async (url, init) => {
     } else status = fixture.failure || (msg.op === 'draw' ? 'drawn' : 'posted');
   }
   return new Response(status,{headers:{'X-Voice-Lab-Helper':'VoiceLabControls',
+    'X-Voice-Lab-Protocol':fixture.protocol,
     'X-Voice-Lab-Indicator':fixture.nativeIndicator ? 'native' : ''}});
 };
 """
@@ -107,6 +113,7 @@ def run():
             expect(arm).not_to_be_checked()
 
         share("window")
+        assert page.evaluate("syntheticDisplay.inspections") == 0
         assert page.evaluate("syntheticDisplay.cursor") == []
         expect(arm).to_be_disabled()
         emit("transcript",turn=1,text="Draw on my window.")
@@ -114,7 +121,11 @@ def run():
         action("draw", "monitor_required", commands="pen 1,1 2,2")
         emit("answer_done")
         page.locator("#stopShare").click()
+        page.evaluate("syntheticDisplay.protocol = '1'")
         share()
+        expect(page.locator("#controlsStatus")).to_contain_text("updated Voice Lab Controls.app")
+        assert page.evaluate("syntheticDisplay.inspections") == 1
+        assert not page.evaluate("syntheticDisplay.actions.length")
         assert page.evaluate("syntheticDisplay.cursor") == ["begin"]
         emit("transcript",turn=2,text="Try the controls.")
         frame()
@@ -135,6 +146,27 @@ def run():
         expect(clicks).not_to_be_checked()
         shortcut = dict(modifiers=["cmd"], key="tab")
         action("hotkey", "fresh_screenshot_required", **shortcut)
+        expect(page.locator("#allowWindows")).to_be_disabled()
+        frame()
+        before = page.evaluate("syntheticDisplay.actions.length")
+        action("hotkey", "controls_update_required", **shortcut)
+        action("press", "controls_update_required", key="f5")
+        action("list_windows", "controls_update_required")
+        action("action", "controls_update_required", commands=[
+            dict(op="click", x=800, y=750), dict(op="hotkey", **shortcut)])
+        assert page.evaluate("syntheticDisplay.actions.length") == before
+        expect(arm).to_be_checked()
+        frame()
+        action("press", key="enter")
+        assert latest() == dict(op="press", key="enter")
+        arm.uncheck()
+        page.evaluate("syntheticDisplay.protocol = '2'")
+        # The box stays off until the asynchronous permission reply arrives.
+        arm.click()
+        expect(arm).to_be_checked()
+        expect(page.locator("#allowWindows")).to_be_enabled()
+        expect(page.locator("#controlsStatus")).not_to_contain_text("updated Voice Lab Controls.app")
+        print("Passive inspection, honest legacy receipts, basic input and upgraded controls passed.")
         print("Window share blocked. Full-screen drawing, local clear, denied access and pre-grant frame checks passed.")
         frame()
         action("move","invalid_arguments",x=-1,y=500)

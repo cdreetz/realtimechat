@@ -1043,7 +1043,8 @@ async fn generate_at(
                 // Keep the input acknowledgement timestamp separate. Never
                 // give a pre-generated follow-up click a frame it hasn't seen.
                 input = InputFrames::default();
-                lab_tools::observe(browser, out, &req.tools, id, explicit, &mut result).await;
+                let mut screen =
+                    lab_tools::observe(browser, out, &req.tools, id, explicit, &mut result).await;
                 if let (Some(drag), Some(before), Some((_, after))) = (
                     drag.clone(),
                     target.and_then(|frame| turn.frame_jpeg(frame)),
@@ -1051,8 +1052,13 @@ async fn generate_at(
                 ) {
                     motion::record(drag, before, after, &mut result.data).await;
                 }
-                post(out, timing.now("action_screen",json!({"round":n,"id":id,"call_id":call["id"],
-                    "status":result.data["screen_error"].as_str().unwrap_or("ok"),"explicit":explicit,"stale":stale}))).await?;
+                screen["round"] = json!(n);
+                screen["id"] = json!(id);
+                screen["call_id"] = call["id"].clone();
+                screen["status"] = json!(result.data["screen_error"].as_str().unwrap_or("ok"));
+                screen["explicit"] = json!(explicit);
+                screen["stale"] = json!(stale);
+                post(out, timing.now("action_screen", screen)).await?;
                 if explicit && index + 1 < count {
                     batch_failed = true;
                 }

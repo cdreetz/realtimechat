@@ -80,6 +80,7 @@ fn receipt(msg: &Value, args: &Value, placing: bool) -> Value {
                 | "click_expired"
                 | "accessibility_denied"
                 | "old_launcher"
+                | "controls_update_required"
                 | "helper_unavailable"
                 | "input_busy"
                 | "invalid_arguments"),
@@ -161,6 +162,63 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_verified_placement_can_shortcut_screen_wait() {
+        let (out, mut wire) = mpsc::channel(1);
+        let (tx, replies) = mpsc::channel(1);
+        let mut browser = Browser {
+            sharing: true,
+            replies,
+        };
+        let cfg = ToolSettings::default();
+        for (data, eligible) in [
+            (json!({"ok":true,"verified":true,"window_id":72}), true),
+            (json!({"ok":true,"verified":true}), false),
+            (json!({"ok":true,"window_id":72}), false),
+            (json!({"ok":false,"window_id":72,"verified":true}), false),
+        ] {
+            let mut result = ResultData {
+                data,
+                frame: None,
+                local_ms: None,
+            };
+            tx.send(
+                json!({"type":"frame","id":42,"image":"/9j/new","settle_ms":99.9,
+                "settle_reason":"window_frame","capture_ms":7.2}),
+            )
+            .await
+            .unwrap();
+            let detail =
+                super::super::observe(&mut browser, &out, &cfg, 42, false, &mut result).await;
+            let Message::Text(raw) = wire.try_recv().unwrap() else {
+                panic!()
+            };
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(request["window_verified"], eligible);
+            assert_eq!(
+                detail,
+                json!({"settle_ms":100,"settle_reason":"window_frame","capture_ms":7})
+            );
+            assert!(result.data.get("settle_ms").is_none());
+        }
+    }
+
+    #[test]
+    fn incompatible_helpers_and_uncertain_placement_have_distinct_receipts() {
+        for placing in [true, false] {
+            let error = json!({"ok":false,"error":"controls_update_required"});
+            assert_eq!(
+                receipt(&error, &Value::Null, placing)["error"],
+                "controls_update_required"
+            );
+        }
+        let unknown = json!({"ok":false,"error":"action_unconfirmed_do_not_retry"});
+        assert_eq!(
+            receipt(&unknown, &Value::Null, true)["error"],
+            "action_unconfirmed_do_not_retry"
+        );
+    }
+
     #[test]
     fn only_verify_measured_bounds_for_the_requested_window() {
         let args = json!({"window_id":45,"x":0,"y":0,"width":500,"height":1000});

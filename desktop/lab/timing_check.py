@@ -153,7 +153,12 @@ def run():
             expect(page.locator(".receipt[data-tool=action]")).to_contain_text("Steps sent")
         if automatic:
             assert names.index("action_screen") > names.index("tool_result")
-            expect(page.locator(".timing-row[data-event=action_screen]")).to_contain_text("Screen after action")
+            after = events[names.index("action_screen")]
+            assert after["settle_reason"] in ("budget", "immediate", "stable_change"), after
+            assert after["settle_ms"] >= 0 and after["capture_ms"] >= 0
+            row = page.locator(".timing-row[data-event=action_screen]")
+            for detail in ("Screen after action", "wait", "capture"):
+                expect(row).to_contain_text(detail)
         assert page.locator("#chat").bounding_box()["height"] > 175
         page.locator("#mic").click()
         next_request = len(requests)

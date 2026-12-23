@@ -47,6 +47,8 @@ def install_helper(helper, identifier, binary, usage, *, upgrade=False):
                      CFBundleShortVersionString="1.0", CFBundleVersion="1", LSUIElement=True,
                      LSMinimumSystemVersion="13.0",
                      NSAccessibilityUsageDescription=usage)
+        if identifier == "com.cdreetz.VoiceLabControls":
+            plist.update(CFBundleShortVersionString="2.0", CFBundleVersion="2")
         (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
                         "--timestamp=none", staged], check=True)
@@ -153,6 +155,54 @@ def install_launcher():
             staged.rename(LAUNCHER)
 
 
+def update_connection():
+    """Switch a pre-existing launcher to a tested release on the same sandbox.
+
+    The already-running connector keeps its own copy and tunnel. The next
+    launch reads the new connector and port. No app bundle is touched.
+    """
+    for folder in (SUPPORT.parent, SUPPORT, SUPPORT / "lab", SUPPORT / "target"):
+        if not folder.is_dir():
+            raise ValueError("Install Voice Lab before updating its connection.")
+        ensure(folder)
+    for name in ("target/voice-lab-id", "Open Voice Lab.command",
+                 "packaging/macos/connect.py", "packaging/macos/signing.py"):
+        if (SUPPORT / name).read_bytes() != (ROOT / name).read_bytes():
+            raise ValueError(f"Existing installation differs at {name}. Use the full installer.")
+    files = ("lab/connect.py", "target/voice-lab-port")
+    previous, updated = {}, {}
+    for name in files:
+        path = SUPPORT / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected a regular file at {name}.")
+        previous[name] = path.read_bytes()
+        updated[name] = (ROOT / name).read_bytes()
+    if updated[files[1]].strip() not in (b"8123", b"8124", b"8125"):
+        raise ValueError("Invalid Voice Lab port.")
+    compile(updated[files[0]], files[0], "exec")
+    if previous == updated:
+        return
+    backups = SUPPORT / "Backups"
+    ensure(backups)
+    dest = Path(tempfile.mkdtemp(prefix="connection-", dir=backups))
+    with tempfile.TemporaryDirectory(dir=SUPPORT) as directory:
+        for name in files:
+            for base, data in [(dest, previous), (Path(directory), updated)]:
+                tmp = base / Path(name).name
+                tmp.write_bytes(data[name])
+                tmp.chmod(0o600)
+        replaced = []
+        try:
+            for name in files:
+                os.replace(Path(directory) / Path(name).name, SUPPORT / name)
+                replaced.append(name)
+        except OSError:
+            for name in reversed(replaced):
+                os.replace(dest / Path(name).name, SUPPORT / name)
+            raise
+    print("Previous connection backed up in", dest)
+
+
 def install(*, upgrade_controls=False):
     os.umask(0o077)
     sandbox = (ROOT / "target/voice-lab-id").read_text().strip()
@@ -193,6 +243,13 @@ exec "./Open Voice Lab.command"
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--upgrade-controls", action="store_true",
-                        help="Back up and replace a changed Controls helper. macOS may require a new grant.")
-    install(upgrade_controls=parser.parse_args().upgrade_controls)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--upgrade-controls", action="store_true",
+                      help="Back up and replace a changed Controls helper. macOS may require a new grant.")
+    mode.add_argument("--update-connection", action="store_true",
+                      help="Update only the connector and port for the next launch on the same sandbox.")
+    args = parser.parse_args()
+    if args.update_connection:
+        update_connection()
+    else:
+        install(upgrade_controls=args.upgrade_controls)

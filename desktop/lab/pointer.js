@@ -53,7 +53,9 @@ function installHelper(launch) {
   let shown = false, markedScreen;
   const dimensions = screen => Array.isArray(screen) && screen.length === 2 &&
     screen.every(n => Number.isInteger(n) && n > 0 && n <= 32768) ? screen.join("x") : "";
-  let sequence = 0;
+  let sequence = 0, protocol = null, inspectedAt = 0;
+  const needsV2 = action => ["hotkey","list_windows","set_window_frame"].includes(action?.op) ||
+    (["hold","press"].includes(action?.op) && /^f(?:[1-9]|1[0-2])$/i.test(action.key));
   const validPoint = (x, y) => [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
   function post(path, line, signal, keepalive = false) {
     // Also checked by the native helper at dispatch. Expire delayed requests,
@@ -73,7 +75,9 @@ function installHelper(launch) {
     const authorizing = /^authorize(?:_windows)?(?: |$)/.test(line);
     const timer = setTimeout(abort, authorizing ? 3500 : 900);
     try {
-      const response = await post(path, line, cancel.signal, keepalive);
+      const request = post(path, line, cancel.signal, keepalive);
+      const issued = sequence;
+      const response = await request;
       const status = response.ok && await response.text();
       // Updated menu launchers paint locally at the native acknowledgement.
       // Existing tunnels can use the passive point helper without a relaunch.
@@ -81,6 +85,28 @@ function installHelper(launch) {
         feedback(action, status);
       }
       const helper = path === "/action" ? "VoiceLabControls" : "VoiceLabClicks";
+      if (path === "/action" && !cancel.signal.aborted) {
+        const header = response.headers.get("X-Voice-Lab-Protocol");
+        const known = response.ok && response.headers.get("X-Voice-Lab-Helper") === helper &&
+          (header === "1" || header === "2");
+        // A delayed inspection must never overwrite an authorization that
+        // restarted the helper and negotiated a different protocol.
+        if (issued >= inspectedAt && (known || authorizing || line === "capabilities")) {
+          protocol = known ? Number(header) : null;
+          inspectedAt = issued;
+        }
+        if (line === "capabilities") {
+          if (response.status === 403) return "old_launcher";
+          if (!known) return status === "ready" ? "old_launcher" : "helper_unavailable";
+          if (header === "2" && status === "ready") return "ready";
+          if (header === "1" && status === "controls_update_required") return status;
+          return "helper_unavailable";
+        }
+        if (status === "controls_update_required") return status;
+        if (needsV2(action) && !known && (response.status === 403 || status === "invalid_arguments")) {
+          return "old_launcher";
+        }
+      }
       if (line.startsWith("authorize_windows") && (response.status === 403 || status === "invalid_arguments")) {
         return "controls_update_required";
       }
@@ -106,6 +132,14 @@ function installHelper(launch) {
     }
   }
   window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
+  // Unlike voiceLabControlsStatus, inspection never requests permission.
+  // null means an older launcher or no reliable helper response.
+  window.voiceLabControlsProtocol = () => protocol;
+  window.voiceLabNeedsUpdate = payload => protocol === 1 && needsV2(payload);
+  window.voiceLabInspectControls = async signal => {
+    const status = await inputRequest("/action","capabilities",signal);
+    return {protocol:status === "ready" || status === "controls_update_required" ? protocol : null, status};
+  };
   // Passive share lifecycle. Neither command grants or posts input.
   window.voiceLabCursor = (active,screen) => {
     if (screen && !dimensions(screen)) return;
@@ -125,6 +159,7 @@ function installHelper(launch) {
     return inputRequest("/action", screen ? op + " " + dimensions(screen) : op, signal);
   };
   window.voiceLabAction = async (payload,signal,screen) => {
+    if (window.voiceLabNeedsUpdate(payload)) return "controls_update_required";
     // Capture geometry comes from the live browser track, never tool arguments.
     if (screen && !dimensions(screen)) return "display_changed";
     if (screen) payload = {...payload,_screen:screen};

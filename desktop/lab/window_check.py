@@ -36,7 +36,9 @@ window.fetch = async (url, init) => {
   if (!String(url).startsWith("http://127.0.0.1:49991/action")) return mac(url,init);
   const [secret, stamp, line] = init.body.split(" ");
   if (secret !== "b".repeat(64) || !/^\\d{16}$/.test(stamp)) throw Error("bad envelope");
-  const reply = status => new Response(status,{headers:{"X-Voice-Lab-Helper":"VoiceLabControls"}});
+  const reply = status => new Response(status,{headers:{"X-Voice-Lab-Helper":"VoiceLabControls",
+     "X-Voice-Lab-Protocol":fixture.oldHelper ? "1" : "2"}});
+  if (line === "capabilities") return reply(fixture.oldHelper ? "controls_update_required" : "ready");
   if (line === "authorize_windows" && fixture.oldHelper) return reply("invalid_arguments");
   if (line === "authorize" || line === "authorize_windows") {
     fixture.layout = line === "authorize_windows";
@@ -66,7 +68,7 @@ def run():
         page = browser.new_page(viewport={"width": 1280, "height": 900},
                                 screen={"width": 1280, "height": 720})
         page.add_init_script(DESKTOP)
-        errors, results = [], []
+        errors, results, observations = [], [], []
         page.on("pageerror", lambda _: errors.append("browser"))
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token + ".49991." + "b" * 64)
@@ -76,6 +78,8 @@ def run():
             e = event(raw)
             if e.get("type") == "error":
                 errors.append("gateway")
+            if e.get("event") == "action_screen":
+                observations.append(e)
             if e.get("type") == "tool_result":
                 results.append((e["tool"], e["status"], e["result"].get("verified")))
                 print(*results[-1], flush=True)
@@ -110,6 +114,10 @@ def run():
         assert not errors, errors
         assert frames == [(31,500,0,500,1000),(77,0,0,500,1000)]
         assert results.count(("set_window_frame","ok",True)) == 2
+        assert observations and all(e["status"] == "ok" and e["capture_ms"] >= 0
+                                    and e["settle_ms"] >= 0 for e in observations), observations
+        print("Screen wait and capture ms", [(e["settle_reason"],e["settle_ms"],e["capture_ms"])
+                                             for e in observations], flush=True)
         assert any(t == "list_windows" for t,_,_ in results)
         assert all(t in ("list_windows","view_window","set_window_frame") and status == "ok"
                    for t,status,_ in results), results

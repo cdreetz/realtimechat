@@ -123,6 +123,12 @@ for the first token and, if reasoning came first, the first text or tool token.
     for all pointer and keyboard input, including left clicks. This switch
     alone is enough. It lets the model send real input to the focused app
     without further prompts during the share.
+    A passive version check runs when an entire screen is shared. It never
+    requests a grant or posts input. A version 1 helper can be authorized for
+    basic input while lacking the native `hotkey` command, F-keys and window
+    layout. The lab reports `controls_update_required` for those operations
+    and rejects a batch containing one before sending its first input.
+    Changing the permission switch cannot update an old binary.
   - **Window titles & layout** appears after mouse and keyboard access.
     It separately authorizes listing and arranging app windows entirely
     within the shared display on the current Space, including covered
@@ -201,7 +207,12 @@ by ending an action with `get_screen`. A typical navigation step looks like
 ```
 
 The browser waits for visible changes to settle up to **Max screen wait**
-(600 ms by default). Only the final JPEG leaves the browser. A later
+(600 ms by default). A verified window placement can move a covered window
+without changing visible pixels. In that case the browser can finish after
+a newly presented frame and a quiet sample. Clicks, scrolling and navigation
+still wait for visible changes or the time limit. **Screen after action** in
+**Timing** separates browser wait and capture durations. These measurements
+stay out of the model's messages. Only the final JPEG leaves the browser. A later
 `view_window` can refresh a page that's still loading. **Timing** records
 the input acknowledgement and screen arrival separately. **Raw trace**
 shows the returned image alongside its tool result. For each model request,
@@ -552,7 +563,29 @@ signed binary can invalidate its macOS grant. Browser and server
 changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
 
+For a tested server running alongside the previous one, put its loopback
+port (8123, 8124 or 8125) in `target/voice-lab-port` and run
+`python3 -B lab/install_client.py --update-connection`. This checks that the
+installed shortcut, transport and sandbox match, saves the previous connector
+and port under `~/Library/Application Support/Realtime Voice/Lab/Backups`,
+and switches the next connection. Existing tunnels keep serving their current
+tabs. The signed apps and their permissions stay in place.
+
+Use `python3 -I -B lab/connection_check.py` before switching, then repeat
+with `--installed` afterwards. It checks the real SSH tunnel, compares the
+five browser files with the checkout and reads the local helper protocol.
+It closes the test connection without opening a browser, asking for access
+or posting input. Protocol 1 means basic input. Protocol 2 includes window
+layout and native shortcut support. Neither version number confirms a grant.
+
 ## Checks
+
+Run `python3 -I -B lab/native_release_check.py` on the Mac to rehearse
+packaging, installing and recovering the previous helper in a temporary
+directory. Add `--archive target/Voice-Lab-Controls-v2.zip` to keep a signed
+candidate. The rehearsal compares the extracted executable and property
+list with the staged app and verifies the signature. Restoring those files
+does not guarantee macOS will restore a permission.
 
 For a passive Mac check, run the following from the desktop directory.
 It briefly displays the cursor and checks motion, action feedback, bursts,
@@ -560,9 +593,20 @@ idle expiry with a shortened test timeout, resumption and dismissal.
 No clicks or key presses are posted.
 
 ```sh
-python3 -B -m unittest lab.test_pointer.PointerBridge lab.test_launcher
+python3 -B -m unittest lab.test_pointer.PointerBridge lab.test_pointer.PointerClient lab.test_launcher
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library lab/InputIndicator.swift lab/indicator_check.swift -o target/indicator-check
 target/indicator-check --active-screen-check
+```
+
+For a Mac window placement check, use the standalone test below. It creates
+two mouse-transparent windows behind the current app, checks the layout
+against WindowServer, rejects stale requests and closes both windows. The
+test writes only to its own AppKit windows. It cannot confirm cross-process
+Accessibility permission or other apps' responses to AX writes.
+
+```sh
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors -parse-as-library lab/WindowControls.swift lab/window_native_check.swift -o target/window-native-check
+target/window-native-check
 ```
 
 Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
@@ -584,6 +628,8 @@ certify macOS permissions, actual window movement, or real display latency.
 - `lab/window_check.py` runs the covered-window layout scenario in Chromium.
   It requires the model to identify both windows and checks their resulting
   bounds in a simulated Mac. It also checks revocation and remembered access.
+- `lab/settle_check.py` checks fresh frames after layout, delayed navigation,
+  revoked capture, and exact input counts on a synthetic display.
 - `lab/interrupt_actions_check.py` runs a live model and speech stack against
   a simulated Mac. A spoken Escape interrupts an eight-second batch.
   The test checks the actual next model request, fresh screenshot, matched

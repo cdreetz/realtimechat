@@ -286,12 +286,14 @@ pub async fn observe(
     id: u64,
     explicit: bool,
     result: &mut ResultData,
-) {
+) -> Value {
     let start = std::time::Instant::now();
     let reply = browser
         .request(
             out,
             json!({"type":"action_frame","id":id,"explicit":explicit,
+                "window_verified":result.data["ok"] == true && result.data["verified"] == true
+                    && result.data["window_id"].is_u64(),
                 "stale":result.data["error"] == "fresh_screenshot_required",
                 "delay_ms":settings.screen_settle_ms}),
             "frame",
@@ -332,6 +334,24 @@ pub async fn observe(
         }
         result.data["steps"].as_array_mut().unwrap().push(step);
     }
+    // Diagnostics travel only in timing events, never in model history.
+    let mut timing = json!({});
+    if let Some(frame) = reply {
+        for key in ["settle_ms", "capture_ms"] {
+            if let Some(ms) = frame[key]
+                .as_f64()
+                .filter(|ms| (0.0..=60_000.0).contains(ms))
+            {
+                timing[key] = json!(ms.round() as u64);
+            }
+        }
+        if let Some(reason @ ("window_frame" | "stable_change" | "budget" | "immediate")) =
+            frame["settle_reason"].as_str()
+        {
+            timing["settle_reason"] = json!(reason);
+        }
+    }
+    timing
 }
 
 pub async fn execute(
@@ -449,6 +469,7 @@ pub async fn execute(
                     | "click_cancelled"
                     | "accessibility_denied"
                     | "old_launcher"
+                    | "controls_update_required"
                     | "helper_unavailable"
                     | "hold_expired"
                     | "click_expired"

@@ -28,6 +28,12 @@
     let name = labels[e.event] || e.event.replaceAll("_"," ");
     if (e.event === "interrupted" && e.by_turn) name += " by turn " + e.by_turn;
     if (e.event === "action_screen" && e.stale) name = "New screen after blocked input";
+    if (e.event === "action_screen") {
+      const reason = {window_frame:"new frame after verified move",stable_change:"screen changed",
+        budget:"wait limit",immediate:"immediate"}[e.settle_reason];
+      if (Number.isFinite(e.settle_ms)) name += " · wait " + time(e.settle_ms) + (reason ? " (" + reason + ")" : "");
+      if (Number.isFinite(e.capture_ms)) name += " · capture " + time(e.capture_ms);
+    }
     if (e.event === "screen_attached") {
       if (e.status !== "ok") return "Screenshot unavailable";
       if (Number.isFinite(e.capture_ms)) name += " · capture " + time(e.capture_ms);

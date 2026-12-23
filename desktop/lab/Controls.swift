@@ -401,6 +401,8 @@ private final class Controls: NSObject {
     }
 
     private func accept(_ fields: [Substring], _ stamp: Int64) -> String {
+        // Pure feature discovery. Never touch TCC, held input or a live grant.
+        if fields[0] == "capabilities", fields.count == 2 { return "protocol_2" }
         if fields[0] == "status", fields.count == 2 {
             let access = canPost()
             if access != "ready" { reset() }
@@ -567,6 +569,7 @@ private enum VoiceLabControls {
             let received = controls.process(line(args))
             precondition(received == "\(stamp) \(status)", "\(args) received \(received)")
         }
+        precondition(controls.process("capabilities \(stamp)") == "\(stamp) protocol_2")
         precondition(controls.process("status \(stamp)") == "\(stamp) ready")
         check(["op":"list_windows","_screen":[1000,800]], "accessibility_denied")
         check(["op":"move","x":1,"y":2], "accessibility_denied")

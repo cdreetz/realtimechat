@@ -40,7 +40,7 @@ private extension CGRect {
 
 private let scale = CGRect(x: 0, y: 0, width: 1000, height: 1000)
 
-private struct WindowRow {
+struct WindowRow {
     let id: CGWindowID
     let pid: pid_t
     let app, title: String
@@ -58,7 +58,7 @@ private struct WindowRow {
     }
 }
 
-private struct WindowHandle {
+struct WindowHandle {
     let title: String
     let frame: CGRect
     let read: () -> CGRect?
@@ -66,7 +66,7 @@ private struct WindowHandle {
     let write: (String, CGRect) -> Bool
 }
 
-private struct Desktop {
+struct Desktop {
     let workArea: (CGDirectDisplayID, CGRect) -> CGRect?
     let rows: (CGRect) -> [WindowRow]?
     let handles: (pid_t, TimeInterval) -> [WindowHandle]?
@@ -104,8 +104,10 @@ private struct Desktop {
                   let raw = item[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: raw),
                   !frame.isEmpty, bounds.contains(frame),
-                  NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
-                  let app = item[kCGWindowOwnerName as String] as? String else { return nil }
+                  let owner = NSRunningApplication(processIdentifier: pid),
+                  owner.activationPolicy == .regular,
+                  let app = item[kCGWindowOwnerName as String] as? String ?? owner.localizedName
+            else { return nil }
             return WindowRow(id: id, pid: pid, app: app,
                              title: item[kCGWindowName as String] as? String ?? "", frame: frame)
         }
@@ -128,6 +130,21 @@ private struct Desktop {
         return CGRect(origin: point, size: size)
     }
 
+    // Non-minimizable windows need not implement AXMinimized. A missing
+    // optional attribute is safe only in conjunction with the independent
+    // on-screen WindowServer match. Never treat a timeout as "false".
+    fileprivate static func falseOrAbsent(_ value: AnyObject) -> Bool {
+        switch CFGetTypeID(value) {
+        case CFBooleanGetTypeID(): return value as? Bool == false
+        case CFNullGetTypeID(): return true
+        case AXValueGetTypeID():
+            var error = AXError.success
+            return AXValueGetValue(value as! AXValue, .axError, &error) &&
+                (error == .attributeUnsupported || error == .noValue)
+        default: return false
+        }
+    }
+
     // Public AX has no guaranteed WindowServer number. Match both ways by
     // owner and geometry. Never substitute the focused or frontmost window.
     private static func accessible(_ pid: pid_t, _ deadline: TimeInterval) -> [WindowHandle]? {
@@ -147,7 +164,7 @@ private struct Desktop {
                   AXUIElementGetPid(element, &owner) == .success, owner == pid,
                   let data = attributes(element, names) else { return nil }
             guard data[2] as? String == kAXWindowRole, data[3] as? String == kAXStandardWindowSubrole,
-                  data[4] as? Bool == false, data[6] as? Bool != true,
+                  falseOrAbsent(data[4]), falseOrAbsent(data[6]),
                   let frame = frame(data) else { continue }
             result.append(WindowHandle(title: data[5] as? String ?? "", frame: frame, read: {
                 attributes(element, geometry).flatMap(Self.frame)
@@ -160,9 +177,7 @@ private struct Desktop {
                 let value = attribute == kAXSizeAttribute
                     ? AXValueCreate(.cgSize, &size) : AXValueCreate(.cgPoint, &point)
                 guard let value else { return false }
-                let result = AXUIElementSetAttributeValue(element, attribute as CFString, value)
-                // An AX timeout is ambiguous. Read back before reporting it.
-                return result == .success || result == .cannotComplete
+                return AXUIElementSetAttributeValue(element, attribute as CFString, value) == .success
             }))
         }
         return result
@@ -175,9 +190,10 @@ final class WindowControls {
     private var pinned = [CGWindowID: (pid: pid_t, frame: CGRect)]()
     private var expires: TimeInterval = 0
     private var workArea = CGRect.zero
+    private var settlePause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)
 
     init() { desktop = .mac }
-    private init(_ desktop: Desktop) { self.desktop = desktop }
+    init(_ desktop: Desktop) { self.desktop = desktop }
     var trusted: Bool { desktop.trusted() }
     var disabled: String { error("window_access_disabled") }
 
@@ -235,6 +251,57 @@ final class WindowControls {
         return encode(["ok": true, "windows": results, "truncated": results.count < rows.count])
     }
 
+    // The wire grid is coarser than a Mac display. Replaying a listed
+    // dimension must not resize a fixed-size window by a point. Preserve
+    // matching raw values only if the resulting frame still fits.
+    private func destination(_ requested: CGRect, _ original: CGRect, _ area: CGRect) -> CGRect {
+        var goal = requested.scaled(from: scale, to: area)
+        let listed = original.scaled(from: area, to: scale)
+        if requested.minX == listed.minX && original.minX >= area.minX &&
+            original.minX + goal.width <= area.maxX { goal.origin.x = original.minX }
+        if requested.minY == listed.minY && original.minY >= area.minY &&
+            original.minY + goal.height <= area.maxY { goal.origin.y = original.minY }
+        // Moving can shift a rounded wire edge by one point. A repeat of
+        // the same request must still be a no-op at the new origin.
+        if (requested.width == listed.width || abs(goal.width - original.width) <= 1) &&
+            goal.minX + original.width <= area.maxX {
+            goal.size.width = original.width
+        }
+        if (requested.height == listed.height || abs(goal.height - original.height) <= 1) &&
+            goal.minY + original.height <= area.maxY {
+            goal.size.height = original.height
+        }
+        return goal
+    }
+
+    // An AX write can precede a fresh AX read or the next WindowServer
+    // frame. Re-read the pinned pair, never repeat a write. A stable
+    // mismatch is useful evidence. Missing or conflicting evidence is not.
+    private func measured(_ target: WindowHandle, _ row: WindowRow, expected: CGRect,
+                          bounds: CGRect, area: CGRect, deadline: TimeInterval,
+                          live: () -> Bool) -> (frame: CGRect, observed: WindowRow)? {
+        var last: (frame: CGRect, observed: WindowRow)?
+        var stable = false
+        for delay in [0.0, 0.008, 0.012, 0.016, 0.024] {
+            guard desktop.now() + delay < deadline else { break }
+            if delay > 0 { settlePause(delay) }
+            guard live(), desktop.trusted() else { return nil }
+            guard let frame = target.read(), bounds.contains(frame),
+                  let rows = desktop.rows(bounds),
+                  let observed = rows.first(where: { $0.id == row.id && $0.pid == row.pid }),
+                  observed.inScope(bounds, area), frame.agrees(observed.frame) else {
+                last = nil
+                stable = false
+                continue
+            }
+            guard desktop.now() < deadline, live() else { return nil }
+            if frame.agrees(expected) && observed.frame.agrees(expected) { return (frame, observed) }
+            stable = last?.frame == frame && last?.observed.frame == observed.frame
+            last = (frame, observed)
+        }
+        return stable ? last : nil
+    }
+
     func run(_ command: WindowCommand, display: CGDirectDisplayID, bounds: CGRect, live: () -> Bool) -> String {
         if case .list = command { clear() }
         guard desktop.trusted() else { clear(); return error("accessibility_denied") }
@@ -255,9 +322,9 @@ final class WindowControls {
                   old.frame.agrees(row.frame) else { return error("window_changed") }
             guard let handles = desktop.handles(row.pid, deadline), let target = handle(row, rows, handles)
             else { return error("window_unavailable") }
-            let goal = requested.scaled(from: scale, to: area)
-            guard !goal.isEmpty, area.contains(goal) else { return "invalid_arguments" }
             let original = target.frame
+            let goal = destination(requested, original, area)
+            guard !goal.isEmpty, area.contains(goal) else { return "invalid_arguments" }
             let shrink = CGSize(width: min(original.width, goal.width), height: min(original.height, goal.height))
             let resizing = original.size != goal.size
             let moving = original.origin != goal.origin
@@ -265,26 +332,41 @@ final class WindowControls {
                   !moving || target.writable(kAXPositionAttribute) else { return error("window_unavailable") }
             // Shrink, move, then grow. Enlarging first could transiently spill
             // onto an adjacent unshared display. Never activate the target.
-            var actual = original
-            let steps = [(kAXSizeAttribute, CGRect(origin: original.origin, size: shrink)),
-                         (kAXPositionAttribute, CGRect(origin: goal.origin, size: shrink)),
-                         (kAXSizeAttribute, goal)]
-            for (attribute, next) in steps where actual != next {
-                guard desktop.now() < deadline, let current = target.read(), current.agrees(actual),
-                      bounds.contains(next), live() else { return error("window_changed") }
-                guard target.write(attribute, next), let after = target.read(), bounds.contains(after)
-                else { return error("window_unavailable") }
-                actual = after
-                if !actual.agrees(next) { break }
+            var steps = [(String, CGRect)]()
+            if shrink != original.size { steps.append((kAXSizeAttribute, CGRect(origin: original.origin, size: shrink))) }
+            if moving { steps.append((kAXPositionAttribute, CGRect(origin: goal.origin, size: shrink))) }
+            if shrink != goal.size { steps.append((kAXSizeAttribute, goal)) }
+            var actual = original, observed = row
+            let unknown = "action_unconfirmed_do_not_retry"
+            if steps.isEmpty {
+                guard let state = measured(target, row, expected: goal, bounds: bounds, area: area,
+                                           deadline: deadline, live: live)
+                else { return error("window_changed") }
+                (actual, observed) = state
             }
-            // The actual AX frame and the independent WindowServer identity
-            // must agree, even if the application acknowledged the AX write.
-            guard let result = target.read(), bounds.contains(result), result.intersects(area),
-                  let observed = desktop.rows(bounds)?.first(where: { $0.id == id && $0.pid == row.pid }),
-                  observed.inScope(bounds, area), result.agrees(observed.frame) else { return error("window_changed") }
+            for (index, step) in steps.enumerated() {
+                let (attribute, plan) = step
+                let next = attribute == kAXSizeAttribute
+                    ? CGRect(origin: actual.origin, size: plan.size)
+                    : CGRect(origin: plan.origin, size: actual.size)
+                guard desktop.now() < deadline, let current = target.read(), current.agrees(actual),
+                      bounds.contains(next), live(), desktop.trusted() else {
+                    return error(index == 0 ? "window_changed" : unknown)
+                }
+                guard target.write(attribute, next),
+                      let state = measured(target, row, expected: next, bounds: bounds, area: area,
+                                           deadline: deadline, live: live)
+                else { return error(unknown) }
+                (actual, observed) = state
+                if !actual.agrees(next) || !observed.frame.agrees(next) {
+                    if index > 0 || (steps.count > 1 && !actual.agrees(original)) { return error(unknown) }
+                    break
+                }
+            }
             var reply = observed.geometry(in: area)
-            reply["ok"] = result.agrees(goal)
-            if !result.agrees(goal) { reply["error"] = "window_mismatch" }
+            let reached = actual.agrees(goal) && observed.frame.agrees(goal)
+            reply["ok"] = reached
+            if !reached { reply["error"] = "window_mismatch" }
             return encode(reply)
         }
     }
@@ -323,6 +405,7 @@ extension WindowControls {
             })
             return ambiguous ? [handle, handle] : [handle]
         }, trusted: { trusted }, now: { time }))
+        model.settlePause = { _ in }
         func call(_ cmd: WindowCommand) -> [String: Any] {
             let result = model.run(cmd, display: 13, bounds: bounds) { live }
             guard result.hasPrefix("window "), result.utf8.count <= 16_360,
@@ -385,6 +468,72 @@ extension WindowControls {
                                             title: String(repeating: "😀", count: 200), frame: rect) }
         let full = call(.list)
         precondition(full["truncated"] as? Bool == true && (full["windows"] as! [Any]).count < 24)
-        print("Window fixtures passed scope, IDs, expiry, ambiguity, tiling, verification and receipt bounds checks.")
+        readbackTests()
+        print("Window fixtures passed scope, IDs, expiry, ambiguity, tiling, delayed and partial writes, verification and receipt bounds checks.")
+    }
+
+    private static func readbackTests() {
+        precondition(Desktop.falseOrAbsent(NSNull()))
+        precondition(Desktop.falseOrAbsent(NSNumber(value: false)))
+        precondition(!Desktop.falseOrAbsent(NSNumber(value: true)))
+        precondition(!Desktop.falseOrAbsent(NSNumber(value: 0)))
+        for var error in [AXError.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement] {
+            let value = AXValueCreate(.axError, &error)!
+            precondition(Desktop.falseOrAbsent(value) == (error == .attributeUnsupported || error == .noValue))
+        }
+
+        let area = CGRect(x: 0, y: 0, width: 1513, height: 912)
+        var rect = CGRect(x: 0, y: 0, width: 500, height: 300)
+        var previous: CGRect?
+        var axLag = 1, cgLag = 2, pauses = 0
+        var resizable = false, denyPosition = false, loseReadback = false
+        var writes = [String]()
+        let model = WindowControls(Desktop(workArea: { _, _ in area }, rows: { _ in
+            var frame = rect
+            if let previous, cgLag > 0 { cgLag -= 1; frame = previous }
+            return [WindowRow(id: 1, pid: 2, app: "Agent", title: "Scratch", frame: frame)]
+        }, handles: { _, _ in
+            [WindowHandle(title: "Scratch", frame: rect, read: {
+                if let previous {
+                    if loseReadback { return nil }
+                    if axLag > 0 { axLag -= 1; return previous }
+                }
+                return rect
+            }, writable: { resizable || $0 == kAXPositionAttribute }, write: { attr, target in
+                writes.append(attr)
+                previous = rect
+                if attr == kAXPositionAttribute {
+                    if denyPosition { return false }
+                    rect.origin = target.origin
+                } else { rect.size = target.size }
+                return true
+            })]
+        }, trusted: { true }, now: { 1 }))
+        model.settlePause = { _ in pauses += 1 }
+        func place(_ rect: CGRect) -> [String: Any] {
+            previous = nil
+            writes.removeAll()
+            pauses = 0
+            _ = model.run(.list, display: 1, bounds: area) { true }
+            let wire = model.run(.place(1, rect), display: 1, bounds: area) { true }
+            let bytes = Data(base64Encoded: String(wire.dropFirst(7)))!
+            return try! JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        }
+        // The 500pt window lists width 330. At x=200 that converts back
+        // to 499pt. Moving a fixed-size window must preserve the real width.
+        let move = CGRect(x: 200, y: 0, width: 330, height: 329)
+        precondition(place(move)["ok"] as? Bool == true)
+        precondition(pauses == 2 && writes == [kAXPositionAttribute] && rect.width == 500)
+        precondition(place(move)["ok"] as? Bool == true && writes.isEmpty && pauses == 0)
+        resizable = true
+        denyPosition = true
+        let unconfirmed = "action_unconfirmed_do_not_retry"
+        let partial = place(CGRect(x: 0, y: 0, width: 200, height: 250))
+        precondition(partial["error"] as? String == unconfirmed &&
+                     writes == [kAXSizeAttribute, kAXPositionAttribute])
+        denyPosition = false
+        loseReadback = true
+        let lost = place(CGRect(x: 0, y: 0, width: 200, height: 250))
+        precondition(lost["error"] as? String == unconfirmed && pauses == 4 && writes == [kAXPositionAttribute])
     }
 }

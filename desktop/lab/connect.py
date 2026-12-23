@@ -126,6 +126,27 @@ def read_receipt(acks, stamp, window_op):
     return None
 
 
+def controls_protocol(sink, acks):
+    """Identify the running binary without a new grant or a test keystroke."""
+    stamp = str(time.time_ns() // 1000).encode()
+    write_line(sink, b"capabilities " + stamp + b"\n")
+    reply = read_receipt(acks, stamp, False)
+    if reply == b"protocol_2":
+        return 2
+    # Pre-window Controls.app answers unknown verbs with invalid_arguments.
+    # Only this exact, correlated reply identifies a working legacy helper.
+    if reply == b"invalid_arguments":
+        return 1
+    raise OSError("Unexpected Voice Lab Controls protocol response.")
+
+
+def requires_controls_v2(command, action):
+    op = action.get("op")
+    return (command == b"authorize_windows" or op in WINDOW_OPS or op == "hotkey" or
+            (op in ("press", "hold") and isinstance(action.get("key"), str)
+             and re.fullmatch(r"f(?:[1-9]|1[0-2])", action["key"], re.I) is not None))
+
+
 class MarkerHandler(BaseHTTPRequestHandler):
     """A foreground launcher's loopback display helper, one operation at a time."""
 
@@ -139,7 +160,10 @@ class MarkerHandler(BaseHTTPRequestHandler):
     def reply(self, status):
         self.send_response(200 if status else 204)
         self.send_header("Access-Control-Allow-Origin", self.server.origin)
-        self.send_header("Access-Control-Expose-Headers", "X-Voice-Lab-Helper, X-Voice-Lab-Indicator")
+        self.send_header("Access-Control-Expose-Headers",
+                         "X-Voice-Lab-Helper, X-Voice-Lab-Indicator, X-Voice-Lab-Protocol")
+        if self.path == "/action" and self.server.controls is not None:
+            self.send_header("X-Voice-Lab-Protocol", str(self.server.controls.protocol))
         if self.server.indicator:
             self.send_header("X-Voice-Lab-Indicator", "native")
         self.send_header("X-Voice-Lab-Helper", "VoiceLabControls" if self.path == "/action" else "VoiceLabClicks")
@@ -178,7 +202,7 @@ class MarkerHandler(BaseHTTPRequestHandler):
                 command, _, scope = command.partition(b" ")
                 if not valid_dimensions(scope):
                     return self.send_error(403)
-            if command not in (b"authorize", b"authorize_windows", b"status"):
+            if command not in (b"authorize", b"authorize_windows", b"status", b"capabilities"):
                 action = payload_data(command)
                 if action is None:
                     return self.send_error(403)
@@ -214,6 +238,16 @@ class MarkerHandler(BaseHTTPRequestHandler):
         # held input, without treating a stale action as new or replaying it.
         if stamp <= helper.last or age < -1000 or (age > 300_000 and not cleanup):
             return self.reply(b"click_expired")
+        if controls and command == b"capabilities":
+            # Read cached handshake metadata only. No native command, restart,
+            # or change to input ordering and permissions on a browser probe.
+            # An EOF or an unclaimed late reply means this pipe is unusable.
+            try:
+                if select.select([helper.acks], [], [], 0)[0]:
+                    return self.reply(b"helper_unavailable")
+            except (OSError, ValueError):
+                return self.reply(b"helper_unavailable")
+            return self.reply(b"ready" if helper.protocol == 2 else b"controls_update_required")
         helper.last = stamp
         if passive:
             if server.indicator:
@@ -250,10 +284,15 @@ class MarkerHandler(BaseHTTPRequestHandler):
             # retry a mouse event or refresh its timestamp.
             if command in (b"authorize", b"authorize_windows") and helper.restart is not None and (
                     helper.denied or select.select([helper.acks], [], [], 0)[0]):
-                helper.sink, helper.acks = helper.restart()
+                if controls:
+                    helper.sink, helper.acks, _, helper.protocol = helper.restart()
+                else:
+                    helper.sink, helper.acks = helper.restart()
                 if select.select([self.connection], [], [], 0)[0]:
                     return self.reply(b"click_cancelled")
                 stamp_out = str(time.time_ns() // 1000).encode()
+            if controls and helper.protocol < 2 and requires_controls_v2(command, action):
+                return self.reply(b"controls_update_required")
             if native:
                 if command in (b"status", b"authorize", b"authorize_windows"):
                     command += b" " + stamp_out + (b" " + scope if scope else b"")
@@ -299,9 +338,9 @@ def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False,
     server.clicks = SimpleNamespace(last=0, sink=sink, acks=acks, restart=restart, denied=denied) if sink else None
     server.controls = None
     if controls:
-        output, receipts, state = controls
+        output, receipts, state, protocol = controls
         server.controls = SimpleNamespace(last=0, sink=output, acks=receipts, restart=restart_controls,
-                                          denied=state == b"accessibility_denied")
+                                          denied=state == b"accessibility_denied", protocol=protocol)
     Thread(target=server.serve_forever, daemon=True).start()
     cleanup.callback(server.shutdown)
     return b"." + str(server.server_port).encode() + b"." + server.key
@@ -334,6 +373,8 @@ def click_bridge(cleanup, app=CLICK_APP):
         if echoed != stamp or state not in (b"ready", b"accessibility_denied", b"multiple_displays"):
             raise OSError("Unexpected helper permission response.")
         print(app.name, "permission check", state.decode(), flush=True)
+        if app == CONTROLS_APP:
+            return sink, acks, state, controls_protocol(sink, acks)
     return sink, acks, state
 
 
@@ -364,7 +405,8 @@ def pointer(cleanup, port, panel=None):
 
         def restart():
             lifetime.close()
-            return click_bridge(lifetime, app)[:2]
+            opened = click_bridge(lifetime, app)
+            return opened if app == CONTROLS_APP else opened[:2]
 
         try:
             return click_bridge(lifetime, app), restart
@@ -428,7 +470,7 @@ def local_port(preferred=48123):
 def tunnel(sandbox):
     config = TARGET / "voice-lab-port"
     remote_port = int(config.read_text()) if config.is_file() else 8123
-    if remote_port not in (8123, 8124):
+    if remote_port not in (8123, 8124, 8125):
         raise transport.Failure("Invalid Voice Lab port.")
     port = local_port()
     remote = "python3 -I -c " + shlex.quote(READ_TOKEN) + " && cat >/dev/null"

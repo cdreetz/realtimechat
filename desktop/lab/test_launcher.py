@@ -14,6 +14,58 @@ import subprocess
 
 open_lab = runpy.run_path(str(Path(__file__).with_name("connect.py")))["open_lab"]
 install_controls = runpy.run_path(str(Path(__file__).with_name("install_client.py")))["install_controls"]
+update_connection = install_controls.__globals__["update_connection"]
+
+
+class ConnectionUpdateTests(unittest.TestCase):
+    def setUp(self):
+        cleanup = ExitStack()
+        self.addCleanup(cleanup.close)
+        base = Path(cleanup.enter_context(TemporaryDirectory())).resolve()
+        self.support = base / "support"
+        self.source = base / "source"
+        for folder in [self.support, self.source]:
+            for name in ("target/voice-lab-id", "Open Voice Lab.command",
+                         "packaging/macos/connect.py", "packaging/macos/signing.py",
+                         "lab/connect.py", "target/voice-lab-port"):
+                path = folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("original")
+        (self.support / "target/voice-lab-port").write_text("8123")
+        (self.source / "target/voice-lab-port").write_text("8125")
+        (self.source / "lab/connect.py").write_text("new_connector = True")
+        cleanup.enter_context(patch.dict(update_connection.__globals__, {
+            "SUPPORT": self.support, "ROOT": self.source,
+        }))
+        cleanup.enter_context(redirect_stdout(StringIO()))
+
+    def test_reversible_idempotent_switch_does_not_build_or_replace_apps(self):
+        with patch.object(subprocess, "run") as run:
+            update_connection()
+            update_connection()
+            run.assert_not_called()
+        backup, = (self.support / "Backups").iterdir()
+        self.assertEqual((backup / "connect.py").read_text(), "original")
+        self.assertEqual((backup / "voice-lab-port").read_text(), "8123")
+        self.assertEqual((self.support / "target/voice-lab-port").read_text(), "8125")
+        self.assertEqual((self.support / "lab/connect.py").read_text(), "new_connector = True")
+
+    def test_wrong_sandbox_does_not_switch(self):
+        (self.source / "target/voice-lab-id").write_text("different")
+        with self.assertRaises(ValueError):
+            update_connection()
+        self.assertEqual((self.support / "lab/connect.py").read_text(), "original")
+
+    def test_failed_port_change_restores_connector(self):
+        replace = os.replace
+        def replace_except_port(src, dest):
+            if dest.name == "voice-lab-port":
+                raise OSError("test failure")
+            replace(src, dest)
+        with patch.object(os, "replace", side_effect=replace_except_port), self.assertRaises(OSError):
+            update_connection()
+        self.assertEqual((self.support / "lab/connect.py").read_text(), "original")
+        self.assertEqual((self.support / "target/voice-lab-port").read_text(), "8123")
 
 
 class ControlsInstallTests(unittest.TestCase):

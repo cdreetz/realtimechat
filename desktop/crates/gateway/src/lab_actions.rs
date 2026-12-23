@@ -313,6 +313,7 @@ fn input_error(error: &Value) -> &str {
             | "click_expired"
             | "accessibility_denied"
             | "old_launcher"
+            | "controls_update_required"
             | "helper_unavailable"
             | "input_busy"
             | "input_failed"

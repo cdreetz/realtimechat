@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,16 +46,17 @@ class PointerBridge(unittest.TestCase):
                 pass
 
         self.controls = []
-        control_sink = ControlsSink()
+        control_sink = self.control_sink = ControlsSink()
+        self.acks = acks
 
         def restart_controls():
             self.restarts += 1
-            return control_sink, acks
+            return control_sink, acks, b"ready", 2
 
         self.events = []
         self.indicator = self.events.append
         endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart,
-                                             controls=(control_sink, acks, b"ready"),
+                                             controls=(control_sink, acks, b"ready", 2),
                                              restart_controls=restart_controls,
                                              indicator=lambda event: self.indicator(event))
         _, port, self.key = endpoint.split(b".")
@@ -79,12 +81,84 @@ class PointerBridge(unittest.TestCase):
             conn.request("POST", path, body=data, headers={"Content-Type": "text/plain", "Origin": origin})
             reply = conn.getresponse()
             self.indicator_header = reply.getheader("X-Voice-Lab-Indicator")
+            self.protocol_header = reply.getheader("X-Voice-Lab-Protocol")
             if reply.status in (200, 204):
                 self.assertEqual(reply.getheader("X-Voice-Lab-Helper"),
                                  "VoiceLabControls" if path == "/action" else "VoiceLabClicks")
+                if self.protocol_header is not None:
+                    self.assertEqual(path, "/action")
+                    self.assertIn("X-Voice-Lab-Protocol", reply.getheader("Access-Control-Expose-Headers"))
             return reply.status, reply.read()
         finally:
             conn.close()
+
+    def test_capability_negotiation_rejects_ambiguous_native_answers(self):
+        probe = bridge["controls_protocol"]
+        for self.status, protocol in [(b"protocol_2", 2), (b"invalid_arguments", 1)]:
+            self.assertEqual(probe(self.control_sink, self.acks), protocol)
+        for self.status in [b"ready", b"accessibility_denied", b"posted", b"protocol_0"]:
+            with self.assertRaises(OSError):
+                probe(self.control_sink, self.acks)
+        for line in self.controls:
+            self.assertRegex(line, rb"^capabilities [0-9]{16}\n$")
+
+    def test_protocol_inspection_is_passive_and_does_not_confirm_access(self):
+        self.status = b"accessibility_denied"
+        self.assertEqual(self.send(b"authorize", "/action"), (200, self.status))
+        self.assertEqual(self.protocol_header, "2")
+        before = self.controls.copy()
+        self.assertEqual(self.send(b"capabilities", "/action"), (200, b"ready"))
+        self.assertEqual(self.protocol_header, "2")
+        self.assertEqual(self.send(b"capabilities", "/action", origin="null")[0], 403)
+        self.assertIsNone(self.protocol_header)
+        self.assertEqual(self.send(b"capabilities 100x100", "/action")[0], 403)
+        self.assertEqual(self.send(b"capabilities", "/click")[0], 403)
+        self.assertEqual(self.controls, before)
+        self.assertFalse(self.commands or self.events or self.restarts)
+        # Only the user's next explicit grant may restart a denied helper.
+        self.status = b"ready"
+        self.assertEqual(self.send(b"authorize", "/action"), (200, self.status))
+        self.assertEqual(self.restarts, 1)
+        self.ack.close()
+        self.assertEqual(self.send(b"capabilities", "/action"), (200, b"helper_unavailable"))
+        self.assertEqual(self.restarts, 1)
+
+    def test_legacy_unsupported_inputs_never_reach_native_and_regular_keys_still_work(self):
+        def restart():
+            self.restarts += 1
+            return self.control_sink, self.acks, b"ready", 2
+
+        with ExitStack() as cleanup:
+            endpoint = bridge["marker_endpoint"](
+                cleanup, 48123, None, None, controls=(self.control_sink, self.acks, b"ready", 1),
+                restart_controls=restart)
+            _, port, self.key = endpoint.split(b".")
+            self.port = int(port)
+            upgrade = (200, b"controls_update_required")
+            self.assertEqual(self.send(b"capabilities", "/action"), upgrade)
+            self.assertEqual(self.send(b"authorize_windows 1440x900", "/action"), upgrade)
+            for action in [
+                dict(op="hotkey", modifiers=["cmd"], key="tab"),
+                dict(op="press", key="f3"), dict(op="hold", key="F12"),
+                dict(op="list_windows"), dict(op="set_window_frame", window_id=1),
+            ]:
+                payload = base64.b64encode(json.dumps(action).encode())
+                self.assertEqual(self.send(payload, "/action"), upgrade)
+                self.assertEqual(self.protocol_header, "1")
+            self.assertFalse(self.controls or self.commands or self.events or self.restarts)
+            self.status = b"ready"
+            self.assertEqual(self.send(b"authorize", "/action"), (200, b"ready"))
+            self.assertEqual(self.protocol_header, "1")
+            self.status = b"posted"
+            payload = base64.b64encode(b'{"op":"press","key":"tab"}')
+            self.assertEqual(self.send(payload, "/action"), (200, b"posted"))
+            self.assertEqual(len(self.controls), 2)
+            self.status = b"accessibility_denied"
+            self.assertEqual(self.send(b"authorize", "/action"), (200, self.status))
+            self.status = b"ready"
+            self.assertEqual(self.send(b"authorize_windows", "/action"), (200, b"ready"))
+            self.assertEqual(self.protocol_header, "2")
+            self.assertEqual(self.restarts, 1)
 
     def test_indicator_only_follows_confirmed_mouse_input(self):
         self.assertEqual(self.send(b"273 690"), (200, b"posted"))
@@ -299,6 +373,67 @@ class PointerBridge(unittest.TestCase):
                          [b"authorize", b"click", b"authorize"])
 
 
+@unittest.skipUnless(shutil.which("node"), "Node needed for the synthetic pointer client")
+class PointerClient(unittest.TestCase):
+    def test_protocol_headers_and_legacy_actions(self):
+        # Exercise the production client with a fake transport only. A probe
+        # must never turn into an authorization or an exploratory key press.
+        script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const source = require("node:fs").readFileSync(process.argv[1], "utf8");
+let calls = [], reply;
+const window = {};
+const context = {
+  window, self:{}, setTimeout, clearTimeout, AbortController, TextEncoder, btoa,
+  async fetch(url, opts) {
+    assert.ok(url.endsWith("/action"));
+    calls.push(opts.body.split(" ").slice(2).join(" "));
+    return reply;
+  }
+};
+vm.runInNewContext(source, context);
+context.installHelper("#" + "a".repeat(64) + ".49222." + "b".repeat(64));
+function respond(body, protocol, status=200) {
+  reply = {ok:status===200, status, text:async()=>body, headers:new Map([
+    ["X-Voice-Lab-Helper","VoiceLabControls"],["X-Voice-Lab-Protocol",protocol]])};
+}
+(async () => {
+  respond("forbidden", undefined, 403);
+  assert.equal((await window.voiceLabInspectControls()).status, "old_launcher");
+  respond("controls_update_required", "1");
+  const legacy = await window.voiceLabInspectControls();
+  assert.equal(legacy.protocol, 1);
+  assert.equal(legacy.status, "controls_update_required");
+  assert.deepEqual(calls, ["capabilities", "capabilities"]);
+  respond("ready", "1");
+  assert.equal(await window.voiceLabControlsStatus(), "ready");
+  const combo = {op:"hotkey",modifiers:["cmd"],key:"tab"};
+  for (const op of [combo, {op:"press",key:"f3"}, {op:"list_windows"}])
+    assert.equal(await window.voiceLabAction(op), "controls_update_required");
+  assert.equal(calls.length, 3);
+  respond("posted", "1");
+  assert.equal(await window.voiceLabAction({op:"press",key:"tab"}), "posted");
+  respond("accessibility_denied", "2");
+  assert.equal(await window.voiceLabControlsStatus(), "accessibility_denied");
+  assert.equal(window.voiceLabControlsProtocol(), 2);
+  respond("ready", "2");
+  const current = await window.voiceLabInspectControls();
+  assert.equal(current.protocol, 2);
+  assert.equal(current.status, "ready");
+  respond("posted", "2");
+  assert.equal(await window.voiceLabAction(combo), "posted");
+  assert.deepEqual(JSON.parse(atob(calls.at(-1))), combo);
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.equal((await window.voiceLabInspectControls(stopped.signal)).status, "click_cancelled");
+  assert.equal(calls.length, 7);
+})().catch(err => {console.error(err);process.exitCode=1});
+"""
+        subprocess.run(["node", "-e", script, str(Path(__file__).with_name("pointer.js"))],
+                       check=True, timeout=5)
+
+
 @unittest.skipUnless(sys.platform == "darwin" and bridge["CLICK_APP"].is_dir(),
                      "Requires the installed Voice Lab Clicks app")
 class InstalledHelper(unittest.TestCase):
@@ -395,6 +530,8 @@ class InstalledHelper(unittest.TestCase):
                         "Content-Type": "text/plain", "Origin": "http://127.0.0.1:48123"})
                     reply = conn.getresponse()
                     self.assertEqual(reply.getheader("X-Voice-Lab-Helper"), name)
+                    if path == "/action":
+                        self.assertIn(reply.getheader("X-Voice-Lab-Protocol"), ("1", "2"))
                     self.assertEqual(reply.status, 200)
                     self.assertIn(reply.read(), (b"ready", b"accessibility_denied", b"multiple_displays"))
                 finally:

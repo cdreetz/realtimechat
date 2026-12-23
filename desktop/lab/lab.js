@@ -459,6 +459,9 @@
       r.row.dataset.state = data.status === "ok" ? "ok" : "failed";
       r.outcome.textContent = data.status === "controls_not_enabled" ? "Turn on Allow mouse & keyboard for this share" :
         data.status === "fresh_screenshot_required" ? "Needs a new shared-screen capture" :
+        data.status === "controls_update_required" ? "Update Voice Lab Controls.app to use this tool" :
+        data.status === "old_launcher" ? "Reopen Voice Lab with the updated launcher" :
+        data.status === "action_unconfirmed_do_not_retry" ? "Unconfirmed · check the screen before repeating" :
         data.status === "window_access_disabled" ? "Enable window titles & layout for this share" :
         data.status === "no_progress" ? "Stopped repeated drag · target unchanged" :
         data.status === "window_mismatch" ? "Actual bounds differ from requested layout" :
@@ -1112,6 +1115,7 @@
   }
   function stopShare(keepTrace = false) {
     const old = sharing;
+    old?.inspection?.abort();
     if (old?.cursor) window.voiceLabCursor?.(false,old.screen);
     disarmControls();
     disarmClicks();
@@ -1177,6 +1181,15 @@
       session.active = true;
       status();
       refresh();
+      if (!displayBlock(session) && window.voiceLabInspectControls) {
+        // Discovery is passive. A deliberate grant always takes precedence.
+        const inspection = session.inspection = new AbortController();
+        window.voiceLabInspectControls(inspection.signal).then(({status}) => {
+          if (session !== sharing || session.inspection !== inspection || inspection.signal.aborted) return;
+          session.compatibility = status === "old_launcher" || status === "controls_update_required" ? status : "";
+          refreshControls();
+        });
+      }
       if (restore && restore === rememberedInput() && !displayBlock(session)) {
         if (restore === "controls" || restore === "layout") await setControls(session, true, restore === "layout");
         else await setClicks(session, true);
@@ -1351,7 +1364,8 @@
   // grant gets a new identity so that earlier captures cannot authorize input.
   const controlHints = {
     ...clickHints,
-    controls_update_required:"Window layout needs the updated Voice Lab Controls.app and launcher. Changing Mac permissions won’t update them.",
+    controls_update_required:"Window layout, shortcut chords and F-keys need the updated Voice Lab Controls.app. Changing Mac permissions won’t update it.",
+    old_launcher:"Update and reopen Open Voice Lab.app to check window and shortcut support.",
     tool_disabled:"Enable an input tool and View Window in Tools first.",
     helper_unavailable:"Open ~/Applications/Open Voice Lab.app to connect Voice Lab Controls.app.",
     accessibility_denied:"In Device Control and Data Access, add ~/Applications/Voice Lab Controls.app and turn it on. Then check Allow mouse & keyboard again.",
@@ -1414,14 +1428,18 @@
              (postingAction && postingAction.tool !== "release" && !enabled(postingAction.tool)) ||
              (session && [...session.held].some(name => !enabled(name.startsWith("key:") ? "hold" : "drag")))) cancelAction();
     const armed = !!session?.controls;
+    const legacy = window.voiceLabControlsProtocol?.() === 1;
+    const compatibility = legacy ? "controls_update_required" : session?.compatibility;
     $("allowControls").disabled = !!block || !!checkingControls || !!checkingClicks || switching;
     $("allowControls").checked = armed;
     $("windowAccess").hidden = !armed;
+    $("allowWindows").disabled = !!checkingControls || (legacy && !session?.controls?.layout);
     $("allowWindows").checked = !!session?.controls?.layout;
     $("clearDrawing").hidden = !session?.drawing;
-    const hint = controlHints[block || session?.controlsError];
+    const hint = controlHints[block || session?.controlsError || compatibility];
     const status = checkingControls ? "Checking Mac access…" : armed ?
       (session.controls.layout ? "Mouse, keyboard and window layout on · The model can see titles of covered windows on this display." :
+      compatibility ? "Basic mouse & keyboard on · " + controlHints[compatibility] :
       "Mouse & keyboard on · The agent can type, use shortcuts, click and drag.") :
       (block && block === clickBlock(session) ? "" : hint || "");
     $("controlsStatus").hidden = !status;
@@ -1441,6 +1459,8 @@
       return;
     }
     if (activeBatch) cancelAction();
+    session.inspection?.abort();
+    session.compatibility = "";
     const check = checkingControls = new AbortController();
     refreshClicks();
     let status;
@@ -1524,6 +1544,7 @@
       if (!session.armed) return session.clickError || "clicks_not_enabled";
     } else {
       if (!drawing && !session.controls) return session.controlsError || "controls_not_enabled";
+      if (windowTools.includes(tool) && window.voiceLabControlsProtocol?.() === 1) return "controls_update_required";
       if (windowTools.includes(tool) && !session.controls?.layout) return "window_access_disabled";
       if (typeof window.voiceLabAction !== "function") return "helper_unavailable";
     }
@@ -1671,7 +1692,8 @@
     if (status !== (drawing ? "drawn" : releasing ? "released" : "posted")) {
       const error = Object.hasOwn(controlHints,status) || status === "invalid_arguments" ?
         status : drawing ? "draw_failed" : "input_failed";
-      if (!drawing && !["invalid_arguments","input_busy"].includes(error)) disarmControls(error);
+      if (!drawing && !["invalid_arguments","input_busy","controls_update_required","old_launcher"].includes(error)) disarmControls(error);
+      if (error === "controls_update_required" || error === "old_launcher") session.compatibility = error;
       refreshClicks();
       return reply(error);
     }
@@ -1728,6 +1750,8 @@
       if (windowTools.includes(op)) return reply("invalid_arguments",i+1);
       if (!timer && !validAction(op,args)) return reply("invalid_arguments",i+1);
       if (op !== "release" && !enabled(op)) return reply("tool_disabled",i+1);
+      // Reject a known-incompatible suffix before posting the first step.
+      if (session?.controls && window.voiceLabNeedsUpdate?.(command)) return reply("controls_update_required",i+1);
       if ((op === "press" || op === "hold") && keys.size && !enabled("hotkey")) return reply("tool_disabled",i+1);
       if (op === "hotkey" && (keys.size || buttons.size)) return reply("invalid_arguments",i+1);
       if (op === "hold") {
@@ -1856,9 +1880,9 @@
     }
     if (send({type:"frame",id,image:captured?.jpeg || ""}) && captured) rememberFrame(captured);
   }
-  async function waitForScreen(session,input,budget,permitted) {
+  async function waitForScreen(session,input,budget,permitted,verifiedLayout) {
     const deadline = input.at + Math.min(2000,budget);
-    if (performance.now() >= deadline) return;
+    if (performance.now() >= deadline) return "budget";
     // Sample tiny thumbnails locally. A click can be posted before a page
     // paints, or while a menu is still sliding. Only the final JPEG is sent.
     const before = markerFrames.get(input.frame);
@@ -1885,36 +1909,67 @@
     }
     if (!permitted()) return;
     const reference = before ? pixels(original) : null;
-    let prior, steady = 0;
-    for (let i=0;i<42 && performance.now()<deadline;i++) {
-      await new Promise(resolve => setTimeout(resolve,Math.min(50,deadline-performance.now())));
-      if (!permitted()) return;
-      const frame = pixels(session.video);
-      if (prior && (!reference || changed(reference,frame,16)) && !changed(prior,frame,4)) {
-        if (++steady >= 3) return;
-      } else steady = 0;
-      prior = frame;
+    // A covered window can move without changing any pixels. Only when
+    // native bounds have already been verified can a new capture plus a
+    // quiet sample suffice. A callback is evidence of presentation, never
+    // evidence that an input worked. Navigation still needs visible change.
+    const video = session.video;
+    let fresh = false, callback;
+    const presented = (now,meta) => {
+      callback = undefined;
+      if (!permitted() || now >= deadline) return;
+      const at = meta.captureTime ?? meta.presentationTime;
+      if (at >= input.at) fresh = true;
+      else callback = video.requestVideoFrameCallback(presented);
+    };
+    if (verifiedLayout && before && typeof video.requestVideoFrameCallback === "function" &&
+        typeof video.cancelVideoFrameCallback === "function") {
+      callback = video.requestVideoFrameCallback(presented);
+    }
+    try {
+      let prior, priorFresh = false, steady = 0;
+      for (let i=0;i<42 && performance.now()<deadline;i++) {
+        await new Promise(resolve => setTimeout(resolve,Math.min(50,deadline-performance.now())));
+        if (!permitted()) return;
+        const frame = pixels(video);
+        const still = prior && !changed(prior,frame,4);
+        if (priorFresh && still) return "window_frame";
+        if (still && (!reference || changed(reference,frame,16))) {
+          if (++steady >= 3) return "stable_change";
+        } else steady = 0;
+        prior = frame;
+        priorFresh = fresh;
+      }
+      return "budget";
+    } finally {
+      if (callback !== undefined) video.cancelVideoFrameCallback(callback);
     }
   }
-  async function actionFrame({id,explicit,stale,delay_ms}) {
+  async function actionFrame({id,explicit,stale,delay_ms,window_verified}) {
     if (!Number.isSafeInteger(id)) return;
     const session = sharing, turn = activeTurn, epoch = turnEpoch, ws = socket;
     const input = session?.lastInput?.id === id ? session.lastInput : null;
     const permitted = () => live(session) && turn != null && turn === activeTurn && turnEpoch === epoch &&
       enabled("view_window") && (explicit || ((input || stale) && session.eachTurn && controls.get("observe_actions")?.input.checked)) &&
-      (!input || (input.turn === turn && input.armed === session.armed && input.controls === session.controls));
+      (!input || (session.lastInput === input && input.turn === turn &&
+        input.armed === session.armed && input.controls === session.controls));
     const fail = () => { if (ws === socket) send({type:"frame",id,image:""}); };
     if (!permitted()) return fail();
+    const verifiedLayout = window_verified === true && !stale && !explicit && input?.controls?.layout &&
+      Number.isSafeInteger(input.frame) && session.latest === null && session.layoutFrame === input.frame;
+    const started = performance.now();
+    let settle_reason = "immediate";
     try {
-      if (input) await waitForScreen(session,input,delay_ms,permitted);
+      if (input) settle_reason = await waitForScreen(session,input,delay_ms,permitted,verifiedLayout);
     } catch { return fail(); }
     if (!permitted() || socket !== ws) return fail();
+    const settle_ms = performance.now() - started;
     const captured = captureShared(session);
     if (!captured) return fail();
     session.latest = id;
     session.keyboardFrame = null;
     rememberFrame({...captured,id,automatic:true,postAction:true});
-    send({type:"frame",id,image:captured.jpeg,capture_ms:captured.capture_ms});
+    send({type:"frame",id,image:captured.jpeg,capture_ms:captured.capture_ms,settle_ms,settle_reason});
   }
   // Compare the target patch locally, without sending another screenshot.
   // A mismatch can veto input. A match never authorizes it.
