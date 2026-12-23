@@ -168,6 +168,24 @@ mod tests {
     }
 
     #[test]
+    fn function_name_wins_over_a_verb_in_the_argument() {
+        // Replayed model output. A malformed annotation must never turn
+        // into real mouse input just because its argument starts with "drag".
+        let schema = json!([
+            {"type":"function","function":{"name":"draw","parameters":{"properties":{"commands":{"type":"string"}}}}},
+            {"type":"function","function":{"name":"drag","parameters":{"properties":{"x":{"type":"integer"}}}}}
+        ]);
+        let raw = call("draw", &param("commands", "drag 274,362 274,312"));
+        let result = parse_calls(&raw, &schema, "replay").unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["function"]["name"], "draw");
+        assert_eq!(
+            result[0]["function"]["arguments"],
+            r#"{"commands":"drag 274,362 274,312"}"#
+        );
+    }
+
+    #[test]
     fn deltas_preserve_order_types_and_text() {
         let input = [
             call("view_window", ""),

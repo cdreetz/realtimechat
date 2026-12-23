@@ -11,6 +11,51 @@ mod tools;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Reasoning,
+    Content,
+    ToolStart,
+    ToolBody,
+    Boundary,
+    Invalid,
+}
+
+// Match the Qwen4 reasoning transitions in vLLM's qwen4_config. The
+// tokenizer's control IDs alone can change channels, never decoded prose.
+struct Channels {
+    thinking: bool,
+    open: i32,
+    close: i32,
+    thought_end: i32,
+    calls: Vec<i32>,
+}
+
+impl Channels {
+    fn push(&mut self, id: i32) -> Piece {
+        if !self.calls.is_empty() {
+            // Keep the full batch for strict validation before any dispatch.
+            self.calls.push(id);
+            Piece::ToolBody
+        } else if id == self.open {
+            // A tool call can end reasoning without a separate </think>.
+            self.thinking = false;
+            self.calls.push(id);
+            Piece::ToolStart
+        } else if id == self.thought_end {
+            // Thinking may already have been closed by the generation prompt.
+            self.thinking = false;
+            Piece::Boundary
+        } else if id == self.close {
+            Piece::Invalid
+        } else if self.thinking {
+            Piece::Reasoning
+        } else {
+            Piece::Content
+        }
+    }
+}
+
 struct Output<'a> {
     tx: &'a mpsc::UnboundedSender<String>,
     model: &'a str,
@@ -82,9 +127,14 @@ fn run(st: Arc<AppState>, req: Value, tx: &mpsc::UnboundedSender<String>) -> Res
     {
         engine.cache_prefix(prefix).context("prefix")?;
     }
-    let mut thinking = low;
+    let mut channels = Channels {
+        thinking: low,
+        open,
+        close,
+        thought_end,
+        calls: Vec::new(),
+    };
     let mut pending = Vec::new();
-    let mut calls = Vec::new();
     let mut invalid = false;
     let eos = engine.cfg.text_config.eos_token_id;
     let stats = engine
@@ -103,26 +153,23 @@ fn run(st: Arc<AppState>, req: Value, tx: &mpsc::UnboundedSender<String>) -> Res
                     if id == eos || id == end {
                         break;
                     }
-                    if thinking {
-                        if id == thought_end {
-                            thinking = false;
-                        } else {
+                    match channels.push(id) {
+                        Piece::Reasoning => {
                             out.send(json!({"reasoning_tokens":1}), None, None);
                         }
-                    } else if !calls.is_empty() || id == open {
-                        if calls.is_empty() {
+                        Piece::ToolStart => {
                             out.send(json!({"tool_start":true}), None, None);
                         }
-                        calls.push(id);
-                    } else if id == close || id == thought_end {
-                        invalid = true;
-                    } else {
-                        pending.push(id);
-                        let decoded = tok.decode(&pending);
-                        // The BPE can split a UTF-8 code point between two callbacks.
-                        if !decoded.ends_with('\u{fffd}') {
-                            out.send(json!({"content":decoded}), None, None);
-                            pending.clear();
+                        Piece::Boundary | Piece::ToolBody => (),
+                        Piece::Invalid => invalid = true,
+                        Piece::Content => {
+                            pending.push(id);
+                            let decoded = tok.decode(&pending);
+                            // The BPE can split a UTF-8 code point between two callbacks.
+                            if !decoded.ends_with('\u{fffd}') {
+                                out.send(json!({"content":decoded}), None, None);
+                                pending.clear();
+                            }
                         }
                     }
                 }
@@ -130,6 +177,7 @@ fn run(st: Arc<AppState>, req: Value, tx: &mpsc::UnboundedSender<String>) -> Res
         )
         .context("inference")?;
     ensure!(!invalid, "bad_control");
+    let calls = channels.calls;
     if !pending.is_empty() {
         out.send(json!({"content":tok.decode(&pending)}), None, None);
     }
@@ -196,4 +244,52 @@ pub(super) async fn chat(
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::{Channels, Piece};
+
+    fn stream(thinking: bool) -> Channels {
+        Channels {
+            thinking,
+            open: 248058,
+            close: 248059,
+            thought_end: 248069,
+            calls: vec![],
+        }
+    }
+
+    #[test]
+    fn native_tool_start_also_ends_reasoning() {
+        let mut s = stream(true);
+        assert_eq!(s.push(12), Piece::Reasoning);
+        assert_eq!(s.push(s.open), Piece::ToolStart);
+        assert_eq!(s.push(13), Piece::ToolBody);
+        assert_eq!(s.push(s.close), Piece::ToolBody);
+        assert_eq!(s.calls, [s.open, 13, s.close]);
+    }
+
+    #[test]
+    fn extra_thought_end_does_not_invalidate_the_call_or_leak_into_speech() {
+        for thinking in [false, true] {
+            let mut s = stream(thinking);
+            assert_eq!(s.push(s.thought_end), Piece::Boundary);
+            assert_eq!(s.push(42), Piece::Content);
+            assert_eq!(s.push(s.thought_end), Piece::Boundary);
+            assert_eq!(s.push(s.open), Piece::ToolStart);
+            assert_eq!(s.push(s.close), Piece::ToolBody);
+            assert_eq!(s.calls, [s.open, s.close]);
+        }
+    }
+
+    #[test]
+    fn ordinary_text_cannot_start_a_call_and_an_unmatched_close_is_invalid() {
+        let mut s = stream(false);
+        for byte in b"<tool_call>" {
+            assert_eq!(s.push(i32::from(*byte)), Piece::Content);
+        }
+        assert!(s.calls.is_empty());
+        assert_eq!(s.push(s.close), Piece::Invalid);
+    }
 }

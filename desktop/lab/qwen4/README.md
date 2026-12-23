@@ -11,6 +11,7 @@ The lab uses the same checkpoint and Rust/CUDA sources from the image. The priva
 - `prompt.rs` encodes the roles, reasoning setting, tool definitions and calls in Qwen4's checkpoint format. Images stay in the original user and tool messages. Only the initial text prefix is cached.
 - `multivision.patch` encodes each image independently and scatters its embeddings at the corresponding positions in the same prompt.
 - `voice.rs` streams text, timing markers and complete function calls. `tools.rs` requires native call delimiters, parses typed arguments and rejects malformed or truncated calls. The existing lab still owns permissions, input validation, execution and results.
+- The adapter implements the [Qwen4 parser](https://docs.vllm.ai/en/latest/api/vllm/parser/qwen4/) transitions for reasoning and native tool starts. A tool can start before reasoning explicitly closes, and an extra end-of-reasoning token in content is ignored. Ordinary text that spells a tool tag cannot start a call. The adapter still checks the complete batch before returning any executable functions.
 - `attention.patch` uses full causal attention and CUDA graphs beyond 2,051 tokens. The v1 sparse path produced inconsistent results on identical screenshot requests. This changes long-context computation. Equivalence to the sparse checkpoint is unverified.
 - `ordering.patch` disables Programmatic Dependent Launch in the four CUDA launch wrappers. This retains CUDA graphs and speculative decoding. In a synthetic test with greedy decoding, identical requests alternated between `draw` and `drag`. Ordered launches made the output repeatable. The specific kernel dependency responsible is still unknown.
 - The weights are Qwen4-35B-A3B-FP8 with BF16 dense projections, a five-token speculative draft and the INT4 draft shortlist. The lab accepts up to 10,240 input tokens and 1,024 completion tokens. Reduce **Previous turns with images** if a long conversation hits the input limit.
@@ -62,6 +63,12 @@ With sampling off, the original engine returned four `draw` and three `drag` cal
 | after-drag | No | Incorrectly reported no movement, then failed validation with `bad_control` | 493 ms |
 
 The original `drag` meant mouse-down. The updated definition describes a complete gesture. Both versions expose `draw` for overlay annotations. Even with the updated definition, a claim that a gesture happened is unreliable without the actual call and its result.
+
+### Parser comparison
+
+The table above predates the reasoning-boundary fix. On a separate H200 run, the original output IDs from all eight synthetic cases were passed directly to the checkpoint parser and [vLLM's Qwen4 parser](https://github.com/vllm-project/vllm/blob/05d151f055c07bb6f820f4316b6d8adf73712cba/vllm/parser/qwen4.py). The patched adapter matched vLLM's streaming and non-streaming function names and parsed arguments on two repetitions per case. The checkpoint parser agreed on function names. This compares parsers on the same model output. It does not compare the two inference engines.
+
+The structured case emitted the plan as ordinary answer text, followed by a native `draw` call. The after-drag case emitted an extra `</think>` (248069) immediately before `<tool_call>` (248058). The adapter now accepts that boundary. The resulting request to retry the drag was still incorrect. No mouse actions are executed in this replay.
 
 ## Verify with synthetic input
 
