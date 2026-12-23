@@ -22,9 +22,9 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
     let delta = json!({"type":"integer","minimum":-10000,"maximum":10000});
     let mut tools=vec![
         tool("click", "Send a real mouse click at x,y (both or neither; omit for current cursor). Default left. Requires current full screen share and input permission. Only for requested clicks.", click, &[]),
-        tool("move", "Move the real pointer to x,y. Continues a held drag.", xy, &["x","y"]),
+        tool("move", "Move the real pointer to x,y. Continues a held drag.", xy.clone(), &["x","y"]),
         tool("drag", "Press and hold a mouse button (default left) at optional x,y or the cursor. Follow with move and release in order. Holds expire after 5 seconds.", mouse, &[]),
-        tool("scroll", "Scroll at the current cursor in signed pixels. Positive dy scrolls up. dx optional.", json!({"dy":delta,"dx":delta}), &["dy"]),
+        tool("scroll", "Scroll a menu or pane. Move to x,y inside it and scroll by dy pixels (negative down, positive up) and optional dx (positive right). Omit x and y for current cursor.", json!({"dy":delta,"dx":delta,"x":xy["x"],"y":xy["y"]}), &["dy"]),
         tool("press", "Press and release one named key or character on the Mac.", json!({"key":key}), &["key"]),
         tool("hold", "Hold a key or character for a shortcut. Follow with press and release in order. Holds expire after 5 seconds.", json!({"key":key}), &["key"]),
         tool("release", "Release a held key or mouse button. Omit both to release all.", json!({"key":key,"button":button}), &[]),
@@ -129,7 +129,8 @@ fn valid(name: &str, args: &Value) -> bool {
                 && ((!obj.contains_key("x") && !obj.contains_key("y")) || xy())
         }
         "scroll" => {
-            only(&["dy", "dx"])
+            only(&["dy", "dx", "x", "y"])
+                && ((!obj.contains_key("x") && !obj.contains_key("y")) || xy())
                 && delta("dy")
                 && (!obj.contains_key("dx") || delta("dx"))
                 && (args["dy"] != 0 || args["dx"].as_i64().unwrap_or_default() != 0)
@@ -249,6 +250,8 @@ mod tests {
             ("click", json!({"x":1})),
             ("scroll", json!({"dy":0})),
             ("scroll", json!({"dy":10001})),
+            ("scroll", json!({"dy":-100,"x":20})),
+            ("scroll", json!({"dy":-100,"x":20,"y":-3})),
             ("press", json!({"key":"cmd+w"})),
             ("hold", json!({"key":"abc"})),
             ("release", json!({"button":"left","key":"cmd"})),
@@ -301,6 +304,7 @@ mod tests {
             ("release", json!({}), "released"),
             ("click", json!({"button":"right","x":4,"y":3}), "posted"),
             ("scroll", json!({"dy":0,"dx":-500}), "posted"),
+            ("scroll", json!({"dy":-300,"x":625,"y":510}), "posted"),
             ("press", json!({"key":"enter"}), "posted"),
             ("hold", json!({"key":"cmd"}), "posted"),
             ("text", json!({"text":"Olá 👋"}), "posted"),

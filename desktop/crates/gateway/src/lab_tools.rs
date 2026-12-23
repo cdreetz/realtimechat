@@ -313,7 +313,7 @@ pub async fn execute(
     let Some(enabled) = settings.enabled(name) else {
         return failure("unknown_tool");
     };
-    if !enabled {
+    if !enabled || (name == "scroll" && args.get("x").is_some() && !settings.move_enabled) {
         return failure("tool_disabled");
     }
     if name == "action" {

@@ -113,6 +113,17 @@ def run():
         toggle("press")
         blocked([hold, press, release], "tool_disabled", 2)
         toggle("press")
+        wheel = dict(op="scroll",x=715,y=535,dy=-300)
+        toggle("move")
+        blocked([press,wheel], "tool_disabled", 2)
+        toggle("move")
+        blocked([dict(op="drag"),wheel], "input_busy", 2)
+        start([wheel])
+        assert len(finish()) == 1
+        assert posted() == [dict(op="move",x=715,y=535),dict(op="scroll",dy=-300)]
+        start([wheel],fail_at=1)
+        finish("input_busy",1)
+        assert posted() == [dict(op="move",x=715,y=535)]
         blocked([], "invalid_arguments")
         blocked([press] * 17, "invalid_arguments")
         blocked([hold, dict(op="sleep", ms=5001), dict(op="sleep", ms=5000)], "invalid_arguments", 3)
@@ -168,11 +179,12 @@ def run():
         page.wait_for_function("() => syntheticDisplay.marks.at(-1) === 'hide'")
         assert page.evaluate("syntheticDisplay.marks") == ["800 750", "400 600", "hide"]
 
-        # A failed click cannot light up, and new launchers already draw locally.
+        # A blocked click can draw an X, never the confirmed click pulse.
         frame()
-        page.evaluate("syntheticDisplay.marks = []")
+        page.evaluate("syntheticDisplay.marks = []; syntheticDisplay.blocked = []")
         start([click], fail_at=1)
         finish("input_busy", 1)
+        assert page.evaluate("syntheticDisplay.blocked") == ["blocked 800 750"]
         frame()
         page.evaluate("syntheticDisplay.nativeIndicator = true")
         start([click, dict(op="sleep", ms=120)])

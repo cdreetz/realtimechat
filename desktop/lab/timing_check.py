@@ -151,7 +151,7 @@ def run():
         if posted["tool"] == "click":
             expect(page.locator(".receipt[data-tool=click]")).to_contain_text("Mouse input posted")
         else:
-            expect(page.locator(".receipt[data-tool=action]")).to_contain_text("Completed")
+            expect(page.locator(".receipt[data-tool=action]")).to_contain_text("Steps sent")
         if automatic:
             assert names.index("action_screen") > names.index("tool_result")
             expect(page.locator(".timing-row[data-event=action_screen]")).to_contain_text("Screen after action")

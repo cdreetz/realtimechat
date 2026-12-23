@@ -98,7 +98,9 @@ pub(in super::super) async fn execute(
             // No nested actions, captures, authorizations or helper internals.
             return rejected("invalid_arguments", index + 1);
         }
-        if settings.enabled(op) != Some(true) {
+        if settings.enabled(op) != Some(true)
+            || (op == "scroll" && body.get("x").is_some() && !settings.move_enabled)
+        {
             return rejected("tool_disabled", index + 1);
         }
         if !matches!(op, "release" | "sleep" | "wait") {

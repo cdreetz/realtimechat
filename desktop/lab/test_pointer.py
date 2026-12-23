@@ -114,6 +114,23 @@ class PointerBridge(unittest.TestCase):
         self.assertIsNone(self.indicator_header)
         self.assertEqual(len(self.commands), 1)
 
+    def test_scroll_indicator_and_blocked_target_cannot_post_input(self):
+        def scroll(**kwargs):
+            data = base64.b64encode(json.dumps(dict(op="scroll", **kwargs)).encode())
+            self.assertEqual(self.send(data,"/action"), (200,self.status))
+        scroll(dy=-370)
+        scroll(dy=500,dx=-35,_screen=[1280,720])
+        self.status = b"input_busy"
+        scroll(dy=1)
+        self.assertEqual(self.events, ["scroll 0 -370", "screen 1280x720 scroll -35 500"])
+        self.assertEqual(self.send(b"blocked 45 600","/mark"), (204,b""))
+        self.assertEqual(self.send(b"screen 1280x720 blocked 5 900","/mark"), (204,b""))
+        self.assertEqual(self.events[-2:], ["blocked 45 600","screen 1280x720 blocked 5 900"])
+        for bad in [b"blocked 1001 0", b"screen 0x720 blocked 5 10", b"scroll 0 200"]:
+            self.assertEqual(self.send(bad,"/mark")[0], 403)
+        self.assertEqual(len(self.controls),3)
+        self.assertFalse(self.commands)
+
     def test_native_marker_waits_for_display_match_without_input_helpers(self):
         sent = []
         def panel(stamp, command):

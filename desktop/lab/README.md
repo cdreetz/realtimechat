@@ -111,17 +111,19 @@ for the first token and, if reasoning came first, the first text or tool token.
     Settings. Add the matching helper under **Device Control and Data Access**
     or **Accessibility**, enable it, then check the switch again. No rebuild
     or browser restart is needed. **Stop sharing** revokes both switches.
-- The menu launcher draws a small mint ring at the last mouse position.
-  A click pulses. A held mouse button turns the ring amber, and the ring
-  follows the drag until release. It fades automatically and ignores mouse
-  events. The indicator only appears after the helper reports posted input.
-  It does not move the cursor, check what the click did, or call a model.
-  An already-running older launcher uses the existing point marker for
-  explicit coordinates after a tab reload. Quit and reopen **Open Voice Lab**
-  for the compact ring and feedback for clicks at the current cursor.
+- The menu launcher shows a mint pulse for a posted click, an amber ring
+  during a drag and a blue arrow in the scroll direction at the cursor
+  when the helper confirms a wheel event. A red X marks a known target
+  rejected because the image was stale or input was busy. These indicators
+  appear above menus, ignore mouse events and fade automatically.
+  A blue arrow or mint pulse confirms dispatch only. Check the resulting
+  view to see whether the intended control responded. The activity row
+  shows the requested delta and target in 0–1000 coordinates.
+  After updating the launcher, choose **Quit Voice Lab** from its waveform
+  menu and open **Open Voice Lab** once to load the new indicators.
 - Input requires a fresh full-display frame from the current turn captured
   with the corresponding permission. An upload, tab or window cannot authorize
-  input. A targeted click or drag compares the target area against current
+  input. A targeted click, drag or scroll compares the target area against current
   screen pixels before dispatch. A click consumes the pointer target. After a
   successful click, keyboard calls can continue on that same frame for the
   rest of the turn, within the original 12-second lifetime and the same
@@ -145,6 +147,8 @@ on, the final click, scroll, key press, typed text or sequence containing
 these operations can return the resulting screen with the input receipt.
 If the target changed, the lab can return a fresh image with the rejection
 so the model can reconsider. A new image never proves the action succeeded.
+The voice queue skips a standalone “Done” following a tool. The original
+reply stays visible in chat and the raw trace.
 
 In either capture mode the model can request a new screen explicitly
 by ending an action with `get_screen`. A typical navigation step looks like
@@ -206,7 +210,7 @@ includes the same tool definitions with `tool_choice: "none"`.
 | --- | --- |
 | `move` | `x,y` on the same 0–1000 scale as `show_click`, from top left. Continues a drag. |
 | `click`, `drag` | Optional `button` is left (default), right or middle. Include both `x,y` or omit both for the cursor. Drag holds the button until release. |
-| `scroll` | Signed pixel `dy` (positive up), optional `dx` (positive right). Maximum 10,000 per axis. |
+| `scroll` | Signed pixel `dy` (negative down, positive up), optional `dx` (positive right). Maximum 10,000 per axis. Supply both `x` and `y` to move inside a pane first. This requires Move and no held mouse button. Omit both to scroll at the cursor. |
 | `press`, `hold` | `key` is a named key or character. Physical character positions follow US ANSI. Use `text` for literal Unicode. |
 | `text` | `text` is up to 2048 UTF-8 bytes. Release held keys first. |
 | `release` | Optional `key` or `button`. Empty arguments release everything held by the helper. |
@@ -511,6 +515,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 
 - `lab/chat_check.py` checks a multimodal conversation, a fresh screenshot,
   call IDs, tool results, retention, speech and an ordinary math turn.
+- `lab/scroll_check.py` uses a real model and an isolated Chromium menu.
+  It checks wheel targeting, the menu's scroll offset, the activity row
+  and the updated JPEG in the next model request. No Mac input is sent.
 - `lab/navigation_check.py` uses a real model and a synthetic browser display.
   One request must navigate two delayed page transitions and read a random
   word on the destination. It checks actual JPEG colors and both providers'

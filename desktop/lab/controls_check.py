@@ -12,6 +12,7 @@ CONTROLS = FIXTURE.replace(
     "fixture.receipts.push({type,id,", "fixture.receipts.push({...JSON.parse(raw),type,id,"
 ) + """
 fixture.actions = [];
+fixture.blocked = [];
 fixture.ack = 'ready';
 fixture.surface = 'monitor';
 const originalFetch = window.fetch.bind(window);
@@ -20,7 +21,8 @@ window.fetch = async (url, init) => {
   const [key, stamp, line] = init.body.split(' ');
   if (key !== 'b'.repeat(64) || !/^\\d{16}$/.test(stamp)) throw Error('invalid envelope');
   if (url.endsWith('/mark')) {
-    fixture.marks.push(init.body.split(' ').slice(2).join(' '));
+    const command = init.body.split(' ').slice(2).join(' ');
+    (command.includes("blocked ") ? fixture.blocked : fixture.marks).push(command);
     if (fixture.markerError) throw Error('display helper unavailable');
     return new Response(null,{status:204});
   }
@@ -140,6 +142,10 @@ def run():
         action("release",key="shift")
         action("scroll",dy=500,dx=-35)
         assert latest() == dict(op="scroll",dy=500,dx=-35)
+        action("scroll","invalid_arguments",dy=-350,x=800)
+        action("scroll",dy=-350,x=800,y=750)
+        assert page.evaluate("syntheticDisplay.actions.slice(-2)") == [
+            dict(op="move",x=800,y=750),dict(op="scroll",dy=-350)]
         action("hold",key="cmd")
         page.evaluate("syntheticDisplay.offset += 5000")
         action("press","hold_expired",key="w")
@@ -149,6 +155,9 @@ def run():
         action("text",text="Hello, 東京\n🎤")
         assert latest() == dict(op="text",text="Hello, 東京\n🎤")
         action("click",button="right",x=800,y=750)
+        action("scroll","fresh_screenshot_required",dy=-350,x=800,y=750)
+        assert page.evaluate("syntheticDisplay.blocked.at(-1)") == "blocked 800 750"
+        assert latest()["op"] == "click"
         action("click","fresh_screenshot_required",button="middle")
         frame()
         action("click",button="middle")
@@ -194,6 +203,8 @@ def run():
         }""")
         action("drag","fresh_screenshot_required",x=800,y=750,button="left")
         action("click","fresh_screenshot_required",x=800,y=750,button="right")
+        action("scroll","fresh_screenshot_required",x=800,y=750,dy=-200)
+        assert page.evaluate("syntheticDisplay.blocked.slice(-2)") == ["blocked 800 750"] * 2
         frame()
         action("hold",key="shift")
         page.evaluate("syntheticDisplay.offset += 13000")
@@ -246,6 +257,21 @@ def run():
         action("hold","tool_disabled",key="shift")
         action("move",x=10,y=20)
         print("Automatic screenshot dimensions, disabled Hold and independent Move passed.")
+        # Revoke Move immediately after the native move, before the wheel.
+        page.evaluate("""() => {
+          const original = window.voiceLabAction;
+          window.voiceLabAction = async (...args) => {
+            const result = await original(...args);
+            if (args[0].op === 'move') {
+              document.querySelector('#setting-move_enabled').click();
+              window.voiceLabAction = original;
+            }
+            return result;
+          };
+        }""")
+        action("scroll","tool_disabled",x=720,y=500,dy=-300)
+        assert latest() == dict(op="move",x=720,y=500)
+        page.locator("#setting-move_enabled").evaluate("el => el.click()")
         page.evaluate("syntheticDisplay.delay = 'drag'")
         emit("action",id=900,tool="drag",frame_id=source,args={"button":"left"})
         assert latest() == dict(op="drag",button="left")

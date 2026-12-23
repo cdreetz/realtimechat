@@ -97,6 +97,11 @@ function installHelper(launch) {
     }
   }
   window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
+  window.voiceLabBlocked = (x,y,screen) => {
+    if (!validPoint(x,y) || (screen && !dimensions(screen))) return;
+    const prefix = screen ? "screen " + dimensions(screen) + " " : "";
+    void post("/mark",prefix + "blocked " + x + " " + y).catch(() => {});
+  };
   window.voiceLabClick = async (x,y,signal) =>
     validPoint(x,y) ? inputRequest("/click", x + " " + y, signal, false, {op:"click",x,y}) : "click_failed";
   window.voiceLabControlsStatus = (signal, screen) => {

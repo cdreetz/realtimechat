@@ -394,6 +394,12 @@
     for (const id of [...ids].reverse()) attachFrame(item,id,"Attached");
     return ids.size;
   }
+  function scrollLabel({dx,dy,x,y}) {
+    const delta = [dy && (dy > 0 ? "↑ " : "↓ ") + Math.abs(dy),
+      dx && (dx > 0 ? "→ " : "← ") + Math.abs(dx)].filter(Boolean).join(" ");
+    const at = Number.isInteger(x) && Number.isInteger(y) ? x + ", " + y : "at pointer";
+    return "Scroll " + delta + " px · " + at;
+  }
   function activity(item, kind, data) {
     if (kind === "tool_call") {
       const row = document.createElement("details");
@@ -408,10 +414,13 @@
       const a = data.arguments;
       if (data.name === "action" && Array.isArray(a?.commands)) {
         title.textContent += " · " + a.commands.length + (a.commands.length === 1 ? " step" : " steps");
+        const wheel = a.commands.find(c => c?.op === "scroll");
+        if (wheel) title.textContent += " · " + scrollLabel(wheel);
       }
       if (a?.button) title.textContent += " · " + a.button;
       if (a?.key) title.textContent += " · " + a.key;
-      if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
+      if (data.name === "scroll" && a) title.textContent = scrollLabel(a);
+      else if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
       outcome.textContent = "Running…";
       pre.textContent = JSON.stringify({call:data},null,2);
       summary.append(title,outcome,time);
@@ -429,16 +438,17 @@
         data.status === "fresh_screenshot_required" ? "Needs a new shared-screen capture" :
         data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
         data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
+        data.tool === "scroll" ? (result.input_posted ? "Wheel sent" : "Unconfirmed") :
         data.tool === "show_click" ? "Sent to shared display" :
         data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
         data.tool === "release" ? "Released" : result.input_posted ? "Input posted" : "Done";
       if (data.tool === "action") {
-        if (data.status === "ok") r.outcome.textContent = "Completed";
+        if (data.status === "ok") r.outcome.textContent = "Steps sent";
         else if (Number.isInteger(result.failed_step)) r.outcome.textContent =
           "Step " + result.failed_step + " · " + r.outcome.textContent;
       }
       if (data.tool !== "view_window") {
-        if (data.image) r.outcome.textContent += " · Screen updated";
+        if (data.image) r.outcome.textContent += " · Screen captured";
         else if (result.screen_error) r.outcome.textContent += " · Screen unavailable";
       }
       r.pre.textContent = JSON.stringify({call:r.call,result:data},null,2);
@@ -1222,10 +1232,18 @@
     else session.clickError = Object.hasOwn(clickHints,status) ? status : "helper_unavailable";
     refreshClicks();
   }
+  function showBlocked(session,tool,args,error) {
+    if ((tool === "click" || tool === "scroll") && (error === "fresh_screenshot_required" || error === "input_busy") &&
+        (session?.controls || session?.armed) && !displayBlock(session) &&
+        Number.isInteger(args?.x) && Number.isInteger(args?.y)) {
+      window.voiceLabBlocked?.(args.x,args.y,session.screen);
+    }
+  }
   async function click({id,tool,frame_id,x,y}, batch) {
     if (!Number.isSafeInteger(id)) return;
-    const ws = socket;
+    const ws = socket, session = sharing;
     const reply = error => {
+      if (error) showBlocked(session,tool,{x,y},error);
       if (batch) return error ? {error} : {status:"posted"};
       if (error && !activeBatch && sharing?.held.size) cancelAction();
       if (socket === ws) send({type:"click_result",id,ok:!error,error});
@@ -1233,7 +1251,6 @@
     if (activeBatch && activeBatch !== batch) return reply("input_busy");
     if (tool !== "click" || ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return reply("invalid_arguments");
     if (sharing?.controls) return action({id,tool,frame_id,args:{x,y,button:"left"}}, "click_result", batch);
-    const session = sharing;
     const block = clickBlock(session);
     if (block) { refreshClicks(); return reply(block); }
     if (!session.armed) return reply(session.clickError || "clicks_not_enabled");
@@ -1416,7 +1433,8 @@
     switch (tool) {
       case "move": return point;
       case "drag": case "click": return mouse && (point || (x === undefined && y === undefined));
-      case "scroll": return delta(dy) && (dx === undefined || delta(dx)) && !!(dy || dx);
+      case "scroll": return (point || (x === undefined && y === undefined)) &&
+        delta(dy) && (dx === undefined || delta(dx)) && !!(dy || dx);
       case "press": case "hold": return named;
       case "release": return mouse && (key === undefined || (named && button === undefined));
       case "text": return typeof text === "string" && text.length > 0;
@@ -1459,6 +1477,7 @@
     if (tool === "action" && !batch) return runBatch(id,frame_id,args?.commands);
     const ws = socket, session = sharing, turn = activeTurn;
     const reply = (error,status) => {
+      if (error) showBlocked(session,tool,args,error);
       if (batch) return {error,status};
       if (error && !activeBatch && session === sharing && turn === activeTurn && session?.held.size) cancelAction();
       if (socket === ws) send({type:resultType,id,ok:!error,error,status});
@@ -1467,7 +1486,10 @@
     if (postingClick || postingAction || switching || (activeBatch && activeBatch !== batch)) return reply("input_busy");
     const drawing = tool === "draw", releasing = tool === "release";
     const still = markerFrames.get(frame_id);
-    const blocked = () => actionBlock(session, tool, frame_id, still, batch);
+    const targeted = tool === "scroll" && args.x !== undefined;
+    const blocked = () => actionBlock(session, tool, frame_id, still, batch) ||
+      (targeted && !enabled("move") ? "tool_disabled" :
+       targeted && [...session.held].some(k => k.startsWith("button:")) ? "input_busy" : "");
     let reason = blocked();
     if (reason) { refreshClicks(); return reply(reason); }
     const request = postingAction = new AbortController();
@@ -1477,7 +1499,7 @@
     try {
       if (session.cleanup) await session.cleanup;
       if (request !== postingAction) return reply("click_cancelled");
-      if ((tool === "click" || tool === "drag") && args.x !== undefined) {
+      if ((tool === "click" || tool === "drag" || targeted) && args.x !== undefined) {
         // Decode the reference once per sequence. Sample the current shared
         // video again at each target, even for back-to-back clicks.
         let img = batch?.reference;
@@ -1498,6 +1520,23 @@
       // The tool name is authoritative. Arguments must never change the op
       // (in particular, drawing does not require an input grant).
       const payload = {...args,op:tool};
+      if (targeted) {
+        // The signed Mac helper wheels at the cursor. Give the target a
+        // frame to receive the move, then recheck the share before wheeling.
+        status = await window.voiceLabAction({op:"move",x:args.x,y:args.y},request.signal,session.screen);
+        if (request !== postingAction) return reply("click_cancelled");
+        if (status === "posted") {
+          await waitStep(20,request.signal);
+          if (request !== postingAction) return reply("click_cancelled");
+          reason = blocked();
+          if (reason) {
+            postingAction = null;
+            return reply(reason);
+          }
+          delete payload.x;
+          delete payload.y;
+        }
+      }
       if (tool === "click") {
         if (batch) batch.consumed = still;
         session.latest = null;
@@ -1509,7 +1548,7 @@
         session.drawing = still.picture;
       }
       if (!drawing && !releasing) session.holdUntil = performance.now() + 4500;
-      status = await window.voiceLabAction(payload,request.signal,session.screen);
+      if (!targeted || status === "posted") status = await window.voiceLabAction(payload,request.signal,session.screen);
     } catch { status = drawing ? "draw_failed" : "input_failed"; }
     if (request !== postingAction) return reply("click_cancelled");
     postingAction = null;
@@ -1564,6 +1603,7 @@
     // Validate the complete list before posting any input. Every step then
     // reuses the single-tool checks, including the comparison at click time.
     const plan = [], now = Date.now();
+    const buttons = new Set([...(session?.held || [])].filter(k => k.startsWith("button:")));
     let delay = 0, legacyClick = false;
     for (const [i,command] of commands.entries()) {
       if (!command || typeof command !== "object" || Array.isArray(command)) return reply("invalid_arguments",i+1);
@@ -1571,6 +1611,15 @@
       const timer = op === "sleep" || op === "wait";
       if (!timer && !validAction(op,args)) return reply("invalid_arguments",i+1);
       if (op !== "release" && !enabled(op)) return reply("tool_disabled",i+1);
+      if (op === "drag") buttons.add("button:" + (args.button || "left"));
+      if (op === "release" && !args.key) {
+        if (args.button) buttons.delete("button:" + args.button);
+        else buttons.clear();
+      }
+      if (op === "scroll" && args.x !== undefined) {
+        if (!enabled("move")) return reply("tool_disabled",i+1);
+        if (buttons.size) return reply("input_busy",i+1);
+      }
       const legacy = op === "click" && !session?.controls && args.x !== undefined &&
         (args.button === undefined || args.button === "left");
       if (timer) {
@@ -1580,7 +1629,10 @@
       } else {
         if (legacy && legacyClick) return reply("fresh_screenshot_required",i+1);
         const reason = actionBlock(session,op,frame_id,markerFrames.get(frame_id),null,legacy);
-        if (reason) return reply(reason,i+1);
+        if (reason) {
+          showBlocked(session,op,args,reason);
+          return reply(reason,i+1);
+        }
         legacyClick ||= legacy;
       }
       plan.push({op,args,timer,legacy});

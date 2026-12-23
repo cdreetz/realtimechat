@@ -73,6 +73,13 @@ def indicator_event(action, status):
             return prefix + "hide"
         if op == "release" and "key" not in action:
             return prefix + "up " + action.get("button", "all")
+    if op == "scroll" and status == b"posted":
+        dx, dy = action.get("dx", 0), action.get("dy")
+        if all(type(v) is int and abs(v) <= 10000 for v in (dx, dy)) and (dx or dy):
+            # The helper dispatches the wheel at the physical cursor. Read
+            # it on the Mac immediately at acknowledgement, even in a batch.
+            return f"{prefix}scroll {dx} {dy}"
+        return None
     if status != b"posted" or op not in ("click", "drag", "move"):
         return None
     event = prefix + ("down " + action.get("button", "left") if op == "drag" else op)
@@ -133,6 +140,10 @@ class MarkerHandler(BaseHTTPRequestHandler):
         if len(body) != int(length) or not match or not secrets.compare_digest(match[1], server.key):
             return self.send_error(403)
         command = match[3]
+        # The browser may veto a stale target before native input starts.
+        # This endpoint only paints a rejection, never dispatches input.
+        blocked = self.path == "/mark" and re.fullmatch(
+            rb"(?:screen ([0-9]{1,5}x[0-9]{1,5}) )?blocked (?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000)", command)
         scope = b""
         scoped_marker = self.path == "/mark" and command.startswith(b"screen ")
         cleanup = False
@@ -149,6 +160,9 @@ class MarkerHandler(BaseHTTPRequestHandler):
                 cleanup = action["op"] in ("release", "reset")
                 if not cleanup and "_screen" in action and not valid_size(action["_screen"]):
                     return self.send_error(403)
+        elif blocked:
+            if blocked[1] and not valid_dimensions(blocked[1]):
+                return self.send_error(403)
         elif scoped_marker:
             size, _, marker = command[7:].partition(b" ")
             if not valid_dimensions(size) or not re.fullmatch(
@@ -167,7 +181,7 @@ class MarkerHandler(BaseHTTPRequestHandler):
         age = time.time_ns() // 1000 - stamp
         native = self.path != "/mark"
         panel = self.path == "/mark" and server.panel is not None
-        helper = server.markers if scoped_marker or panel else server.controls if controls else server.clicks
+        helper = server.markers if scoped_marker or panel or blocked else server.controls if controls else server.clicks
         if helper is None:
             return self.reply(b"helper_unavailable")
         # Stop can queue behind an input whose receipt timed out. Still release
@@ -175,6 +189,14 @@ class MarkerHandler(BaseHTTPRequestHandler):
         if stamp <= helper.last or age < -1000 or (age > 300_000 and not cleanup):
             return self.reply(b"click_expired")
         helper.last = stamp
+        if blocked:
+            if server.indicator:
+                try:
+                    server.indicator(command.decode("ascii"))
+                    return self.reply(b"")
+                except OSError:
+                    server.indicator = None
+            return self.reply(b"helper_unavailable")
         if panel:
             if not scoped_marker and command != b"hide":
                 command = b"point " + command
