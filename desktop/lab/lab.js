@@ -64,9 +64,9 @@
     }
     window.labTiming?.receive(msg);
   }
-  function browserStart({id,tool}) {
+  function browserStart({id,tool,frame_id}) {
     if (operations.size >= 16) operations.delete(operations.keys().next().value);
-    operations.set(id,{turn:activeTurn,tool,at:performance.now()});
+    operations.set(id,{turn:activeTurn,tool,frame_id,at:performance.now()});
   }
   function send(message) {
     if (!connected()) return false;
@@ -74,6 +74,10 @@
     if (op && ["click_result","action_result","marker_result","frame"].includes(message.type)) {
       const now = performance.now(), origin = localStart.get(op.turn);
       const posted = op.tool === "click" && message.ok;
+      if (sharing && message.ok && ["click_result","action_result"].includes(message.type)) {
+        sharing.lastInput = {id:message.id, at:now, turn:op.turn, frame:op.frame_id,
+          armed:sharing.armed, controls:sharing.controls};
+      }
       const local = {type:"timing",event:"browser",id:message.id,turn:op.turn,tool:op.tool,
         local_ms:now-op.at,status:posted ? "posted" : message.error || message.status || (message.ok || message.image ? "ok" : "failed")};
       const firstClick = posted ? now : op.firstClick;
@@ -122,7 +126,8 @@
     $("eachTurn").disabled = !online || !enabled("view_window");
     const auto = captureSupported && client.eachTurn && enabled("view_window");
     $("shareInfo").textContent = !enabled("view_window") ? "View Window is disabled in Tools." :
-      auto ? "While sharing, a screenshot goes to the selected model with each spoken or typed message." :
+      auto ? "While sharing, the selected model sees the screen with each message" +
+        (controls.get("observe_actions")?.input.checked ? " and after actions." : ".") :
         "While sharing, the model can request a screenshot with View Window.";
     if (sharing?.active && auto !== sharing.eachTurn) {
       sharing.eachTurn = auto;
@@ -354,7 +359,7 @@
         frame.gallery = makeFrameButton(frame,"Turn " + activeTurn);
         debugFrames.set(id,frame);
         $("traceFrames").prepend(frame.gallery);
-        if (still.automatic && turnPhotoHost) {
+        if (still.automatic && !still.postAction && turnPhotoHost) {
           const thumb = makeFrameButton(frame,"Shared view");
           thumb.classList.add("turn-photo");
           thumb.lastChild.textContent = "Shared view";
@@ -432,8 +437,13 @@
         else if (Number.isInteger(result.failed_step)) r.outcome.textContent =
           "Step " + result.failed_step + " · " + r.outcome.textContent;
       }
+      if (data.tool !== "view_window") {
+        if (data.image) r.outcome.textContent += " · Screen updated";
+        else if (result.screen_error) r.outcome.textContent += " · Screen unavailable";
+      }
       r.pre.textContent = JSON.stringify({call:r.call,result:data},null,2);
-      const frame = item.thumbnails[0]?.frame;
+      // Keep post-action frames in the raw trace without filling the chat.
+      const frame = data.tool === "view_window" && item.thumbnails[0]?.frame;
       if (frame) {
         const button = makeFrameButton(frame,"Inspect screenshot");
         frame.buttons.add(button);
@@ -787,7 +797,7 @@
     }
     for (const [group, text] of [
       ["Browser controls","Noise suppression, echo cancellation and automatic gain apply on the next mic start."],
-      ["Screenshots","Images adapt to fit 360 KiB. Screenshot history controls how many previous turns include images in chat. Trace previews stay in this tab."]
+      ["Screenshots","With Attach every turn on, actions can return a fresh screen. The wait ends early when the view settles. On demand, the model can request get_screen in an action. Requests retain up to 2 images on Qwen and 8 on OpenAI."]
     ]) {
       const hint = document.createElement("small");
       hint.className = "hint";
@@ -1525,6 +1535,7 @@
   }
   function delayStep(op,args,now = Date.now()) {
     if (op === "sleep") return args.ms === undefined ? 250 : args.ms;
+    if (args.ms !== undefined) return Object.keys(args).length === 1 ? args.ms : NaN;
     return Number.isSafeInteger(args.timestamp) && args.timestamp >= 0 ?
       Math.max(0,args.timestamp - now) : NaN;
   }
@@ -1661,6 +1672,66 @@
       if (op) op.capture = captured.capture_ms;
     }
     if (send({type:"frame",id,image:captured?.jpeg || ""}) && captured) rememberFrame(captured);
+  }
+  async function waitForScreen(session,input,budget,permitted) {
+    const deadline = input.at + Math.min(2000,budget);
+    if (performance.now() >= deadline) return;
+    // Sample tiny thumbnails locally. A click can be posted before a page
+    // paints, or while a menu is still sliding. Only the final JPEG is sent.
+    const before = markerFrames.get(input.frame);
+    const canvas = document.createElement("canvas");
+    canvas.width = 96;
+    canvas.height = 54;
+    const ctx = canvas.getContext("2d",{willReadFrequently:true});
+    const pixels = source => {
+      ctx.drawImage(source,0,0,96,54);
+      return ctx.getImageData(0,0,96,54).data;
+    };
+    const changed = (a,b,min) => {
+      let different = 0;
+      for (let i=0;i<a.length;i+=4) {
+        const delta = Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]);
+        if (delta > 85 && ++different >= min) return true;
+      }
+      return false;
+    };
+    const original = new Image();
+    if (before) {
+      original.src = "data:image/jpeg;base64," + before.jpeg;
+      await original.decode();
+    }
+    if (!permitted()) return;
+    const reference = before ? pixels(original) : null;
+    let prior, steady = 0;
+    for (let i=0;i<42 && performance.now()<deadline;i++) {
+      await new Promise(resolve => setTimeout(resolve,Math.min(50,deadline-performance.now())));
+      if (!permitted()) return;
+      const frame = pixels(session.video);
+      if (prior && (!reference || changed(reference,frame,16)) && !changed(prior,frame,4)) {
+        if (++steady >= 3) return;
+      } else steady = 0;
+      prior = frame;
+    }
+  }
+  async function actionFrame({id,explicit,stale,delay_ms}) {
+    if (!Number.isSafeInteger(id)) return;
+    const session = sharing, turn = activeTurn, epoch = turnEpoch, ws = socket;
+    const input = session?.lastInput?.id === id ? session.lastInput : null;
+    const permitted = () => live(session) && turn != null && turn === activeTurn && turnEpoch === epoch &&
+      enabled("view_window") && (explicit || ((input || stale) && session.eachTurn && controls.get("observe_actions")?.input.checked)) &&
+      (!input || (input.turn === turn && input.armed === session.armed && input.controls === session.controls));
+    const fail = () => { if (ws === socket) send({type:"frame",id,image:""}); };
+    if (!permitted()) return fail();
+    try {
+      if (input) await waitForScreen(session,input,delay_ms,permitted);
+    } catch { return fail(); }
+    if (!permitted() || socket !== ws) return fail();
+    const captured = captureShared(session);
+    if (!captured) return fail();
+    session.latest = id;
+    session.keyboardFrame = null;
+    rememberFrame({...captured,id,automatic:true,postAction:true});
+    send({type:"frame",id,image:captured.jpeg,capture_ms:captured.capture_ms});
   }
   // Compare the target patch locally, without sending another screenshot.
   // A mismatch can veto input. A match never authorizes it.
@@ -1991,6 +2062,7 @@
         }
         clearPoint(); silence(true); answer = null; refresh(); break;
       case "view_window": browserStart(msg); requestedFrame(msg.id,msg.tool); break;
+      case "action_frame": actionFrame(msg); break;
       case "show_click": browserStart(msg); showClick(msg); break;
       case "click": browserStart(msg); click(msg); break;
       case "action": browserStart(msg); action(msg); break;

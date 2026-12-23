@@ -18,11 +18,12 @@ pub(super) fn definition(primitives: &[Value]) -> Value {
             }
         }
     }
+    names.push(json!("get_screen"));
     props["op"] = json!({"type":"string","enum":names});
     let items =
         json!({"type":"object","properties":props,"required":["op"],"additionalProperties":false});
     tool("action",
-         "Run a known sequence in order on the Mac in one call. Prefer for multiple steps without intermediate observations. Each item is op plus that tool's normal arguments, e.g. [{\"op\":\"hold\",\"key\":\"cmd\"},{\"op\":\"press\",\"key\":\"a\"},{\"op\":\"release\"}]. Release holds in the sequence. Maximum 10 seconds of waits. Stops at first failure. Completed steps have already run.",
+         "Run known Mac steps in order. Each item is op plus that tool's normal arguments. Release holds in the sequence. End with {\"op\":\"get_screen\"} to return a fresh image for the next decision, e.g. [{\"op\":\"click\",\"x\":500,\"y\":250},{\"op\":\"get_screen\"}]. Only the final step may capture. get_screen already waits for the screen to update. Maximum 10 seconds of waits. Stops at first failure. Completed steps have already run.",
          json!({"commands":{"type":"array","minItems":1,"maxItems":LIMIT,"items":items}}), &["commands"])
 }
 
@@ -46,6 +47,34 @@ pub(in super::super) async fn execute(
         (1..=LIMIT).contains(&v.len()) && args.as_object().is_some_and(|o| o.len() == 1)
     }) else {
         return failure("invalid_arguments");
+    };
+    // Only the browser owns screen capture. Validate the terminal observation
+    // before sending any part of the input sequence to the Mac.
+    let commands = if requested_screen("action", args) {
+        if commands
+            .last()
+            .unwrap()
+            .as_object()
+            .is_none_or(|o| o.len() != 1)
+        {
+            return rejected("invalid_arguments", commands.len());
+        }
+        if !settings.view_window_enabled {
+            return rejected("tool_disabled", commands.len());
+        }
+        if !browser.sharing {
+            return rejected("sharing_not_enabled", commands.len());
+        }
+        if commands.len() == 1 {
+            return ResultData {
+                data: json!({"ok":true,"completed":0,"steps":[]}),
+                frame: None,
+                local_ms: None,
+            };
+        }
+        &commands[..commands.len() - 1]
+    } else {
+        commands.as_slice()
     };
     let now = unix_ms();
     let mut delay = 0;
@@ -187,6 +216,18 @@ mod tests {
         for (args, error) in [
             (json!({"commands":[]}), "invalid_arguments"),
             (
+                json!({"commands":[{"op":"click"},{"op":"get_screen"},{"op":"click"}]}),
+                "invalid_arguments",
+            ),
+            (
+                json!({"commands":[{"op":"click"},{"op":"get_screen","x":100}]}),
+                "invalid_arguments",
+            ),
+            (
+                json!({"commands":[{"op":"get_screen"},{"op":"get_screen"}]}),
+                "invalid_arguments",
+            ),
+            (
                 json!({"commands":vec![json!({"op":"release"});17]}),
                 "invalid_arguments",
             ),
@@ -222,6 +263,15 @@ mod tests {
             let r = execute(&mut browser, &out, &cfg, &args, 1, Some(9)).await;
             assert_eq!(r.data["error"], error, "{args}");
         }
+        let mut disabled = cfg.clone();
+        disabled.view_window_enabled = false;
+        let with_capture = json!({"commands":[{"op":"click","x":125,"y":300},{"op":"get_screen"}]});
+        assert_eq!(
+            execute(&mut browser, &out, &disabled, &with_capture, 1, Some(9))
+                .await
+                .data["error"],
+            "tool_disabled"
+        );
         let args = json!({"commands":[{"op":"move","x":1,"y":1}]});
         assert_eq!(
             execute(&mut browser, &out, &cfg, &args, 1, None).await.data["error"],
@@ -235,6 +285,63 @@ mod tests {
             "sharing_not_enabled"
         );
         assert!(wire.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn terminal_capture_follows_confirmed_input_and_preserves_failures() {
+        for image in ["/9j/fresh", ""] {
+            let (out, mut wire) = mpsc::channel(2);
+            let (tx, replies) = mpsc::channel(3);
+            let mut browser = Browser {
+                sharing: true,
+                replies,
+            };
+            let cfg = ToolSettings {
+                observe_actions: false,
+                ..ToolSettings::default()
+            };
+            let args = json!({"commands":[{"op":"click","x":90,"y":40},{"op":"get_screen"}]});
+            tx.send(
+                json!({"type":"action_result","id":8,"ok":true,"status":"completed",
+                     "steps":[{"op":"click","status":"posted","ms":3}]}),
+            )
+            .await
+            .unwrap();
+            tx.send(json!({"type":"frame","id":7,"image":"/9j/stale"}))
+                .await
+                .unwrap();
+            tx.send(json!({"type":"frame","id":8,"image":image}))
+                .await
+                .unwrap();
+            let mut result = execute(&mut browser, &out, &cfg, &args, 8, Some(7)).await;
+            assert_eq!(result.data["completed"], 1);
+            observe(&mut browser, &out, &cfg, 8, true, &mut result).await;
+            let Message::Text(raw) = wire.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&raw).unwrap()["args"]["commands"],
+                json!([args["commands"][0]])
+            );
+            let Message::Text(raw) = wire.try_recv().unwrap() else {
+                panic!()
+            };
+            let capture: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(capture["type"], "action_frame");
+            assert_eq!(capture["explicit"], true);
+            assert!(wire.try_recv().is_err());
+            assert_eq!(result.data["input_posted"], true);
+            if image.is_empty() {
+                assert_eq!(result.data["ok"], false);
+                assert_eq!(result.data["completed"], 1);
+                assert_eq!(result.data["failed_step"], 2);
+                assert!(result.frame.is_none());
+            } else {
+                assert_eq!(result.frame, Some((8, image.to_string())));
+                assert_eq!(result.data["steps"][1]["status"], "captured");
+                assert_eq!(result.data["completed"], 2);
+            }
+        }
     }
 
     #[tokio::test]

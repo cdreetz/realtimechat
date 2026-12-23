@@ -86,6 +86,11 @@ def run():
         assert receipt("click_result",21)["ok"]
         assert page.evaluate("syntheticDisplay.actions.at(-1)") == dict(
             op="click",button="left",x=800,y=750,_screen=[1280,720])
+        send("action_frame",id=21,explicit=False,delay_ms=0)
+        assert not receipt("frame",21)["image"]
+        send("action_frame",id=23,explicit=True,delay_ms=0)
+        assert receipt("frame",23)["image"].startswith("/9j/")
+        assert len(page.evaluate("syntheticDisplay.actions")) == 1
         send("action", id=22, tool="press",frame_id=20,args={"key":"a"})
         assert receipt("action_result",22)["error"] == "controls_not_enabled"
         send("answer_done")
@@ -108,6 +113,13 @@ def run():
         send("action",id=31,tool="move",frame_id=30,args={"x":5,"y":10})
         assert receipt("action_result",31)["ok"]
         assert page.evaluate("syntheticDisplay.actions.at(-1)") == dict(op="move",x=5,y=10,_screen=[1280,720])
+        page.locator("#eachTurn").check()
+        send("action_frame",id=32,explicit=False,stale=True,delay_ms=0)
+        assert receipt("frame",32)["image"].startswith("/9j/")
+        send("action_frame",id=31,explicit=True,delay_ms=600)
+        page.locator("#stopShare").click()
+        assert not receipt("frame",31)["image"]
+        print("On-demand capture, fresh screen after rejected input and revocation during capture passed.")
         send("answer_done")
         page.locator("#stop").click()
         expect(share).to_have_text("Share + mouse & keyboard")

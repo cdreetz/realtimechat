@@ -121,7 +121,12 @@ def run():
         assert len(requests) == names.count("model_request") >= (2 if automatic else 3)
         assert names.count("first_delta") >= 2
         check_first_request(1, transcripts[0]["text"], requests[0], events, automatic)
-        for tool in ("view_window", "click"):
+        posted, = [e for e in events if e.get("input_posted")]
+        if posted["tool"] == "action":
+            assert sum(s["op"] == "click" and s["status"] == "posted" for s in posted["steps"]) == 1
+        else:
+            assert posted["tool"] == "click"
+        for tool in ("view_window", posted["tool"]):
             parts = [e for e in events if e.get("tool") == tool]
             if automatic and tool == "view_window" and not parts:
                 continue
@@ -134,7 +139,8 @@ def run():
         assert rounds == parts[-1]["round"]
         print("Every turn" if automatic else "On demand", "model rounds through click", rounds,
               "server ack", parts[-1]["ms"], "ms", page.locator("#timingSummary").inner_text(), flush=True)
-        expect(page.locator(".timing-row.tm-posted small")).to_contain_text("Mac round trip")
+        expect(page.locator(".timing-row.tm-posted small")).to_contain_text(
+            "Local sequence" if posted["tool"] == "action" else "Mac round trip")
         expect(page.locator(".tm-longest")).to_have_count(1)
         expect(page.locator("#timingTotals")).to_contain_text("End detection")
         expect(page.locator("#timingTotals")).to_contain_text("Model")
@@ -142,7 +148,13 @@ def run():
         expect(page.locator("#chat")).to_be_hidden()
         expect(page.locator("#timingLog")).to_be_visible()
         page.locator("#timingZoom").click()
-        expect(page.locator(".receipt[data-tool=click]")).to_contain_text("Mouse input posted")
+        if posted["tool"] == "click":
+            expect(page.locator(".receipt[data-tool=click]")).to_contain_text("Mouse input posted")
+        else:
+            expect(page.locator(".receipt[data-tool=action]")).to_contain_text("Completed")
+        if automatic:
+            assert names.index("action_screen") > names.index("tool_result")
+            expect(page.locator(".timing-row[data-event=action_screen]")).to_contain_text("Screen after action")
         assert page.locator("#chat").bounding_box()["height"] > 175
         page.locator("#mic").click()
         next_request = len(requests)

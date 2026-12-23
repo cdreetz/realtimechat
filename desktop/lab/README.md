@@ -135,6 +135,32 @@ for the first token and, if reasoning came first, the first text or tool token.
 
 ### Extended tools
 
+The model can navigate several pages from a single request. Each call
+receives its own tool result, and the model gets another round to choose
+its next step. A final answer without calls ends the turn. Nothing adds
+user messages, clicks on the model's behalf or automatically retries input.
+
+With **Attach every turn** and **Screenshots → Attach screen after actions**
+on, the final click, scroll, key press, typed text or sequence containing
+these operations can return the resulting screen with the input receipt.
+If the target changed, the lab can return a fresh image with the rejection
+so the model can reconsider. A new image never proves the action succeeded.
+
+In either capture mode the model can request a new screen explicitly
+by ending an action with `get_screen`. A typical navigation step looks like
+
+```json
+{"commands":[{"op":"click","x":327,"y":250},{"op":"get_screen"}]}
+```
+
+The browser waits for visible changes to settle up to **Max screen wait**
+(600 ms by default). Only the final JPEG leaves the browser. A later
+`view_window` can refresh a page that's still loading. **Timing** records
+the input acknowledgement and screen arrival separately. **Raw trace**
+shows the returned image alongside its tool result. For each model request,
+the newest two images on Qwen or eight on OpenAI fit within a separate
+image count limit. Older calls and receipts keep their text.
+
 Use **action** for sequences that do not need a new model observation
 between steps. Its `commands` array contains up to 16 objects. Each object
 has an `op` and that tool's arguments. For example, this single call selects
@@ -171,7 +197,7 @@ click-only helper accepts one explicit left click per frame.
 
 The individual functions are also available. When the model returns several
 calls together, a failure skips the remaining calls with `prior_call_failed`,
-except for `release`. The default limit is five tool rounds and the hard
+except for `release`. The default limit is eight tool rounds and the hard
 limit is 16 function calls per turn. Once the budget is used, the lab shows a
 notice and sends the results for a final text-only reply. The raw request
 includes the same tool definitions with `tool_choice: "none"`.
@@ -185,7 +211,7 @@ includes the same tool definitions with `tool_choice: "none"`.
 | `text` | `text` is up to 2048 UTF-8 bytes. Release held keys first. |
 | `release` | Optional `key` or `button`. Empty arguments release everything held by the helper. |
 | `sleep` | `ms` defaults to 250. Affects only the active sequence. |
-| `wait` | `timestamp` is an absolute Unix time in milliseconds. A past time returns immediately. Both timers accept delays up to 10 seconds and return `now_ms`. |
+| `wait` | Supply either `timestamp` (absolute Unix milliseconds) or `ms` (relative delay). A past time returns immediately. Both timers accept delays up to 10 seconds and return `now_ms`. |
 | `draw` | `commands` draws on a click-through layer over the shared display. Drawing requires a full screen share and the installed helper. Leave input off for drawing only. |
 
 Keys include `backspace`, `cmd`, `ctrl`, `delete`, `down`, `up`, `end`,
@@ -485,6 +511,10 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 
 - `lab/chat_check.py` checks a multimodal conversation, a fresh screenshot,
   call IDs, tool results, retention, speech and an ordinary math turn.
+- `lab/navigation_check.py` uses a real model and a synthetic browser display.
+  One request must navigate two delayed page transitions and read a random
+  word on the destination. It checks actual JPEG colors and both providers'
+  tool history formats. Set `RT_BENCH_MODEL` to choose the model.
 - `lab/trace_check.py` exercises the Raw trace dialog and frame inspection
   in Chromium and compares displayed data with WebSocket events. This live
   model check also fails if Qwen answers the fresh screenshot question

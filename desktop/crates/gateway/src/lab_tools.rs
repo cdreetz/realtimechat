@@ -24,6 +24,8 @@ pub struct ToolSettings {
     sleep_enabled: bool,
     wait_enabled: bool,
     pub screenshot_history: usize,
+    pub observe_actions: bool,
+    pub screen_settle_ms: u64,
     pub frame_timeout_ms: u64,
     pub max_tool_rounds: usize,
 }
@@ -45,7 +47,9 @@ impl Default for ToolSettings {
             wait_enabled: true,
             screenshot_history: 2,
             frame_timeout_ms: 5000,
-            max_tool_rounds: 5,
+            max_tool_rounds: 8,
+            observe_actions: true,
+            screen_settle_ms: 600,
         }
     }
 }
@@ -72,7 +76,8 @@ impl ToolSettings {
     pub fn valid(&self) -> bool {
         self.screenshot_history <= 5
             && (250..=10000).contains(&self.frame_timeout_ms)
-            && (1..=8).contains(&self.max_tool_rounds)
+            && self.screen_settle_ms <= 2000
+            && (1..=16).contains(&self.max_tool_rounds)
     }
     pub fn schema() -> Value {
         json!([
@@ -89,7 +94,9 @@ impl ToolSettings {
             {"key":"draw_enabled","label":"Draw on screen","group":"Tools","type":"boolean"},
             {"key":"sleep_enabled","label":"Sleep","group":"Tools","type":"boolean"},
             {"key":"wait_enabled","label":"Wait until","group":"Tools","type":"boolean"},
-            {"key":"max_tool_rounds","label":"Tool rounds per turn","group":"Tools","min":1,"max":8,"step":1},
+            {"key":"max_tool_rounds","label":"Tool rounds per turn","group":"Tools","min":1,"max":16,"step":1},
+            {"key":"observe_actions","label":"Attach screen after actions","group":"Screenshots","type":"boolean"},
+            {"key":"screen_settle_ms","label":"Max screen wait (ms)","group":"Screenshots","min":0,"max":2000,"step":25},
             {"key":"screenshot_history","label":"Previous turns with images","group":"Screenshots","min":0,"max":5,"step":1},
             {"key":"frame_timeout_ms","label":"Capture timeout (ms)","group":"Screenshots","min":250,"max":10000,"step":250}
         ])
@@ -219,6 +226,78 @@ pub(super) fn failure(status: &str) -> ResultData {
         data: json!({"ok":false,"error":status}),
         frame: None,
         local_ms: None,
+    }
+}
+
+pub fn requested_screen(name: &str, args: &Value) -> bool {
+    name == "action"
+        && args["commands"]
+            .as_array()
+            .and_then(|c| c.last())
+            .is_some_and(|c| c["op"] == "get_screen")
+}
+
+pub fn changes_view(name: &str, args: &Value) -> bool {
+    let changes = |op: &str| matches!(op, "click" | "scroll" | "press" | "text");
+    changes(name)
+        || (name == "action"
+            && args["commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|c| c["op"].as_str().is_some_and(changes))))
+}
+
+/// A screenshot belongs to the input's tool output. Keep the input receipt
+/// even if the display disappears so the model knows what already ran.
+pub async fn observe(
+    browser: &mut Browser,
+    out: &mpsc::Sender<Message>,
+    settings: &ToolSettings,
+    id: u64,
+    explicit: bool,
+    result: &mut ResultData,
+) {
+    let start = std::time::Instant::now();
+    let reply = browser
+        .request(
+            out,
+            json!({"type":"action_frame","id":id,"explicit":explicit,
+                "stale":result.data["error"] == "fresh_screenshot_required",
+                "delay_ms":settings.screen_settle_ms}),
+            "frame",
+            settings.frame_timeout_ms + settings.screen_settle_ms,
+        )
+        .await;
+    let jpeg = reply
+        .as_ref()
+        .and_then(|v| v["image"].as_str())
+        .filter(|s| s.starts_with("/9j/") && s.len() <= 491520);
+    if let Some(image) = jpeg {
+        if let Some(previous) = result.data.get("frame_id").cloned() {
+            result.data["input_frame_id"] = previous;
+        }
+        result.data["frame_id"] = json!(id);
+        result.frame = Some((id, image.to_owned()));
+    } else {
+        result.data["screen_error"] = json!(if reply.is_none() {
+            "capture_timeout"
+        } else {
+            "frame_unavailable"
+        });
+    }
+    if explicit {
+        let mut step = json!({"op":"get_screen","ms":start.elapsed().as_millis() as u64});
+        let completed = result.data["completed"].as_u64().unwrap_or(0);
+        if result.frame.is_some() {
+            step["status"] = json!("captured");
+            result.data["completed"] = json!(completed + 1);
+        } else {
+            result.data["ok"] = json!(false);
+            result.data["failed_step"] = json!(completed + 1);
+            result.data["error"] = result.data["screen_error"].clone();
+            step["status"] = json!("failed");
+            step["error"] = result.data["error"].clone();
+        }
+        result.data["steps"].as_array_mut().unwrap().push(step);
     }
 }
 

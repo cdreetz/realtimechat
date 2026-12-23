@@ -30,7 +30,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
         tool("release", "Release a held key or mouse button. Omit both to release all.", json!({"key":key,"button":button}), &[]),
         tool("text", "Type Unicode text into the focused app. Maximum 2048 UTF-8 bytes.", json!({"text":{"type":"string","minLength":1,"maxLength":2048}}), &["text"]),
         tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
-        tool("wait", "Wait until timestamp (Unix milliseconds, up to 10 seconds ahead).", json!({"timestamp":{"type":"integer","minimum":0}}), &["timestamp"]),
+        tool("wait", "Wait for ms or until timestamp (Unix milliseconds). Supply exactly one. Maximum 10 seconds.", json!({"timestamp":{"type":"integer","minimum":0},"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
         tool("draw", "Annotate the shared full display on a transparent overlay. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
     ];
     tools.push(sequence::definition(&tools));
@@ -48,6 +48,7 @@ fn delay_ms(name: &str, args: &Value, now: u64) -> Option<u64> {
     let duration = match name {
         "sleep" if args == &json!({}) => Some(250),
         "sleep" => args["ms"].as_u64(),
+        "wait" if args.get("ms").is_some() => args["ms"].as_u64(),
         _ => args["timestamp"].as_u64().map(|t| t.saturating_sub(now)),
     };
     duration.filter(|&n| n <= 10_000 && args.as_object().is_some_and(|o| o.len() <= 1))
@@ -351,6 +352,9 @@ mod tests {
 
     #[tokio::test]
     async fn timers_cancel_and_actions_require_live_frames() {
+        assert_eq!(delay_ms("wait", &json!({"ms":1000}), 0), Some(1000));
+        assert_eq!(delay_ms("wait", &json!({"ms":0,"timestamp":10}), 0), None);
+        assert_eq!(delay_ms("wait", &json!({"ms":10001}), 0), None);
         assert_eq!(delay("sleep", &json!({"ms":10001})).await.data["ok"], false);
         assert_eq!(
             delay("wait", &json!({"timestamp":0})).await.data["delay_ms"],

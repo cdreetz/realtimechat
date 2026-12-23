@@ -11,7 +11,7 @@
     speech_end:"Last voiced frame (est.)", endpoint:"End detected", asr_commit:"Audio committed",
     asr_final:"Final transcript",
     queued:"Waiting for previous turn", submitted:"Turn submitted", model_request:"Model request",
-    screen_request:"Screenshot requested", screen_attached:"Screenshot attached",
+    screen_request:"Screenshot requested", screen_attached:"Screenshot attached", action_screen:"Screen after action",
     first_event:"First stream event", first_delta:"First token", first_visible:"First text or tool token", tool_ready:"Full call",
     model_complete:"Model response complete", tool_dispatch:"Tool dispatch", tool_result:"Result",
     sentence_ready:"Sentence ready for speech", voice_interrupted:"Voice reply muted",
@@ -26,6 +26,7 @@
 
   function label(e) {
     let name = labels[e.event] || e.event.replaceAll("_"," ");
+    if (e.event === "action_screen" && e.stale) name = "New screen after blocked input";
     if (e.event === "screen_attached") {
       if (e.status !== "ok") return "Screenshot unavailable";
       if (Number.isFinite(e.capture_ms)) name += " · capture " + time(e.capture_ms);
@@ -127,7 +128,8 @@
       if (e.event === "tool_result") row.trip = ms - turn.dispatch.get(e.id);
       if (!parallel) turn.last = ms;
       if (!turn.click && gap > (turn.longest?.gap || 0)) turn.longest = row;
-      if (e.event === "tool_result" && e.tool === "click" && e.input_posted) turn.click ??= row;
+      if (e.event === "tool_result" && e.input_posted && (e.tool === "click" ||
+          e.steps?.some(s => s.op === "click" && s.status === "posted"))) turn.click ??= row;
       turn.rows.push(row);
     }
     dirty = true;
