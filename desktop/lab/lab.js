@@ -1072,6 +1072,7 @@
   }
   function stopShare(keepTrace = false) {
     const old = sharing;
+    if (old?.cursor) window.voiceLabCursor?.(false,old.screen);
     disarmControls();
     disarmClicks();
     sharing = null;
@@ -1107,6 +1108,11 @@
       const status = session.status = () => {
         if (session !== sharing) return;
         if (track.muted) purgeScreen();
+        const cursor = !!session.active && surface === "screen" && !displayBlock(session);
+        if (cursor !== !!session.cursor) {
+          session.cursor = cursor;
+          window.voiceLabCursor?.(cursor,session.screen);
+        }
         $("shareStatus").textContent = track.muted ? "Sharing paused" :
           "Sharing " + surface + (session.eachTurn ? " · every turn" : " on request");
         refreshClicks();

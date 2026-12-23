@@ -13,6 +13,7 @@ CONTROLS = FIXTURE.replace(
 ) + """
 fixture.actions = [];
 fixture.blocked = [];
+fixture.cursor = [];
 fixture.ack = 'ready';
 fixture.surface = 'monitor';
 const originalFetch = window.fetch.bind(window);
@@ -22,7 +23,8 @@ window.fetch = async (url, init) => {
   if (key !== 'b'.repeat(64) || !/^\\d{16}$/.test(stamp)) throw Error('invalid envelope');
   if (url.endsWith('/mark')) {
     const command = init.body.split(' ').slice(2).join(' ');
-    (command.includes("blocked ") ? fixture.blocked : fixture.marks).push(command);
+    if (["begin","end"].includes(command.split(" ").at(-1))) fixture.cursor.push(command);
+    else (command.includes("blocked ") ? fixture.blocked : fixture.marks).push(command);
     if (fixture.markerError) throw Error('display helper unavailable');
     return new Response(null,{status:204});
   }
@@ -105,6 +107,7 @@ def run():
             expect(arm).not_to_be_checked()
 
         share("window")
+        assert page.evaluate("syntheticDisplay.cursor") == []
         expect(arm).to_be_disabled()
         emit("transcript",turn=1,text="Draw on my window.")
         frame()
@@ -112,6 +115,7 @@ def run():
         emit("answer_done")
         page.locator("#stopShare").click()
         share()
+        assert page.evaluate("syntheticDisplay.cursor") == ["begin"]
         emit("transcript",turn=2,text="Try the controls.")
         frame()
         action("move", "controls_not_enabled", x=10, y=90)
@@ -280,6 +284,7 @@ def run():
         assert page.evaluate("syntheticDisplay.aborted") and latest() == dict(op="reset")
         expect(arm).not_to_be_checked()
         expect(page.locator("#sharing")).to_be_hidden()
+        assert page.evaluate("syntheticDisplay.cursor") == ["begin","end"]
         print("Stop aborted pending drag, reset held state and stopped sharing. No native devices accessed.")
         browser.close()
 

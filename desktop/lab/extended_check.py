@@ -61,6 +61,7 @@ def run():
 
         connected()
         select()
+        assert page.evaluate("syntheticDisplay.cursor") == ["screen 1280x720 begin"]
         expect(arm).to_be_enabled()
         expect(clicks).to_be_enabled()
         send("transcript", turn=1, text="Point to Save")
@@ -95,6 +96,7 @@ def run():
         assert receipt("action_result",22)["error"] == "controls_not_enabled"
         send("answer_done")
         page.locator("#stopShare").click()
+        assert page.evaluate("syntheticDisplay.cursor.at(-1)") == "screen 1280x720 end"
         expect(share).to_have_text("Share + clicks")
         select("window")
         expect(clicks).to_be_disabled()

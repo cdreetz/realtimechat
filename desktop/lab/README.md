@@ -111,11 +111,15 @@ for the first token and, if reasoning came first, the first text or tool token.
     Settings. Add the matching helper under **Device Control and Data Access**
     or **Accessibility**, enable it, then check the switch again. No rebuild
     or browser restart is needed. **Stop sharing** revokes both switches.
-- The menu launcher shows a mint pulse for a posted click, an amber ring
-  during a drag and a blue arrow in the scroll direction at the cursor
-  when the helper confirms a wheel event. A red X marks a known target
-  rejected because the image was stale or input was busy. These indicators
-  appear above menus, ignore mouse events and fade automatically.
+- When you share a whole display, a mint agent cursor starts at its center.
+  It glides to the target when the Mac posts input. The tip pulses on
+  clicks, turns amber for a drag and shows a blue arrow that moves in the
+  scroll direction. For wheel events the launcher samples the Mac pointer
+  at the helper's acknowledgement. The overlay ignores mouse events and
+  input never waits for animation. Reduce Motion skips the glide.
+  The cursor fades after 30 idle seconds and resumes at its last position.
+  Ending the share clears it. A temporary point or red X for a stale or
+  busy target leaves the agent cursor in place.
   A blue arrow or mint pulse confirms dispatch only. Check the resulting
   view to see whether the intended control responded. The activity row
   shows the requested delta and target in 0–1000 coordinates.
@@ -501,7 +505,8 @@ command-line helper, use the new tab opened by the updated launcher once.
 ## Checks
 
 For a passive Mac check, run the following from the desktop directory.
-It briefly displays the ring and checks its window position and dismissal.
+It briefly displays the cursor and checks motion, action feedback, bursts,
+idle expiry with a shortened test timeout, resumption and dismissal.
 No clicks or key presses are posted.
 
 ```sh

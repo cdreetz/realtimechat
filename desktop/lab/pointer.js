@@ -97,6 +97,12 @@ function installHelper(launch) {
     }
   }
   window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
+  // Passive share lifecycle. Neither command grants or posts input.
+  window.voiceLabCursor = (active,screen) => {
+    if (screen && !dimensions(screen)) return;
+    const prefix = screen ? "screen " + dimensions(screen) + " " : "";
+    void post("/mark",prefix + (active ? "begin" : "end")).catch(() => {});
+  };
   window.voiceLabBlocked = (x,y,screen) => {
     if (!validPoint(x,y) || (screen && !dimensions(screen))) return;
     const prefix = screen ? "screen " + dimensions(screen) + " " : "";

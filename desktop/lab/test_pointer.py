@@ -114,6 +114,14 @@ class PointerBridge(unittest.TestCase):
         self.assertIsNone(self.indicator_header)
         self.assertEqual(len(self.commands), 1)
 
+    def test_cursor_share_lifecycle_is_passive(self):
+        for command in (b"begin", b"end", b"screen 1280x720 begin", b"screen 1280x720 end"):
+            self.assertEqual(self.send(command, "/mark"), (204,b""))
+            self.assertEqual(self.events[-1], command.decode())
+        for bad in (b"begin 0 0", b"end click", b"screen 0x720 begin", b"screen 8x8 end 1"):
+            self.assertEqual(self.send(bad, "/mark")[0], 403)
+        self.assertFalse(self.controls or self.commands)
+
     def test_scroll_indicator_and_blocked_target_cannot_post_input(self):
         def scroll(**kwargs):
             data = base64.b64encode(json.dumps(dict(op="scroll", **kwargs)).encode())
