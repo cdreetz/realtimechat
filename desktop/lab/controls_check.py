@@ -137,6 +137,12 @@ def run():
         print("Window share blocked. Full-screen drawing, local clear, denied access and pre-grant frame checks passed.")
         frame()
         action("move","invalid_arguments",x=-1,y=500)
+        action("drag","invalid_arguments",x=800,y=750,to_x=800)
+        action("drag","invalid_arguments",x=800,y=750,to_x=800,to_y=750)
+        action("drag",x=800,y=750,to_x=800,to_y=720)
+        assert page.evaluate("syntheticDisplay.actions.slice(-3)") == [
+            dict(op="drag",x=800,y=750,button="left"),dict(op="move",x=800,y=720),
+            dict(op="release",button="left")]
         action("click","invalid_arguments",button="extra")
         action("hold",key="shift")
         action("move",x=500,y=500)
@@ -206,6 +212,7 @@ def run():
           return ctx.getImageData(0,0,1,1).data[2] < 10;
         }""")
         action("drag","fresh_screenshot_required",x=800,y=750,button="left")
+        action("drag","fresh_screenshot_required",x=800,y=750,to_x=800,to_y=700)
         action("click","fresh_screenshot_required",x=800,y=750,button="right")
         action("scroll","fresh_screenshot_required",x=800,y=750,dy=-200)
         assert page.evaluate("syntheticDisplay.blocked.slice(-2)") == ["blocked 800 750"] * 2

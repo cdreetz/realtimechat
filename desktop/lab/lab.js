@@ -421,6 +421,11 @@
       if (a?.key) title.textContent += " · " + a.key;
       if (data.name === "scroll" && a) title.textContent = scrollLabel(a);
       else if (Number.isInteger(a?.x) && Number.isInteger(a?.y)) title.textContent += " · " + a.x + ", " + a.y;
+      const drag = data.name === "drag" ? a : Array.isArray(a?.commands) && a.commands.find(c => c?.op === "drag");
+      if (Number.isInteger(drag?.to_x) && Number.isInteger(drag?.to_y)) {
+        if (data.name === "action") title.textContent += " · Drag " + drag.x + ", " + drag.y;
+        title.textContent += " → " + drag.to_x + ", " + drag.to_y;
+      }
       outcome.textContent = "Running…";
       pre.textContent = JSON.stringify({call:data},null,2);
       summary.append(title,outcome,time);
@@ -440,7 +445,7 @@
         data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
         data.tool === "scroll" ? (result.input_posted ? "Wheel sent" : "Unconfirmed") :
         data.tool === "show_click" ? "Sent to shared display" :
-        data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
+        data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Annotation only" :
         data.tool === "release" ? "Released" : result.input_posted ? "Input posted" : "Done";
       if (data.tool === "action") {
         if (data.status === "ok") r.outcome.textContent = "Steps sent";
@@ -1239,7 +1244,7 @@
     refreshClicks();
   }
   function showBlocked(session,tool,args,error) {
-    if ((tool === "click" || tool === "scroll") && (error === "fresh_screenshot_required" || error === "input_busy") &&
+    if (["click","drag","scroll"].includes(tool) && (error === "fresh_screenshot_required" || error === "input_busy") &&
         (session?.controls || session?.armed) && !displayBlock(session) &&
         Number.isInteger(args?.x) && Number.isInteger(args?.y)) {
       window.voiceLabBlocked?.(args.x,args.y,session.screen);
@@ -1438,7 +1443,13 @@
     const delta = n => Number.isInteger(n) && Math.abs(n) <= 10000;
     switch (tool) {
       case "move": return point;
-      case "drag": case "click": return mouse && (point || (x === undefined && y === undefined));
+      case "drag":
+        if (args.to_x !== undefined || args.to_y !== undefined) {
+          return mouse && point && [args.to_x,args.to_y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000) &&
+            (x !== args.to_x || y !== args.to_y);
+        }
+        return mouse && (point || (x === undefined && y === undefined));
+      case "click": return mouse && (point || (x === undefined && y === undefined));
       case "scroll": return (point || (x === undefined && y === undefined)) &&
         delta(dy) && (dx === undefined || delta(dx)) && !!(dy || dx);
       case "press": case "hold": return named;
@@ -1493,9 +1504,10 @@
     const drawing = tool === "draw", releasing = tool === "release";
     const still = markerFrames.get(frame_id);
     const targeted = tool === "scroll" && args.x !== undefined;
+    const completeDrag = tool === "drag" && args.to_x !== undefined;
     const blocked = () => actionBlock(session, tool, frame_id, still, batch) ||
-      (targeted && !enabled("move") ? "tool_disabled" :
-       targeted && [...session.held].some(k => k.startsWith("button:")) ? "input_busy" : "");
+      ((targeted || completeDrag) && !enabled("move") ? "tool_disabled" :
+       (targeted || completeDrag) && [...session.held].some(k => k.startsWith("button:")) ? "input_busy" : "");
     let reason = blocked();
     if (reason) { refreshClicks(); return reply(reason); }
     const request = postingAction = new AbortController();
@@ -1554,7 +1566,25 @@
         session.drawing = still.picture;
       }
       if (!drawing && !releasing) session.holdUntil = performance.now() + 4500;
-      if (!targeted || status === "posted") status = await window.voiceLabAction(payload,request.signal,session.screen);
+      if (completeDrag) {
+        const {x,y,to_x,to_y,button = "left"} = args;
+        const post = op => window.voiceLabAction(op,request.signal,session.screen);
+        status = await post({op:"drag",x,y,button});
+        if (status === "posted" && request === postingAction) {
+          try {
+            // The original frame and grant must still be valid, even if the
+            // user interrupted or disabled Move during the mouse-down.
+            status = blocked() || await post({op:"move",x:to_x,y:to_y});
+          } finally {
+            // cancelAction owns emergency release if this request was aborted.
+            if (request === postingAction && await post({op:"release",button}) !== "released") {
+              status = "input_failed";
+            }
+          }
+        }
+      } else if (!targeted || status === "posted") {
+        status = await window.voiceLabAction(payload,request.signal,session.screen);
+      }
     } catch { status = drawing ? "draw_failed" : "input_failed"; }
     if (request !== postingAction) return reply("click_cancelled");
     postingAction = null;
@@ -1570,7 +1600,7 @@
       session.drawing = args.commands.trim() === "clear" ? null : still.picture;
       refreshControls();
     } else if (tool === "hold") session.held.add("key:" + args.key);
-    else if (tool === "drag") session.held.add("button:" + (args.button || "left"));
+    else if (tool === "drag" && !completeDrag) session.held.add("button:" + (args.button || "left"));
     else if (releasing) {
       if (args.key) session.held.delete("key:" + args.key);
       else if (args.button) session.held.delete("button:" + args.button);
@@ -1617,12 +1647,12 @@
       const timer = op === "sleep" || op === "wait";
       if (!timer && !validAction(op,args)) return reply("invalid_arguments",i+1);
       if (op !== "release" && !enabled(op)) return reply("tool_disabled",i+1);
-      if (op === "drag") buttons.add("button:" + (args.button || "left"));
+      if (op === "drag" && args.to_x === undefined) buttons.add("button:" + (args.button || "left"));
       if (op === "release" && !args.key) {
         if (args.button) buttons.delete("button:" + args.button);
         else buttons.clear();
       }
-      if (op === "scroll" && args.x !== undefined) {
+      if ((op === "scroll" && args.x !== undefined) || (op === "drag" && args.to_x !== undefined)) {
         if (!enabled("move")) return reply("tool_disabled",i+1);
         if (buttons.size) return reply("input_busy",i+1);
       }

@@ -237,13 +237,26 @@ pub fn requested_screen(name: &str, args: &Value) -> bool {
             .is_some_and(|c| c["op"] == "get_screen")
 }
 
+fn needs_move(name: &str, args: &Value) -> bool {
+    (name == "scroll" && args.get("x").is_some()) || (name == "drag" && args.get("to_x").is_some())
+}
+
 pub fn changes_view(name: &str, args: &Value) -> bool {
     let changes = |op: &str| matches!(op, "click" | "scroll" | "press" | "text");
+    if name == "drag" {
+        return args.get("to_x").is_some();
+    }
     changes(name)
         || (name == "action"
-            && args["commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|c| c["op"].as_str().is_some_and(changes))))
+            && args["commands"].as_array().is_some_and(|list| {
+                list.iter().any(|c| {
+                    c["op"].as_str().is_some_and(changes)
+                        || (c["op"] == "drag" && c.get("to_x").is_some())
+                }) || (list.iter().any(|c| c["op"] == "move")
+                    && list
+                        .iter()
+                        .any(|c| c["op"] == "release" && c.get("key").is_none()))
+            }))
 }
 
 /// A screenshot belongs to the input's tool output. Keep the input receipt
@@ -313,7 +326,7 @@ pub async fn execute(
     let Some(enabled) = settings.enabled(name) else {
         return failure("unknown_tool");
     };
-    if !enabled || (name == "scroll" && args.get("x").is_some() && !settings.move_enabled) {
+    if !enabled || (needs_move(name, args) && !settings.move_enabled) {
         return failure("tool_disabled");
     }
     if name == "action" {
@@ -554,6 +567,20 @@ mod tests {
             assert!(wire.try_recv().is_ok());
         }
     }
+    #[test]
+    fn drag_observation_follows_the_gesture() {
+        assert!(changes_view(
+            "drag",
+            &json!({"x":10,"y":50,"to_x":10,"to_y":30})
+        ));
+        assert!(changes_view(
+            "action",
+            &json!({"commands":[{"op":"drag","x":10,"y":50},{"op":"move","x":10,"y":30},{"op":"release"}]})
+        ));
+        assert!(!changes_view("drag", &json!({"x":10,"y":50})));
+        assert!(!changes_view("draw", &json!({"commands":"clear"})));
+    }
+
     #[test]
     fn standard_call_fragments_keep_verbatim_arguments() {
         let mut calls = Calls::default();

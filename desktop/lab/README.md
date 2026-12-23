@@ -147,7 +147,7 @@ its next step. A final answer without calls ends the turn. Nothing adds
 user messages, clicks on the model's behalf or automatically retries input.
 
 With **Attach every turn** and **Screenshots → Attach screen after actions**
-on, the final click, scroll, key press, typed text or sequence containing
+on, the final click, completed drag, scroll, key press, typed text or sequence containing
 these operations can return the resulting screen with the input receipt.
 If the target changed, the lab can return a fresh image with the rejection
 so the model can reconsider. A new image never proves the action succeeded.
@@ -213,7 +213,8 @@ includes the same tool definitions with `tool_choice: "none"`.
 | Function | Arguments and behavior |
 | --- | --- |
 | `move` | `x,y` on the same 0–1000 scale as `show_click`, from top left. Continues a drag. |
-| `click`, `drag` | Optional `button` is left (default), right or middle. Include both `x,y` or omit both for the cursor. Drag holds the button until release. |
+| `click` | Optional `button` is left (default), right or middle. Include both `x,y` or omit both for the cursor. |
+| `drag` | Give `x,y` and `to_x,to_y` for a full press, move and release with the same button options as click. Both Drag and Move must be enabled. To move a window up, start on the title bar and decrease `to_y`. Only inside an `action` sequence can you omit the destination for a separate move and release. |
 | `scroll` | Signed pixel `dy` (negative down, positive up), optional `dx` (positive right). Maximum 10,000 per axis. Supply both `x` and `y` to move inside a pane first. This requires Move and no held mouse button. Omit both to scroll at the cursor. |
 | `press`, `hold` | `key` is a named key or character. Physical character positions follow US ANSI. Use `text` for literal Unicode. |
 | `text` | `text` is up to 2048 UTF-8 bytes. Release held keys first. |
@@ -523,6 +524,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/scroll_check.py` uses a real model and an isolated Chromium menu.
   It checks wheel targeting, the menu's scroll offset, the activity row
   and the updated JPEG in the next model request. No Mac input is sent.
+- `lab/drag_check.py` asks a real model to clear an annotation, then move
+  a synthetic window. It checks the title bar hit, direction, release,
+  updated JPEG and next model request without using Mac input.
 - `lab/navigation_check.py` uses a real model and a synthetic browser display.
   One request must navigate two delayed page transitions and read a random
   word on the destination. It checks actual JPEG colors and both providers'

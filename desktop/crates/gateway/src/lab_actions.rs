@@ -19,11 +19,14 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
     mouse["button"] = button.clone();
     let mut click = mouse.clone();
     click["label"] = point["properties"]["label"].clone();
+    let mut drag = mouse;
+    drag["to_x"] = xy["x"].clone();
+    drag["to_y"] = xy["y"].clone();
     let delta = json!({"type":"integer","minimum":-10000,"maximum":10000});
     let mut tools=vec![
         tool("click", "Send a real mouse click at x,y (both or neither; omit for current cursor). Default left. Requires current full screen share and input permission. Only for requested clicks.", click, &[]),
         tool("move", "Move the real pointer to x,y. Continues a held drag.", xy.clone(), &["x","y"]),
-        tool("drag", "Press and hold a mouse button (default left) at optional x,y or the cursor. Follow with move and release in order. Holds expire after 5 seconds.", mouse, &[]),
+        tool("drag", "Drag a real window or item from x,y to to_x,to_y and release. Start on the title bar for a window. Smaller y moves up.", drag, &["x","y","to_x","to_y"]),
         tool("scroll", "Scroll a menu or pane. Move to x,y inside it and scroll by dy pixels (negative down, positive up) and optional dx (positive right). Omit x and y for current cursor.", json!({"dy":delta,"dx":delta,"x":xy["x"],"y":xy["y"]}), &["dy"]),
         tool("press", "Press and release one named key or character on the Mac.", json!({"key":key}), &["key"]),
         tool("hold", "Hold a key or character for a shortcut. Follow with press and release in order. Holds expire after 5 seconds.", json!({"key":key}), &["key"]),
@@ -31,7 +34,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
         tool("text", "Type Unicode text into the focused app. Maximum 2048 UTF-8 bytes.", json!({"text":{"type":"string","minLength":1,"maxLength":2048}}), &["text"]),
         tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
         tool("wait", "Wait for ms or until timestamp (Unix milliseconds). Supply exactly one. Maximum 10 seconds.", json!({"timestamp":{"type":"integer","minimum":0},"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
-        tool("draw", "Annotate the shared full display on a transparent overlay. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
+        tool("draw", "Draw or clear annotations only. This affects only the transparent overlay, never a real window or the mouse. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
     ];
     tools.push(sequence::definition(&tools));
     tools
@@ -118,6 +121,15 @@ fn valid(name: &str, args: &Value) -> bool {
     };
     match name {
         "move" => only(&["x", "y"]) && xy(),
+        "drag" if obj.contains_key("to_x") || obj.contains_key("to_y") => {
+            only(&["x", "y", "to_x", "to_y", "button"])
+                && xy()
+                && (!obj.contains_key("button") || button())
+                && ["to_x", "to_y"]
+                    .iter()
+                    .all(|&k| args[k].as_u64().is_some_and(|v| v <= 1000))
+                && (args["x"] != args["to_x"] || args["y"] != args["to_y"])
+        }
         "drag" | "click" => {
             only(&["x", "y", "button", "label"])
                 && (!obj.contains_key("label")
@@ -167,7 +179,8 @@ pub(super) async fn execute(
     if matches!(name, "sleep" | "wait") {
         return delay(name, args).await;
     }
-    if !valid(name, args) {
+    // Only a batch can use the low-level mouse-down form with a later release.
+    if !valid(name, args) || (name == "drag" && args.get("to_x").is_none()) {
         return failure("invalid_arguments");
     }
     if name != "release" {
@@ -247,6 +260,10 @@ mod tests {
         for (name, args) in [
             ("move", json!({"x":1001,"y":0})),
             ("drag", json!({"button":"fourth"})),
+            ("drag", json!({"x":2,"y":3,"to_x":4})),
+            ("drag", json!({"to_x":4,"to_y":5})),
+            ("drag", json!({"x":2,"y":3,"to_x":4,"to_y":1001})),
+            ("drag", json!({"x":2,"y":3,"to_x":2,"to_y":3})),
             ("click", json!({"x":1})),
             ("scroll", json!({"dy":0})),
             ("scroll", json!({"dy":10001})),
@@ -298,11 +315,32 @@ mod tests {
             replies,
         };
         let settings = ToolSettings::default();
+        let invalid = execute(
+            &mut browser,
+            &out,
+            "drag",
+            &json!({"x":20,"y":30}),
+            1,
+            Some(99),
+            100,
+        )
+        .await;
+        assert_eq!(invalid.data["error"], "invalid_arguments");
+        assert!(wire.try_recv().is_err());
         for (i, (tool, args, status)) in [
-            ("drag", json!({"button":"middle"}), "posted"),
+            (
+                "drag",
+                json!({"button":"middle","x":20,"y":30,"to_x":50,"to_y":80}),
+                "posted",
+            ),
             ("move", json!({"x":500,"y":501}), "posted"),
             ("release", json!({}), "released"),
             ("click", json!({"button":"right","x":4,"y":3}), "posted"),
+            (
+                "drag",
+                json!({"x":280,"y":315,"to_x":280,"to_y":290}),
+                "posted",
+            ),
             ("scroll", json!({"dy":0,"dx":-500}), "posted"),
             ("scroll", json!({"dy":-300,"x":625,"y":510}), "posted"),
             ("press", json!({"key":"enter"}), "posted"),

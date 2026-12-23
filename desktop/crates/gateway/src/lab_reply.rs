@@ -758,6 +758,7 @@ async fn generate_at(
                 if event.get("error").is_some() {
                     if !api && custom_qwen() {
                         match event["error"]["code"].as_str() {
+                            Some("tools_disabled") if summary_only => return Err("Qwen requested another action after the tool limit. That request was blocked. Earlier actions may have run.".into()),
                             Some("context_limit") => return Err("Qwen's input is too long. Reduce Previous turns with images or Previous turns.".into()),
                             Some("tool_format" | "tool_boundary" | "bad_control") => return Err("Qwen returned an invalid tool call. No input was sent for that response.".into()),
                             _ => {}

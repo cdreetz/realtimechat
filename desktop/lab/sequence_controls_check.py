@@ -124,6 +124,21 @@ def run():
         start([wheel],fail_at=1)
         finish("input_busy",1)
         assert posted() == [dict(op="move",x=715,y=535)]
+        drag = dict(op="drag", x=800,y=750,to_x=800,to_y=700)
+        gesture = [dict(op="drag",x=800,y=750,button="left"),
+                   dict(op="move",x=800,y=700),dict(op="release",button="left")]
+        toggle("move")
+        blocked([press,drag], "tool_disabled", 2)
+        toggle("move")
+        blocked([press,dict(drag,to_y=1001)], "invalid_arguments", 2)
+        blocked([dict(op="drag"),drag], "input_busy", 2)
+        start([drag],fail_at=2)
+        finish("input_busy",1)
+        assert posted() == gesture
+        start([drag])
+        assert len(finish()) == 1
+        assert posted() == gesture
+        print("Destination drag rejects invalid steps upfront and releases on both failed and successful moves.")
         blocked([], "invalid_arguments")
         blocked([press] * 17, "invalid_arguments")
         blocked([hold, dict(op="sleep", ms=5001), dict(op="sleep", ms=5000)], "invalid_arguments", 3)
