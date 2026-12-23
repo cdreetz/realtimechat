@@ -30,7 +30,9 @@ Web Audio on the first buffer and schedules later buffers in order.
   the older voice. Its tool calls continue and their results enter history.
   With interruption off, new speech detection pauses during audio playback
   and the configured echo tail. An utterance already underway keeps recording.
-  Saved settings and restored tab drafts override these defaults.
+  During playback the default gate needs 180 ms of speech at 0.65 confidence.
+  Older A/B profiles and reload drafts get interruption enabled once. New
+  saved settings can turn it off again.
 - **Stop** or **Esc** cancels active and queued work, mutes the mic and ends
   sharing. It cannot undo a click already sent. Sending typed text or playing
   a voice sample also replaces pending work.
@@ -85,22 +87,26 @@ for the first token and, if reasoning came first, the first text or tool token.
   **View Window** tool can request another screenshot in either mode.
   Disabling View Window in **Tools** also disables automatic capture.
   **Stop sharing** ends capture and clears retained screen images.
-- **Show Click** marks the most recent retained screenshot without moving the
-  mouse. Leave both input switches off for pointing. A single-display, entire
-  screen share can also show a three-second ring on the Mac. Even on a
-  follow-up, the browser checks that the share, dimensions and pixels around
-  the target still match. This comparison stays local.
-  **Sent to desktop** means the bridge accepted the marker for delivery to
-  the Mac helper. Rendering on the display is unverified. **Chat preview only**
-  gives the reason, such as a tab share, upload, changed target or timeout.
-- To let the agent interact with the Mac, choose **Share view → Entire Screen**
-  on a Mac with one active display. Turn on one of the following switches.
-  - **Allow clicks** uses `~/Applications/Voice Lab Clicks.app` for a left
-    click at explicit coordinates. Existing grants still work.
+- **Show Click** puts a three-second ring on the shared Mac display. It
+  never moves the mouse or returns a marked screenshot. Both input switches
+  can stay off. The browser checks the share, dimensions and pixels around
+  the target locally. The menu app confirms the panel is visible. A stale
+  target, ambiguous display, upload, window or tab produces a tool error.
+- Choose **Share view → Entire Screen** for pointing or input. With several
+  monitors, the selected screen must have a unique aspect ratio. The lab
+  matches the actual capture dimensions, even with Chrome on another display.
+  For real input, choose one of the following switches.
+  - **Allow clicks only** permits left clicks at explicit coordinates. It uses
+    `~/Applications/Voice Lab Clicks.app` on a single display and
+    `~/Applications/Voice Lab Controls.app` on extended desktops.
   - **Allow mouse & keyboard** uses `~/Applications/Voice Lab Controls.app`
     for all pointer and keyboard input, including left clicks. This switch
     alone is enough. It lets the model send real input to the focused app
-    without further prompts during the share. Both switches start off.
+    without further prompts during the share.
+  - **Remember controls** saves a successful choice in this browser.
+    **Share + clicks** or **Share + mouse & keyboard** shows what will be
+    restored after you choose an entire screen and the Mac passes a new
+    check. Uncheck **Remember controls** or use **Forget controls** to reset.
   - If macOS denies access, the helper reveals itself in Finder and opens
     Settings. Add the matching helper under **Device Control and Data Access**
     or **Accessibility**, enable it, then check the switch again. No rebuild
@@ -268,8 +274,8 @@ Open `~/Applications/Open Voice Lab.app` to launch the browser. Choose
 Opening a bare localhost URL cannot connect a new tab.
 
 **Reload lab in this tab** and ordinary Chrome reload start a new chat
-with the selected model and tuning preserved. Microphone, sharing and clicks
-start off. Chrome keeps the private link in memory in a tab-specific shared
+with the selected model and tuning preserved. Microphone, sharing and input
+start off. A remembered choice requires a new share. Chrome keeps the private link in memory in a tab-specific shared
 worker while the document reloads. If the worker is gone or the browser
 doesn't keep it alive, use **Reopen Voice Lab**.
 
@@ -456,8 +462,9 @@ open "$HOME/Applications/Open Voice Lab.app"
 ```
 
 The installer builds the menu launcher and leaves identical installed
-helpers untouched. Changing a helper's
-locally signed binary can invalidate the macOS grant. Browser and server
+helpers untouched. For a native upgrade, `python3 -B lab/install_client.py --upgrade-controls`
+backs up and replaces a changed Controls helper. Changing the locally
+signed binary can invalidate its macOS grant. Browser and server
 changes alone do not require a helper rebuild. When upgrading from the old
 command-line helper, use the new tab opened by the updated launcher once.
 
@@ -470,7 +477,7 @@ No clicks or key presses are posted.
 ```sh
 python3 -B -m unittest lab.test_pointer.PointerBridge lab.test_launcher
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library lab/InputIndicator.swift lab/indicator_check.swift -o target/indicator-check
-target/indicator-check
+target/indicator-check --active-screen-check
 ```
 
 Run `cargo test --locked --release -p rt-gateway --features voice-lab --bin rt-lab`.
@@ -531,7 +538,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
 - `lab/check.py` tests synthetic mic input, speech, images and reloading.
 - `lab/tools_check.py` checks tool discovery and missing share errors.
 - `lab/overlap_check.py` evaluates marker positions on an occluded window.
-- `lab/points_check.py` tests previews and revocation. Set `RT_TEST_MONITOR=1`
+- `lab/extended_check.py` checks cross-display pointing, ambiguous display
+  errors, click-only scope and restoring or forgetting a control choice.
+- `lab/points_check.py` tests desktop markers and revocation. Set `RT_TEST_MONITOR=1`
   for a synthetic monitor and speech.
 - `lab/display_check.py` checks full display capture using Xvfb and a test
   window outside Chromium.

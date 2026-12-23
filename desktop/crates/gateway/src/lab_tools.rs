@@ -103,8 +103,8 @@ pub fn definitions() -> Value {
         "label":{"type":"string","description":"Name of the target.","maxLength":160}},
         "required":["x","y"],"additionalProperties":false});
     let mut tools = vec![
-        json!({"type":"function","function":{"name":"view_window","description":"Take a fresh screenshot of the screen, window or tab the user is sharing. Returns an image or a sharing error.","parameters":{"type":"object","properties":{},"additionalProperties":false}}}),
-        json!({"type":"function","function":{"name":"show_click","description":"Point at a position on the most recent screenshot without clicking. Each call requests a new marker. The result identifies whether it was sent to the desktop or shown only in the chat preview.","parameters":point}}),
+        json!({"type":"function","function":{"name":"view_window","description":"Capture a fresh screenshot of the currently shared screen, window or tab. Sharing can change between turns. A new call checks current availability and returns an image or a sharing error. Attached images are already available to read.","parameters":{"type":"object","properties":{},"additionalProperties":false}}}),
+        json!({"type":"function","function":{"name":"show_click","description":"Show a temporary pointer on the live shared Mac display without clicking. Use the most recent screenshot coordinates. Requires a whole display share.","parameters":point}}),
     ];
     tools.extend(actions::definitions(&point));
     Value::Array(tools)
@@ -350,27 +350,25 @@ pub async fn execute(
     }
     let msg=browser.request(out,json!({"type":"show_click","tool":name,"id":id,"frame_id":frame_id,"x":p.x,"y":p.y,"label":p.label}),
         "marker_result",settings.frame_timeout_ms.max(1200)).await;
-    let Some(msg) = msg.filter(|v| v["ok"] == true) else {
-        return failure("preview_unavailable");
+    let Some(msg) = msg else {
+        return failure("helper_timeout");
     };
-    // A successful page preview does not imply the desktop overlay was
-    // requested. Legacy pages can only confirm the in-browser preview.
-    let desktop = msg["surface"] == "desktop";
-    let mut data = json!({"ok":true,"preview":true,"clicked":false,
-        "surface":if desktop {"desktop"} else {"preview"},
-        "frame_id":frame_id,"x":p.x,"y":p.y});
-    if desktop {
-        data["verified"] = json!(false);
-    } else {
-        data["reason"] = json!(match msg["reason"].as_str() {
+    // A page preview or an unknown receipt cannot confirm a desktop request.
+    if msg["ok"] != true || msg["surface"] != "desktop" {
+        let reason = match msg["reason"].as_str() {
             Some(
                 reason @ ("image_only" | "share_ended" | "monitor_required" | "multiple_displays"
                 | "display_changed" | "target_changed" | "comparison_failed"
                 | "helper_unavailable" | "helper_timeout" | "helper_unconfirmed"),
             ) => reason,
             _ => "helper_unconfirmed",
-        });
+        };
+        let mut result = failure(reason);
+        result.local_ms = local_ms(&msg);
+        return result;
     }
+    let data = json!({"ok":true, "clicked":false, "surface":"desktop", "verified":false,
+        "frame_id":frame_id,"x":p.x,"y":p.y});
     ResultData {
         data,
         frame: None,
@@ -454,17 +452,18 @@ mod tests {
                 Some(100),
             )
             .await;
-            assert_eq!(result.data["clicked"], false);
-            assert_eq!(result.data["preview"], true);
+            assert!(result.data.get("preview").is_none());
+            assert_eq!(result.data["ok"], index == 0);
             assert!(result.data.get("local_ms").is_none());
             if index == 0 {
+                assert_eq!(result.data["clicked"], false);
                 assert_eq!(result.data["surface"], "desktop");
                 assert_eq!(result.data["verified"], false);
                 assert_eq!(result.local_ms, Some(17.25));
             } else {
-                assert_eq!(result.data["surface"], "preview");
+                assert!(result.data.get("surface").is_none());
                 assert_eq!(
-                    result.data["reason"],
+                    result.data["error"],
                     if index == 1 {
                         "target_changed"
                     } else {

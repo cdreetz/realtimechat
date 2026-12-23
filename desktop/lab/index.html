@@ -178,23 +178,9 @@ textarea{width:100%;border:none;padding:4px 5px;resize:vertical;min-height:42px;
 .turn-photo .trace-frame{width:58px;height:34px;object-fit:cover;border-radius:5px}
 .turn-photo span{font-size:12px;white-space:normal}
 #chat.expanded .turn-photo{display:none}
-.point-preview{margin:0;width:min(100%,475px);padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
-.point-preview .row{margin-top:10px;flex-wrap:wrap}
-.point-label{font-size:14px;overflow-wrap:anywhere;flex:1;min-width:100px}
-.point-photo{position:relative;border-radius:6px;overflow:hidden}
-.point-photo img{width:100%;display:block}
-#chat:not(.expanded) .point-preview{display:grid;grid-template-columns:minmax(96px,39%) 1fr;gap:4px 12px;width:min(100%,470px);align-items:center;padding:8px}
-#chat:not(.expanded) .point-preview .point-photo{grid-row:1/3;align-self:center}
-#chat:not(.expanded) .point-preview .point-ring{width:16px;height:16px;border-width:2px}
-#chat:not(.expanded) .point-preview figcaption{margin:0;gap:5px}
-#chat:not(.expanded) .point-preview .point-label{flex-basis:100%;font-weight:580}
-#chat:not(.expanded) .point-preview .point-status{margin:0}
-.receipt:has(+.point-preview){margin-bottom:-10px}
-.point-ring{position:absolute;transform:translate(-50%,-50%);width:28px;height:28px;border-radius:50%;border:3px solid #ed3d25;box-shadow:0 0 0 2px white,0 0 7px #0008,inset 0 0 0 2px white;pointer-events:none}
 #inspectView{padding:14px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:15px;max-width:97vw;max-height:97vh}
 #inspectView::backdrop{background:#041b19ac}
 #inspectView .row{margin-bottom:10px}
-#inspectView .point-photo{width:fit-content;margin:auto}
 #inspectView img{width:auto;max-width:91vw;max-height:79vh}
 article.drop{outline:3px dashed var(--green);outline-offset:-5px}
 aside{overflow:auto;overscroll-behavior:contain}
@@ -276,8 +262,9 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
     <form id="composer">
       <div id="sharing" class="row" hidden>
         <span id="shareStatus" role="status"></span>
-        <label><input id="allowClicks" type="checkbox" autocomplete="off" aria-describedby="clickStatus" disabled>Allow clicks</label>
+        <label><input id="allowClicks" type="checkbox" autocomplete="off" aria-describedby="clickStatus" disabled>Allow clicks only</label>
         <label><input id="allowControls" type="checkbox" autocomplete="off" aria-describedby="controlsStatus" disabled>Allow mouse &amp; keyboard</label>
+        <label title="Restore the last input choice only when you choose an entire screen"><input id="rememberInput" type="checkbox" autocomplete="off" checked>Remember controls</label>
         <button type="button" id="clearDrawing" class="slim" hidden>Clear drawing</button>
         <button type="button" id="stopShare" class="slim negative">Stop sharing</button>
         <span id="clickStatus" role="status"></span>
@@ -292,6 +279,7 @@ kbd{font:11px ui-monospace,monospace;opacity:.8}
       <div class="row">
         <div class="cluster">
           <button type="button" id="share" class="slim" aria-describedby="shareInfo" hidden>Share view</button>
+          <button type="button" id="forgetInput" class="slim" hidden>Forget controls</button>
           <label id="eachTurnLabel" hidden><input id="eachTurn" type="checkbox" autocomplete="off" checked>Attach every turn</label>
           <button type="button" id="capture" class="slim" disabled>Screenshot</button>
           <button type="button" id="upload" class="slim" disabled>Upload image</button>

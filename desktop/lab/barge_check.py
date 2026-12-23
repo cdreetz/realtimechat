@@ -11,10 +11,10 @@ from check import sample
 from points_check import BASE, event
 
 
-def run():
+def run(short=False):
     model = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
     token = (Path.home() / ".rt-lab-token").read_text().strip()
-    question = sample("What is the capital of France?")
+    question = sample("Stop." if short else "What is the capital of France?")
     speech = np.concatenate([np.zeros(12000), question, np.zeros(24000 * 45)])
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
         path = Path(folder) / "question.wav"
@@ -24,7 +24,16 @@ def run():
         browser = pw.chromium.launch(args=["--use-fake-ui-for-media-stream",
             "--use-fake-device-for-media-stream", "--use-file-for-fake-audio-capture=" + str(path)])
         page = browser.new_page()
+        if short:
+            # Upgrade a saved preset from before interruption was enabled.
+            # Keep its unrelated endpoint setting intact.
+            page.add_init_script("""
+                localStorage.setItem('realtime.voice.lab.v1.A', JSON.stringify({
+                  barge:false, barge_ms:390, barge_threshold:0.86, endpoint_ms:460
+                }));
+            """)
         errors, events, words, reply = [], [], [], []
+        levels = []
         page.on("pageerror", lambda _: errors.append("browser"))
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token)
@@ -33,10 +42,17 @@ def run():
         page.locator("#chatModel").select_option(value=model)
         expect(page.locator("#models")).to_contain_text(model)
         expect(page.locator("#barge")).to_be_checked()
+        if short:
+            expect(page.locator("#endpoint")).to_have_value("460")
+        expect(page.locator("#setting-barge_ms")).to_have_value("180")
+        expect(page.locator("#setting-barge_threshold")).to_have_value("0.65")
+        expect(page.locator("#sync")).to_have_text("Applied")
 
         def receive(raw):
             msg = event(raw)
             kind = msg.get("type")
+            if kind == "level" and "playback_on" in events and "muted" not in events:
+                levels.append(msg["prob"])
             if kind == "silence":
                 events.append("muted")
             if kind == "error":
@@ -61,6 +77,19 @@ def run():
             "It passes through a forest and crosses a long bridge over the river.")
         page.locator("#sample").click()
         expect(page.locator("#playing")).to_be_visible(timeout=15000)
+        if short:
+            with ws.expect_event("framereceived", predicate=lambda raw:
+                                 event(raw).get("type") == "silence", timeout=5000):
+                page.locator("#mic").click()
+            expect(page.locator("#playing")).to_be_hidden()
+            expect(page.locator("#mic")).to_have_attribute("aria-pressed", "true")
+            assert not errors and max(levels, default=0) >= .65
+            assert events[:4] == ["playback_on", "mic_on", "muted", "playback_off"], events
+            page.locator("#stop").click()
+            browser.close()
+            print("Saved preset upgraded. A one-word interruption muted playback after",
+                  len(levels), "VAD frames with the mic still active.")
+            return
         with ws.expect_event("framereceived", predicate=lambda raw:
                              event(raw).get("type") == "answer_done" and event(raw).get("turn") == 2,
                              timeout=30000):
@@ -69,6 +98,7 @@ def run():
         expected = ["playback_on", "mic_on", "muted", "playback_off", "transcribed", "reply_audio"]
         assert [events.index(e) for e in expected] == sorted(events.index(e) for e in expected)
         assert "mic_off" not in events and events.count("mic_on") == 1
+        assert max(levels, default=0) >= .65
         assert len(words) == 1 and "france" in words[0] and "paris" in "".join(reply).lower()
         assert not errors
         expect(page.locator("#mic")).to_have_attribute("aria-pressed", "true")
@@ -78,4 +108,5 @@ def run():
 
 
 if __name__ == "__main__":
+    run(short=True)
     run()

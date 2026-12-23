@@ -93,14 +93,25 @@ struct Extra {
 impl Default for Extra {
     fn default() -> Self {
         Self {
-            barge_ms: 390,
-            barge_threshold: 0.86,
+            // Six 32 ms frames let a short "stop" cut off playback. Keep
+            // the confidence floor above idle speech to reject weak echoes.
+            barge_ms: 180,
+            barge_threshold: 0.65,
             min_chars: 2,
             partial_interval_ms: 80,
         }
     }
 }
 impl Tuning {
+    fn speech_gate(&self, during_playback: bool) -> Settings {
+        let mut gate = self.gate.clone();
+        if during_playback {
+            gate.onset_ms = self.extra.barge_ms;
+            gate.threshold = self.extra.barge_threshold;
+        }
+        gate
+    }
+
     fn valid(&self) -> bool {
         let e = &self.extra;
         self.gate.valid()
@@ -604,7 +615,7 @@ impl Session {
                     } else {
                         "Sharing on request."
                     };
-                    post(ws, json!({"type":"note","text":format!("{mode} Show Click points. Draw annotates a full display. Real input requires a separate opt-in for this share.")})).await?;
+                    post(ws, json!({"type":"note","text":format!("{mode} Pointing and input require an entire screen. Check the controls beside Stop sharing.")})).await?;
                 }
                 if !active && self.output.shared {
                     self.clear(ws).await?;
@@ -683,11 +694,7 @@ impl Session {
             let chunk = self.raw.drain(..2048).collect::<Vec<_>>();
             let p = self.vad.predict(&chunk).await?;
             post(ws, json!({"type":"level","prob":p})).await?;
-            let mut s = self.cfg.gate.clone();
-            if self.playing && self.asr.is_none() {
-                s.onset_ms = self.cfg.extra.barge_ms;
-                s.threshold = self.cfg.extra.barge_threshold
-            }
+            let s = self.cfg.speech_gate(self.playing && self.asr.is_none());
             let events = self.gate.feed(&upsample(&chunk), p, &s);
             let detected = Instant::now();
             for ev in events {
@@ -1066,4 +1073,31 @@ async fn main() -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod interruption_tests {
+    use super::*;
+
+    #[test]
+    fn default_playback_gate_accepts_short_speech_but_not_a_transient() {
+        let tuning = Tuning::default();
+        assert!(tuning.gate.barge && tuning.valid());
+        let settings = tuning.speech_gate(true);
+        assert!(settings.threshold > tuning.speech_gate(false).threshold);
+        let mut gate = Gate::default();
+        let voice = [1_000; 768];
+        let quiet = [0; 768];
+        assert!(gate.feed(&voice, 0.99, &settings).is_empty());
+        for _ in 0..8 {
+            assert!(gate.feed(&quiet, 0.99, &settings).is_empty());
+        }
+        for _ in 0..5 {
+            assert!(gate.feed(&voice, 0.73, &settings).is_empty());
+        }
+        assert_eq!(
+            gate.feed(&voice, 0.73, &settings).first(),
+            Some(&Event::Start)
+        );
+    }
 }

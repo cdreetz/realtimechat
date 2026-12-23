@@ -391,10 +391,12 @@ private final class DrawingSurface {
         return CGSize(width: w, height: h)
     }
 
-    func apply(_ payload: [String: Any]) -> Bool {
+    func apply(_ payload: [String: Any], displayID: CGDirectDisplayID) -> Bool {
         guard let size = Self.size(payload), let commands = payload["commands"] as? String,
-              NSScreen.screens.count == 1, let screen = NSScreen.screens.first else { return false }
-        let resize = surface?.size != size
+              let screen = NSScreen.screens.first(where: {
+                  ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+              }) else { return false }
+        let resize = surface?.size != size || panel?.frame != screen.frame
         var candidate = resize ? DrawingState() : state
         guard let steps = try? candidate.plan(commands, size: size) else { return false }
         // Keep drawing commands in order. A later call can complete a pending

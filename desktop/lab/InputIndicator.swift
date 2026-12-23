@@ -57,29 +57,67 @@ final class InputIndicator: NSPanel {
         return CGPoint(x: screen.minX + dx, y: screen.maxY - dy)
     }
 
-    func accept(_ line: Substring) {
+    // A shared screen can be downscaled or Retina. Match its proportions,
+    // never the window containing the browser. Ambiguous targets stay hidden.
+    static func displayFrame(_ size: Substring?, in frames: [CGRect]) -> CGRect? {
+        guard let size else { return frames.count == 1 ? frames.first : nil }
+        let pair = size.split(separator: "x", omittingEmptySubsequences: false)
+        guard pair.count == 2, let w = Int(pair[0]), let h = Int(pair[1]),
+              (1...32768).contains(w), (1...32768).contains(h) else { return nil }
+        let ratio = CGFloat(w) / CGFloat(h)
+        let matches = frames.filter {
+            !$0.isEmpty && abs(ratio / ($0.width / $0.height) - 1) < 0.01
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    // A pipe write alone cannot tell the browser whether the shared
+    // monitor was unique. Acknowledge only after ordering the real panel.
+    func mark(_ line: Substring) -> String {
+        dismissIndicator()
         let parts = line.split(separator: " ")
-        guard let op = parts.first, op != "hide", NSScreen.screens.count == 1,
-              let display = NSScreen.screens.first else { dismissIndicator(); return }
+        let scoped = parts.first == "screen"
+        let args = parts.dropFirst(scoped ? 2 : 0)
+        if args.first == "hide" { return "S" }
+        guard args.count == 3, args.first == "point" else { return "F" }
+        let size = scoped ? parts[1] : nil
+        guard Self.displayFrame(size, in: NSScreen.screens.map({ $0.frame })) != nil else { return "N" }
+        accept(line)
+        return isVisible && target != nil ? "S" : "F"
+    }
+
+    func accept(_ line: Substring) {
+        var parts = line.split(separator: " ")
+        var size: Substring?
+        if parts.first == "screen" {
+            guard parts.count >= 3 else { dismissIndicator(); return }
+            size = parts[1]
+            parts.removeFirst(2)
+        }
+        guard let op = parts.first, op != "hide",
+              let display = Self.displayFrame(size, in: NSScreen.screens.map({ $0.frame }))
+        else { dismissIndicator(); return }
         let wasHeld = held != nil
         if op == "up" {
             guard wasHeld, parts.count == 2, parts[1] == "all" || parts[1] == held else { return }
             held = nil
         } else {
-            guard ["click", "down", "move"].contains(op) else { return }
+            guard ["click", "down", "move", "point"].contains(op) else { return }
             let args = parts.dropFirst(op == "down" ? 2 : 1)
             if op == "down" {
                 guard parts.count >= 2, ["left", "right", "middle"].contains(parts[1]) else { return }
             }
-            if args.isEmpty && op != "move" {
-                target = NSEvent.mouseLocation
+            if args.isEmpty && (op == "down" || op == "click") {
+                let mouse = NSEvent.mouseLocation
+                guard display.contains(mouse) else { dismissIndicator(); return }
+                target = mouse
             } else {
                 guard args.count == 2, let x = Int(args.first!), let y = Int(args.last!),
                       (0...1000).contains(x), (0...1000).contains(y) else { return }
-                target = Self.position(x: x, y: y, in: display.frame)
+                target = Self.position(x: x, y: y, in: display)
             }
             if op == "down" { held = parts[1] }
-            if op == "click" { held = nil }
+            if op == "click" || op == "point" { held = nil }
         }
         guard let target else { return }
         NSObject.cancelPreviousPerformRequests(withTarget: self)
@@ -98,7 +136,7 @@ final class InputIndicator: NSPanel {
                 setFrameOrigin(origin)
             }
         }
-        let duration: TimeInterval = held != nil ? 5 : (op == "move" ? 1.15 : 0.75)
+        let duration: TimeInterval = held != nil ? 5 : (op == "point" ? 3 : (op == "move" ? 1.15 : 0.75))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ring.strokeColor = held != nil

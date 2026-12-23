@@ -71,6 +71,25 @@ class LauncherTests(unittest.TestCase):
         self.pointer.assert_called_once()
         self.assertEqual(self.stdout.getvalue(), "READY 48123\n" * 2)
 
+    def test_marker_confirmation_is_correlated_and_never_reopens_a_tab(self):
+        def browser(url):
+            panel = self.pointer.call_args.args[-1]
+            stamp = b"1234567890123456"
+            def respond(*args, **kwargs):
+                self.assertEqual(args, ("MARK", stamp.decode(), "screen 1280x720 point 100 200"))
+                self.writer.write(b"M0000000000000000S")
+                self.writer.write(b"M" + stamp[:7])
+                self.writer.write(stamp[7:] + b"N")
+            with patch("builtins.print", side_effect=respond):
+                self.assertEqual(panel(stamp, b"screen 1280x720 point 100 200"), b"multiple_displays")
+            self.assertEqual(panel.pending, {})
+            self.writer.close()
+
+        self.browser.side_effect = browser
+        with patch.dict(os.environ, RT_LAB_INDICATOR="2"):
+            open_lab(self.process, 48123, self.cleanup, self.reader)
+        self.browser.assert_called_once()
+
     def test_rechecks_tunnel_before_reopening(self):
         self.browser.side_effect = lambda _: self.writer.write(b"R")
         self.transport.require_tunnel.side_effect = [None, None, None, EOFError("Tunnel closed")]

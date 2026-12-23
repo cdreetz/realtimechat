@@ -11,7 +11,7 @@
   const waiting = new Map();
   let starting = false, micEpoch = 0, turnEpoch = 0, audio, allowAudio = true, playback = false, until = 0, tail;
   let image = "", queued = false, captureStream, imageEpoch = 0, capturing = false;
-  let tools = false, sharing, point, pendingMarker;
+  let tools = false, sharing, pendingMarker;
   let checkingClicks, postingClick, turnStartedAt;
   let checkingControls, postingAction, activeBatch;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
@@ -113,6 +113,10 @@
     refreshClicks();
     $("share").hidden = !tools || !!sharing || !display;
     $("share").disabled = !online || !!image || capturing;
+    const restore = rememberedInput();
+    $("share").textContent = restore === "controls" ? "Share + mouse & keyboard" :
+      restore === "clicks" ? "Share + clicks" : "Share view";
+    $("forgetInput").hidden = !restore || $("share").hidden;
     $("shareInfo").hidden = !tools || !display || !!sharing;
     $("eachTurnLabel").hidden = !captureSupported || !display || !!image || capturing;
     $("eachTurn").disabled = !online || !enabled("view_window");
@@ -420,7 +424,7 @@
         data.status === "fresh_screenshot_required" ? "Needs a new shared-screen capture" :
         data.status !== "ok" ? String(data.status).replaceAll("_"," ") :
         data.tool === "click" ? (result.input_posted ? "Mouse input posted" : "Unconfirmed") :
-        data.tool === "show_click" ? (result.surface === "desktop" ? "Sent to desktop" : "Chat preview only") :
+        data.tool === "show_click" ? "Sent to shared display" :
         data.tool === "view_window" ? "Captured" : data.tool === "draw" ? "Drawn" :
         data.tool === "release" ? "Released" : result.input_posted ? "Input posted" : "Done";
       if (data.tool === "action") {
@@ -630,12 +634,39 @@
   ];
   let timer, outputGain, slot = "A", initial, saved = {}, drafts = {}, pending = 0;
   const storageKey = id => "realtime.voice.lab.v1." + id;
+  // Only remember a successful choice, never a live grant or helper credentials.
+  // A fresh browser picker, live monitor and new Mac check are always required.
+  function inputPreference() {
+    try { return localStorage.getItem(storageKey("input")); }
+    catch { return "never"; }
+  }
+  function rememberedInput() {
+    const mode = inputPreference();
+    return mode === "controls" || mode === "clicks" ? mode : "";
+  }
+  function saveInput(session) {
+    if (session !== sharing || !session) return;
+    const mode = !$("rememberInput").checked ? "never" :
+      session.controls ? "controls" : session.armed ? "clicks" : "";
+    try { localStorage.setItem(storageKey("input"), mode); }
+    catch { notice("Browser storage is unavailable. Controls will apply only to this share."); }
+  }
+  function restoreTuning(data) {
+    // Old saved profiles could silently turn off microphone capture during replies.
+    // Respect explicit changes saved with this version, including disabling it.
+    if (!data || data.interruptionVersion === 2) return data;
+    const updated = {...data, barge:true};
+    if (updated.barge_ms === 390) updated.barge_ms = initial.barge_ms;
+    if (Math.abs(updated.barge_threshold - .86) < .00001) updated.barge_threshold = initial.barge_threshold;
+    return updated;
+  }
   function saveForReload() {
     drafts[slot] = snapshot();
     sessionStorage.setItem(storageKey("refresh"), JSON.stringify({slot,drafts,model:chatModel}));
   }
   function snapshot(local = true) {
     const out = {voice:$("voice").value, barge:$("barge").checked};
+    if (local) out.interruptionVersion = 2;
     controls.forEach(({input, browser}, key) => {
       if (local || !browser) out[key] = input.type === "checkbox" ? input.checked : +input.value;
     });
@@ -766,7 +797,7 @@
     apply({...msg.tuning, ...client});
     initial = snapshot();
     for (const id of ["A","B"]) {
-      try { saved[id] = JSON.parse(localStorage.getItem(storageKey(id))) || initial; }
+      try { saved[id] = restoreTuning(JSON.parse(localStorage.getItem(storageKey(id)))) || initial; }
       catch { saved[id] = initial; }
       drafts[id] ??= saved[id];
     }
@@ -779,7 +810,7 @@
             performance.getEntriesByType("navigation")[0]?.type === "reload") {
           resumeModel = pending.model;
           slot = pending.slot;
-          drafts = pending.drafts;
+          for (const name of ["A","B"]) drafts[name] = restoreTuning(pending.drafts?.[name]) || saved[name];
           for (const name of ["A","B"]) $("slot" + name).setAttribute("aria-pressed", String(slot === name));
           $("save").textContent = "Save " + slot;
         }
@@ -1018,8 +1049,6 @@
     pendingMarker?.(false);
     try { window.voiceLabPointer?.(); } catch {}
     if (!inspectingTrace) closeInspect();
-    point?.remove();
-    point = null;
   }
   function stopShare(keepTrace = false) {
     const old = sharing;
@@ -1032,16 +1061,18 @@
       track.onended = track.onmute = track.onunmute = null;
       track.stop();
     });
-    if (old.video) old.video.srcObject = null;
+    if (old.video) { old.video.onresize = null; old.video.srcObject = null; }
     if (old.active) {
       resetInbox();
       send({type:"share",active:false});
     }
     refresh();
   }
-  async function startShare() {
+  async function startShare(event) {
     if (!connected() || !tools || sharing || image || capturing) return;
     if (activeBatch) cancelAction();
+    const restore = event?.isTrusted ? rememberedInput() : "";
+    $("rememberInput").checked = inputPreference() !== "never";
     const session = sharing = {pending:new Map(),held:new Set()};
     $("shareStatus").textContent = "Choose a tab, window or screen…";
     notice();
@@ -1071,9 +1102,19 @@
       if (sharing !== session) return;
       session.eachTurn = captureSupported && client.eachTurn && enabled("view_window");
       if (track.readyState !== "live" || !send({type:"share",active:true,each_turn:session.eachTurn})) throw Error();
+      // Chrome's screen object describes the monitor containing this tab,
+      // which may be a different display from the one being shared.
+      if (surface === "screen" && window.screen?.isExtended !== false) {
+        session.screen = [video.videoWidth,video.videoHeight];
+      }
+      video.onresize = status;
       session.active = true;
       status();
       refresh();
+      if (restore && restore === rememberedInput() && !displayBlock(session)) {
+        if (restore === "controls") await setControls(session, true);
+        else await setClicks(session, true);
+      }
     } catch {
       if (sharing !== session) return;
       stopShare();
@@ -1088,7 +1129,7 @@
     tool_disabled:"Enable Click in Tools first.",
     sharing_not_enabled:"Waiting for a live share.",
     monitor_required:"Share your entire screen instead of a tab or window.",
-    multiple_displays:"Clicks require a single display.",
+    multiple_displays:"The Mac couldn’t uniquely identify the shared display. Choose a screen with a distinct aspect ratio.",
     display_changed:"The display changed. Share your entire screen again.",
     helper_unavailable:"Open ~/Applications/Open Voice Lab.app to connect Voice Lab Clicks.app.",
     old_launcher:"This tab uses the old Mac helper. Open ~/Applications/Open Voice Lab.app and use the new tab.",
@@ -1101,13 +1142,16 @@
     if (!connected() || !live(session)) return "sharing_not_enabled";
     if (session.track.getSettings?.().displaySurface !== "monitor") return "monitor_required";
     const screen = window.screen;
-    if (screen?.isExtended !== false) return "multiple_displays";
     const {videoWidth:w,videoHeight:h} = session.video;
+    if (session.screen) return screen?.isExtended === false || !w || !h ||
+      w !== session.screen[0] || h !== session.screen[1] ? "display_changed" : "";
+    if (screen?.isExtended !== false) return "display_changed";
     if (!(Math.abs((w/h) / (screen.width/screen.height) - 1) < .01)) return "display_changed";
     return "";
   }
   function clickBlock(session) {
     if (!enabled("click")) return "tool_disabled";
+    if (session?.screen) return controlsBlock(session);
     return displayBlock(session) || (typeof window.voiceLabClick !== "function" ||
       typeof window.voiceLabClickStatus !== "function" ? "helper_unavailable" : "");
   }
@@ -1130,9 +1174,10 @@
     const block = clickBlock(sharing);
     if (block && (sharing?.armed || checkingClicks)) disarmClicks();
     const armed = !!sharing?.armed;
-    $("allowClicks").disabled = !!block || !!checkingClicks || switching;
+    $("allowClicks").disabled = !!block || !!checkingClicks || !!checkingControls || switching;
     $("allowClicks").checked = armed;
-    const reason = clickHints[block || sharing?.clickError] || "Allow Voice Lab Clicks.app to click your Mac during this share.";
+    const reason = (sharing?.screen ? controlHints : clickHints)[block || sharing?.clickError] ||
+      "Choose clicks only, or allow mouse & keyboard for both.";
     const status = checkingClicks ? "Checking Mac access…" : armed ?
       "Clicks on · The agent can click your Mac without further prompts." : "Clicks off · " + reason;
     refreshControls();
@@ -1142,14 +1187,24 @@
   }
   async function toggleClicks(event) {
     const session = sharing;
-    const allow = event.isTrusted && event.target.checked && !event.target.disabled;
-    if (!allow) cancelAction();
+    if (!session || !event.isTrusted || event.target.disabled) return refreshClicks();
+    await setClicks(session,event.target.checked);
+    saveInput(session);
+  }
+  async function setClicks(session,allow) {
+    if (session.screen && session.controls) disarmControls();
+    if (!allow) cancelAction(!!session.screen);
     disarmClicks();
     if (!allow || clickBlock(session)) return refreshClicks();
     const check = checkingClicks = new AbortController();
     refreshClicks();
     let status;
-    try { status = await window.voiceLabClickStatus(check.signal); }
+    try {
+      if (session.cleanup) await session.cleanup;
+      if (check !== checkingClicks) return;
+      status = session.screen ? await window.voiceLabControlsStatus(check.signal,session.screen) :
+        await window.voiceLabClickStatus(check.signal);
+    }
     catch { status = "helper_unavailable"; }
     if (check !== checkingClicks) return;
     checkingClicks = null;
@@ -1176,8 +1231,7 @@
     const still = markerFrames.get(frame_id);
     if (!still || still.turn !== activeTurn || still.session !== session || still.armed !== session.armed ||
         session.latest !== frame_id || performance.now() - still.at > 12000) return reply("fresh_screenshot_required");
-    if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
-        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) {
+    if (frameResized(still)) {
       disarmClicks("display_changed");
       refreshClicks();
       return reply("display_changed");
@@ -1204,7 +1258,11 @@
       }
     }
     let status;
-    try { status = await window.voiceLabClick(x,y,request.signal); }
+    try {
+      status = session.screen ?
+        await window.voiceLabAction({op:"click",x,y,button:"left"},request.signal,session.screen) :
+        await window.voiceLabClick(x,y,request.signal);
+    }
     catch { status = "click_failed"; }
     if (request !== postingClick) return reply("click_cancelled");
     postingClick = null;
@@ -1218,7 +1276,6 @@
   // grant gets a new identity so that earlier captures cannot authorize input.
   const controlHints = {
     ...clickHints,
-    multiple_displays:"Mouse and keyboard control require a single display.",
     tool_disabled:"Enable an input tool and View Window in Tools first.",
     helper_unavailable:"Open ~/Applications/Open Voice Lab.app to connect Voice Lab Controls.app.",
     accessibility_denied:"In Device Control and Data Access, add ~/Applications/Voice Lab Controls.app and turn it on. Then check Allow mouse & keyboard again.",
@@ -1246,11 +1303,12 @@
     session.keyboardFrame = null;
     const held = session.held.size || pending?.mayHold;
     session.held.clear();
-    if (!held && !(reset && (session.controls || session.drawing || pending || checkingControls))) return;
+    if (!held && !(reset && (session.controls || session.drawing || pending || checkingControls ||
+        (session.screen && (session.armed || checkingClicks))))) return;
     // A cancelled down event may already have been posted on the Mac. Send
     // an independent release even if the original request was aborted.
     const op = reset ? "reset" : "release";
-    const cleanup = session.cleanup = window.voiceLabAction({op}).catch(() => "input_failed");
+    const cleanup = session.cleanup = window.voiceLabAction({op},undefined,session.screen).catch(() => "input_failed");
     cleanup.then(status => {
       if (session.cleanup !== cleanup) return;
       session.cleanup = null;
@@ -1280,7 +1338,7 @@
              (postingAction && postingAction.tool !== "release" && !enabled(postingAction.tool)) ||
              (session && [...session.held].some(name => !enabled(name.startsWith("key:") ? "hold" : "drag")))) cancelAction();
     const armed = !!session?.controls;
-    $("allowControls").disabled = !!block || !!checkingControls || switching;
+    $("allowControls").disabled = !!block || !!checkingControls || !!checkingClicks || switching;
     $("allowControls").checked = armed;
     $("clearDrawing").hidden = !session?.drawing;
     const hint = controlHints[block || session?.controlsError];
@@ -1292,7 +1350,12 @@
   }
   async function toggleControls(event) {
     const session = sharing;
-    const allow = event.isTrusted && event.target.checked && !event.target.disabled;
+    if (!session || !event.isTrusted || event.target.disabled) return refreshClicks();
+    await setControls(session,event.target.checked);
+    saveInput(session);
+  }
+  async function setControls(session,allow) {
+    if (session.screen && allow && session.armed) disarmClicks();
     if (!allow || controlsBlock(session)) {
       disarmControls();
       refreshClicks();
@@ -1305,7 +1368,7 @@
     try {
       if (session.cleanup) await session.cleanup;
       if (check !== checkingControls) return;
-      status = await window.voiceLabControlsStatus(check.signal);
+      status = await window.voiceLabControlsStatus(check.signal,session.screen);
     } catch { status = "helper_unavailable"; }
     if (check !== checkingControls) return;
     checkingControls = null;
@@ -1321,7 +1384,7 @@
     const request = postingAction = new AbortController();
     request.tool = "draw";
     try {
-      const status = await window.voiceLabAction({op:"draw",commands:"clear",...session.drawing},request.signal);
+      const status = await window.voiceLabAction({op:"draw",commands:"clear",...session.drawing},request.signal,session.screen);
       if (request !== postingAction) return;
       if (status !== "drawn") throw Error();
       session.drawing = null;
@@ -1378,8 +1441,7 @@
         (legacy ? still.armed !== session.armed : !drawing && still.controls !== session.controls)) {
       return "fresh_screenshot_required";
     }
-    if (still.width !== session.video.videoWidth || still.height !== session.video.videoHeight ||
-        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height) return "display_changed";
+    if (frameResized(still)) return "display_changed";
     return "";
   }
   async function action({id,tool,frame_id,args}, resultType = "action_result", batch) {
@@ -1437,7 +1499,7 @@
         session.drawing = still.picture;
       }
       if (!drawing && !releasing) session.holdUntil = performance.now() + 4500;
-      status = await window.voiceLabAction(payload,request.signal);
+      status = await window.voiceLabAction(payload,request.signal,session.screen);
     } catch { status = drawing ? "draw_failed" : "input_failed"; }
     if (request !== postingAction) return reply("click_cancelled");
     postingAction = null;
@@ -1602,17 +1664,18 @@
   }
   // Compare the target patch locally, without sending another screenshot.
   // A mismatch can veto input. A match never authorizes it.
+  function frameResized(still) {
+    const {video,screen} = still.session;
+    return video.videoWidth !== still.width || video.videoHeight !== still.height ||
+      (!screen && (still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height));
+  }
   function targetBlock(still, img, x, y) {
     if (!still.session) return "image_only";
     if (!live(still.session)) return "share_ended";
-    const {track,video} = still.session;
-    if (track.getSettings?.().displaySurface !== "monitor") return "monitor_required";
-    if (window.screen?.isExtended !== false) return "multiple_displays";
-    if (video.videoWidth !== still.width || video.videoHeight !== still.height ||
-        still.screenWidth !== window.screen.width || still.screenHeight !== window.screen.height ||
-        !(Math.abs((still.width / still.height) / (still.screenWidth / still.screenHeight) - 1) < .01)) {
-      return "display_changed";
-    }
+    const {video} = still.session;
+    const block = displayBlock(still.session);
+    if (block) return block;
+    if (frameResized(still)) return "display_changed";
     const w = img.naturalWidth, h = img.naturalHeight;
     const cx = Math.min(w-1,Math.floor(w*x/1000)), cy = Math.min(h-1,Math.floor(h*y/1000));
     const radius = Math.max(8, Math.min(48, Math.round(22*w/still.screenWidth)));
@@ -1642,11 +1705,11 @@
     }
     return total > 13*canvas.width*canvas.height || changed > .08*center ? "target_changed" : "";
   }
-  const previewReasons = {
+  const markerReasons = {
     image_only:"Attached image",
     share_ended:"Share ended",
     monitor_required:"A tab or window is shared",
-    multiple_displays:"One display required",
+    multiple_displays:"The display could not be identified",
     display_changed:"Display changed",
     target_changed:"The area has changed since capture",
     comparison_failed:"Couldn’t check the current view",
@@ -1654,76 +1717,37 @@
     helper_timeout:"Mac helper timed out",
     helper_unconfirmed:"Mac helper did not confirm the request"
   };
-  function showClick({id,frame_id,x,y,label,tool = "show_click"}) {
+  async function showClick({id,frame_id,x,y,tool = "show_click"}) {
     clearPoint();
-    const done = pendingMarker = (ok, surface, reason) => {
+    const done = pendingMarker = (ok, reason) => {
       if (pendingMarker !== done) return;
       pendingMarker = null;
-      if (Number.isSafeInteger(id)) send({type:"marker_result",id,ok,surface,reason});
+      if (reason) notice("No desktop marker. " + markerReasons[reason],true);
+      if (Number.isSafeInteger(id)) send({type:"marker_result",id,ok,surface:ok ? "desktop" : undefined,reason});
     };
     trimMarkerFrames();
     const still = markerFrames.get(frame_id);
     if (!still || activeTurn == null || tool !== "show_click" || !enabled(tool) ||
-        ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return done(false);
-    const card = point = document.createElement("figure");
-    card.className = "point-preview";
-    card.dataset.frameId = String(frame_id);
-    const photo = document.createElement("div");
-    photo.className = "point-photo";
-    const img = document.createElement("img");
-    img.alt = "Frozen view with a location marked by the agent";
-    const ring = document.createElement("span");
-    ring.className = "point-ring";
-    ring.style.left = x / 10 + "%";
-    ring.style.top = y / 10 + "%";
-    photo.append(img,ring);
-    const caption = document.createElement("figcaption");
-    caption.className = "row";
-    const name = document.createElement("span");
-    name.className = "point-label";
-    name.textContent = typeof label === "string" && label.trim() ? label.slice(0,200) : "Suggested location";
-    const inspect = document.createElement("button");
-    inspect.className = "inspect slim";
-    inspect.textContent = "Inspect";
-    inspect.onclick = () => {
-      $("inspectLabel").textContent = name.textContent;
-      $("inspectPhoto").replaceChildren(photo.cloneNode(true));
-      $("inspectView").showModal();
-    };
-    const dismiss = document.createElement("button");
-    dismiss.className = "dismiss slim";
-    dismiss.textContent = "Dismiss";
-    dismiss.onclick = clearPoint;
-    caption.append(name,inspect,dismiss);
-    const status = document.createElement("small");
-    status.className = "hint point-status";
-    status.setAttribute("role","status");
-    card.append(photo,caption,status);
-    img.onload = async () => {
-      if (point !== card) return;
-      if (!enabled(tool) || markerFrames.get(frame_id) !== still) return clearPoint();
-      let reason;
-      try { reason = targetBlock(still,img,x,y) ||
-        (typeof window.voiceLabPointer === "function" ? "" : "helper_unavailable"); }
-      catch { reason = "comparison_failed"; }
-      $("blank").hidden = true;
-      $("chat").append(card);
-      status.textContent = "Requesting Mac marker…";
-      $("chat").scrollTop = $("chat").scrollHeight;
-      if (!reason) {
-        try {
-          const ack = await window.voiceLabPointer(x,y);
-          if (ack !== "sent") reason = Object.hasOwn(previewReasons,ack) ? ack : "helper_unconfirmed";
-        } catch { reason = "helper_unavailable"; }
-        if (point !== card || pendingMarker !== done) return;
-        if (!enabled(tool) || !live(still.session)) return clearPoint();
-      }
-      card.dataset.surface = reason ? "preview" : "desktop";
-      status.textContent = reason ? "Preview only · " + previewReasons[reason] : "Marker sent to Mac · No click";
-      done(true,card.dataset.surface,reason || undefined);
-    };
-    img.onerror = () => { if (point === card) clearPoint(); };
-    img.src = "data:image/jpeg;base64," + still.jpeg;
+        ![x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return done(false,"comparison_failed");
+    // Check the reference pixels in memory. Never present a marked screenshot as a pointer.
+    let reason;
+    try {
+      const img = new Image();
+      img.src = "data:image/jpeg;base64," + still.jpeg;
+      await img.decode();
+      if (pendingMarker !== done) return;
+      if (!enabled(tool) || markerFrames.get(frame_id) !== still) return done(false,"share_ended");
+      reason = targetBlock(still,img,x,y);
+    } catch { reason = "comparison_failed"; }
+    if (reason) return done(false,reason);
+    if (typeof window.voiceLabPointer !== "function") return done(false,"helper_unavailable");
+    try {
+      const ack = await window.voiceLabPointer(x,y,still.session.screen);
+      if (pendingMarker !== done) return;
+      if (!enabled(tool) || !live(still.session)) return clearPoint();
+      if (ack !== "sent") return done(false,Object.hasOwn(markerReasons,ack) ? ack : "helper_unconfirmed");
+      done(true);
+    } catch { done(false,"helper_unavailable"); }
   }
   async function capture() {
     if (!connected() || sharing || image || capturing) return;
@@ -2049,6 +2073,16 @@
     };
     $("capture").onclick = capture;
     $("share").onclick = startShare;
+    $("rememberInput").onchange = event => {
+      if (event.isTrusted) saveInput(sharing);
+    };
+    $("forgetInput").onclick = () => {
+      try { localStorage.setItem(storageKey("input"), "never"); } catch {}
+      refresh();
+    };
+    window.addEventListener("storage", event => {
+      if (event.key === storageKey("input")) refresh();
+    });
     $("allowClicks").onchange = toggleClicks;
     $("allowControls").onchange = toggleControls;
     $("clearDrawing").onclick = clearDrawing;

@@ -60,14 +60,18 @@ def run():
             page.screenshot(path="/tmp/voice-point.png")
         assert page.evaluate("syntheticDisplay.clicks") == coords
         assert results[-1]["tool"] == "show_click" and results[-1]["status"] == "ok"
-        expect(page.locator(".point-ring")).to_be_visible()
+        expect(page.locator(".point-preview, .point-ring, .receipt[data-tool=show_click] img")).to_have_count(0)
         assert results[-1]["result"]["surface"] == "desktop"
         marks = page.evaluate("syntheticDisplay.marks")
         assert len(marks) == 1 and abs(marks[0][0]-200)<125 and abs(marks[0][1]-250)<90
         expect(page.locator(".receipt")).to_have_count(len(results))
-        expect(page.locator(".receipt[data-tool=show_click]")).to_contain_text("Sent to desktop")
+        expect(page.locator(".receipt[data-tool=show_click]")).to_contain_text("Sent to shared display")
         expect(page.locator("#chat .trace:visible")).to_have_count(0)
-        expect(page.locator("#chat .receipt img")).to_have_count(1)
+        # A model may refresh its view after clicking. Every view must have
+        # its own frame, and no other receipt may display a screenshot.
+        captures = sum(r["tool"] == "view_window" for r in results)
+        expect(page.locator("#chat .receipt[data-tool=view_window] img")).to_have_count(captures)
+        expect(page.locator("#chat .receipt:not([data-tool=view_window]) img")).to_have_count(0)
         page.locator("#traceMode").click()
         calls = page.locator("#chat .trace[data-kind=tool_call]")
         receipts = page.locator("#chat .trace[data-kind=tool_result]")

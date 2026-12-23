@@ -5,14 +5,59 @@ import AppKit
 private let helperID = "com.cdreetz.VoiceLabControls"
 private func clockMicros() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000_000) }
 
-private func singleDisplay() -> Bool {
-    var n: UInt32 = 0
-    return CGGetActiveDisplayList(0, nil, &n) == .success && n == 1
+private func permission() -> String {
+    CGPreflightPostEventAccess() ? "ready" : "accessibility_denied"
 }
 
-private func permission() -> String {
-    guard singleDisplay() else { return "multiple_displays" }
-    return CGPreflightPostEventAccess() ? "ready" : "accessibility_denied"
+// CoreGraphics positions are already in global screen coordinates. In a
+// scaled or rotated layout, the browser frame and Quartz bounds can have
+// different pixel sizes but must have the same aspect ratio.
+private struct Display: Equatable {
+    let id: CGDirectDisplayID
+    let bounds: CGRect
+
+    static func active() -> [Display] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        var actual: UInt32 = 0
+        guard CGGetActiveDisplayList(count, &ids, &actual) == .success, actual == count else { return [] }
+        let screens = ids.map { Display(id: $0, bounds: CGDisplayBounds($0)) }
+        return screens.contains { $0.bounds.isEmpty } ? [] : screens
+    }
+}
+
+private enum Capture: Equatable {
+    case single
+    case scoped(Int, Int)
+
+    init?(_ dimensions: Substring) {
+        let parts = dimensions.split(separator: "x", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ part in
+            (1...5).contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) }
+        }), let w = Int(parts[0]), let h = Int(parts[1]), Self.valid(w, h) else { return nil }
+        self = .scoped(w, h)
+    }
+
+    init?(json: Any?) {
+        guard let json else { self = .single; return }
+        guard let values = json as? [NSNumber], values.count == 2,
+              values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }),
+              let w = Int(exactly: values[0].doubleValue),
+              let h = Int(exactly: values[1].doubleValue), Self.valid(w, h) else { return nil }
+        self = .scoped(w, h)
+    }
+
+    private static func valid(_ width: Int, _ height: Int) -> Bool {
+        (1...32768).contains(width) && (1...32768).contains(height)
+    }
+
+    func matches(_ displays: [Display]) -> [Display] {
+        guard case let .scoped(w, h) = self else { return displays }
+        return displays.filter {
+            abs((CGFloat(w) / CGFloat(h)) / ($0.bounds.width / $0.bounds.height) - 1) < 0.01
+        }
+    }
 }
 
 private enum Button: String, CaseIterable {
@@ -151,11 +196,11 @@ private final class Controls: NSObject {
     private let send: (CGEvent) -> Void
     private let canPost: () -> String
     private let busy: () -> Bool
-    private let display: () -> CGRect
+    private let displays: () -> [Display]
     private let cursor: () -> CGPoint?
     private let clock: () -> Int64
     private var last: Int64 = 0
-    private var armed = false
+    private var grant: (capture: Capture, display: Display)?
     private var keys: [(key: Key, up: CGEvent)] = []
     private var drag: (button: Button, up: CGEvent)?
     private var watchdog: Task<Void, Never>?
@@ -166,13 +211,13 @@ private final class Controls: NSObject {
          busy: @escaping () -> Bool = {
              Button.allCases.contains { CGEventSource.buttonState(.combinedSessionState, button: $0.events.button) }
          },
-         display: @escaping () -> CGRect = { CGDisplayBounds(CGMainDisplayID()) },
+         displays: @escaping () -> [Display] = Display.active,
          cursor: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
          clock: @escaping () -> Int64 = clockMicros) {
         self.send = send
         self.canPost = canPost
         self.busy = busy
-        self.display = display
+        self.displays = displays
         self.cursor = cursor
         self.clock = clock
     }
@@ -201,7 +246,7 @@ private final class Controls: NSObject {
     }
 
     @objc func reset() {
-        armed = false
+        grant = nil
         release()
         overlay?.clear()
         overlay = nil
@@ -253,8 +298,7 @@ private final class Controls: NSObject {
 
     private func fresh(_ stamp: Int64) -> Bool { (-1000...300_000).contains(clock() - stamp) }
 
-    private func perform(_ action: Action, _ stamp: Int64) -> String {
-        let bounds = display()
+    private func perform(_ action: Action, _ stamp: Int64, in bounds: CGRect) -> String {
         guard !bounds.isEmpty else { return "input_failed" }
         switch action {
         case .move(let p):
@@ -267,18 +311,20 @@ private final class Controls: NSObject {
             send(event)
         case let .drag(b, p), let .click(b, p):
             guard drag == nil, !busy() else { return "input_busy" }
-            guard let target = p?.inDisplay(bounds) ?? cursor(),
-                  let down = mouse(b.events.down, target, b), let up = mouse(b.events.up, target, b)
+            guard let target = p?.inDisplay(bounds) ?? cursor(), bounds.contains(target) else { return "input_busy" }
+            guard let down = mouse(b.events.down, target, b), let up = mouse(b.events.up, target, b)
             else { return "input_failed" }
             guard fresh(stamp) else { return "click_expired" }
             send(down)
             if case .drag = action { drag = (b, up) } else { send(up) }
         case let .scroll(y, x):
+            guard let location = cursor(), bounds.contains(location) else { return "input_busy" }
             // CoreGraphics uses left-positive wheel2. The tool uses right-positive dx.
             guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                       wheel1: Int32(y), wheel2: -Int32(x), wheel3: 0)
             else { return "input_failed" }
             event.flags = flags
+            event.location = location
             guard fresh(stamp) else { return "click_expired" }
             send(event)
         case .press(let k), .hold(let k):
@@ -311,23 +357,32 @@ private final class Controls: NSObject {
     private func accept(_ fields: [Substring], _ stamp: Int64) -> String {
         if fields[0] == "status", fields.count == 2 {
             let access = canPost()
-            if access != "ready" { armed = false; release() }
+            if access != "ready" { reset() }
             return access
         }
 
-        if fields[0] == "authorize", fields.count == 2 {
+        if fields[0] == "authorize" {
             guard stamp > last, fresh(stamp) else { return "click_expired" }
             last = stamp
+            grant = nil
             release()
+            guard let capture = fields.count == 2 ? Capture.single : Capture(fields[2]) else {
+                return "invalid_arguments"
+            }
+            let matches = capture.matches(displays())
+            guard matches.count == 1 else { return matches.isEmpty ? "display_changed" : "multiple_displays" }
             let access = canPost()
-            armed = access == "ready"
+            if access == "ready" { grant = (capture, matches[0]) }
             return access
         }
 
         guard fields[0] == "action", fields.count == 3, fields[2].utf8.count <= 87384,
               let bytes = Data(base64Encoded: String(fields[2])), bytes.count <= 65536,
-              let args = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              let action = Action(args) else { return "invalid_arguments" }
+              var args = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            return "invalid_arguments"
+        }
+        let screen = args.removeValue(forKey: "_screen")
+        guard let action = Action(args) else { return "invalid_arguments" }
         // Cleanup is never contingent on a still-valid grant or request age.
         switch action {
         case .reset:
@@ -342,15 +397,27 @@ private final class Controls: NSObject {
         }
         guard stamp > last, fresh(stamp) else { return "click_expired" }
         last = stamp
-        if case .draw(let payload) = action {
-            guard singleDisplay() else { reset(); return "multiple_displays" }
-            if overlay == nil { overlay = DrawingOverlay() }
-            return overlay?.apply(payload) == true ? "drawn" : "draw_failed"
+        guard let capture = Capture(json: screen) else { return "invalid_arguments" }
+        let matches = capture.matches(displays())
+        guard matches.count == 1 else {
+            reset()
+            return matches.isEmpty ? "display_changed" : "multiple_displays"
         }
-        guard armed else { return "accessibility_denied" }
+        let display = matches[0]
+        // The share's dimensions, display ID and geometry must stay pinned.
+        // A replacement display can have the same size but a different ID.
+        if let grant, grant.capture != capture || grant.display != display {
+            reset()
+            return "display_changed"
+        }
+        if case .draw(let payload) = action {
+            if overlay == nil { overlay = DrawingOverlay() }
+            return overlay?.apply(payload, displayID: display.id) == true ? "drawn" : "draw_failed"
+        }
+        guard grant != nil else { return "accessibility_denied" }
         let access = canPost()
-        guard access == "ready" else { armed = false; release(); return access }
-        let state = perform(action, stamp)
+        guard access == "ready" else { reset(); return access }
+        let state = perform(action, stamp, in: display.bounds)
         if state != "posted" { release() }
         return state
     }
@@ -378,6 +445,17 @@ private enum VoiceLabControls {
             return
         }
         if args == ["--check-access"] { print(permission()); return }
+        if args == ["--check-displays"] {
+            let displays = Display.active()
+            guard !displays.isEmpty else { print("No active displays"); exit(1) }
+            for display in displays {
+                let frame = display.bounds
+                let capture = Capture.scoped(Int(frame.width), Int(frame.height))
+                let matches = capture.matches(displays)
+                print("Display \(display.id) bounds \(frame) matches \(matches.count)")
+            }
+            return
+        }
         guard args == ["--bridge"], Bundle.main.bundleIdentifier == helperID,
               isatty(STDIN_FILENO) == 0, isatty(STDOUT_FILENO) == 0 else { exit(2) }
 
@@ -417,8 +495,9 @@ private enum VoiceLabControls {
         var grant = "ready"
         var busy = false
         let now: Int64 = 1_700_000_000_000_000
+        var screens = [Display(id: 1, bounds: CGRect(x: -200, y: 50, width: 1000, height: 800))]
         let controls = Controls(send: { events.append($0) }, canPost: { grant }, busy: { busy },
-                                display: { CGRect(x: -200, y: 50, width: 1000, height: 800) },
+                                displays: { screens },
                                 cursor: { CGPoint(x: 32, y: 64) }, clock: { now })
         var stamp = now
         func line(_ args: [String: Any]) -> String {
@@ -507,6 +586,58 @@ private enum VoiceLabControls {
         check(["op":"reset"],"released")
         grant = "ready"
         check(["op":"click"],"accessibility_denied")
+        events.removeAll()
+        func authorize(_ dimensions: String, _ expected: String) {
+            stamp += 1
+            let suffix = dimensions.isEmpty ? "" : " " + dimensions
+            let result = controls.process("authorize \(stamp)\(suffix)")
+            precondition(result == "\(stamp) \(expected)", "\(dimensions) received \(result)")
+        }
+        let portrait = Display(id: 2, bounds: CGRect(x: -1080, y: -150, width: 1080, height: 1920))
+        let landscape = Display(id: 3, bounds: CGRect(x: 1512, y: 0, width: 1920, height: 1080))
+        let builtIn = Display(id: 4, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982))
+        screens = [builtIn, portrait, landscape]
+        precondition(controls.process("status \(stamp)") == "\(stamp) ready")
+        authorize("", "multiple_displays")
+        for bad in ["x", "+42x55", "42x-55", "1280x720x", "1000x0", "32769x1920"] {
+            authorize(bad, "invalid_arguments")
+        }
+        authorize("800x600", "display_changed")
+        authorize("2160x3840", "ready")
+        let tall = [2160,3840]
+        check(["op":"move","x":500,"y":500,"_screen":tall])
+        precondition(events.count == 1 && events[0].location == CGPoint(x:-540, y:810))
+        events.removeAll()
+        check(["op":"click","_screen":tall], "input_busy")
+        check(["op":"drag","_screen":tall], "input_busy")
+        check(["op":"scroll","dy":90,"_screen":tall], "input_busy")
+        check(["op":"click","x":0,"y":0,"_screen":[true,1]], "invalid_arguments")
+        check(["op":"click","x":0,"y":0,"_screen":[2160.1,3840]], "invalid_arguments")
+        check(["op":"click","x":0,"y":0,"_screen":[1080,1920]], "display_changed")
+        precondition(events.isEmpty)
+        check(["op":"move","x":0,"y":0,"_screen":tall], "accessibility_denied")
+        authorize("2160x3840", "ready")
+        check(["op":"drag","x":0,"y":0,"_screen":tall])
+        check(["op":"move","x":1000,"y":1000,"_screen":tall])
+        check(["op":"release"], "released")
+        precondition(events.map(\.type) == [.leftMouseDown,.leftMouseDragged,.leftMouseUp])
+        precondition(events[0].location == CGPoint(x:-1080, y:-150))
+        precondition(events[2].location == CGPoint(x:-1, y:1769))
+        events.removeAll()
+        screens[1] = Display(id: 5, bounds: portrait.bounds)
+        check(["op":"press","key":"a","_screen":tall], "display_changed")
+        authorize("3840x2160", "ready")
+        check(["op":"click","x":500,"y":500,"_screen":[3840,2160]])
+        precondition(events.count == 2 && events[0].location == CGPoint(x:2472, y:540))
+        events.removeAll()
+        screens[2] = Display(id: 3, bounds: landscape.bounds.offsetBy(dx: 20, dy: 10))
+        check(["op":"move","x":0,"y":0,"_screen":[3840,2160]], "display_changed")
+        screens.append(Display(id: 6, bounds: CGRect(x: 3500, y: 0, width: 1280, height: 720)))
+        authorize("1920x1080", "multiple_displays")
+        authorize("1512x982", "ready")
+        check(["op":"click","x":50,"y":50], "multiple_displays")
+        precondition(events.isEmpty)
+        print("Three-display mapping passed rotation, Retina scaling, origin offsets, missing scope, ambiguous display, replacement and cursor bounds checks.")
         print("Controls passed wire, permission, replay, button, drag, scroll, chord, Unicode and cleanup checks.")
     }
 }

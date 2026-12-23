@@ -6,6 +6,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import secrets
 import select
@@ -31,6 +32,17 @@ CLICK_APP = Path.home() / "Applications/Voice Lab Clicks.app"
 
 CONTROLS_APP = CLICK_APP.with_name("Voice Lab Controls.app")
 INPUT_OPS = {"move", "click", "drag", "scroll", "press", "hold", "text", "release", "draw", "reset"}
+DIMENSIONS = re.compile(rb"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})")
+
+
+def valid_size(size):
+    return (isinstance(size, (tuple, list)) and len(size) == 2 and
+            all(type(value) is int and 1 <= value <= 32768 for value in size))
+
+
+def valid_dimensions(raw):
+    size = DIMENSIONS.fullmatch(raw)
+    return size is not None and valid_size(tuple(map(int, size.groups())))
 
 
 def payload_data(payload):
@@ -46,18 +58,24 @@ def payload_data(payload):
 
 
 def indicator_event(action, status):
-    """Only mouse locations and button state may enter the menu app's pipe."""
+    """Only display dimensions, mouse locations and button state enter the menu pipe."""
+    prefix = ""
+    if "_screen" in action:
+        size = action["_screen"]
+        if not valid_size(size):
+            return None
+        prefix = f"screen {size[0]}x{size[1]} "
     op = action.get("op")
     if "button" in action and action["button"] not in ("left", "right", "middle"):
         return None
     if status == b"released":
         if op == "reset":
-            return "hide"
+            return prefix + "hide"
         if op == "release" and "key" not in action:
-            return "up " + action.get("button", "all")
+            return prefix + "up " + action.get("button", "all")
     if status != b"posted" or op not in ("click", "drag", "move"):
         return None
-    event = "down " + action.get("button", "left") if op == "drag" else op
+    event = prefix + ("down " + action.get("button", "left") if op == "drag" else op)
     if "x" not in action and "y" not in action:
         return event if op != "move" else None
     x, y = action.get("x"), action.get("y")
@@ -108,21 +126,34 @@ class MarkerHandler(BaseHTTPRequestHandler):
                 or self.headers.get("Host") != f"{HOST}:{server.server_port}"
                 or self.headers.get_content_type() != "text/plain"
                 or "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1
-                or not re.fullmatch("[0-9]{1,5}", length) or int(length) > (87500 if controls else 99)):
+                or not re.fullmatch("[0-9]{1,5}", length) or int(length) > (87500 if controls else 128)):
             return self.send_error(403)
         body = self.rfile.read(int(length))
         match = re.fullmatch(rb"([a-f0-9]{64}) ([0-9]{16}) ([^\r\n]+)", body)
         if len(body) != int(length) or not match or not secrets.compare_digest(match[1], server.key):
             return self.send_error(403)
         command = match[3]
+        scope = b""
+        scoped_marker = self.path == "/mark" and command.startswith(b"screen ")
         cleanup = False
         action = {}
         if controls:
+            if command.startswith(b"authorize "):
+                command, _, scope = command.partition(b" ")
+                if not valid_dimensions(scope):
+                    return self.send_error(403)
             if command not in (b"authorize", b"status"):
                 action = payload_data(command)
                 if action is None:
                     return self.send_error(403)
                 cleanup = action["op"] in ("release", "reset")
+                if not cleanup and "_screen" in action and not valid_size(action["_screen"]):
+                    return self.send_error(403)
+        elif scoped_marker:
+            size, _, marker = command[7:].partition(b" ")
+            if not valid_dimensions(size) or not re.fullmatch(
+                    rb"hide|point (?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000)", marker):
+                return self.send_error(403)
         elif not ((self.path == "/mark" and command == b"hide") or
                   (self.path == "/click" and command in (b"status", b"authorize")) or
                   re.fullmatch(rb"(?:[0-9]{1,3}|1000) (?:[0-9]{1,3}|1000)", command)):
@@ -135,7 +166,8 @@ class MarkerHandler(BaseHTTPRequestHandler):
         stamp = int(match[2])
         age = time.time_ns() // 1000 - stamp
         native = self.path != "/mark"
-        helper = server.controls if controls else server.clicks
+        panel = self.path == "/mark" and server.panel is not None
+        helper = server.markers if scoped_marker or panel else server.controls if controls else server.clicks
         if helper is None:
             return self.reply(b"helper_unavailable")
         # Stop can queue behind an input whose receipt timed out. Still release
@@ -143,6 +175,23 @@ class MarkerHandler(BaseHTTPRequestHandler):
         if stamp <= helper.last or age < -1000 or (age > 300_000 and not cleanup):
             return self.reply(b"click_expired")
         helper.last = stamp
+        if panel:
+            if not scoped_marker and command != b"hide":
+                command = b"point " + command
+            try:
+                return self.reply(server.panel(match[2], command))
+            except OSError:
+                return self.reply(b"helper_unavailable")
+        if scoped_marker:
+            # A passive screen marker never enters either input helper.
+            if server.indicator:
+                try:
+                    server.indicator(command.decode("ascii"))
+                except OSError:
+                    server.indicator = None
+                else:
+                    return self.reply(b"")
+            return self.reply(b"helper_unavailable")
         stamp_out = match[2]
         if native and not cleanup:
             if select.select([self.connection], [], [], 0)[0]:
@@ -158,8 +207,10 @@ class MarkerHandler(BaseHTTPRequestHandler):
                     return self.reply(b"click_cancelled")
                 stamp_out = str(time.time_ns() // 1000).encode()
             if native:
-                command = (command + b" " + stamp_out if command in (b"status", b"authorize")
-                           else (b"action " if controls else b"click ") + stamp_out + b" " + command)
+                if command in (b"status", b"authorize"):
+                    command += b" " + stamp_out + (b" " + scope if scope else b"")
+                else:
+                    command = (b"action " if controls else b"click ") + stamp_out + b" " + command
             write_line(helper.sink, command + b"\n")
             if not native:
                 return self.reply(b"")
@@ -167,7 +218,7 @@ class MarkerHandler(BaseHTTPRequestHandler):
             if select.select([helper.acks], [], [], 0.6)[0]:
                 stamp_back, _, code = os.read(helper.acks.fileno(), 96).strip().partition(b" ")
                 if stamp_back == stamp_out and code in (
-                        b"posted", b"ready", b"accessibility_denied", b"multiple_displays",
+                        b"posted", b"ready", b"accessibility_denied", b"multiple_displays", b"display_changed",
                         b"click_expired", b"click_failed", b"released", b"drawn", b"invalid_arguments",
                         b"input_busy", b"input_failed", b"draw_failed"):
                     helper.denied = code == b"accessibility_denied"
@@ -187,11 +238,13 @@ class MarkerHandler(BaseHTTPRequestHandler):
 
 
 def marker_endpoint(cleanup, port, sink, acks, *, restart=None, denied=False,
-                    controls=None, restart_controls=None, indicator=None):
+                    controls=None, restart_controls=None, indicator=None, panel=None):
     server = cleanup.enter_context(HTTPServer((HOST, 0), MarkerHandler))
     server.origin = f"http://{HOST}:{port}"
     server.key = secrets.token_hex(32).encode()
     server.indicator = indicator
+    server.panel = panel
+    server.markers = SimpleNamespace(last=0)
     server.clicks = SimpleNamespace(last=0, sink=sink, acks=acks, restart=restart, denied=denied) if sink else None
     server.controls = None
     if controls:
@@ -233,7 +286,28 @@ def click_bridge(cleanup, app=CLICK_APP):
     return sink, acks, state
 
 
-def pointer(cleanup, port):
+class PanelReceipts:
+    """One synchronous HTTP handler, one menu reader. Ignore late acknowledgements."""
+    def __init__(self):
+        self.pending = {}
+
+    def __call__(self, stamp, command):
+        result = self.pending[stamp] = Queue()
+        try:
+            print("MARK", stamp.decode("ascii"), command.decode("ascii"), flush=True)
+            return result.get(timeout=0.5)
+        except Empty:
+            return b"helper_timeout"
+        finally:
+            del self.pending[stamp]
+
+    def receive(self, receipt):
+        result = self.pending.get(receipt[:16])
+        if result is not None:
+            result.put({b"S": b"", b"N": b"multiple_displays"}.get(receipt[16:], b"helper_unconfirmed"))
+
+
+def pointer(cleanup, port, panel=None):
     def attach(app):
         lifetime = cleanup.enter_context(ExitStack())
 
@@ -250,15 +324,15 @@ def pointer(cleanup, port):
 
     clicks, restart = attach(CLICK_APP)
     controls, restart_controls = attach(CONTROLS_APP)
-    if not clicks and not controls:
+    if not clicks and not controls and panel is None:
         return b""
     sink, acks, state = clicks or (None, None, None)
     indicator = None
-    if os.getenv("RT_LAB_INDICATOR") == "1" and os.getenv("RT_LAB_LAUNCHER") == "menu":
+    if os.getenv("RT_LAB_INDICATOR") in ("1", "2") and os.getenv("RT_LAB_LAUNCHER") == "menu":
         indicator = lambda event: print("POINTER", event, flush=True)
     return marker_endpoint(cleanup, port, sink, acks, restart=restart,
                            denied=state == b"accessibility_denied", controls=controls,
-                           restart_controls=restart_controls, indicator=indicator)
+                           restart_controls=restart_controls, indicator=indicator, panel=panel)
 
 
 # Run inside the sandbox. Emit one bounded line, never the contents of any
@@ -322,7 +396,7 @@ def browser(url):
                    check=True, timeout=10)
 
 
-def menu_events(control, writer):
+def menu_events(control, writer, panel=None):
     """Wake the SSH monitor on a reopen request or when the menu app exits."""
     closed = Event()
     wakeup = os.dup(writer)
@@ -332,8 +406,20 @@ def menu_events(control, writer):
         # also releases the tunnel if the menu app exits unexpectedly.
         with os.fdopen(wakeup, "wb", buffering=0) as wake:
             try:
-                while control.read(1) == b"R":
-                    wake.write(b"R")
+                while True:
+                    command = control.read(1)
+                    if command == b"R":
+                        wake.write(b"R")
+                    elif command == b"M" and panel is not None:
+                        receipt = bytearray()
+                        while len(receipt) < 17:
+                            part = control.read(17 - len(receipt))
+                            if not part:
+                                return
+                            receipt.extend(part)
+                        panel.receive(bytes(receipt))
+                    else:
+                        break
             except OSError:
                 pass
             finally:
@@ -366,7 +452,8 @@ def open_lab(process, port, cleanup, control=None):
     cleanup.callback(os.close, reader)
     cleanup.callback(os.close, writer)
     monitor = transport.watch_ssh(process, reader, cleanup)
-    closed = menu_events(control, writer) if control is not None else None
+    panel = PanelReceipts() if control is not None and os.getenv("RT_LAB_INDICATOR") == "2" else None
+    closed = menu_events(control, writer, panel) if control is not None else None
     transport.require_tunnel(process, monitor)
     conn = http.client.HTTPConnection(HOST, port, timeout=6)
     try:
@@ -376,7 +463,7 @@ def open_lab(process, port, cleanup, control=None):
     finally:
         conn.close()
     transport.require_tunnel(process, monitor)
-    url = f"http://{HOST}:{port}/#".encode("ascii") + line[:-1] + pointer(cleanup, port)
+    url = f"http://{HOST}:{port}/#".encode("ascii") + line[:-1] + pointer(cleanup, port, panel)
     while closed is None or not closed.is_set():
         transport.require_tunnel(process, monitor)
         browser(url)

@@ -66,7 +66,7 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
             ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SSH_AUTH_SOCK"].contains($0.key)
         }
         env["RT_LAB_LAUNCHER"] = "menu"
-        env["RT_LAB_INDICATOR"] = "1"
+        env["RT_LAB_INDICATOR"] = "2"
         process.environment = env
         process.currentDirectoryURL = support
         process.standardInput = input
@@ -85,6 +85,12 @@ final class VoiceLabLauncher: NSObject, NSApplicationDelegate {
                         self.show("Voice Lab connected · \(port)", symbol: "waveform")
                         self.openItem.title = "Reopen Voice Lab"
                         self.openItem.isEnabled = true
+                    } else if line.hasPrefix("MARK ") {
+                        let fields = line.split(separator: " ", maxSplits: 2)
+                        guard fields.count == 3, fields[1].utf8.count == 16,
+                              fields[1].utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
+                        let result = self.indicator.mark(fields[2])
+                        try? self.commands?.write(contentsOf: Data("M\(fields[1])\(result)".utf8))
                     } else if line.hasPrefix("POINTER ") {
                         self.indicator.accept(line.dropFirst(8))
                     }

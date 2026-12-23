@@ -36,7 +36,7 @@ window.WebSocket = class extends WebSocket {
   send(raw) {
     if (!fixture.scripted) return super.send(raw);
     const {type,id,ok,image,surface,reason,capture,turn,each_turn} = JSON.parse(raw);
-    fixture.receipts.push({type,id,surface,reason,turn,each_turn,tag:capture?.tag,
+    fixture.receipts.push({type,id,...(surface === undefined ? {} : {surface}),reason,turn,each_turn,tag:capture?.tag,
       attached:capture?.image?.startsWith('/9j/') ?? false,ok:image ? image.startsWith('/9j/') : ok});
   }
 };
@@ -77,6 +77,12 @@ def run():
                 "([type,id]) => syntheticDisplay.receipts.find(m => m.type===type && m.id===id)",
                 arg=[kind, identifier], timeout=5000).json_value()
             assert result["ok"] is ok
+            if kind == "marker_result":
+                if ok:
+                    assert result["surface"] == "desktop"
+                else:
+                    assert "surface" not in result
+                expect(page.locator(".point-preview, .point-ring, .receipt[data-tool=show_click] img")).to_have_count(0)
             assert not errors
             return result
 
@@ -99,8 +105,8 @@ def run():
             begin(turn)
             frame(turn * 10)
             emit("show_click", id=turn*10+2, frame_id=turn*10, tool="show_click", x=800, y=750)
-            result = receipt("marker_result", turn*10+2, True)
-            assert result["surface"] == "preview" and result["reason"] == "monitor_required"
+            result = receipt("marker_result", turn*10+2, False)
+            assert result["reason"] == "monitor_required"
             assert page.evaluate("syntheticDisplay.marks") == []
             click(turn * 10 + 1, turn * 10)
             emit("answer_done")
@@ -108,6 +114,9 @@ def run():
         print("Tab and window captures rejected click requests.", flush=True)
 
         share("monitor", "screen")
+        remember = page.locator("#rememberInput")
+        expect(remember).to_be_checked()
+        remember.uncheck()
         begin(3)
         frame(30)
         click(31, 30)
@@ -128,7 +137,6 @@ def run():
         frame(41)
         emit("show_click", id=42, frame_id=41, tool="show_click", x=800, y=750, label="Save")
         assert receipt("marker_result", 42, True)["surface"] == "desktop"
-        expect(page.locator(".point-ring").last).to_be_visible()
         assert page.evaluate("syntheticDisplay.clicks") == []
         assert page.evaluate("syntheticDisplay.marks") == [[800, 750]]
         frame(43)
@@ -159,13 +167,12 @@ def run():
         assert not page.evaluate("syntheticDisplay.receipts.some(m => m.id === 60)")
         page.evaluate("syntheticDisplay.hold = false; syntheticDisplay.deliver('sent')")
         assert receipt("marker_result", 60, True)["surface"] == "desktop"
-        expect(page.locator(".point-status")).to_contain_text("Marker sent to Mac")
+        assert page.evaluate("syntheticDisplay.marks") == [[800, 750], [800, 750]]
         click(61, 50)
         page.evaluate("syntheticDisplay.ack = 'helper_timeout'")
         emit("show_click", id=62, frame_id=50, tool="show_click", x=800, y=750)
-        result = receipt("marker_result", 62, True)
-        assert result["surface"] == "preview" and result["reason"] == "helper_timeout"
-        expect(page.locator(".point-status")).to_contain_text("Preview only")
+        result = receipt("marker_result", 62, False)
+        assert result["reason"] == "helper_timeout"
         assert page.evaluate("syntheticDisplay.marks.length") == 3
         page.evaluate("""async () => {
             const fixture = syntheticDisplay;
@@ -183,12 +190,12 @@ def run():
             return ctx.getImageData(0,0,1,1).data[2] < 10;
         }""")
         emit("show_click", id=63, frame_id=50, tool="show_click", x=800, y=750)
-        result = receipt("marker_result", 63, True)
-        assert result["surface"] == "preview" and result["reason"] == "target_changed"
+        result = receipt("marker_result", 63, False)
+        assert result["reason"] == "target_changed"
         assert page.evaluate("syntheticDisplay.marks.length") == 3
         assert page.evaluate("syntheticDisplay.clicks") == [[800, 750]]
         assert page.evaluate("syntheticDisplay.receipts.filter(m => m.type==='frame').at(-1).id") == 50
-        print("Unchanged follow-up waited for bridge acknowledgement. Timeout and changed pixels only showed a preview.", flush=True)
+        print("Unchanged follow-up waited for bridge acknowledgement. Timeout and changed pixels failed without a preview.", flush=True)
         emit("answer_done")
         mode = page.locator("#eachTurn")
         mode.check()

@@ -50,7 +50,9 @@ function installHelper(launch) {
   const match = /^#([a-f0-9]{64})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(launch);
   if (!match) return;
   const base = "http://127.0.0.1:" + match[2];
-  let shown = false;
+  let shown = false, markedScreen;
+  const dimensions = screen => Array.isArray(screen) && screen.length === 2 &&
+    screen.every(n => Number.isInteger(n) && n > 0 && n <= 32768) ? screen.join("x") : "";
   let sequence = 0;
   const validPoint = (x, y) => [x,y].every(n => Number.isInteger(n) && n >= 0 && n <= 1000);
   function post(path, line, signal, keepalive = false) {
@@ -68,7 +70,8 @@ function installHelper(launch) {
     signal?.addEventListener("abort",abort,{once:true});
     // Permission checks can relaunch the helper after a macOS permission
     // change. Real clicks always retain the original short timeout.
-    const timer = setTimeout(abort, line === "authorize" ? 3500 : 900);
+    const authorizing = line === "authorize" || line.startsWith("authorize ");
+    const timer = setTimeout(abort, authorizing ? 3500 : 900);
     try {
       const response = await post(path, line, cancel.signal, keepalive);
       const status = response.ok && await response.text();
@@ -79,11 +82,11 @@ function installHelper(launch) {
       }
       const helper = path === "/action" ? "VoiceLabControls" : "VoiceLabClicks";
       if (status === "accessibility_denied" && response.headers.get("X-Voice-Lab-Helper") !== helper) return "old_launcher";
-      if (line === "authorize" && status === "ready") return status;
-      if (line !== "authorize" && status === "posted") return status;
+      if (authorizing && status === "ready") return status;
+      if (!authorizing && status === "posted") return status;
       if (path === "/action" && ["invalid_arguments","input_failed","input_busy",
            "draw_failed","drawn","released"].includes(status)) return status;
-      if (["accessibility_denied","multiple_displays","click_expired","click_cancelled",
+      if (["accessibility_denied","multiple_displays","display_changed","click_expired","click_cancelled",
            "click_failed"].includes(status)) return status;
       return "helper_unavailable";
     } catch {
@@ -96,8 +99,14 @@ function installHelper(launch) {
   window.voiceLabClickStatus = signal => inputRequest("/click", "authorize", signal);
   window.voiceLabClick = async (x,y,signal) =>
     validPoint(x,y) ? inputRequest("/click", x + " " + y, signal, false, {op:"click",x,y}) : "click_failed";
-  window.voiceLabControlsStatus = signal => inputRequest("/action", "authorize", signal);
-  window.voiceLabAction = async (payload,signal) => {
+  window.voiceLabControlsStatus = (signal, screen) => {
+    if (screen && !dimensions(screen)) return "display_changed";
+    return inputRequest("/action", screen ? "authorize " + dimensions(screen) : "authorize", signal);
+  };
+  window.voiceLabAction = async (payload,signal,screen) => {
+    // Capture geometry comes from the live browser track, never tool arguments.
+    if (screen && !dimensions(screen)) return "display_changed";
+    if (screen) payload = {...payload,_screen:screen};
     // UTF-8 preserves non-ASCII typing and labels. Keep the local wire format
     // one whitespace-free field even for literal newlines or multiple strokes.
     const bytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -109,18 +118,23 @@ function installHelper(launch) {
     const line = btoa(binary);
     return inputRequest("/action", line, signal, payload.op === "reset" || payload.op === "release", payload);
   };
-  async function mark(x, y) {
+  async function mark(x, y, screen) {
     const valid = validPoint(x, y);
     if (!valid && !shown) return;
+    if (valid && screen && !dimensions(screen)) return "display_changed";
+    const target = valid ? screen : markedScreen;
+    markedScreen = valid ? screen : null;
     shown = valid;
-    const line = valid ? x + " " + y : "hide";
+    const prefix = target ? "screen " + dimensions(target) + " " : "";
+    const line = prefix + (valid ? (target ? "point " : "") + x + " " + y : "hide");
     const cancel = new AbortController();
     const timer = setTimeout(() => cancel.abort(), 750);
     try {
-      // Both Mac launcher versions acknowledge the pipe write with 204.
-      // We do not have a receipt from the window compositor.
       const response = await post("/mark",line,cancel.signal);
-      return response.status === 204 ? "sent" : "helper_unconfirmed";
+      if (response.status === 204) return "sent";
+      const reason = response.ok && await response.text();
+      return ["multiple_displays","helper_timeout","helper_unavailable"].includes(reason) ?
+        reason : "helper_unconfirmed";
     } catch {
       return cancel.signal.aborted ? "helper_timeout" : "helper_unavailable";
     } finally {
@@ -159,13 +173,13 @@ function installHelper(launch) {
     }, 32);
     dismiss = setTimeout(clearFeedback, held ? 5000 : 650);
   }
-  window.voiceLabPointer = (x,y) => {
+  window.voiceLabPointer = (x,y,screen) => {
     // A real show_click owns its own full lifetime. Never let a delayed
     // input fade hide a newer point.
     clearTimeout(pending);
     clearTimeout(dismiss);
     held = null;
     feedbackVisible = false;
-    return mark(x,y);
+    return mark(x,y,screen);
   };
 }

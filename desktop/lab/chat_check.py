@@ -120,7 +120,7 @@ def turn(ws, index, jpeg, history, token):
             visible_images = [url for m in requests[-1] for url in images(m)]
             assert f"[image:{msg['frame_id']}]" in visible_images
             assert all(type(msg[k]) is int and 0 <= msg[k] <= 1000 for k in ("x", "y"))
-            ws.send(json.dumps({"type": "marker_result", "id": msg["id"], "ok": True}))
+            ws.send(json.dumps({"type": "marker_result", "id": msg["id"], "ok": True, "surface": "desktop"}))
             markers += 1
         elif kind == "delta":
             deltas.append(msg["text"])

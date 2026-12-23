@@ -45,10 +45,17 @@ class PointerBridge(unittest.TestCase):
                 pass
 
         self.controls = []
+        control_sink = ControlsSink()
+
+        def restart_controls():
+            self.restarts += 1
+            return control_sink, acks
+
         self.events = []
         self.indicator = self.events.append
         endpoint = bridge["marker_endpoint"](cleanup, 48123, self, acks, restart=restart,
-                                             controls=(ControlsSink(), acks, b"ready"),
+                                             controls=(control_sink, acks, b"ready"),
+                                             restart_controls=restart_controls,
                                              indicator=lambda event: self.indicator(event))
         _, port, self.key = endpoint.split(b".")
         self.port = int(port)
@@ -106,6 +113,65 @@ class PointerBridge(unittest.TestCase):
         self.assertEqual(self.send(b"10 20"), (200, b"posted"))
         self.assertIsNone(self.indicator_header)
         self.assertEqual(len(self.commands), 1)
+
+    def test_native_marker_waits_for_display_match_without_input_helpers(self):
+        sent = []
+        def panel(stamp, command):
+            sent.append(command)
+            return b"multiple_displays" if command.startswith(b"screen") else b""
+        with ExitStack() as cleanup:
+            endpoint = bridge["marker_endpoint"](cleanup, 48123, None, None, panel=panel)
+            _, port, self.key = endpoint.split(b".")
+            self.port = int(port)
+            self.assertEqual(self.send(b"10 20", "/mark"), (204, b""))
+            self.assertEqual(self.send(b"hide", "/mark"), (204, b""))
+            scoped = b"screen 1280x720 point 10 20"
+            self.assertEqual(self.send(scoped, "/mark"), (200, b"multiple_displays"))
+            self.assertEqual(self.send(b"10 20", "/click"), (200, b"helper_unavailable"))
+            self.assertEqual(sent, [b"point 10 20", b"hide", scoped])
+
+    def test_screen_authorization_and_input(self):
+        stamp = time.time_ns() // 1000
+        self.status = b"accessibility_denied"
+        self.assertEqual(self.send(b"authorize 2160x3840", "/action", stamp), (200, self.status))
+        self.assertEqual(self.controls[-1], f"authorize {stamp} 2160x3840\n".encode())
+        self.status = b"ready"
+        self.assertEqual(self.send(b"authorize 2160x3840", "/action"), (200, self.status))
+        self.assertEqual(self.restarts, 1)
+        self.assertRegex(self.controls[-1], rb"^authorize [0-9]{16} 2160x3840\n$")
+        payload = base64.b64encode(b'{"op":"click","_screen":[2160,3840],"x":0,"y":1000}')
+        self.status = b"posted"
+        self.assertEqual(self.send(payload, "/action"), (200, self.status))
+        self.assertTrue(self.controls[-1].endswith(b" " + payload + b"\n"))
+        self.status = b"display_changed"
+        self.assertEqual(self.send(payload, "/action"), (200, self.status))
+        self.assertEqual(self.events, ["screen 2160x3840 click 0 1000"])
+        self.assertFalse(self.commands)
+
+    def test_scoped_marker_only_uses_indicator(self):
+        stamp = time.time_ns() // 1000
+        point = b"screen 3840x2160 point 1000 1000"
+        self.assertEqual(self.send(point, "/mark", stamp), (204, b""))
+        self.assertEqual(self.send(point, "/mark", stamp), (200, b"click_expired"))
+        self.assertEqual(self.send(b"screen 3840x2160 hide", "/mark"), (204, b""))
+        self.assertEqual(self.events, [point.decode(), "screen 3840x2160 hide"])
+        self.indicator = lambda _: (_ for _ in ()).throw(BrokenPipeError())
+        self.assertEqual(self.send(point, "/mark"), (200, b"helper_unavailable"))
+        self.assertFalse(self.commands)
+        self.assertFalse(self.controls)
+
+    def test_screen_rejection(self):
+        for size in (b"0x1", b"1x", b"1x-3", b"1x32769", b"1x2 3", b"1x2\n"):
+            self.assertEqual(self.send(b"authorize " + size, "/action")[0], 403)
+            self.assertEqual(self.send(b"screen " + size + b" hide", "/mark")[0], 403)
+        for size in ([1], [1, 2, 3], [True, 4], "123", [1, 0], [1, 32769]):
+            data = base64.b64encode(json.dumps(dict(op="click", _screen=size)).encode())
+            self.assertEqual(self.send(data, "/action")[0], 403)
+        for event in (b"down left", b"point 1001 0", b"click 10 20", b"point 0 1 hide"):
+            self.assertEqual(self.send(b"screen 1920x1080 " + event, "/mark")[0], 403)
+        self.assertEqual(self.send(b"authorize 1x1", "/click")[0], 403)
+        self.assertEqual(self.send(b"screen 1920x1080 hide", "/mark", origin="null")[0], 403)
+        self.assertFalse(self.commands or self.controls or self.events)
 
     def test_controls_do_not_reach_legacy_click_helper(self):
         for payload, status in [

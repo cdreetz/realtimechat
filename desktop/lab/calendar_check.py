@@ -103,7 +103,7 @@ def run():
             assert marker["result"]["surface"] == "desktop" and not marker["result"]["clicked"]
             x, y = marks[-1]
             assert (x*1.28 - 102)**2 + (y*.72 - 266)**2 <= 22**2, "Outside the circled date"
-            expect(page.locator(".point-ring")).to_be_visible()
+            expect(page.locator(".point-preview, .point-ring, .receipt[data-tool=show_click] img")).to_have_count(0)
             expect(page.locator(".receipt[data-tool=show_click]")).to_have_count(index)
         print("Both follow-ups independently marked the circled 21 with Allow clicks off.")
         browser.close()

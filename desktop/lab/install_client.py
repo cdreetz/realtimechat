@@ -1,5 +1,6 @@
 """Install the Voice Lab menu app and optional shell shortcut outside Documents."""
 from pathlib import Path
+import argparse
 import os
 import plistlib
 import re
@@ -25,7 +26,7 @@ def ensure(folder):
         raise ValueError("Expected a private installation location")
 
 
-def install_helper(helper, identifier, binary, usage):
+def install_helper(helper, identifier, binary, usage, *, upgrade=False):
     """Give the click receiver a separate Launch Services identity.
 
     Never re-sign a working installation when updating the browser client.
@@ -58,7 +59,22 @@ def install_helper(helper, identifier, binary, usage):
             installed = helper / "Contents/MacOS" / program.name
             if (installed.read_bytes() != program.read_bytes()
                     or (helper / "Contents/Info.plist").read_bytes() != (contents / "Info.plist").read_bytes()):
-                raise ValueError(f"A different {helper.stem} build is installed. Keep the existing grant or move the old app before replacing it.")
+                if not upgrade:
+                    raise ValueError(f"A different {helper.stem} build is installed. Keep the existing grant or move the old app before replacing it.")
+                # Only an explicit native upgrade replaces a signed helper.
+                # Keep the previous working copy outside Launch Services.
+                backups = SUPPORT / "Backups"
+                ensure(backups)
+                dest = Path(tempfile.mkdtemp(prefix="controls-", dir=backups))
+                subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", helper,
+                                dest / (helper.name + ".zip")], check=True)
+                previous = helper.rename(Path(directory) / "previous.app")
+                try:
+                    staged.rename(helper)
+                except OSError:
+                    previous.rename(helper)
+                    raise
+                print("Previous helper backed up in", dest)
         else:
             staged.rename(helper)
     print(helper)
@@ -69,10 +85,11 @@ def install_clicks():
                    "Post mouse clicks you allow during a Voice Lab screen share.")
 
 
-def install_controls():
+def install_controls(*, upgrade=False):
     install_helper(LINK.parent / "Voice Lab Controls.app", "com.cdreetz.VoiceLabControls",
                    ROOT / "target/voice-controls",
-                   "Post mouse and keyboard input you allow during a Voice Lab screen share.")
+                   "Post mouse and keyboard input you allow during a Voice Lab screen share.",
+                   upgrade=upgrade)
 
 
 def install_launcher():
@@ -117,7 +134,7 @@ def install_launcher():
             staged.rename(LAUNCHER)
 
 
-def install():
+def install(*, upgrade_controls=False):
     os.umask(0o077)
     sandbox = (ROOT / "target/voice-lab-id").read_text().strip()
     if not re.fullmatch("[a-z0-9]{24}", sandbox):
@@ -130,10 +147,10 @@ exec "./Open Voice Lab.command"
     ensure(LINK.parent)
     if os.path.lexists(LINK) and (LINK.is_symlink() or LINK.read_bytes() != script):
         raise ValueError("Refusing to overwrite a different shortcut")
-    install_clicks()
-    install_controls()
     ensure(SUPPORT.parent)
     ensure(SUPPORT)
+    install_clicks()
+    install_controls(upgrade=upgrade_controls)
     for folder in ["target", "lab", "packaging", "packaging/macos"]:
         ensure(SUPPORT / folder)
     with tempfile.TemporaryDirectory(dir=SUPPORT) as staging:
@@ -156,4 +173,7 @@ exec "./Open Voice Lab.command"
 
 
 if __name__ == "__main__":
-    install()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--upgrade-controls", action="store_true",
+                        help="Back up and replace a changed Controls helper. macOS may require a new grant.")
+    install(upgrade_controls=parser.parse_args().upgrade_controls)

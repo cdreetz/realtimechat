@@ -70,11 +70,14 @@ def run():
     token = (Path.home() / ".rt-lab-token").read_text().strip()
     assert re.fullmatch("[0-9a-fA-F]{64}", token)
     frames, requests, points, shares, errors = [], [], [], [], []
+    marker_results = []
 
     def sent(raw):
         message = event(raw)
         if message.get("type") == "share":
             shares.append((message["active"], message.get("each_turn", False)))
+        if message.get("type") == "marker_result":
+            marker_results.append(message)
         data = message.get("image")
         if data:
             with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as img:
@@ -86,7 +89,7 @@ def run():
         if kind == "view_window":
             requests.append(message["id"])
         elif kind == "show_click":
-            points.append((message.get("x"), message.get("y"), message.get("label")))
+            points.append((message["id"], message["x"], message["y"], message.get("label", "")))
         elif kind == "error":
             errors.append("server")
 
@@ -114,7 +117,13 @@ def run():
         def marker(route):
             line = route.request.post_data.split()
             assert line[0] == "a"*64
-            marks.append(" ".join(line[2:]))
+            command = line[2:]
+            if command[:1] == ["screen"]:
+                assert command[1] == "1280x720"
+                command = command[2:]
+                if command[:1] == ["point"]:
+                    command = command[1:]
+            marks.append(" ".join(command))
             route.fulfill(status=204,headers={"Access-Control-Allow-Origin": BASE})
         page.route("http://127.0.0.1:49991/mark", marker)
         page.add_init_script(DISPLAY.replace("'window'", "'monitor'") if monitor else DISPLAY)
@@ -144,27 +153,21 @@ def run():
                 page.locator("#send").click()
             assert not errors
 
-        def check_point(name, center_x):
-            x, y, label = points[-1]
-            assert 0 <= x <= 1000 and 0 <= y <= 1000 and name.lower() in label.lower()
+        def check_point(name, center_x, reason=None):
+            identifier, x, y, label = points[-1]
+            assert 0 <= x <= 1000 and 0 <= y <= 1000
+            assert name.lower() in label.lower()
             assert abs(x - center_x) <= 125 and abs(y - 750) <= 91
-            preview = page.locator(".point-preview").last
-            expect(preview).to_be_visible()
-            expect(preview.locator(".point-label")).to_contain_text(re.compile(name, re.I))
-            ring = preview.locator(".point-ring")
-            expect(ring).to_be_visible()
-            # Verify rendered coordinates against the actual scaled photo.
-            photo = preview.locator(".point-photo img")
-            expect(photo).to_be_visible()
-            box = photo.bounding_box()
-            dot = ring.bounding_box()
-            for axis, dimension, value in (("x", "width", x), ("y", "height", y)):
-                rendered = dot[axis] + dot[dimension] / 2 - box[axis]
-                assert abs(rendered - value * box[dimension] / 1000) < 3
-            preview.locator(".inspect").click()
-            expect(page.locator("#inspectView .point-ring")).to_be_visible()
-            page.locator("#closePreview").click()
-            print(f"{name} marker verified at ({x}, {y})", flush=True)
+            assert len(marker_results) == len(points)
+            result = marker_results[-1]
+            assert result["id"] == identifier and "image" not in result
+            expect(page.locator(".point-preview, .point-ring, .receipt[data-tool=show_click] img")).to_have_count(0)
+            if reason:
+                assert result["ok"] is False and result["reason"] == reason and "surface" not in result
+            else:
+                assert result["ok"] is True and result["surface"] == "desktop"
+                assert marks == [f"{x} {y}"]
+            print(f"{name} at ({x}, {y}) returned {reason or 'desktop'}", flush=True)
 
         ask("What is two plus two? Give just the number.")
         assert not frames and not requests and not points
@@ -182,9 +185,8 @@ def run():
             ask("Point to the Save button on my screen.")
         assert len(frames) == len(requests) == len(points) == 1
         assert frames[0][:3] == ("frame", requests[0], (1280, 720))
-        check_point("Save", 800)
+        check_point("Save", 800, None if monitor else "monitor_required")
         if monitor:
-            assert marks == [f"{points[0][0]} {points[0][1]}"]
             page.screenshot(path="/tmp/lab-synthetic-monitor.png")
             print("Full-screen fixture triggered one normalized overlay request.",flush=True)
         else:
@@ -212,7 +214,7 @@ def run():
         ask("Point to the Cancel button in the image.")
         expect(page.locator("#imageReview")).to_be_hidden()
         assert len(points) == 2 and len(frames) == 3 and calls() == 1
-        check_point("Cancel", 200)
+        check_point("Cancel", 200, "image_only")
         ask("Point to the Save button on my screen.")
         assert len(points) == len(requests) == 2 and len(frames) == 3 and calls() == 1
         expect(page.locator(".point-preview")).to_have_count(0)
