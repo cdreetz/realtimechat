@@ -7,6 +7,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 from points_check import BASE, DISPLAY, event
 from chat_check import images, validate_request
+from qwen_contract import PICKER, V3, client_calls, wire_model
 
 CHAT = "#chat .trace[data-stage=chat]"
 QUESTIONS = [
@@ -72,6 +73,12 @@ def raw_dialog(page, token, received_traces):
     assert raw == received_traces
     assert raw == [json.loads(row) for row in page.locator(CHAT + " pre").all_text_contents()]
     assert all(t["stage"] == "chat" for t in raw)
+    if V3:
+        replies = [t["data"] for t in raw if t["kind"] == "response"]
+        assert replies and all(r["model"] == wire_model(PICKER) for r in replies)
+        assert all(r["usage"]["prompt_tokens"] > 0 and r["timings"]["ttft_ms"] >= 0 for r in replies)
+        aliases = [c["id"] for r in replies for c in client_calls(r)]
+        assert aliases == [t["data"]["id"] for t in raw if t["kind"] == "tool_result"]
     tools = None
     seen = []
     for entry in entries:

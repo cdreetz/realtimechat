@@ -56,6 +56,43 @@ class ConnectionUpdateTests(unittest.TestCase):
             update_connection()
         self.assertEqual((self.support / "lab/connect.py").read_text(), "original")
 
+    def test_explicit_switch_backs_up_the_id_and_leaves_apps_alone(self):
+        name = "target/voice-lab-id"
+        (self.support / name).write_text("a"*24)
+        (self.source / name).write_text("b"*24 + "\n")
+        with self.assertRaises(ValueError):
+            update_connection()
+        with patch.object(subprocess, "run") as run:
+            update_connection(switch_sandbox=True)
+            update_connection(switch_sandbox=True)
+            run.assert_not_called()
+        backup, = (self.support / "Backups").iterdir()
+        self.assertEqual((backup / "voice-lab-id").read_text(), "a"*24)
+        self.assertEqual((self.support / name).read_text(), "b"*24 + "\n")
+
+    def test_bad_id_cannot_be_published(self):
+        name = "target/voice-lab-id"
+        (self.support / name).write_text("a"*24)
+        (self.source / name).write_text("b"*24 + " -bad")
+        with self.assertRaises(ValueError):
+            update_connection(switch_sandbox=True)
+        self.assertFalse((self.support / "Backups").exists())
+
+    def test_failed_id_change_restores_connector_and_port(self):
+        name = "target/voice-lab-id"
+        (self.support / name).write_text("a"*24)
+        (self.source / name).write_text("b"*24)
+        replace = os.replace
+        def replace_except_id(src, dest):
+            if dest.name == "voice-lab-id":
+                raise OSError("test failure")
+            replace(src, dest)
+        with patch.object(os, "replace", side_effect=replace_except_id), self.assertRaises(OSError):
+            update_connection(switch_sandbox=True)
+        self.assertEqual((self.support / "lab/connect.py").read_text(), "original")
+        self.assertEqual((self.support / "target/voice-lab-port").read_text(), "8123")
+        self.assertEqual((self.support / name).read_text(), "a"*24)
+
     def test_failed_port_change_restores_connector(self):
         replace = os.replace
         def replace_except_port(src, dest):

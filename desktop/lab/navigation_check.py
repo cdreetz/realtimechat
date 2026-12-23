@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from click_check import FIXTURE
 from points_check import BASE, event, select_model
+from qwen_contract import PICKER, V3, client_calls, wire_model
 
 MODEL = os.getenv("RT_BENCH_MODEL", "gpt-6.2-sol")
 PROMPT = "Go to the Prime Intellect blog page and tell me the verification word there."
@@ -78,7 +79,7 @@ window.voiceLabAction = async a => {
 
 def verify_request(request, initial, results):
     """Both provider formats must carry the original user and matching tool outputs."""
-    assert request["model"] == MODEL
+    assert request["model"] == wire_model(MODEL)
     items = request.get("input", request.get("messages"))
     user, = [m["content"] for m in items if m.get("role") == "user"]
     expired = MODEL.startswith("Qwen/") and len(results) >= 2
@@ -118,8 +119,15 @@ def run():
 
     def receive(raw):
         msg = event(raw)
+        if msg.get("type") == "timing" and "engine" in msg:
+            print("Navigation model round", msg["round"], "at", msg["ms"], "ms", msg["engine"], flush=True)
+        if msg.get("type") == "trace" and msg.get("kind") == "tool_call":
+            print("Navigation call", msg["data"], flush=True)
         if msg.get("type") == "tool_result":
             print("receipt", msg["tool"], msg["status"], msg.get("image"), flush=True)
+            print("Navigation steps", msg["result"].get("steps", []), flush=True)
+        if msg.get("type") == "timing" and msg.get("event") == "action_screen":
+            print("Screen change", msg.get("settle_ms"), msg.get("settle_reason"), flush=True)
         if msg.get("type") == "error":
             errors.append("server error")
         if msg.get("type") in ("transcript", "trace", "tool_result", "click", "action", "answer_done", "timing"):
@@ -173,6 +181,8 @@ def run():
             assert r["result"]["input_posted"]
             if r["tool"] == "action":
                 steps = r["result"]["steps"]
+                # This task needs fresh pixels, never a hard-coded sleep.
+                assert not any(s["op"] in ("sleep", "wait") for s in steps), steps
                 assert [(s["op"], s["status"]) for s in steps if s["op"] == "click"] == [("click","posted")]
                 if steps[-1]["op"] == "get_screen":
                     assert steps[-1]["status"] == "captured"
@@ -192,6 +202,10 @@ def run():
             {k: v for k, v in r.items() if k != "type"} for r in results]
         assert [(m["data"]["id"], m["data"]["name"]) for m in traces if m["kind"] == "tool_call"] == [
             (r["id"], r["tool"]) for r in results]
+        if V3 and MODEL == PICKER:
+            replies = [m["data"] for m in traces if m["kind"] == "response"]
+            assert [c["id"] for r in replies for c in client_calls(r)] == [r["id"] for r in results]
+            assert all(r["model"] == wire_model(MODEL) for r in replies)
         final = traces[-1]["data"]
         text = final.get("content") or "".join(p["text"] for m in final.get("output", [])
                                               if m.get("role") == "assistant"

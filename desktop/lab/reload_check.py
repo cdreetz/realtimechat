@@ -3,6 +3,7 @@ from pathlib import Path
 import secrets
 from playwright.sync_api import expect, sync_playwright
 from points_check import BASE
+from qwen_contract import V3
 
 
 def run():
@@ -14,6 +15,16 @@ def run():
         print("Chromium", browser.version)
         context = browser.new_context()
         page = context.new_page()
+        if V3:
+            page.add_init_script("""
+                const key = "realtime.voice.lab.v1.B";
+                if (location.protocol === "http:" && !localStorage.getItem(key)) {
+                    localStorage.setItem(key, JSON.stringify({
+                        temperature:.7, top_p:.9, top_k:20, repeat_penalty:1.2,
+                        interruptionVersion:2, history_turns:4
+                    }));
+                }
+            """)
         page.add_init_script("""
             window.WebSocket = class extends WebSocket {
               constructor(...args) { super(...args); window.disconnectLab = () => this.close(); }
@@ -34,6 +45,21 @@ def run():
 
         check()
         print("Private link connected with clean URL")
+        if V3:
+            expect(page.locator("#models")).to_contain_text("H200 v3")
+            page.locator("#slotB").click()
+            for key, value in (("temperature", "0"), ("top_p","1"), ("top_k","0"),
+                               ("repeat_penalty","1"), ("history_turns","4")):
+                expect(page.locator("#setting-" + key)).to_have_value(value)
+            page.locator("#setting-top_k").evaluate(
+                'el => {el.value = 8; el.dispatchEvent(new Event("input"));}')
+            expect(page.locator("#sync")).to_have_text("Applied")
+            page.locator("#save").click()
+            saved = page.evaluate('JSON.parse(localStorage.getItem("realtime.voice.lab.v1.B"))')
+            assert saved["nativeSampling"] is True and saved["top_k"] == 8
+            page.locator("#slotA").click()
+            expect(page.locator("#setting-top_k")).to_have_value("0")
+            print("Inactive v2 sampling migrated. V3 saved settings and other tuning retained.")
         expect(page.locator("#endpoint")).to_have_value("350")
         expect(page.locator("#barge")).to_be_checked()
         effort = page.locator("#setting-qwen_low_reasoning")

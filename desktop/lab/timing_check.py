@@ -1,4 +1,5 @@
 """Prime browser test. Generated voice, fake screen, stubbed Mac. RT_ON_DEMAND=1 for the baseline."""
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -10,17 +11,21 @@ from playwright.sync_api import expect, sync_playwright
 from check import sample
 from click_check import FIXTURE
 from points_check import BASE, event, select_model
+from qwen_contract import PICKER, V3, wire_effort, wire_model
 
 MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
-QWEN = MODEL == "Qwen/Qwen4-35B-A3B"
-EFFORT = os.environ.get("RT_QWEN_EFFORT", "low")
+QWEN = MODEL == PICKER
+EFFORT = os.environ.get("RT_QWEN_EFFORT", "off" if V3 else "low")
 
 
 def check_first_request(turn, text, request, events, automatic):
     """Check the actual first model payload, not a later tool result or retained image."""
-    assert request["model"] == MODEL
+    assert request["model"] == wire_model(MODEL)
     if QWEN:
-        assert request["reasoning_effort"] == EFFORT
+        assert request["reasoning_effort"] == wire_effort(EFFORT)
+        if V3:
+            assert request["temperature"] == 0 and request["repetition_penalty"] == 1
+            assert request["top_p"] == 1 and request["top_k"] == 0
     user = request["messages" if QWEN else "input"][-1]
     assert user["role"] == "user"
     names = [e["event"] for e in events]
@@ -82,7 +87,7 @@ def run():
         page.wait_for_selector("#connection.ready", timeout=20000)
         select_model(page, MODEL)
         if QWEN:
-            assert EFFORT in ("none", "low")
+            assert EFFORT in (("none", "off", "low") if V3 else ("none", "low"))
             effort = page.locator("#setting-qwen_low_reasoning")
             if effort.is_checked() != (EFFORT == "low"):
                 effort.evaluate("el => el.click()")
@@ -118,6 +123,19 @@ def run():
         assert names[:len(prefix)] == prefix
         assert len(transcripts) == 1 and transcripts[0]["turn"] == 1
         assert len(requests) == names.count("model_request") >= (2 if automatic else 3)
+        if QWEN and V3:
+            completed = [e for e in events if e["event"] == "model_complete"]
+            assert [e["round"] for e in completed] == list(range(1, len(requests)+1))
+            details = page.locator(".timing-row[data-event=model_complete] small")
+            expect(details).to_have_count(len(completed))
+            for label in ("Engine first token", "tok/s", "input tokens cached"):
+                expect(details.first).to_contain_text(label)
+            for event_data in completed:
+                engine = event_data["engine"]
+                for key in ("ttft_ms", "decode_tps"):
+                    assert math.isfinite(engine[key]) and engine[key] >= 0
+                print("Native Qwen", event_data["round"], "TTFT ms", engine["ttft_ms"],
+                      "decode tok/s", engine["decode_tps"], flush=True)
         assert names.count("first_delta") >= 2
         check_first_request(1, transcripts[0]["text"], requests[0], events, automatic)
         posted, = [e for e in events if e.get("input_posted")]

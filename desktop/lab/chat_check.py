@@ -8,8 +8,8 @@ import numpy as np
 from websockets.sync.client import connect
 
 from desktop_fixture import BASE, desktop
+from qwen_contract import PICKER as MODEL, V3, check_ready, client_calls, wire_model
 
-MODEL = "Qwen/Qwen4-35B-A3B"
 TOOLS = {"view_window", "show_click", "click", "move", "drag", "scroll", "press", "hotkey",
          "release", "text", "sleep", "wait", "draw", "action", "list_windows", "set_window_frame"}
 QUESTIONS = [
@@ -51,7 +51,7 @@ def assert_date(reply, day):
 
 
 def validate_request(body, questions, tools):
-    assert body["model"] == MODEL
+    assert body["model"] == wire_model(MODEL)
     assert {t["function"]["name"] for t in body["tools"]} == TOOLS
     drag, = [t["function"]["parameters"] for t in body["tools"] if t["function"]["name"] == "drag"]
     assert set(drag["required"]) == {"x", "y", "to_x", "to_y"}
@@ -66,7 +66,7 @@ def validate_request(body, questions, tools):
     messages = body["messages"]
     assert messages[0]["role"] == "system" and sum(m["role"] == "system" for m in messages) == 1
     assert [text(m) for m in messages if m["role"] == "user"] == questions
-    pending = {}
+    pending, seen = {}, set()
     for m in messages:
         role = m["role"]
         if images(m):
@@ -82,6 +82,9 @@ def validate_request(body, questions, tools):
             for call in m.get("tool_calls") or []:
                 key, name, _ = call_key(call)
                 assert role == "assistant" and name in TOOLS and key not in pending
+                if V3:
+                    assert key not in seen
+                    seen.add(key)
                 pending[key] = name
     assert not pending
 
@@ -116,13 +119,13 @@ def turn(ws, index, jpeg, history, token):
                 history["tools"] = data["tools"]
                 requests.append(data["messages"])
             elif msg["kind"] == "response":
-                assert data["role"] == "assistant" and data.get("model", MODEL) == MODEL
+                assert data["role"] == "assistant" and data.get("model", MODEL) == wire_model(MODEL)
                 responses.append(data)
             elif msg["kind"] == "tool_call":
                 calls.append(call_key(data))
             elif msg["kind"] == "tool_result":
                 assert data["status"] and data["tool"] in TOOLS
-                results.append(data["tool"])
+                results.append((data["id"], data["tool"]))
             else:
                 raise AssertionError("Unexpected trace type")
         elif kind == "view_window":
@@ -143,12 +146,12 @@ def turn(ws, index, jpeg, history, token):
             break
 
     assert transcript == [QUESTIONS[index]] and requests and len(requests) == len(responses)
-    assert calls == [call_key(c) for r in responses for c in r.get("tool_calls") or []]
-    assert results == [name for _, name, _ in calls]
+    assert calls == [call_key(c) for r in responses for c in client_calls(r)]
+    assert results == [(key, name) for key, name, _ in calls]
     for answer, next_input in zip(responses, requests[1:]):
         preceding = next(m for m in reversed(next_input) if m["role"] == "assistant")
         assert text(preceding) == text(answer)
-        assert [call_key(c) for c in preceding["tool_calls"]] == [call_key(c) for c in answer["tool_calls"]]
+        assert [call_key(c) for c in preceding["tool_calls"]] == [call_key(c) for c in client_calls(answer)]
     earlier = [text(m) for m in requests[0] if m["role"] == "assistant" and not m.get("tool_calls")]
     assert earlier == history["answers"]
     reply = text(responses[-1]).strip()
@@ -161,6 +164,8 @@ def turn(ws, index, jpeg, history, token):
         history["uploaded"] = retained[0]
     if index in (1, 2):
         assert history["uploaded"] in retained
+    if index <= 2:
+        print("Synthetic date reply", index + 1, repr(reply[:200]), flush=True)
     if index <= 1:
         assert_date(reply, 7)
     if index == 2:
@@ -172,7 +177,7 @@ def turn(ws, index, jpeg, history, token):
     if index >= 3:
         assert history["uploaded"] not in retained and history["fresh"] in retained
     if index == 3:
-        assert markers == 1 and results == ["show_click"]
+        assert markers == 1 and [name for _, name in results] == ["show_click"]
     if index == 4:
         assert re.search(r"\b(14|fourteen)\b", reply, re.I)
     print(f"Turn {index+1} passed: requests={len(requests)}, tools={len(calls)}, "
@@ -185,6 +190,7 @@ def run():
                  subprotocols=["lab", token]) as ws:
         ready = json.loads(ws.recv(timeout=20))
         assert ready["type"] == "ready" and ready["tuning"]["screenshot_history"] == 2
+        check_ready(ready)
         ws.send(json.dumps({"type": "image", "image": desktop(7)}))
         history = {"answers": []}
         fresh = desktop(15)

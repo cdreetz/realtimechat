@@ -155,8 +155,8 @@ def install_launcher():
             staged.rename(LAUNCHER)
 
 
-def update_connection():
-    """Switch a pre-existing launcher to a tested release on the same sandbox.
+def update_connection(*, switch_sandbox=False):
+    """Switch an existing launcher to a tested release for its next launch.
 
     The already-running connector keeps its own copy and tunnel. The next
     launch reads the new connector and port. No app bundle is touched.
@@ -165,11 +165,12 @@ def update_connection():
         if not folder.is_dir():
             raise ValueError("Install Voice Lab before updating its connection.")
         ensure(folder)
-    for name in ("target/voice-lab-id", "Open Voice Lab.command",
+    for name in ("Open Voice Lab.command",
                  "packaging/macos/connect.py", "packaging/macos/signing.py"):
         if (SUPPORT / name).read_bytes() != (ROOT / name).read_bytes():
             raise ValueError(f"Existing installation differs at {name}. Use the full installer.")
-    files = ("lab/connect.py", "target/voice-lab-port")
+    sandbox = "target/voice-lab-id"
+    files = ("lab/connect.py", "target/voice-lab-port", sandbox)
     previous, updated = {}, {}
     for name in files:
         path = SUPPORT / name
@@ -177,11 +178,18 @@ def update_connection():
             raise ValueError(f"Expected a regular file at {name}.")
         previous[name] = path.read_bytes()
         updated[name] = (ROOT / name).read_bytes()
+    if previous[sandbox] != updated[sandbox]:
+        if not switch_sandbox:
+            raise ValueError("Sandbox changed. Verify the new connection before using --switch-sandbox.")
+        if not all(re.fullmatch(rb"[a-z0-9]{24}", data[sandbox].strip()) for data in (previous, updated)):
+            raise ValueError("Invalid Voice Lab sandbox ID.")
     if updated[files[1]].strip() not in (b"8123", b"8124", b"8125"):
         raise ValueError("Invalid Voice Lab port.")
     compile(updated[files[0]], files[0], "exec")
     if previous == updated:
         return
+    # Publish a changed target last, once its connector and port are in place.
+    files = [name for name in files if updated[name] != previous[name]]
     backups = SUPPORT / "Backups"
     ensure(backups)
     dest = Path(tempfile.mkdtemp(prefix="connection-", dir=backups))
@@ -248,8 +256,12 @@ if __name__ == "__main__":
                       help="Back up and replace a changed Controls helper. macOS may require a new grant.")
     mode.add_argument("--update-connection", action="store_true",
                       help="Update only the connector and port for the next launch on the same sandbox.")
+    parser.add_argument("--switch-sandbox", action="store_true",
+                        help="Allow --update-connection to change the target sandbox too.")
     args = parser.parse_args()
+    if args.switch_sandbox and not args.update_connection:
+        parser.error("--switch-sandbox requires --update-connection")
     if args.update_connection:
-        update_connection()
+        update_connection(switch_sandbox=args.switch_sandbox)
     else:
         install(upgrade_controls=args.upgrade_controls)

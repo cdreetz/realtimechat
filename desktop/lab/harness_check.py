@@ -11,6 +11,8 @@ import subprocess
 import sys
 from time import monotonic
 
+from qwen_contract import PICKER, wire_effort, wire_model
+
 
 CHECKS = (
     "controls_check", "sequence_controls_check", "click_check", "extended_check",
@@ -40,7 +42,7 @@ def check(name, env):
 def main():
     if not sys.platform.startswith("linux") or not os.environ.get("RT_LAB_PORT"):
         raise SystemExit("Run on Prime with RT_LAB_PORT set to the isolated lab server.")
-    env = dict(os.environ, RT_BENCH_MODEL="Qwen/Qwen4-35B-A3B", RT_QWEN_EFFORT="none")
+    env = dict(os.environ, RT_BENCH_MODEL=PICKER, RT_QWEN_EFFORT=wire_effort("none"))
     for key in ("PYTHONOPTIMIZE", "RT_ON_DEMAND", "RT_ENDPOINT_MS", "RT_DRAG_ONLY", "RT_DRAG_STUCK"):
         env.pop(key, None)
     failed = []
@@ -51,7 +53,7 @@ def main():
         if state != "pass":
             failed.append(name)
         print(json.dumps(dict(check=name, state=state, seconds=round(monotonic()-start, 2))), flush=True)
-    print(json.dumps(dict(model=env["RT_BENCH_MODEL"], mac="simulated",
+    print(json.dumps(dict(model=wire_model(env["RT_BENCH_MODEL"]), mac="simulated",
                           passed=len(CHECKS)-len(failed), total=len(CHECKS), failed=failed)), flush=True)
     return int(bool(failed))
 

@@ -61,6 +61,15 @@
 
   function breakdown(turn, row) {
     const e = row.event;
+    if (e.event === "model_complete" && e.engine) {
+      const m = e.engine, parts = [];
+      if (Number.isFinite(m.ttft_ms)) parts.push("Engine first token " + time(m.ttft_ms));
+      if (Number.isFinite(m.vision_ms) && m.new_images_encoded > 0) parts.push("vision " + time(m.vision_ms));
+      if (Number.isFinite(m.decode_tps)) parts.push(Math.round(m.decode_tps) + " tok/s");
+      if (Number.isFinite(m.cached_tokens) && Number.isFinite(m.prompt_tokens))
+        parts.push(m.cached_tokens + "/" + m.prompt_tokens + " input tokens cached");
+      return parts.join(" · ");
+    }
     if (e.event !== "tool_result") return "";
     const local = turn.local.get(e.id) || (Number.isFinite(e.local_ms) ? e : null);
     if (!local || !Number.isFinite(row.trip)) return "";

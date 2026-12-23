@@ -6,6 +6,7 @@ from pathlib import Path
 from time import monotonic
 
 from websockets.sync.client import connect
+from qwen_contract import PICKER, check_ready, wire_model
 
 BASE = "http://127.0.0.1:" + str(int(os.getenv("RT_LAB_PORT", "8123")))
 DISCOVER = "What are the names of all your tools? List each function name."
@@ -30,7 +31,7 @@ def ask(ws, question, expected=None):
             assert {f["function"]["name"] for f in msg["data"]["tools"]} == {
                 "view_window", "show_click", "click", "move", "drag", "scroll", "press", "hotkey",
                 "release", "text", "sleep", "wait", "draw", "action", "list_windows", "set_window_frame"}
-            assert msg["data"]["model"] == "Qwen/Qwen4-35B-A3B"
+            assert msg["data"]["model"] == wire_model(PICKER)
         if kind == "tool_result":
             results.append((msg.get("tool"), msg.get("status")))
         elif kind == "delta":
@@ -44,6 +45,7 @@ def ask(ws, question, expected=None):
         assert all(status == "sharing_not_enabled" for _,status in results)
         assert re.search(r"\b(share|sharing|screenshot|screen shot)\b", reply)
     else:
+        print("Synthetic tool inventory", repr(reply[:400]), flush=True)
         assert not results
         assert "view window" in reply and "show click" in reply
         assert re.search(r"\bclick\b", reply.replace("show click", "")), reply
@@ -56,6 +58,7 @@ def run():
                  subprotocols=["lab", token]) as ws:
         ready = json.loads(ws.recv(timeout=20))
         assert ready["type"] == "ready" and ready["tools"]
+        check_ready(ready)
         ask(ws, DISCOVER)
         ask(ws, "List the exact function names again.")
         ask(ws, "Call view_window to take a screenshot.", "view_window")

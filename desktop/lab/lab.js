@@ -16,7 +16,7 @@
   let checkingControls, postingAction, activeBatch;
   let chatModel = "", switching = false, turnBusy = false, asr = "", tts = "";
   const onPrime = model => model.startsWith("Qwen/");
-  let customQwen = false;
+  let customQwen = false, nativeQwen = false;
   // Local frame IDs are for display only. A capture request always reads fresh pixels.
   const markerFrames = new Map();
   let captureSupported = false, captureTag = 0, turnPhotoHost;
@@ -151,11 +151,11 @@
     chatModel = id;
     $("chatModel").value = id;
     const custom = customQwen && onPrime(id);
-    $("models").textContent = [asr,custom ? id + "-FP8 · H200" : id,tts].filter(Boolean).join("  ·  ");
+    $("models").textContent = [asr,custom ? id + "-FP8 · H200" + (nativeQwen ? " v3" : "") : id,tts].filter(Boolean).join("  ·  ");
     for (const key of ["temperature","top_p","top_k","repeat_penalty","qwen_low_reasoning"]) {
       const control = controls.get(key);
       if (!control) continue;
-      const fixed = custom && key !== "qwen_low_reasoning";
+      const fixed = custom && !nativeQwen && key !== "qwen_low_reasoning";
       control.input.disabled = !onPrime(id) || fixed;
       control.input.title = fixed ? "The custom engine uses greedy decoding at temperature 0." : "";
       if (control.number) {
@@ -713,6 +713,12 @@
     catch { notice("Browser storage is unavailable. Controls will apply only to this share."); }
   }
   function restoreTuning(data) {
+    // The v2 adapter ignored the saved sampling sliders. Applying those
+    // dormant values on first v3 launch would silently enable sampling.
+    if (nativeQwen && data && !data.nativeSampling) {
+      data = {...data, nativeSampling:true};
+      for (const key of ["temperature","top_p","top_k","repeat_penalty"]) data[key] = initial[key];
+    }
     // Old saved profiles could silently turn off microphone capture during replies.
     // Respect explicit changes saved with this version, including disabling it.
     if (!data || data.interruptionVersion === 2) return data;
@@ -728,6 +734,7 @@
   function snapshot(local = true) {
     const out = {voice:$("voice").value, barge:$("barge").checked};
     if (local) out.interruptionVersion = 2;
+    if (local && nativeQwen) out.nativeSampling = true;
     controls.forEach(({input, browser}, key) => {
       if (local || !browser) out[key] = input.type === "checkbox" ? input.checked : +input.value;
     });
@@ -2157,10 +2164,11 @@
         asr = msg.asr;
         tts = msg.tts;
         customQwen = msg.custom_qwen === true;
+        nativeQwen = msg.qwen_engine === "qwen4-h200-v3";
         switching = turnBusy = false;
         $("modelChoice").hidden = $("modelHint").hidden = !Array.isArray(msg.models);
         $("chatModel").replaceChildren(...(msg.models || []).map(id =>
-          new Option(onPrime(id) ? (customQwen ? "H200 · Qwen4-35B-A3B-FP8" : "Prime GPU · " + id.slice(5)) : "OpenAI · " + id, id)));
+          new Option(onPrime(id) ? (customQwen ? "H200" + (nativeQwen ? " v3" : "") + " · Qwen4-35B-A3B-FP8" : "Prime GPU · " + id.slice(5)) : "OpenAI · " + id, id)));
         voices(msg.voices);
         const resumeModel = tune(msg);
         displayModel(msg.model || "");

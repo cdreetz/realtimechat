@@ -1,8 +1,9 @@
 # Voice Lab
 
 The browser connects through a private SSH forward to `rt-lab` on Prime.
-Loopback port 8001 serves Qwen4 through either [the custom H200 engine](qwen4/README.md)
-or [vLLM](QWEN.md). The model picker identifies the custom engine as **H200 · Qwen4-35B-A3B-FP8**.
+[H200 v3](qwen4/README.md) serves Qwen4 on loopback port 8080 through its
+native Chat Completions API. The picker shows **H200 v3 · Qwen4-35B-A3B-FP8**.
+The older H200 adapter and [vLLM](QWEN.md) use port 8001.
 Whisper large-v3-turbo runs through whisper.cpp with CUDA.
 Kokoro-82M runs in a Python PyTorch worker on CUDA. The Rust audio
 gateway on port 9041 serves both. A separate Python Silero worker estimates
@@ -63,7 +64,8 @@ Audio processing stays on Prime. There is no automatic provider fallback.
 
 Each Qwen request to `/v1/chat/completions` has one system message, the retained
 conversation and the latest user message. The same 16 functions are
-listed in the top-level `tools` array every time. Tool choice is `auto`.
+listed in the top-level `tools` array every time. Tool choice is `auto`
+until the turn reaches its action limit. The final summary uses `none`.
 Rust passes through the entered text or final transcript. An attached JPEG
 is an image part of the same user message.
 When sharing is active, View Window is enabled and this turn has no image,
@@ -72,10 +74,11 @@ model to call `view_window` for screen tasks. This is visible in Raw trace.
 The model still chooses the tool. An assistant statement by itself cannot
 post input or confirm that any action took place.
 
-Qwen may return text, native function calls or both. For each call the lab
-appends the assistant message with its original calls, then matches each
-result by `tool_call_id` in a tool message. Qwen receives that conversation
-on the next request. Only assistant text goes to speech synthesis.
+Qwen may return text, native function calls or both. Voice Lab appends one
+assistant message for the round, then matches each tool result by
+`tool_call_id`. V3 restarts IDs each round. Raw trace keeps the engine IDs
+and shows the unique IDs used in history under `client_tool_call_ids`.
+Names and arguments stay intact. Only assistant text goes to speech synthesis.
 
 OpenAI uses the Responses API with `store: false` and low reasoning effort.
 Tool results use `function_call_output` with the original `call_id`, including
@@ -568,8 +571,12 @@ port (8123, 8124 or 8125) in `target/voice-lab-port` and run
 `python3 -B lab/install_client.py --update-connection`. This checks that the
 installed shortcut, transport and sandbox match, saves the previous connector
 and port under `~/Library/Application Support/Realtime Voice/Lab/Backups`,
-and switches the next connection. Existing tunnels keep serving their current
-tabs. The signed apps and their permissions stay in place.
+and switches the next connection. To move to a replacement sandbox, also
+update `target/voice-lab-id`, run the checkout connection check below, then
+use `python3 -B lab/install_client.py --update-connection --switch-sandbox`.
+Changed files are backed up, including the old ID. Existing tunnels stay
+on their original sandbox. Reopen Voice Lab from the Mac menu after the
+switch. The signed apps and their permissions stay in place.
 
 Use `python3 -I -B lab/connection_check.py` before switching, then repeat
 with `--installed` afterwards. It checks the real SSH tunnel, compares the
@@ -618,6 +625,8 @@ custom Qwen engine. Run from `desktop/` on Prime.
 
 ```sh
 umask 077
+# Match the private test server. For the older adapter use qwen4-h200.
+export RT_QWEN_ENGINE=qwen4-h200-v3 RT_LAB_PORT=8125
 nohup /root/voice/bin/python -Bu lab/harness_check.py </dev/null >harness-check.log 2>&1 &
 ```
 

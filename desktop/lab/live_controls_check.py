@@ -36,6 +36,8 @@ def run():
                 print("Gateway",str(data.get("text",""))[:160],flush=True)
             if kind == "trace" and data.get("kind") == "request" and data.get("stage") == "chat":
                 choices.append(data["data"].get("tool_choice"))
+            if kind == "trace" and data.get("kind") == "response" and data.get("stage") == "chat":
+                print("Synthetic calls", str(data["data"].get("tool_calls", []))[:450], flush=True)
             if kind == "action" and data.get("tool") == "action":
                 dispatches.append(data)
             if kind == "timing" and data.get("tool") == "action" and data["event"] == "tool_result":

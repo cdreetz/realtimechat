@@ -14,7 +14,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use lab_gate::{Event, Gate, Settings};
-use lab_reply::{ReplyTuning, Request, TurnCapture};
+use lab_reply::{Qwen, ReplyTuning, Request, TurnCapture};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -41,7 +41,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 struct App {
     browser: String,
     gateway: String,
-    chat_key: String,
+    chat_key: Option<String>,
+    qwen: Qwen,
     openai: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,12 +72,7 @@ impl Default for Tuning {
                 onset_gap_ms: 32,
                 ..Settings::default()
             },
-            // The H200 engine can spend the entire tool budget on reasoning.
-            // Start with direct answers. The live effort setting still applies.
-            reply: ReplyTuning {
-                qwen_low_reasoning: !lab_reply::custom_qwen(),
-                ..ReplyTuning::default()
-            },
+            reply: ReplyTuning::default(),
             extra: Extra::default(),
         }
     }
@@ -344,7 +340,8 @@ struct Session {
     turn: u64,
     cfg: Tuning,
     history: Vec<lab_reply::Turn>,
-    chat_key: String,
+    chat_key: Option<String>,
+    qwen: Qwen,
     openai: Option<String>,
     model: &'static str,
     image: Option<String>,
@@ -541,10 +538,11 @@ impl Session {
             progress: progress.clone(),
             tools: self.cfg.tools.clone(),
             model: self.model,
+            qwen: self.qwen,
             chat_key: if self.model == lab_reply::MODEL {
                 self.chat_key.clone()
             } else {
-                self.openai.clone().ok_or("OpenAI unavailable")?
+                Some(self.openai.clone().ok_or("OpenAI unavailable")?)
             },
             timing,
             text,
@@ -987,7 +985,7 @@ impl Session {
         self.state(ws).await
     }
     async fn run(&mut self, ws: &mut WebSocket) -> Result<()> {
-        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"custom_qwen":lab_reply::custom_qwen(),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
+        post(ws,json!({"type":"ready","tools":true,"each_turn":true,"model":self.model,"models":lab_reply::models(self.openai.is_some()),"custom_qwen":self.qwen != Qwen::Vllm,"qwen_engine":self.qwen.name(),"tts":"Kokoro-82M","asr":"Whisper large-v3-turbo","tuning":self.cfg,"schema":Tuning::schema()})).await?;
         post(ws, json!({"type":"note","text":"View Window captures a shared view. Show Click points. Draw annotates. Sharing, mouse and keyboard control are off."})).await?;
         loop {
             tokio::select! {
@@ -1057,7 +1055,10 @@ async fn upgrade(
                     each_turn: false,
                     inbox: Inbox::default(),
                     turn: 0,
-                    cfg: Tuning::default(),
+                    cfg: Tuning {
+                        reply: app.qwen.defaults(),
+                        ..Tuning::default()
+                    },
                     history: vec![],
                     image: None,
                     output: Output::default(),
@@ -1071,6 +1072,7 @@ async fn upgrade(
                     last: Instant::now(),
                     key: app.gateway,
                     chat_key: app.chat_key,
+                    qwen: app.qwen,
                     openai: app.openai,
                     model: lab_reply::MODEL,
                 };
@@ -1088,13 +1090,18 @@ fn file(path: &str, content: &str) -> Response {
 async fn main() -> Result<()> {
     let browser = env::var("RT_LAB_TOKEN")?;
     let gateway = env::var("RT_GATEWAY_TOKEN")?;
-    let chat_key = env::var("RT_QWEN_KEY")?;
+    let qwen = Qwen::configured()?;
+    let chat_key = if qwen == Qwen::Native {
+        None
+    } else {
+        Some(env::var("RT_QWEN_KEY")?)
+    };
     let openai = env::var("OPENAI_API_KEY_RT")
         .ok()
         .filter(|k| !k.trim().is_empty());
-    if chat_key.len() != 64
-        || chat_key == gateway
-        || chat_key == browser
+    if chat_key
+        .as_ref()
+        .is_some_and(|key| key.len() != 64 || key == &gateway || key == &browser)
         || browser.len() != 64
         || gateway.len() != 64
         || browser == gateway
@@ -1124,6 +1131,7 @@ async fn main() -> Result<()> {
         )
         .route("/ws", get(upgrade))
         .with_state(App {
+            qwen,
             openai,
             browser,
             gateway,

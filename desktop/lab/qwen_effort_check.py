@@ -5,6 +5,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from chat_check import validate_request
 from points_check import BASE, event
+from qwen_contract import V3, wire_effort
+from trace_check import number
 
 
 def run():
@@ -35,13 +37,20 @@ def run():
         setting = page.locator("#setting-qwen_low_reasoning")
         custom = "H200" in page.locator("#models").inner_text()
         expect(setting).to_be_checked(checked=not custom)
-        if custom:
+        if custom or V3:
             for key in ["temperature", "top_p", "top_k", "repeat_penalty"]:
-                expect(page.locator("#setting-" + key)).to_be_disabled()
+                control = page.locator("#setting-" + key)
+                if V3:
+                    expect(control).to_be_enabled()
+                else:
+                    expect(control).to_be_disabled()
 
         for effort, question in [("low", "Take a screenshot now."),
                                  ("none", "What is two plus two? Say just the number.")]:
             before = len(requests)
+            if V3 and effort == "none":
+                for key, value in (("temperature", 0.25), ("top_p", 0.75), ("top_k", 8), ("repeat_penalty", 1.25)):
+                    number(page, key, value)
             if setting.is_checked() != (effort == "low"):
                 setting.evaluate("el => el.click()")
             expect(page.locator("#sync")).to_have_text("Applied")
@@ -55,8 +64,11 @@ def run():
             assert len(requests) > before
             for body in requests[before:]:
                 validate_request(body, questions, requests[0]["tools"])
-                assert body["reasoning_effort"] == effort
-                if custom:
+                assert body["reasoning_effort"] == wire_effort(effort)
+                if V3:
+                    actual = tuple(body[k] for k in ("temperature", "top_p", "top_k", "repetition_penalty"))
+                    assert actual == ((0, 1, 0, 1) if effort == "low" else (0.25, 0.75, 8, 1.25)), actual
+                elif custom:
                     assert body["temperature"] == 0
                     assert not {"top_p", "top_k", "repetition_penalty"}.intersection(body)
                 assert body["max_completion_tokens"] == 512

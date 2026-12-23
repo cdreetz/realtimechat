@@ -1,10 +1,42 @@
 # Voice Lab on the custom Qwen4 H200 engine
 
-Choose **H200 · Qwen4-35B-A3B-FP8** in the browser. Leave **Sampling → Reasoning effort** off for the fastest response. A saved A/B preset can turn it back on. In testing, low effort sometimes used the entire reply budget before producing a tool call. The other sampling controls are disabled because this engine uses greedy decoding.
+Choose **H200 v3 · Qwen4-35B-A3B-FP8** in the browser. The native engine runs in the supplied Prime image. Voice Lab uses its streaming Chat Completions endpoint directly. It does not compile or install an inference adapter on v3.
 
-## What runs on Prime
+## Native v3 setup
 
-Use `prime/prime/qwen4-h200:v2` for new deployments. The adapter calls the v2 engine's native multi-image streaming API, with its sparse attention, CUDA graphs and speculative decoding. Only the v1 fallback applies the local CUDA and image patches described below.
+The engine uses the H200 in this sandbox. Bind the model service to loopback because this image does not authenticate model requests. The example sets a one-hour lease. Choose a longer lease at creation time if needed.
+
+```sh
+prime sandbox create prime/prime/qwen4-h200:v3 \
+  --name qwen4-cua-v3 --gpu-count 1 --gpu-type H200_141GB \
+  --cpu-cores 16 --memory-gb 128 --disk-size-gb 200 \
+  --timeout-minutes 60 --env HOST=127.0.0.1 --yes \
+  -- /usr/local/bin/qwen4-serve
+```
+
+On Prime, use the `desktop/` checkout with Rust, the prepared speech environment in `/root/voice`, the CUDA speech gateway running on loopback port 9041, and independent private `~/.rt-lab-token` and `~/.rt-lab-gateway` files. Each contains a separate random 32-byte secret encoded as hex. The stock engine image provides only the model service. Verify readiness with `curl -fsS http://127.0.0.1:8080/health`. The initial checkpoint download can take several minutes.
+
+```sh
+umask 077
+export RT_LAB_PORT=8125 RT_QWEN_ENGINE=qwen4-h200-v3
+nohup bash -ec '
+  cargo build --locked --release -p rt-gateway --features voice-lab --bin rt-lab
+  bash lab/qwen4/start_lab_v3.sh
+' </dev/null >lab-v3-start.log 2>&1 &
+```
+
+The startup script checks the engine and checkpoint, speech port and local bind before launching the lab. The lab log and PID go under `target/lab-8125.*`. To enable the API picker, provide `OPENAI_API_KEY_RT` to the launcher process via its private environment after the build. The native path requires no `RT_QWEN_KEY` and sends no authorization header. Only forward the lab over SSH. See [Mac connection instructions](../README.md#running-on-prime).
+
+- The picker keeps its existing model ID in browser preferences. Wire requests use `Qwen/Qwen4-35B-A3B-FP8` on `127.0.0.1:8080/v1/chat/completions`. The image handles chat formatting, image encoding and parsing tool calls.
+- Reasoning effort starts at `off`. The checkbox selects `low`. Temperature starts at 0, top P at 1, top K at 0 and repetition penalty at 1. Profiles with previously inactive sampling controls start with these defaults. Save again to retain changes.
+- Raw trace shows tool calls with the engine's original IDs. The server restarts at `call_0` each round, so the lab records `client_tool_call_ids` and uses those unique IDs for receipts and history. Reasoning deltas stay separate from the voice output.
+- The system message describes an attached screenshot only when the current turn has one. In on-demand mode, the system message tells the model that sharing is active and it can request `view_window`. Both modes offer the same tools. In each case the original user message and the complete system message appear in Raw trace.
+- V3 can close a partial tool buffer at the output limit and emit `tool_calls`. A missing count, a count at or above the request limit, or malformed argument JSON blocks the whole batch. Raise **Maximum reply tokens** if necessary.
+- Expand **Timing** to inspect engine first token time, image encoding, decode tokens per second and prefix cache hits. End-to-end speech and browser timings use the lab clock. Engine timings overlap them.
+
+## Older v1 and v2 adapters
+
+The adapter calls the v2 engine's native multi-image streaming API, with its sparse attention, CUDA graphs and speculative decoding. Only the v1 fallback applies the local CUDA and image patches described below.
 
 The unmodified `prime/prime/qwen4-h200:v1` startup service on port 8080 handled text, SSE image requests and WebSocket image requests. Its chat handler skipped assistant turns and tool results, and returned text when asked to call a supplied function. A 200 response from that endpoint alone cannot validate Voice Lab.
 
@@ -18,7 +50,7 @@ The lab uses the same checkpoint and Rust/CUDA sources from the image. The priva
 - On v1, `ordering.patch` disables Programmatic Dependent Launch in the four CUDA launch wrappers. This retains CUDA graphs and speculative decoding. In a synthetic test with greedy decoding, identical requests alternated between `draw` and `drag`. Ordered launches made the output repeatable. The specific kernel dependency responsible is still unknown.
 - The weights are Qwen4-35B-A3B-FP8 with BF16 dense projections, a five-token speculative draft and the INT4 draft shortlist. The lab accepts up to 10,240 input tokens and 1,024 completion tokens. Reduce **Previous turns with images** if a long conversation hits the input limit.
 
-## Start the private engine
+### Start the older adapter
 
 Use the v2 image on one H200 with 16 CPU cores, 128 GB RAM and a 200 GB disk. The test sandbox kept the image's original startup service alive alongside the lab copy. Both loaded weights on the same H200, leaving about 6.6 GiB free with speech loaded. Do not also start vLLM. Check available memory before changing context sizes.
 
@@ -40,6 +72,7 @@ Run the following in a private test sandbox from the remote `desktop` directory.
 
 ```sh
 umask 077
+export RT_QWEN_ENGINE=qwen4-h200-v3
 nohup python3 -u lab/qwen4/replay.py --runs 7 --check-stability </dev/null >/tmp/qwen4-replay.log 2>&1 &
 ```
 
@@ -84,9 +117,9 @@ Run these checks detached on Prime with the lab Python environment active. They 
 
 ```sh
 umask 077
-export RT_LAB_PORT=8123 RT_BENCH_MODEL=Qwen/Qwen4-35B-A3B RT_QWEN_EFFORT=none
+export RT_LAB_PORT=8125 RT_BENCH_MODEL=Qwen/Qwen4-35B-A3B
+export RT_QWEN_ENGINE=qwen4-h200-v3 RT_QWEN_EFFORT=off
 nohup bash -ec '
-  python -u lab/qwen4/probe.py
   python -u lab/qwen4/check.py
   python -u lab/qwen_effort_check.py
   python -u lab/timing_check.py

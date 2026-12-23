@@ -1,4 +1,4 @@
-"""Prime-only check of actual browser playback while Sol still emits text."""
+"""Prime-only check of actual browser playback during streamed generation."""
 import os
 from pathlib import Path
 
@@ -7,6 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from points_check import BASE, event, select_model
 from trace_check import number
+from qwen_contract import V3
 
 
 MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
@@ -21,6 +22,26 @@ We take out our sandwiches and watch the clouds above the hills.
 At the next station, a family boards with a large blue suitcase.
 The youngest child waves to a friend on the other side of the glass.
 Soon the train is racing through fields again, heading toward the coast."""
+
+# The native engine can finish the short passage before Kokoro has synthesized
+# the first sentence. Keep the playback overlap assertion, using a longer text.
+if V3:
+    PROMPT += """
+There is a line of bright white sailboats along the horizon.
+We cross a bridge just as a small boat passes underneath.
+I see a lighthouse at the end of a rocky path on the shore.
+The path winds around a little bay with a pebble beach.
+Some people are standing on the rocks with fishing rods.
+A group of children carry a red kite down to the water.
+They wait for the wind to pick up and send it into the sky.
+The train enters a tunnel and the windows turn dark.
+On the other side we see the roofs of the harbor town.
+The conductor comes by again to collect our tickets.
+The family across the aisle is ready to leave the train.
+We look at the map and find the name of our stop.
+The sun is low over the sea when we finally arrive.
+We pick up our bags and step out into the fresh air.
+Our friends are waiting on the platform by the clock."""
 
 # Observe the real Web Audio clock before the model's last token and at
 # model_complete. This leaves scheduling, playback, and the server unmodified.

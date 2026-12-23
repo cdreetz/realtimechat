@@ -1,5 +1,5 @@
 //! Stateless OpenAI Responses API adapter. No browser-supplied URLs or keys.
-use super::{lab_tools, Request, Turn, SYSTEM};
+use super::{lab_tools, system_prompt, Request, Turn};
 use serde_json::{json, Value};
 
 pub const ENDPOINT: &str = "https://api.openai.com/v1/responses";
@@ -136,7 +136,7 @@ fn content(value: &Value) -> Value {
 }
 
 pub fn body(req: &Request, turn: &Turn) -> Value {
-    let mut input = vec![json!({"role":"system","content":SYSTEM})];
+    let mut input = vec![json!({"role":"system","content":system_prompt(turn)})];
     for msg in req.history.iter().chain([turn]).flat_map(|t| &t.messages) {
         let item = match msg["role"].as_str() {
             Some("user") => json!({"role":"user","content":content(&msg["content"])}),

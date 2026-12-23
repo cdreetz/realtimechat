@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from chat_check import MODEL, TOOLS, validate_request
 from points_check import BASE, DISPLAY, event
+from qwen_contract import wire_model
 
 SOL = "gpt-6.2-sol"
 ASTRA = "gpt-6.3-astra"
@@ -21,7 +22,7 @@ def images(parts):
 
 
 def check_fresh_request(body, model, question):
-    assert body["model"] == model
+    assert body["model"] == wire_model(model)
     if model == MODEL:
         validate_request(body, [question], None)
         assert [m["role"] for m in body["messages"]] == ["system", "user"]
@@ -88,7 +89,7 @@ def run():
                 page.locator("#send").click()
             assert not errors
             requests = [t["data"] for t in traces[start:] if t["kind"] == "request"]
-            assert requests and all(r["model"] == model for r in requests)
+            assert requests and all(r["model"] == wire_model(model) for r in requests)
             return requests, check_fresh_request(requests[0], model, question)
 
         ask(MODEL, "What is three plus four? Reply with just the number.")

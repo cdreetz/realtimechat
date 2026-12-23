@@ -2,6 +2,7 @@
 import argparse
 import base64
 import json
+import os
 import statistics
 import time
 from collections import Counter
@@ -10,7 +11,8 @@ from pathlib import Path
 import requests
 
 ROOT = Path(__file__).with_name("replay")
-URL = "http://127.0.0.1:8001/v1/chat/completions"
+NATIVE = os.environ.get("RT_QWEN_ENGINE") == "qwen4-h200-v3"
+URL = "http://127.0.0.1:" + ("8080" if NATIVE else "8001") + "/v1/chat/completions"
 IMAGES = {"[image:1]": "before.jpg", "[image:2]": "start.jpg", "[image:1000201]": "after.jpg"}
 CASES = ("plain", "structured", "no-preamble", "tools-only", "system-only",
          "updated", "updated-no-preamble", "after-drag")
@@ -36,6 +38,10 @@ def fixture(name):
                 if part["type"] == "image_url":
                     image = ROOT / IMAGES[part["image_url"]["url"]]
                     part["image_url"]["url"] = "data:image/jpeg;base64," + base64.b64encode(image.read_bytes()).decode()
+    if NATIVE:
+        body["model"] = "Qwen/Qwen4-35B-A3B-FP8"
+        if body.get("reasoning_effort") == "none":
+            body["reasoning_effort"] = "off"
     return body
 
 
@@ -53,7 +59,7 @@ def request(session, body):
                 break
             chunk = json.loads(data)
             if "error" in chunk:
-                finish = "error/" + chunk["error"]["code"]
+                finish = "error/" + chunk["error"].get("code", "engine")
                 continue
             choice = chunk["choices"][0]
             delta = choice["delta"]
@@ -82,8 +88,9 @@ def main():
     unstable = []
     with requests.Session() as session:
         session.trust_env = False
-        key = (Path.home()/".rt-qwen-key").read_text().strip()
-        session.headers["Authorization"] = "Bearer " + key
+        if not NATIVE:
+            key = (Path.home()/".rt-qwen-key").read_text().strip()
+            session.headers["Authorization"] = "Bearer " + key
         for name in ([args.case] if args.case else CASES):
             payload = fixture(name)
             counts, elapsed = Counter(), []
