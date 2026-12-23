@@ -435,7 +435,7 @@ pub async fn execute(
             return result;
         }
         return ResultData {
-            data: json!({"ok":true,"clicked":true,"input_posted":true,"verified":false,"frame_id":frame_id,"x":p.x,"y":p.y}),
+            data: json!({"ok":true,"clicked":true,"input_posted":true,"frame_id":frame_id,"x":p.x,"y":p.y}),
             frame: None,
             local_ms: local_ms(&reply),
         };
@@ -459,7 +459,7 @@ pub async fn execute(
         result.local_ms = local_ms(&msg);
         return result;
     }
-    let data = json!({"ok":true, "clicked":false, "surface":"desktop", "verified":false,
+    let data = json!({"ok":true, "clicked":false, "surface":"desktop",
         "frame_id":frame_id,"x":p.x,"y":p.y});
     ResultData {
         data,
@@ -503,7 +503,7 @@ mod tests {
             assert_eq!(result.data["ok"], ok);
             if ok {
                 assert_eq!(result.data["input_posted"], true);
-                assert_eq!(result.data["verified"], false);
+                assert!(result.data.get("verified").is_none());
             } else {
                 assert_eq!(result.data["error"], "accessibility_denied");
                 assert!(result.data.get("clicked").is_none());
@@ -550,7 +550,7 @@ mod tests {
             if index == 0 {
                 assert_eq!(result.data["clicked"], false);
                 assert_eq!(result.data["surface"], "desktop");
-                assert_eq!(result.data["verified"], false);
+                assert!(result.data.get("verified").is_none());
                 assert_eq!(result.local_ms, Some(17.25));
             } else {
                 assert!(result.data.get("surface").is_none());

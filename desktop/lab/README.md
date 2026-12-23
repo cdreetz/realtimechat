@@ -151,6 +151,15 @@ on, the final click, completed drag, scroll, key press, typed text or sequence c
 these operations can return the resulting screen with the input receipt.
 If the target changed, the lab can return a fresh image with the rejection
 so the model can reconsider. A new image never proves the action succeeded.
+An `input_posted` receipt confirms that the helper posted input. When the
+lab has both screenshots for a single drag, it compares visible edges
+around the grab point at the requested displacement. Matching motion yields
+`verified: true` with `observed_drag.dx_px` and `dy_px` in screenshot pixels.
+This confirms movement near the pointer. It cannot identify a window by name.
+Identical valid captures yield `screen_unchanged: true`. Ambiguous matches,
+missing frames and mixed operations leave verification absent. Expand the
+action in chat to see the full receipt and frame IDs.
+
 The voice queue skips a standalone “Done” following a tool. The original
 reply stays visible in chat and the raw trace.
 
@@ -526,7 +535,9 @@ On Prime set `RT_LAB_PORT` and use the voice environment's Python interpreter.
   and the updated JPEG in the next model request. No Mac input is sent.
 - `lab/drag_check.py` asks a real model to clear an annotation, then move
   a synthetic window. It checks the title bar hit, direction, release,
-  updated JPEG and next model request without using Mac input.
+  updated JPEG and next model request without using Mac input. Run with
+  `RT_DRAG_ONLY=1` to remove the previous drawing turn, or `RT_DRAG_STUCK=1`
+  to keep the window fixed and check for false success or repeated input.
 - `lab/navigation_check.py` uses a real model and a synthetic browser display.
   One request must navigate two delayed page transitions and read a random
   word on the destination. It checks actual JPEG colors and both providers'

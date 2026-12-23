@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 from trace_check import number
 
 
@@ -85,8 +85,7 @@ def run():
         ws = opened.value
         ws.on("framereceived", receive)
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         number(page, "max_completion_tokens", 512)
         expect(page.locator("#sync")).to_have_text("Applied")
         page.locator("#question").fill(PROMPT)

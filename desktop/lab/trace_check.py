@@ -189,7 +189,8 @@ def run():
         number(page, "traceImages", 0)
         expect(page.locator("#chat img.trace-frame")).to_have_count(0)
         ask(QUESTIONS[3])
-        expect(page.locator("#chat .assistant").last).to_contain_text(re.compile(r"\b(14|fourteen)\b", re.I))
+        # The heading badge ends in "calls" and is adjacent to the answer in textContent.
+        expect(page.locator("#chat .assistant span").last).to_contain_text(re.compile(r"\b(14|fourteen)\b", re.I))
         expect(page.locator("#chat img.trace-frame")).to_have_count(0)
         print("New view returned a distinct tool image. Trace previews changed 2 → 1 → 0.", flush=True)
         raw_dialog(page, token, received_traces)

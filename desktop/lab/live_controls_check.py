@@ -8,7 +8,7 @@ from time import monotonic
 from playwright.sync_api import expect, sync_playwright
 
 from controls_check import BASE, CONTROLS
-from points_check import event
+from points_check import event, select_model
 
 MODEL = os.getenv("RT_BENCH_MODEL", "gpt-6.2-sol")
 
@@ -47,14 +47,13 @@ def run():
 
         ws.on("framereceived", observe)
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         page.locator("#eachTurn").check()
         page.locator("#share").click()
         page.locator("#allowControls").click()
         expect(page.locator("#allowControls")).to_be_checked()
 
-        def ask(prompt, expected, single=False):
+        def ask(prompt, expected, single=False, bridge=None):
             choices.clear()
             seen.clear()
             batches.clear()
@@ -80,9 +79,10 @@ def run():
                     expanded.extend(step["op"] for step in item["steps"])
                 else:
                     expanded.append(name)
-            assert expanded == expected, expanded
             actions = page.evaluate("syntheticDisplay.actions")
-            assert [a["op"] for a in actions] == [n for n in expected if n not in ("sleep", "wait")]
+            print("model steps", dispatches[0]["args"] if dispatches else expanded, "bridge", actions, flush=True)
+            assert expanded == expected, expanded
+            assert [a["op"] for a in actions] == (bridge or [n for n in expected if n not in ("sleep", "wait")])
             print(MODEL, *expected, "turn_ms", round((monotonic()-start)*1000), flush=True)
             return actions
 
@@ -120,8 +120,12 @@ def run():
         actions = ask("Use draw to annotate this screen with the exact drawing command "
                       "'pen red 6 30,30 110,110'. Just draw, don't click.", ["draw"])
         assert "pen" in actions[0]["commands"] and actions[0]["width"] > 0 and actions[0]["height"] > 0
-        actions = ask("Use one action call to drag the left mouse button from x=500 y=500 to x=540 y=550. "
-                      "Use exactly drag, move, release in order.", ["drag", "move", "release"], single=True)
+        actions = ask("Use one action call with one drag step to drag the left mouse button "
+                      "from x=500 y=500 to x=540 y=550.", ["drag"], single=True,
+                      bridge=["drag", "move", "release"])
+        gesture, = dispatches[0]["args"]["commands"]
+        assert (gesture["x"],gesture["y"],gesture["to_x"],gesture["to_y"]) == (500,500,540,550)
+        assert actions[0]["button"] == actions[2]["button"] == "left"
         assert actions[0]["x"] == actions[0]["y"] == 500
         assert actions[1]["x"] == 540 and actions[1]["y"] == 550
         print("Verified real tool calls against synthetic Mac bridge", MODEL, flush=True)

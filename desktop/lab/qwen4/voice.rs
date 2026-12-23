@@ -137,6 +137,36 @@ fn run(st: Arc<AppState>, req: Value, tx: &mpsc::UnboundedSender<String>) -> Res
     let mut pending = Vec::new();
     let mut invalid = false;
     let eos = engine.cfg.text_config.eos_token_id;
+    let on_tokens = |ids: &[i32]| {
+        if tx.is_closed() {
+            return;
+        }
+        for &id in ids {
+            if id == eos || id == end {
+                break;
+            }
+            match channels.push(id) {
+                Piece::Reasoning => {
+                    out.send(json!({"reasoning_tokens":1}), None, None);
+                }
+                Piece::ToolStart => {
+                    out.send(json!({"tool_start":true}), None, None);
+                }
+                Piece::Boundary | Piece::ToolBody => (),
+                Piece::Invalid => invalid = true,
+                Piece::Content => {
+                    pending.push(id);
+                    let decoded = tok.decode(&pending);
+                    // The BPE can split a UTF-8 code point between two callbacks.
+                    if !decoded.ends_with('\u{fffd}') {
+                        out.send(json!({"content":decoded}), None, None);
+                        pending.clear();
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(not(feature = "lab_v2"))]
     let stats = engine
         .generate_streaming(
             &prompt.tokens,
@@ -145,35 +175,19 @@ fn run(st: Arc<AppState>, req: Value, tx: &mpsc::UnboundedSender<String>) -> Res
             st.spec_k,
             true,
             true,
-            |ids| {
-                if tx.is_closed() {
-                    return;
-                }
-                for &id in ids {
-                    if id == eos || id == end {
-                        break;
-                    }
-                    match channels.push(id) {
-                        Piece::Reasoning => {
-                            out.send(json!({"reasoning_tokens":1}), None, None);
-                        }
-                        Piece::ToolStart => {
-                            out.send(json!({"tool_start":true}), None, None);
-                        }
-                        Piece::Boundary | Piece::ToolBody => (),
-                        Piece::Invalid => invalid = true,
-                        Piece::Content => {
-                            pending.push(id);
-                            let decoded = tok.decode(&pending);
-                            // The BPE can split a UTF-8 code point between two callbacks.
-                            if !decoded.ends_with('\u{fffd}') {
-                                out.send(json!({"content":decoded}), None, None);
-                                pending.clear();
-                            }
-                        }
-                    }
-                }
-            },
+            on_tokens,
+        )
+        .context("inference")?;
+    #[cfg(feature = "lab_v2")]
+    let (stats, ..) = engine
+        .generate_multiturn_streaming(
+            &prompt.tokens,
+            prompt.vision.as_ref(),
+            limit as usize,
+            st.default_spec_k,
+            true,
+            true,
+            on_tokens,
         )
         .context("inference")?;
     ensure!(!invalid, "bad_control");

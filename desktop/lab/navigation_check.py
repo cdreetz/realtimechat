@@ -13,7 +13,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from click_check import FIXTURE
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 
 MODEL = os.getenv("RT_BENCH_MODEL", "gpt-6.2-sol")
 PROMPT = "Go to the Prime Intellect blog page and tell me the verification word there."
@@ -137,8 +137,7 @@ def run():
         ws.on("framereceived", receive)
         ws.on("framesent", lambda raw: outgoing.append(event(raw)))
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         expect(page.locator("#eachTurn")).to_be_checked()
         page.locator("#share").click()
         expect(page.locator("#shareStatus")).to_contain_text("Sharing screen · every turn")

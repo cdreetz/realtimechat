@@ -65,6 +65,15 @@ def event(raw):
     return json.loads(raw) if isinstance(raw, str) else {}
 
 
+def select_model(page, model):
+    # The single-provider picker is disabled when its model is already selected.
+    picker = page.locator("#chatModel")
+    if picker.input_value() != model:
+        expect(picker).to_be_enabled()
+        picker.select_option(value=model)
+    expect(page.locator("#models")).to_contain_text(model)
+
+
 def run():
     monitor = os.getenv("RT_TEST_MONITOR") == "1"
     token = (Path.home() / ".rt-lab-token").read_text().strip()

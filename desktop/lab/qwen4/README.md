@@ -4,21 +4,23 @@ Choose **H200 · Qwen4-35B-A3B-FP8** in the browser. Leave **Sampling → Reason
 
 ## What runs on Prime
 
+Use `prime/prime/qwen4-h200:v2` for new deployments. The adapter calls the v2 engine's native multi-image streaming API, with its sparse attention, CUDA graphs and speculative decoding. Only the v1 fallback applies the local CUDA and image patches described below.
+
 The unmodified `prime/prime/qwen4-h200:v1` startup service on port 8080 handled text, SSE image requests and WebSocket image requests. Its chat handler skipped assistant turns and tool results, and returned text when asked to call a supplied function. A 200 response from that endpoint alone cannot validate Voice Lab.
 
 The lab uses the same checkpoint and Rust/CUDA sources from the image. The private build runs on loopback port 8001. It accepts streaming Chat Completions with a bearer key. Keep both ports private. The browser uses the existing authenticated SSH tunnel to `rt-lab` on port 8123.
 
-- `prompt.rs` encodes the roles, reasoning setting, tool definitions and calls in Qwen4's checkpoint format. Images stay in the original user and tool messages. Only the initial text prefix is cached.
-- `multivision.patch` encodes each image independently and scatters its embeddings at the corresponding positions in the same prompt.
+- `prompt.rs` encodes the roles, reasoning setting, tool definitions and calls in Qwen4's checkpoint format. Images stay in the original user and tool messages. The adapter explicitly caches the initial text prefix. The v2 engine also manages its own session cache.
+- On v1, `multivision.patch` encodes each image independently and scatters its embeddings at the corresponding positions in the same prompt.
 - `voice.rs` streams text, timing markers and complete function calls. `tools.rs` requires native call delimiters, parses typed arguments and rejects malformed or truncated calls. The existing lab still owns permissions, input validation, execution and results.
 - The adapter implements the [Qwen4 parser](https://docs.vllm.ai/en/latest/api/vllm/parser/qwen4/) transitions for reasoning and native tool starts. A tool can start before reasoning explicitly closes, and an extra end-of-reasoning token in content is ignored. Ordinary text that spells a tool tag cannot start a call. The adapter still checks the complete batch before returning any executable functions.
-- `attention.patch` uses full causal attention and CUDA graphs beyond 2,051 tokens. The v1 sparse path produced inconsistent results on identical screenshot requests. This changes long-context computation. Equivalence to the sparse checkpoint is unverified.
-- `ordering.patch` disables Programmatic Dependent Launch in the four CUDA launch wrappers. This retains CUDA graphs and speculative decoding. In a synthetic test with greedy decoding, identical requests alternated between `draw` and `drag`. Ordered launches made the output repeatable. The specific kernel dependency responsible is still unknown.
+- On v1, `attention.patch` uses full causal attention and CUDA graphs beyond 2,051 tokens. The v1 sparse path produced inconsistent results on identical screenshot requests. This changes long-context computation. Equivalence to the sparse checkpoint is unverified.
+- On v1, `ordering.patch` disables Programmatic Dependent Launch in the four CUDA launch wrappers. This retains CUDA graphs and speculative decoding. In a synthetic test with greedy decoding, identical requests alternated between `draw` and `drag`. Ordered launches made the output repeatable. The specific kernel dependency responsible is still unknown.
 - The weights are Qwen4-35B-A3B-FP8 with BF16 dense projections, a five-token speculative draft and the INT4 draft shortlist. The lab accepts up to 10,240 input tokens and 1,024 completion tokens. Reduce **Previous turns with images** if a long conversation hits the input limit.
 
 ## Start the private engine
 
-Use the v1 image on one H200 with 16 CPU cores, 128 GB RAM and a 200 GB disk. The test sandbox kept the image's original startup service alive alongside the lab copy. Both loaded weights on the same H200, leaving about 6.6 GiB free with speech loaded. Do not also start vLLM. Check available memory before changing context sizes.
+Use the v2 image on one H200 with 16 CPU cores, 128 GB RAM and a 200 GB disk. The test sandbox kept the image's original startup service alive alongside the lab copy. Both loaded weights on the same H200, leaving about 6.6 GiB free with speech loaded. Do not also start vLLM. Check available memory before changing context sizes.
 
 On Prime, wait for the stock checkpoint download and `/health` on port 8080. Install Rust, the CUDA 12.8 development toolkit including nvcc, a C++ toolchain, patch and Python 3. The tested Rust version was 1.100.1. From the remote `desktop` directory run the following.
 
@@ -70,6 +72,12 @@ The table above predates the reasoning-boundary fix. On a separate H200 run, the
 
 The structured case emitted the plan as ordinary answer text, followed by a native `draw` call. The after-drag case emitted an extra `</think>` (248069) immediately before `<tool_call>` (248058). The adapter now accepts that boundary. The resulting request to retry the drag was still incorrect. No mouse actions are executed in this replay.
 
+### Separate tool selection from parser behavior
+
+On v2, two replays of the frozen `structured` request both returned a native `draw` call with a drag string. Two replays each of `updated` and `updated-no-preamble` all returned a destination drag inside `action`. Identical parser results alone do not establish that the model chose the right tool. Inspect the tool schema and actual call before investigating inference.
+
+Use the browser tests below to check the current harness. They verify the user text, call IDs, decoded input gesture, resulting image and next request. The frozen `after-drag` fixture deliberately retains the old unconditional `verified: false` field to reproduce the old input.
+
 ## Verify with synthetic input
 
 Run these checks detached on Prime with the lab Python environment active. They use generated images, speech and a simulated Mac input bridge. The direct probes also require requests, Pillow, DejaVu Sans and websockets.
@@ -82,6 +90,9 @@ nohup bash -ec '
   python -u lab/qwen4/check.py
   python -u lab/qwen_effort_check.py
   python -u lab/timing_check.py
+  python -u lab/drag_check.py
+  RT_DRAG_ONLY=1 python -u lab/drag_check.py
+  RT_DRAG_STUCK=1 python -u lab/drag_check.py
   python -u lab/live_controls_check.py
   RT_CLICK_TYPE=1 python -u lab/live_controls_check.py
   python -u lab/chat_check.py

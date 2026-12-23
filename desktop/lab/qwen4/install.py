@@ -7,11 +7,18 @@ HERE = Path(__file__).resolve().parent
 SRC = Path('src')
 server = (SRC / 'server.rs').read_text()
 if server.count('post(chat_completions)') != 1 or server.count('.with_state(state);') != 1:
-    raise RuntimeError("Expected an unmodified qwen4-h200:v1 source tree")
+    raise RuntimeError("Expected an unmodified qwen4-h200 source tree")
 tokenizer = (SRC / 'tokenizer.rs').read_text()
 if 'pub fn encode(&self, text:' not in tokenizer or 'pub fn encode_data' in tokenizer:
     raise RuntimeError("Unexpected tokenizer")
-for patch in ['attention.patch', 'multivision.patch', 'ordering.patch']:
+v2 = 'pub fn generate_multiturn_streaming' in (SRC / 'model.rs').read_text()
+# Only v1 needs the lab's CUDA workarounds. Keep the v2 kernels, native
+# sparse attention, image placement and live session cache unchanged.
+with Path('Cargo.toml').open('a') as cargo:
+    cargo.write('\n[features]\nlab_v2 = []\n')
+    if v2:
+        cargo.write('default = ["lab_v2"]\n')
+for patch in ([] if v2 else ['attention.patch', 'multivision.patch', 'ordering.patch']):
     subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(HERE / patch)], check=True)
 for name in ['voice.rs', 'prompt.rs', 'tools.rs']:
     shutil.copyfile(HERE / name, SRC / name)

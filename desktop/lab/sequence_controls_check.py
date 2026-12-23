@@ -121,6 +121,17 @@ def run():
         start([wheel])
         assert len(finish()) == 1
         assert posted() == [dict(op="move",x=715,y=535),dict(op="scroll",dy=-300)]
+        same = dict(op="move",x=715,y=535)
+        other = dict(op="move",x=640,y=535)
+        start([same, wheel])
+        assert len(finish()) == 2
+        assert posted() == [same, dict(op="scroll",dy=-300)]
+        start([other, wheel])
+        assert len(finish()) == 2
+        assert posted() == [other, same, dict(op="scroll",dy=-300)]
+        start([same, dict(op="sleep",ms=60), wheel])
+        assert len(finish()) == 3
+        assert posted() == [same, same, dict(op="scroll",dy=-300)]
         start([wheel],fail_at=1)
         finish("input_busy",1)
         assert posted() == [dict(op="move",x=715,y=535)]

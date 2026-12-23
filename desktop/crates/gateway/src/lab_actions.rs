@@ -26,7 +26,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
     let mut tools=vec![
         tool("click", "Send a real mouse click at x,y (both or neither; omit for current cursor). Default left. Requires current full screen share and input permission. Only for requested clicks.", click, &[]),
         tool("move", "Move the real pointer to x,y. Continues a held drag.", xy.clone(), &["x","y"]),
-        tool("drag", "Drag a real window or item from x,y to to_x,to_y and release. Start on the title bar for a window. Smaller y moves up.", drag, &["x","y","to_x","to_y"]),
+        tool("drag", "Move a window or item in one mouse gesture. Grab the title bar at x,y, move to to_x,to_y and release. Coordinates are absolute 0–1000. Smaller y moves up.", drag, &["x","y","to_x","to_y"]),
         tool("scroll", "Scroll a menu or pane. Move to x,y inside it and scroll by dy pixels (negative down, positive up) and optional dx (positive right). Omit x and y for current cursor.", json!({"dy":delta,"dx":delta,"x":xy["x"],"y":xy["y"]}), &["dy"]),
         tool("press", "Press and release one named key or character on the Mac.", json!({"key":key}), &["key"]),
         tool("hold", "Hold a key or character for a shortcut. Follow with press and release in order. Holds expire after 5 seconds.", json!({"key":key}), &["key"]),
@@ -34,7 +34,7 @@ pub(super) fn definitions(point: &Value) -> Vec<Value> {
         tool("text", "Type Unicode text into the focused app. Maximum 2048 UTF-8 bytes.", json!({"text":{"type":"string","minLength":1,"maxLength":2048}}), &["text"]),
         tool("sleep", "Pause this sequence in milliseconds (default 250). Returns Unix time in ms.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
         tool("wait", "Wait for ms or until timestamp (Unix milliseconds). Supply exactly one. Maximum 10 seconds.", json!({"timestamp":{"type":"integer","minimum":0},"ms":{"type":"integer","minimum":0,"maximum":10000}}), &[]),
-        tool("draw", "Draw or clear annotations only. This affects only the transparent overlay, never a real window or the mouse. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
+        tool("draw", "Annotate the screen or clear existing ink. Overlay only. No mouse input or window actions. Separate commands with ; or newline. X,Y in screenshot pixels from top left, signed values relative to that tool's last point. Named or hex colors, @speed in pixels/s. Overlay-only clipboard. Commands: text1 [color] [size] X,Y: TEXT; bg on [color]; bg off; bg move [@speed] X,Y ...; bg down [color] [width] [@speed]; bg up; pen [color] [width] [@speed] X,Y ...; eraser [width] [@speed] X,Y ...; selection X,Y ...; selection copy; selection cut; selection paste [X,Y]; angle DEG; clear.", json!({"commands":{"type":"string","minLength":1,"maxLength":4096}}), &["commands"]),
     ];
     tools.push(sequence::definition(&tools));
     tools
@@ -70,6 +70,30 @@ async fn delay(name: &str, args: &Value) -> ResultData {
         frame: None,
         local_ms: None,
     }
+}
+
+// Match the annotation verbs supported by Drawing.swift. Check the entire
+// script before forwarding any input, including earlier actions in a batch.
+fn annotation_commands(script: &str) -> bool {
+    if script.len() > 4096 || script.contains('\0') {
+        return false;
+    }
+    let mut count = 0;
+    for part in script.split([';', '\n', '\r']) {
+        let Some(verb) = part.split_whitespace().next() else {
+            continue;
+        };
+        count += 1;
+        if count > 64
+            || !matches!(
+                verb.to_ascii_lowercase().as_str(),
+                "pen" | "clear" | "angle" | "eraser" | "bg" | "selection" | "text1"
+            )
+        {
+            return false;
+        }
+    }
+    count > 0
 }
 
 fn valid(name: &str, args: &Value) -> bool {
@@ -157,12 +181,7 @@ fn valid(name: &str, args: &Value) -> bool {
                             .all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
                 })
         }
-        "draw" => {
-            only(&["commands"])
-                && args["commands"]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
-        }
+        "draw" => only(&["commands"]) && args["commands"].as_str().is_some_and(annotation_commands),
         _ => false,
     }
 }
@@ -210,7 +229,7 @@ pub(super) async fn execute(
         let data = match name {
             "draw" => json!({"ok":true,"drawn":true,"frame_id":frame}),
             "release" => json!({"ok":true,"released":true}),
-            _ => json!({"ok":true,"input_posted":true,"verified":false,"frame_id":frame}),
+            _ => json!({"ok":true,"input_posted":true,"frame_id":frame}),
         };
         ResultData {
             data,
@@ -275,6 +294,8 @@ mod tests {
             ("text", json!({"text":"x".repeat(2049)})),
             ("draw", json!({"commands":"clear","op":"click"})),
             ("draw", json!({"commands":"clear","width":123})),
+            ("draw", json!({"commands":"drag 274,362 274,312"})),
+            ("draw", json!({"commands":"clear; click 274,362"})),
             ("reset", json!({})),
         ] {
             assert!(!valid(name, &args), "{name}");

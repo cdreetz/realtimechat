@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from check import sample
 from click_check import FIXTURE
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 
 
 MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
@@ -76,8 +76,7 @@ def probe(pw, first, second, barge, stop_queued=False, force_queue=False):
         with page.expect_websocket() as opened:
             page.goto(BASE + "/#" + token)
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         page.locator("#endpoint").fill("350")
         page.locator("#barge").set_checked(barge)
         expect(page.locator("#sync")).to_have_text("Applied")

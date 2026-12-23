@@ -452,7 +452,14 @@
         else if (Number.isInteger(result.failed_step)) r.outcome.textContent =
           "Step " + result.failed_step + " · " + r.outcome.textContent;
       }
-      if (data.tool !== "view_window") {
+      if (data.status === "ok" && result.screen_unchanged) {
+        r.outcome.textContent = "Input posted · Screen unchanged";
+      } else if (data.status === "ok" && result.verified && result.observed_drag) {
+        const {dx_px:x, dy_px:y} = result.observed_drag;
+        const motion = [x && Math.abs(x) + " px " + (x > 0 ? "right" : "left"),
+          y && Math.abs(y) + " px " + (y > 0 ? "down" : "up")].filter(Boolean).join(", ");
+        r.outcome.textContent = "Visible movement · " + motion;
+      } else if (data.tool !== "view_window") {
         if (data.image) r.outcome.textContent += " · Screen captured";
         else if (result.screen_error) r.outcome.textContent += " · Screen unavailable";
       }
@@ -1541,7 +1548,12 @@
       if (targeted) {
         // The signed Mac helper wheels at the cursor. Give the target a
         // frame to receive the move, then recheck the share before wheeling.
-        status = await window.voiceLabAction({op:"move",x:args.x,y:args.y},request.signal,session.screen);
+        // A move immediately before a wheel step may already have positioned
+        // the pointer. Reuse only that acknowledgement in this same batch.
+        const last = batch?.lastMove;
+        status = last && last.x === args.x && last.y === args.y && performance.now() - last.at < 50
+          ? last.status
+          : await window.voiceLabAction({op:"move",x:args.x,y:args.y},request.signal,session.screen);
         if (request !== postingAction) return reply("click_cancelled");
         if (status === "posted") {
           await waitStep(20,request.signal);
@@ -1695,6 +1707,8 @@
         }
         error = result.error;
         const end = performance.now();
+        batch.lastMove = op === "move" && !error && result.status === "posted"
+          ? {x:args.x,y:args.y,status:result.status,at:end} : null;
         if (op === "click" && result.status === "posted" && !error) {
           const timing = operations.get(id);
           if (timing) timing.firstClick ??= end;

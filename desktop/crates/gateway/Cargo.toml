@@ -8,7 +8,7 @@ publish = false
 [features]
 default = []
 # Browser Voice Lab and its speech gateway connection.
-voice-lab = ["dep:tokio-tungstenite"]
+voice-lab = ["dep:tokio-tungstenite", "dep:jpeg-decoder"]
 asr = ["dep:rt-local-asr"]
 # Synthetic latency probes only. Emits numeric per-decode JSON on stderr.
 asr-timing = ["asr"]
@@ -25,6 +25,7 @@ path = "src/lab.rs"
 required-features = ["voice-lab"]
 
 [dependencies]
+jpeg-decoder = { version = "0.3", default-features = false, optional = true }
 tokio-tungstenite = { version = "0.29", optional = true }
 rt-tasks = { path = "../tasks" }
 rt-local-asr = { path = "../local-asr", optional = true, features = ["whisper"] }

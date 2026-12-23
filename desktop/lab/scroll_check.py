@@ -10,7 +10,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from click_check import FIXTURE
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 
 MODEL = os.getenv("RT_BENCH_MODEL", "gpt-6.2-sol")
 PROMPT = "Scroll down inside the menu to show me more choices."
@@ -105,8 +105,7 @@ def run():
         ws.on("framesent", lambda raw: sent.append(event(raw)))
         ws.on("framereceived", lambda raw: received.append(event(raw)))
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         expect(page.locator("#eachTurn")).to_be_checked()
         page.evaluate("raw => syntheticDisplay.paint(raw)",png())
         page.locator("#share").click()

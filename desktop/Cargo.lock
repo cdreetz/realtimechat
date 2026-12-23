@@ -1146,6 +1146,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "jpeg-decoder",
  "libc",
  "rand 0.9.5",
  "reqwest",

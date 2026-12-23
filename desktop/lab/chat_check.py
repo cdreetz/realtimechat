@@ -52,8 +52,12 @@ def assert_date(reply, day):
 def validate_request(body, questions, tools):
     assert body["model"] == MODEL
     assert {t["function"]["name"] for t in body["tools"]} == TOOLS
+    drag, = [t["function"]["parameters"] for t in body["tools"] if t["function"]["name"] == "drag"]
+    assert set(drag["required"]) == {"x", "y", "to_x", "to_y"}
+    assert all(drag["properties"][key]["maximum"] == 1000 for key in drag["required"])
     assert tools is None or body["tools"] == tools
     messages = body["messages"]
+    assert messages[0]["role"] == "system" and sum(m["role"] == "system" for m in messages) == 1
     assert [text(m) for m in messages if m["role"] == "user"] == questions
     pending = {}
     for m in messages:
@@ -63,7 +67,9 @@ def validate_request(body, questions, tools):
         if role == "tool":
             name = pending.pop(m["tool_call_id"])
             if images(m):
-                assert name == "view_window"
+                assert name in {"view_window","action","drag","click","scroll","press","text"}
+                receipt = json.loads(text(m))
+                assert images(m) == [f"[image:{receipt['frame_id']}]"]
         else:
             assert not pending
             for call in m.get("tool_calls") or []:

@@ -1,8 +1,16 @@
 // Subset of the checkpoint's encoding_qwen4.py used by the lab. Encode
 // separators and data independently. No role flattening or guessed targets.
 use super::*;
-use crate::model::VisionInput;
-use crate::vision_preproc::{build_multi_vision_input, PreprocessedImage};
+#[cfg(feature = "lab_v2")]
+use crate::vision_preproc::{
+    build_multi_vision_pos_3d, hash_image_bytes, probe_image_grid,
+    MultiImageEntry as PreprocessedImage, MultiVisionInput as VisionInput,
+};
+#[cfg(not(feature = "lab_v2"))]
+use crate::{
+    model::VisionInput,
+    vision_preproc::{build_multi_vision_input, PreprocessedImage},
+};
 
 pub struct Prompt {
     pub tokens: Vec<i32>,
@@ -39,10 +47,34 @@ impl Writer<'_> {
                                     || url.starts_with("data:image/png;base64,"),
                                 "inline image required"
                             );
-                            let img = preprocess_image_bytes(&decode_image_b64(url)?)?;
                             self.special("<|vision_start|>");
-                            self.ids
-                                .resize(self.ids.len() + img.num_vision_tokens, self.image_id);
+                            #[cfg(not(feature = "lab_v2"))]
+                            let (img, count) = {
+                                let img = preprocess_image_bytes(&decode_image_b64(url)?)?;
+                                let count = img.num_vision_tokens;
+                                (img, count)
+                            };
+                            #[cfg(feature = "lab_v2")]
+                            let (img, count) = {
+                                use base64::Engine as _;
+                                let raw_bytes = base64::engine::general_purpose::STANDARD
+                                    .decode(url.split_once(',').context("image")?.1)?;
+                                let (merged_h, merged_w, num_toks) =
+                                    probe_image_grid(&raw_bytes, None)?;
+                                (
+                                    PreprocessedImage {
+                                        start_tok: self.ids.len(),
+                                        num_toks,
+                                        merged_h,
+                                        merged_w,
+                                        content_hash: hash_image_bytes(&raw_bytes),
+                                        raw_bytes,
+                                        max_pixels: None,
+                                    },
+                                    num_toks,
+                                )
+                            };
+                            self.ids.resize(self.ids.len() + count, self.image_id);
                             self.special("<|vision_end|>");
                             self.images.push(img);
                         }
@@ -138,7 +170,18 @@ pub fn build(tok: &Qwen4Tokenizer, req: &Value, low: bool, allowed: bool) -> Res
     let vision = if w.images.is_empty() {
         None
     } else {
-        Some(build_multi_vision_input(&w.ids, image_id, w.images)?)
+        #[cfg(not(feature = "lab_v2"))]
+        let input = build_multi_vision_input(&w.ids, image_id, w.images)?;
+        #[cfg(feature = "lab_v2")]
+        let input = {
+            let (pos_3d, next_text_pos) = build_multi_vision_pos_3d(w.ids.len(), &w.images);
+            VisionInput {
+                images: w.images,
+                pos_3d,
+                next_text_pos,
+            }
+        };
+        Some(input)
     };
     Ok(Prompt {
         tokens: w.ids,

@@ -23,7 +23,7 @@ pub(super) fn definition(primitives: &[Value]) -> Value {
     let items =
         json!({"type":"object","properties":props,"required":["op"],"additionalProperties":false});
     tool("action",
-         "Run known Mac steps in order. Each item is op plus that tool's normal arguments. Release holds in the sequence. End with {\"op\":\"get_screen\"} to return a fresh image for the next decision, e.g. [{\"op\":\"click\",\"x\":500,\"y\":250},{\"op\":\"get_screen\"}]. Only the final step may capture. get_screen already waits for the screen to update. Maximum 10 seconds of waits. Stops at first failure. Completed steps have already run.",
+         "Run known Mac steps in order. Each item is op plus that tool's normal arguments. A drag takes x, y, to_x, to_y. Release holds in the sequence. End with {\"op\":\"get_screen\"} to return a fresh image for the next decision, e.g. [{\"op\":\"click\",\"x\":500,\"y\":250},{\"op\":\"get_screen\"}]. Only the final step may capture. get_screen already waits for the screen to update. Maximum 10 seconds of waits. Stops at first failure. Completed steps have already run.",
          json!({"commands":{"type":"array","minItems":1,"maxItems":LIMIT,"items":items}}), &["commands"])
 }
 
@@ -79,6 +79,7 @@ pub(in super::super) async fn execute(
     let now = unix_ms();
     let mut delay = 0;
     let mut clean = Vec::with_capacity(commands.len());
+    let mut held_buttons = std::collections::HashMap::new();
     for (index, command) in commands.iter().enumerate() {
         let mut body = command.clone();
         let Some(op) = command["op"].as_str() else {
@@ -101,6 +102,18 @@ pub(in super::super) async fn execute(
         if settings.enabled(op) != Some(true) || (needs_move(op, &body) && !settings.move_enabled) {
             return rejected("tool_disabled", index + 1);
         }
+        if op == "drag" && command.get("to_x").is_none() {
+            let button = command["button"].as_str().unwrap_or("left");
+            if held_buttons.insert(button, index + 1).is_some() {
+                return rejected("invalid_arguments", index + 1);
+            }
+        } else if op == "release" && command.get("key").is_none() {
+            if let Some(button) = command["button"].as_str() {
+                held_buttons.remove(button);
+            } else {
+                held_buttons.clear();
+            }
+        }
         if !matches!(op, "release" | "sleep" | "wait") {
             if !browser.sharing {
                 return rejected("sharing_not_enabled", index + 1);
@@ -114,6 +127,9 @@ pub(in super::super) async fn execute(
         clean.push(command);
     }
 
+    if let Some(&step) = held_buttons.values().min() {
+        return rejected("invalid_arguments", step);
+    }
     let message = json!({"type":"action","tool":"action","id":id,"frame_id":frame,
                          "args":{"commands":clean}});
     // Each local call has its own 900ms deadline. Network latency is paid once.
@@ -125,6 +141,9 @@ pub(in super::super) async fn execute(
         return failure(UNKNOWN);
     };
     let mut result = receipt(commands, &reply).unwrap_or_else(|| failure(UNKNOWN));
+    if result.data["input_posted"] == true {
+        result.data["frame_id"] = json!(frame);
+    }
     result.local_ms = local_ms(&reply);
     result
 }
@@ -182,7 +201,6 @@ fn receipt(commands: &[Value], reply: &Value) -> Option<ResultData> {
             }
             if status == "posted" {
                 data["input_posted"] = json!(true);
-                data["verified"] = json!(false);
             }
             completed += 1;
         }
@@ -215,6 +233,18 @@ mod tests {
         };
         for (args, error) in [
             (json!({"commands":[]}), "invalid_arguments"),
+            (
+                json!({"commands":[{"op":"drag","x":2,"y":3}]}),
+                "invalid_arguments",
+            ),
+            (
+                json!({"commands":[{"op":"drag","x":2,"y":3},{"op":"release","button":"right"}]}),
+                "invalid_arguments",
+            ),
+            (
+                json!({"commands":[{"op":"click"},{"op":"draw","commands":"drag 11,12 11,10"}]}),
+                "invalid_arguments",
+            ),
             (
                 json!({"commands":[{"op":"click"},{"op":"get_screen"},{"op":"click"}]}),
                 "invalid_arguments",
@@ -363,7 +393,7 @@ mod tests {
                 .await;
         assert_eq!(r.data["completed"], 3);
         assert_eq!(r.data["input_posted"], true);
-        assert_eq!(r.data["verified"], false);
+        assert!(r.data.get("verified").is_none());
         assert_eq!(r.local_ms, Some(12.));
         let Message::Text(raw) = wire.try_recv().unwrap() else {
             panic!()

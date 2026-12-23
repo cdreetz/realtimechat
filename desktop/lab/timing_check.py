@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from check import sample
 from click_check import FIXTURE
-from points_check import BASE, event
+from points_check import BASE, event, select_model
 
 MODEL = os.environ.get("RT_BENCH_MODEL", "gpt-6.2-sol")
 QWEN = MODEL == "Qwen/Qwen4-35B-A3B"
@@ -80,8 +80,7 @@ def run():
         ws = opened.value
         ws.on("framereceived", receive)
         page.wait_for_selector("#connection.ready", timeout=20000)
-        page.locator("#chatModel").select_option(value=MODEL)
-        expect(page.locator("#models")).to_contain_text(MODEL)
+        select_model(page, MODEL)
         if QWEN:
             assert EFFORT in ("none", "low")
             effort = page.locator("#setting-qwen_low_reasoning")
