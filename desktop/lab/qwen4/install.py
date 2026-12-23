@@ -11,7 +11,7 @@ if server.count('post(chat_completions)') != 1 or server.count('.with_state(stat
 tokenizer = (SRC / 'tokenizer.rs').read_text()
 if 'pub fn encode(&self, text:' not in tokenizer or 'pub fn encode_data' in tokenizer:
     raise RuntimeError("Unexpected tokenizer")
-for patch in ['attention.patch', 'multivision.patch']:
+for patch in ['attention.patch', 'multivision.patch', 'ordering.patch']:
     subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(HERE / patch)], check=True)
 for name in ['voice.rs', 'prompt.rs', 'tools.rs']:
     shutil.copyfile(HERE / name, SRC / name)

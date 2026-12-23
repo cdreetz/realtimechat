@@ -1,0 +1,124 @@
+--- a/kernels/common.cuh
++++ b/kernels/common.cuh
+@@ -148,15 +148,13 @@
+     return *reinterpret_cast<const uint4*>(h);
+ }
+
++// Voice Lab keeps stream ordering for all four PDL launch wrappers.
++// Overlap during graph replay changed greedy tool calls on identical
++// inputs. Restore launch attributes and dependency instructions together
++// only after the synthetic multimodal replay is stable on the H200.
+ __device__ __forceinline__ void sm90_pdl_trigger() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.launch_dependents;");
+-#endif
+ }
+ __device__ __forceinline__ void sm90_pdl_wait() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.wait;");
+-#endif
+ }
+ template <typename KernelFn, typename... Args>
+ static inline void sm90_launch_pdl(KernelFn fn, dim3 grid, dim3 block, cudaStream_t stream, Args... args) {
+@@ -164,10 +162,5 @@
+     cfg.gridDim = grid;
+     cfg.blockDim = block;
+     cfg.stream = stream;
+-    cudaLaunchAttribute attr[1];
+-    attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+-    attr[0].val.programmaticStreamSerializationAllowed = 1;
+-    cfg.attrs = attr;
+-    cfg.numAttrs = 1;
+     cudaLaunchKernelEx(&cfg, fn, args...);
+ }
+--- a/kernels/hc_sm90.cu
++++ b/kernels/hc_sm90.cu
+@@ -1,22 +1,14 @@
+ #include "common.cuh"
+
+ // ============================================================================
+-// Fused Hyper-Connection (GatedResidual) SM90a Kernels with Hopper PDL!
+-//   - Programmatic Dependent Launch (griddepcontrol.launch_dependents / wait)
+-//     overlaps dependent kernel weight prefetch with prior kernel tail wave!
++// Fused Hyper-Connection (GatedResidual) SM90a Kernels with ordered launches.
+ //   - Direct float2 FMA eliminates wf[8]/xf[8] register arrays!
+ // ============================================================================
+
+ __device__ __forceinline__ void pdl_trigger() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.launch_dependents;");
+-#endif
+ }
+
+ __device__ __forceinline__ void pdl_wait() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.wait;");
+-#endif
+ }
+
+ __global__ void hc_combine_norm_kernel(
+@@ -242,11 +234,6 @@
+     cfg.blockDim = block;
+     cfg.dynamicSmemBytes = 0;
+     cfg.stream = stream;
+-    cudaLaunchAttribute attr[1];
+-    attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+-    attr[0].val.programmaticStreamSerializationAllowed = 1;
+-    cfg.attrs = attr;
+-    cfg.numAttrs = 1;
+     cudaLaunchKernelEx(&cfg, fn, args...);
+ }
+
+--- a/kernels/moe_fp8_sm90.cu
++++ b/kernels/moe_fp8_sm90.cu
+@@ -96,14 +96,8 @@
+ //   Eliminates 512x redundant bf16->fp16 conversions inside gate_up!
+ // ============================================================================
+ __device__ __forceinline__ void moe_pdl_trigger() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.launch_dependents;");
+-#endif
+ }
+ __device__ __forceinline__ void moe_pdl_wait() {
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.wait;");
+-#endif
+ }
+
+ __global__ void moe_cvt_x_fp16_kernel(
+@@ -417,11 +411,6 @@
+     cfg.gridDim = grid;
+     cfg.blockDim = block;
+     cfg.stream = stream;
+-    cudaLaunchAttribute attr[1];
+-    attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+-    attr[0].val.programmaticStreamSerializationAllowed = 1;
+-    cfg.attrs = attr;
+-    cfg.numAttrs = 1;
+     cudaLaunchKernelEx(&cfg, fn, args...);
+ }
+
+--- a/kernels/gemv_sm90.cu
++++ b/kernels/gemv_sm90.cu
+@@ -587,9 +587,6 @@
+         for (int k = 0; k < 8; ++k) { __nv_fp8_e4m3 q(f[k] * inv_s); b[k] = q.__x; }
+         dst[i] = *reinterpret_cast<const uint2*>(b);
+     }
+-#if __CUDA_ARCH__ >= 900
+-    asm volatile("griddepcontrol.launch_dependents;");
+-#endif
+ }
+
+ struct Fp8LtPlan {
+@@ -774,11 +771,6 @@
+         cfg.gridDim = dim3(1);
+         cfg.blockDim = dim3(256);
+         cfg.stream = stream;
+-        cudaLaunchAttribute attr[1];
+-        attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+-        attr[0].val.programmaticStreamSerializationAllowed = 1;
+-        cfg.attrs = attr;
+-        cfg.numAttrs = 1;
+         cudaLaunchKernelEx(&cfg, quant_act_fp8_pt_fast_kernel,
+             reinterpret_cast<const __nv_bfloat16*>(X_bf16),
+             reinterpret_cast<uint8_t*>(X_fp8_scratch),
